@@ -101,6 +101,8 @@ export type Thread = {
   tokens: number;
   input_tokens?: number;
   output_tokens?: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
   model?: string;
   cost: number;
   first_ts: string;
@@ -171,6 +173,8 @@ export type ThreadTurn = {
   tokens: number;
   input_tokens?: number;
   output_tokens?: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
   model?: string;
   cost: number;
   latency_ms: number;

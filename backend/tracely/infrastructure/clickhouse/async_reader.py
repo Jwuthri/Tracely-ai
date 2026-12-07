@@ -583,6 +583,8 @@ async def sessions_overview(
           sum(t_tokens)                         AS tokens,
           sum(t_input_tokens)                   AS input_tokens,
           sum(t_output_tokens)                  AS output_tokens,
+          sum(t_cache_read)                     AS cache_read_tokens,
+          sum(t_cache_write)                    AS cache_write_tokens,
           argMax(t_model, t_tokens)             AS model,
           sum(t_cost)                           AS cost,
           min(ts_min)                           AS first_ts,
@@ -602,6 +604,8 @@ async def sessions_overview(
             toUInt64(sum(arraySum(mapValues(usage_details))))             AS t_tokens,
             toUInt64(sum(usage_details['input']))                         AS t_input_tokens,
             toUInt64(sum(usage_details['output']))                        AS t_output_tokens,
+            toUInt64(sum(toUInt64OrZero(metadata['tracely.usage.cache_read_tokens']))) AS t_cache_read,
+            toUInt64(sum(toUInt64OrZero(metadata['tracely.usage.cache_write_tokens']))) AS t_cache_write,
             argMaxIf(model_id, arraySum(mapValues(usage_details)),
                      type = 'GENERATION' AND model_id != '')              AS t_model,
             toFloat64(sum(arraySum(mapValues(cost_details))))             AS t_cost,
@@ -749,7 +753,8 @@ async def session_turns(
                -- so its turns read as messages like any other thread's.
                if(internal NOT IN ('', 'audit'), root_in, t_input)   AS input,
                if(internal NOT IN ('', 'audit'), root_out, t_output) AS output,
-               tokens, input_tokens, output_tokens, model, cost, latency_ms, ts, failing
+               tokens, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+               model, cost, latency_ms, ts, failing
         FROM (
           SELECT trace_id,
             max(conversation_id)                                          AS conv,
@@ -762,6 +767,8 @@ async def session_turns(
             toUInt64(sum(arraySum(mapValues(usage_details))))             AS tokens,
             toUInt64(sum(usage_details['input']))                         AS input_tokens,
             toUInt64(sum(usage_details['output']))                        AS output_tokens,
+            toUInt64(sum(toUInt64OrZero(metadata['tracely.usage.cache_read_tokens']))) AS cache_read_tokens,
+            toUInt64(sum(toUInt64OrZero(metadata['tracely.usage.cache_write_tokens']))) AS cache_write_tokens,
             argMaxIf(model_id, arraySum(mapValues(usage_details)),
                      type = 'GENERATION' AND model_id != '')              AS model,
             toFloat64(sum(arraySum(mapValues(cost_details))))             AS cost,

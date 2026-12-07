@@ -1284,9 +1284,10 @@ def set_usage(
         span.set_attribute("gen_ai.usage.output_tokens", int(output_tokens))
     if thinking_tokens is not None:
         span.set_attribute("gen_ai.usage.reasoning_tokens", int(thinking_tokens))
-    # Prompt-cache breakdown, informational only: whether it overlaps input_tokens is
-    # provider-dependent, so the backend keeps it out of the additive usage map and the UI shows it
-    # as its own row. Names match OpenLLMetry's, so auto-instrumented spans land on the same keys.
+    # Prompt-cache breakdown, a SUBSET of input_tokens (pass the total input, cached included —
+    # the OTel convention). The backend prices the cached part at the provider's cache rate and the
+    # UI shows it as its own row. Names match OpenLLMetry's, so auto-instrumented spans land on the
+    # same keys.
     if cached_tokens is not None:
         span.set_attribute("gen_ai.usage.cache_read_input_tokens", int(cached_tokens))
     if cache_write_tokens is not None:

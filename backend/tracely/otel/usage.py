@@ -5,6 +5,11 @@
 counts (`input` + `output`). `total` is stored only as a fallback when neither component is
 present (else it would double-count). Reasoning/cache breakdowns are subsets of input/output
 (and provider-dependent — §13), so they stay out of this map and ride along in `metadata`.
+
+Cache counts are normalized by `_cache_usage` onto two canonical metadata keys
+(`CACHE_READ_KEY` / `CACHE_WRITE_KEY`) — the one place every reader, the cost and both span stores
+look. `input` is normalized to *include* them (the OpenAI / OTel convention) so cost can price the
+uncached remainder; Anthropic's raw API reports them beside `input_tokens` instead.
 """
 
 from __future__ import annotations
@@ -18,15 +23,36 @@ from tracely.otel.messages import _as_obj, _parse_litellm_attr
 from tracely.otel.types import EMBEDDING, GENERATION
 
 
-def _usage(attrs: dict[str, Any]) -> dict[str, int]:
-    out: dict[str, int] = {}
+CACHE_READ_KEY = "tracely.usage.cache_read_tokens"
+CACHE_WRITE_KEY = "tracely.usage.cache_write_tokens"
+
+_CACHE_READ_KEYS = [
+    "gen_ai.usage.cache_read_input_tokens",  # OpenLLMetry + our SDK
+    "gen_ai.usage.cache_read.input_tokens",  # OTel GenAI semconv
+    "gen_ai.usage.cached_input_tokens",
+    "llm.token_count.prompt_details.cache_read",  # OpenInference
+    "llm.openai.usage.cache_read_input_tokens",  # LiteLLM (Anthropic route)
+    "llm.openai.usage.prompt_tokens_details.cached_tokens",  # LiteLLM (OpenAI route)
+    "ai.usage.cachedInputTokens",  # Vercel AI SDK
+]
+_CACHE_WRITE_KEYS = [
+    "gen_ai.usage.cache_creation_input_tokens",
+    "gen_ai.usage.cache_creation.input_tokens",
+    "llm.token_count.prompt_details.cache_write",
+    "llm.openai.usage.cache_creation_input_tokens",
+]
+
+
+def _llm_attrs(attrs: dict[str, Any]) -> dict[str, Any] | None:
+    """`attrs` with LiteLLM's packed usage lifted flat, or None for a span explicitly typed as
+    non-LLM (whose `gen_ai.*` counts belong to its GENERATION children)."""
     # When the user explicitly set the span's observation type to something non-LLM (AGENT, CHAIN,
     # THINKING, TOOL, etc.), skip auto-extracting `gen_ai.*`/`llm.*` token counts. Callbacks like
     # LiteLLM's `otel` dump completion attrs onto the CURRENT span — if that's an enclosing AGENT
     # wrapper, we'd double-count tokens (parent + each GENERATION child).
     explicit = _first(attrs, ["tracely.observation.type", "langfuse.observation.type"])
     if explicit and str(explicit).upper() not in {GENERATION, EMBEDDING}:
-        return out
+        return None
     # LiteLLM's `otel` callback packs the usage dict as a Python-repr string under `llm.openai.usage`
     # (e.g. "{'prompt_tokens':274,'completion_tokens':66,'total_tokens':340,...}"). Lift those fields
     # into the attrs map first so the lookups below pick them up like a normal flat key/value.
@@ -38,6 +64,42 @@ def _usage(attrs: dict[str, Any]) -> dict[str, int]:
         parsed_usage = _parse_litellm_attr(raw_usage)
         if isinstance(parsed_usage, dict):
             attrs = {**attrs, **{f"llm.openai.usage.{k}": v for k, v in parsed_usage.items()}}
+            details = parsed_usage.get("prompt_tokens_details")
+            if isinstance(details, dict):
+                attrs = {
+                    **attrs,
+                    **{f"llm.openai.usage.prompt_tokens_details.{k}": v for k, v in details.items()},
+                }
+    return attrs
+
+
+def _int_or_none(v: Any) -> int | None:
+    try:
+        return int(v) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _cache_usage(attrs: dict[str, Any]) -> dict[str, int]:
+    """`{CACHE_READ_KEY: n, CACHE_WRITE_KEY: n}` (non-zero entries only) — prompt-cache reads and
+    writes under whichever convention the instrumentor used."""
+    lifted = _llm_attrs(attrs)
+    if lifted is None:
+        return {}
+    out: dict[str, int] = {}
+    for key, names in ((CACHE_READ_KEY, _CACHE_READ_KEYS), (CACHE_WRITE_KEY, _CACHE_WRITE_KEYS)):
+        n = _int_or_none(_first(lifted, names))
+        if n:
+            out[key] = n
+    return out
+
+
+def _usage(attrs: dict[str, Any]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    lifted = _llm_attrs(attrs)
+    if lifted is None:
+        return out
+    attrs = lifted
     inp = _first(attrs, [
         "gen_ai.usage.input_tokens",
         "gen_ai.usage.prompt_tokens",
@@ -64,6 +126,13 @@ def _usage(attrs: dict[str, Any]) -> dict[str, int]:
                 out[name] = int(v)
             except (TypeError, ValueError):
                 pass
+    # Anthropic's raw API reports cache reads/writes BESIDE input_tokens; everyone else folds them
+    # in. Normalize to "included" so the cost can price the uncached remainder at the full rate.
+    # ponytail: heuristic — cache > input can only mean "beside"; an Anthropic span whose uncached
+    # input outweighs its cache reads is read as "included". Our SDK reports the included total.
+    cache = sum(_cache_usage(attrs).values())
+    if "input" in out and cache > out["input"]:
+        out["input"] += cache
     if total is not None and "input" not in out and "output" not in out:
         try:
             out["total"] = int(total)

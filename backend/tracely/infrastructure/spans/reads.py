@@ -392,6 +392,8 @@ async def sessions_overview(
             sum(t.tokens)::bigint                                   AS tokens,
             sum(t.input_tokens)::bigint                             AS input_tokens,
             sum(t.output_tokens)::bigint                            AS output_tokens,
+            sum(t.cache_read_tokens)::bigint                        AS cache_read_tokens,
+            sum(t.cache_write_tokens)::bigint                       AS cache_write_tokens,
             (array_agg(t.model_id ORDER BY t.tokens DESC))[1]       AS model,
             sum(t.cost)::float8                                     AS cost,
             min(t.ts_min)                                           AS first_ts,
@@ -499,7 +501,8 @@ async def session_turns(
         "     ELSE root_input END AS input, "
         "CASE WHEN internal_kind NOT IN ('', 'audit') THEN coalesce(root_output, '') "
         "     ELSE root_output END AS output, "
-        "tokens, input_tokens, output_tokens, model_id AS model, cost, latency_ms, ts_min AS ts, "
+        "tokens, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, "
+        "model_id AS model, cost, latency_ms, ts_min AS ts, "
         f"CASE WHEN trace_id IN ({_FAILING}) THEN 1 ELSE 0 END AS failing "
         "FROM traces WHERE project_id = :p AND thread_id = :th ORDER BY ts_min ASC",
         {"p": project_id, "th": thread_id, "adv": list(advisory)},

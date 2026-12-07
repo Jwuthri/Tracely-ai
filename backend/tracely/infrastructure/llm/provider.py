@@ -471,6 +471,8 @@ def _openrouter_models() -> dict[str, dict]:
                 "name": str(m.get("name") or mid),
                 "prompt_per_mtok": _per_mtok(pricing.get("prompt")),
                 "completion_per_mtok": _per_mtok(pricing.get("completion")),
+                "cache_read_per_mtok": _per_mtok(pricing.get("input_cache_read")),
+                "cache_write_per_mtok": _per_mtok(pricing.get("input_cache_write")),
                 "context_length": int(ctx) if isinstance(ctx, (int, float)) and ctx > 0 else None,
                 "output_modalities": list(
                     (m.get("architecture") or {}).get("output_modalities") or []
@@ -516,17 +518,17 @@ def warm_pricing_catalog() -> int:
         return 0
 
 
-def _price_index() -> dict[str, tuple[float | None, float | None]]:
-    """`{lookup_key: (prompt_per_mtok, completion_per_mtok)}` built from the live catalog plus the
+def _price_index() -> dict[str, tuple[float | None, ...]]:
+    """`{lookup_key: (prompt, completion, cache_read, cache_write)}` per-Mtok rates, built from the live catalog plus the
     static fallback, keyed by BOTH the full OpenRouter id (`openai/gpt-4o`) and its bare tail
     (`gpt-4o`) — instrumentors report whichever they feel like. Rebuilt only when the underlying
     catalog cache turns over, so the ingest path does a dict lookup, not a rebuild, per span."""
     stamp = _models_cache["ts"]
     if _price_index_cache.get("stamp") == stamp and _price_index_cache.get("idx") is not None:
         return _price_index_cache["idx"]
-    idx: dict[str, tuple[float | None, float | None]] = {}
+    idx: dict[str, tuple[float | None, ...]] = {}
 
-    def put(key: str, rate: tuple[float | None, float | None]) -> None:
+    def put(key: str, rate: tuple[float | None, ...]) -> None:
         key = _price_key(key)
         # First writer wins: the live catalog is registered before the static fallback, and a
         # full id before the bare tail it shares with other providers' models.
@@ -534,18 +536,37 @@ def _price_index() -> dict[str, tuple[float | None, float | None]]:
             idx[key] = rate
 
     for mid, info in _openrouter_models().items():
-        rate = (info.get("prompt_per_mtok"), info.get("completion_per_mtok"))
+        rate = (
+            info.get("prompt_per_mtok"),
+            info.get("completion_per_mtok"),
+            info.get("cache_read_per_mtok"),
+            info.get("cache_write_per_mtok"),
+        )
         put(mid, rate)
         put(mid.split("/")[-1], rate)
-    for mid, rate in _FALLBACK_PRICING_USD_PER_MTOK.items():
-        put(mid, rate)
-        put(mid.split("/")[-1], rate)
+    for mid, (p_in, p_out) in _FALLBACK_PRICING_USD_PER_MTOK.items():
+        put(mid, (p_in, p_out, None, None))
+        put(mid.split("/")[-1], (p_in, p_out, None, None))
     _price_index_cache.update(stamp=stamp, idx=idx)
     return idx
 
 
 def resolve_rate(model_id: str) -> tuple[float | None, float | None] | None:
     """`(prompt_per_mtok, completion_per_mtok)` for a model id **as a tracer reported it**, or
+    None when it isn't in the catalog. See `_resolve_rates`."""
+    hit = _resolve_rates(model_id)
+    return (hit[0], hit[1]) if hit else None
+
+
+def resolve_cache_rate(model_id: str) -> tuple[float | None, float | None] | None:
+    """`(cache_read_per_mtok, cache_write_per_mtok)` — OpenRouter's `input_cache_read` /
+    `input_cache_write`; None entries where the catalog publishes none."""
+    hit = _resolve_rates(model_id)
+    return (hit[2], hit[3]) if hit else None
+
+
+def _resolve_rates(model_id: str) -> tuple[float | None, ...] | None:
+    """The four per-Mtok rates for a model id **as a tracer reported it**.
     None when it isn't in the catalog.
 
     Not `model_pricing`, which normalizes a bare id by prefixing `openai/` — fine for a judge

@@ -20,7 +20,8 @@ from tracely.infrastructure.blob import s3 as blobstore
 from tracely.infrastructure import spans
 from tracely.infrastructure.db import repositories
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.llm.provider import resolve_rate
+from tracely.infrastructure.llm.provider import resolve_cache_rate, resolve_rate
+from tracely.otel.usage import CACHE_READ_KEY, CACHE_WRITE_KEY
 from tracely.infrastructure.registry import agents as registry
 from tracely.otel import parse_otlp_traces, parse_otlp_traces_json
 
@@ -164,7 +165,17 @@ class IngestionService:
                 continue
             model = str(ev.get("model_id") or "")
             if model:
-                ev["cost_details"] = cost_details(resolve_rate(model), ev.get("usage_details"))
+                md = ev.get("metadata") or {}
+                cache = {
+                    "read": int(md.get(CACHE_READ_KEY) or 0),
+                    "write": int(md.get(CACHE_WRITE_KEY) or 0),
+                }
+                ev["cost_details"] = cost_details(
+                    resolve_rate(model),
+                    ev.get("usage_details"),
+                    cache,
+                    resolve_cache_rate(model) if any(cache.values()) else None,
+                )
 
     @staticmethod
     def _attribute_default_agent(events: list[dict]) -> None:

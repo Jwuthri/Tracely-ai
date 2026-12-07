@@ -52,12 +52,17 @@ def _capture(span: Any, resp: Any) -> None:
             span.set_attribute("tracely.tool_calls", tool_names)
         usage = getattr(resp, "usage", None)
         if usage:
+            read = getattr(usage, "cache_read_input_tokens", None)
+            write = getattr(usage, "cache_creation_input_tokens", None)
             set_usage(
                 span,
-                input_tokens=usage.input_tokens,
+                # Anthropic reports cache reads/writes BESIDE input_tokens; the OTel convention
+                # (and every other provider) counts them inside it, which is what the backend's
+                # cost math assumes.
+                input_tokens=usage.input_tokens + (read or 0) + (write or 0),
                 output_tokens=usage.output_tokens,
-                cached_tokens=getattr(usage, "cache_read_input_tokens", None),
-                cache_write_tokens=getattr(usage, "cache_creation_input_tokens", None),
+                cached_tokens=read,
+                cache_write_tokens=write,
             )
     except Exception:  # never let trace capture break the caller's call
         pass

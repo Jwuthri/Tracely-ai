@@ -74,8 +74,8 @@ export function spanUsage(span: SpanOut): Record<string, number> {
   // reads into prompt_tokens) but *not* others (Anthropic reports them beside input_tokens), so
   // like thinking_tokens it's surfaced on its own and kept out of the total. Only shown when > 0 —
   // a cache-enabled call that misses reports 0 on every span.
-  const cr = pickNum(md, ["gen_ai.usage.cache_read_input_tokens", "gen_ai.usage.cached_input_tokens", "cache_read_input_tokens", "cached_tokens", "llm.token_count.prompt_details.cache_read"]);
-  const cw = pickNum(md, ["gen_ai.usage.cache_creation_input_tokens", "cache_creation_input_tokens", "llm.token_count.prompt_details.cache_write"]);
+  const cr = pickNum(md, ["tracely.usage.cache_read_tokens", "gen_ai.usage.cache_read_input_tokens", "gen_ai.usage.cached_input_tokens", "cache_read_input_tokens", "cached_tokens", "llm.token_count.prompt_details.cache_read"]);
+  const cw = pickNum(md, ["tracely.usage.cache_write_tokens", "gen_ai.usage.cache_creation_input_tokens", "cache_creation_input_tokens", "llm.token_count.prompt_details.cache_write"]);
   if (cr) u.cached_tokens = cr;
   if (cw) u.cache_write_tokens = cw;
   // total = input + output (matches the backend token total, which excludes reasoning tokens);
@@ -106,9 +106,12 @@ function sumUsages(items: Array<Record<string, number>>): Record<string, number>
   return agg;
 }
 // Build a usage breakdown from aggregate token counts + a representative model (prices like spanUsage).
-function usageFrom(it: number, ot: number, total: number, cost: number, model: string): Record<string, number> {
+// `cr`/`cw` are the server's prompt-cache totals; like spanUsage they're shown, never added to total.
+function usageFrom(it: number, ot: number, total: number, cost: number, model: string, cr = 0, cw = 0): Record<string, number> {
   const u: Record<string, number> = {};
   if (it) u.input_tokens = it;
+  if (cr) u.cached_tokens = cr;
+  if (cw) u.cache_write_tokens = cw;
   if (ot) u.output_tokens = ot;
   const tot = it && ot ? it + ot : total || it + ot; // prefer the breakdown over a possibly-doubled total
   if (tot) u.total_tokens = tot;
@@ -127,7 +130,7 @@ export function turnUsage(turn: FullTurn): Record<string, number> {
     const agg = sumUsages(turn.spans.map(spanUsage));
     if (Object.keys(agg).length) return agg;
   }
-  return usageFrom(turn.input_tokens ?? 0, turn.output_tokens ?? 0, turn.tokens, turn.cost, turn.model ?? "");
+  return usageFrom(turn.input_tokens ?? 0, turn.output_tokens ?? 0, turn.tokens, turn.cost, turn.model ?? "", turn.cache_read_tokens, turn.cache_write_tokens);
 }
 // Conversation usage = sum of its turns when loaded, else from the thread's totals.
 export function convUsage(conv: ConvNode): Record<string, number> {
@@ -135,7 +138,7 @@ export function convUsage(conv: ConvNode): Record<string, number> {
     const agg = sumUsages(conv.turnsData.map(turnUsage));
     if (Object.keys(agg).length) return agg;
   }
-  return usageFrom(conv.input_tokens ?? 0, conv.output_tokens ?? 0, conv.tokens, conv.cost, conv.model ?? "");
+  return usageFrom(conv.input_tokens ?? 0, conv.output_tokens ?? 0, conv.tokens, conv.cost, conv.model ?? "", conv.cache_read_tokens, conv.cache_write_tokens);
 }
 export function fmtUsd(n: number): string {
   if (n === 0) return "$0";

@@ -38,8 +38,8 @@ REFRESH = f"""
 INSERT INTO traces (
   project_id, trace_id, thread_id, conversation_id, env, internal_kind, subject_id,
   agent_id, app_root_agent_id, root_name, first_name, root_input, root_output, has_input,
-  has_output, spans, ts_min, ts_max, latency_ms, tokens, input_tokens, output_tokens, cost,
-  model_id, has_error, tool_errors, first_error, has_emulated_turn, metadata, updated_at)
+  has_output, spans, ts_min, ts_max, latency_ms, tokens, input_tokens, output_tokens, cache_read_tokens,
+  cache_write_tokens, cost, model_id, has_error, tool_errors, first_error, has_emulated_turn, metadata, updated_at)
 SELECT
   g.project_id, g.trace_id,
   coalesce(nullif(max(g.conversation_id), ''), g.trace_id),
@@ -65,6 +65,8 @@ SELECT
   sum(g.tokens)::bigint,
   sum(g.input_tokens)::bigint,
   sum(g.output_tokens)::bigint,
+  coalesce(sum(nullif(g.metadata->>'tracely.usage.cache_read_tokens', '')::bigint), 0),
+  coalesce(sum(nullif(g.metadata->>'tracely.usage.cache_write_tokens', '')::bigint), 0),
   sum(g.cost)::float8,
   coalesce((array_agg(g.model_id ORDER BY g.tokens DESC)
             FILTER (WHERE g.type = 'GENERATION' AND g.model_id <> ''))[1], ''),
@@ -89,7 +91,8 @@ ON CONFLICT (project_id, trace_id) DO UPDATE SET
   has_input = EXCLUDED.has_input, has_output = EXCLUDED.has_output, spans = EXCLUDED.spans,
   ts_min = EXCLUDED.ts_min, ts_max = EXCLUDED.ts_max, latency_ms = EXCLUDED.latency_ms,
   tokens = EXCLUDED.tokens, input_tokens = EXCLUDED.input_tokens,
-  output_tokens = EXCLUDED.output_tokens, cost = EXCLUDED.cost, model_id = EXCLUDED.model_id,
+  output_tokens = EXCLUDED.output_tokens, cache_read_tokens = EXCLUDED.cache_read_tokens,
+  cache_write_tokens = EXCLUDED.cache_write_tokens, cost = EXCLUDED.cost, model_id = EXCLUDED.model_id,
   has_error = EXCLUDED.has_error, tool_errors = EXCLUDED.tool_errors,
   first_error = EXCLUDED.first_error, has_emulated_turn = EXCLUDED.has_emulated_turn,
   metadata = EXCLUDED.metadata, updated_at = EXCLUDED.updated_at

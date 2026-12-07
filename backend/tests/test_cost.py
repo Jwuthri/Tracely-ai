@@ -12,6 +12,7 @@ import pytest
 
 from tracely.domain.cost import cost_details
 from tracely.infrastructure.llm import provider
+from tracely.otel.usage import CACHE_READ_KEY, CACHE_WRITE_KEY, _cache_usage, _usage
 from tracely.services.ingestion_service import IngestionService
 
 # `{id: {prompt_per_mtok, completion_per_mtok}}` — the shape `_openrouter_models()` returns.
@@ -19,7 +20,10 @@ _CATALOG = {
     "openai/gpt-4o": {"name": "GPT-4o", "prompt_per_mtok": 2.5, "completion_per_mtok": 10.0},
     "openai/gpt-4o-mini": {"name": "mini", "prompt_per_mtok": 0.15, "completion_per_mtok": 0.6},
     # Dotted, the way OpenRouter spells it — Anthropic's own API says `claude-sonnet-4-5-…`.
-    "anthropic/claude-sonnet-4.5": {"name": "s", "prompt_per_mtok": 3.0, "completion_per_mtok": 15.0},
+    "anthropic/claude-sonnet-4.5": {
+        "name": "s", "prompt_per_mtok": 3.0, "completion_per_mtok": 15.0,
+        "cache_read_per_mtok": 0.3, "cache_write_per_mtok": 3.75,
+    },
 }
 
 
@@ -124,3 +128,62 @@ def test_ingest_never_overwrites_a_cost_that_was_already_reported():
     events = [{"model_id": "gpt-4o", "usage_details": {"input": 10}, "cost_details": {"input": 9.9}}]
     IngestionService._attach_costs(events)
     assert events[0]["cost_details"] == {"input": 9.9}
+
+
+# ── prompt cache ─────────────────────────────────────────────────────────────
+
+
+def test_cached_tokens_leave_the_input_line_and_price_at_the_cache_rate():
+    # 1M input of which 800k cache reads + 100k cache writes → 100k at the full rate.
+    got = cost_details(
+        (3.0, 15.0), {"input": 1_000_000, "output": 0}, {"read": 800_000, "write": 100_000}, (0.3, 3.75)
+    )
+    assert got == {"input": 0.3, "cache_read": 0.24, "cache_write": 0.375}
+
+
+def test_an_unpublished_cache_rate_prices_at_the_input_rate():
+    """No discount rather than a guessed one — never under-report spend."""
+    got = cost_details((2.5, 10.0), {"input": 1_000_000}, {"read": 1_000_000}, (None, None))
+    assert got == {"cache_read": 2.5}
+
+
+def test_resolve_cache_rate_reads_the_catalog():
+    assert provider.resolve_cache_rate("claude-sonnet-4-5-20250929") == (0.3, 3.75)
+    assert provider.resolve_cache_rate("gpt-4o") == (None, None)
+    assert provider.resolve_cache_rate("mystery") is None
+
+
+def test_ingest_prices_cache_tokens_from_canonical_metadata():
+    events = [{
+        "model_id": "claude-sonnet-4-5",
+        "usage_details": {"input": 1_000_000},
+        "metadata": {CACHE_READ_KEY: "1000000"},
+    }]
+    IngestionService._attach_costs(events)
+    assert events[0]["cost_details"] == {"cache_read": 0.3}
+
+
+def test_cache_keys_normalize_across_conventions():
+    assert _cache_usage({"gen_ai.usage.cache_read_input_tokens": 5}) == {CACHE_READ_KEY: 5}
+    assert _cache_usage({"ai.usage.cachedInputTokens": "7"}) == {CACHE_READ_KEY: 7}
+    assert _cache_usage(
+        {"llm.openai.usage": "{'prompt_tokens': 50, 'prompt_tokens_details': {'cached_tokens': 40}}"}
+    ) == {CACHE_READ_KEY: 40}
+    assert _cache_usage(
+        {"llm.token_count.prompt_details.cache_write": 3, "tracely.observation.type": "agent"}
+    ) == {}  # a non-LLM span's counts belong to its children
+    assert _cache_usage({"gen_ai.usage.cache_creation_input_tokens": 0}) == {}
+
+
+def test_input_beside_cache_is_folded_into_the_total_input():
+    """Anthropic's raw API: input_tokens excludes cache — normalize to the inclusive total."""
+    anthropic = {
+        "gen_ai.usage.input_tokens": 10,
+        "gen_ai.usage.output_tokens": 5,
+        "gen_ai.usage.cache_read_input_tokens": 900,
+        "gen_ai.usage.cache_creation_input_tokens": 90,
+    }
+    assert _usage(anthropic) == {"input": 1000, "output": 5}
+    openai = {"gen_ai.usage.input_tokens": 1000, "gen_ai.usage.cache_read_input_tokens": 900}
+    assert _usage(openai) == {"input": 1000}
+    assert CACHE_WRITE_KEY in _cache_usage(anthropic)

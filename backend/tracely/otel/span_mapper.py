@@ -22,6 +22,7 @@ from tracely.otel.span_events import events_io, exception_text, first_token_time
 from tracely.otel.tool_enrichment import _tool_call_names
 from tracely.otel.types import EMBEDDING, GENERATION, TOOL, map_observation_type
 from tracely.otel.usage import (
+    _cache_usage,
     _completion_start,
     _invocation_model,
     _model_parameters,
@@ -203,6 +204,12 @@ def _map_span(
                 k: _to_str(v) or ""
                 for k, v in a.items()
                 if not _is_msg_attr(k) and not _is_strippable_usage_for_non_llm(k, otype)
+            },
+            # Canonical cache counts (one key for every reader) — LLM spans only, like the
+            # stripping above, so an enclosing AGENT never double-counts its children's cache.
+            **{
+                k: str(n)
+                for k, n in (_cache_usage(a) if otype in (GENERATION, EMBEDDING) else {}).items()
             },
             "tracely.otel.gen_ai_convention": _convention(a),
             **({"tracely.otel.schema_url": schema_url} if schema_url else {}),
