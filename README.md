@@ -220,6 +220,11 @@ per component with its own logs, metrics and CPU/RAM limits:
 [`deploy/coolify/README.md`](deploy/coolify/README.md), which also covers the single-bundle
 [`docker-compose.coolify.yml`](docker-compose.coolify.yml).
 
+**Deploying with your agent on [Floo](https://getfloo.com)?** Floo runs the backend, worker and
+frontend apps and provides the managed Postgres database; ClickHouse, Redis and MinIO stay on a
+host you control. See [`deploy/floo/README.md`](deploy/floo/README.md) (every variable pre-written
+in [`.env.floo.example`](deploy/floo/.env.floo.example)).
+
 Prefer to wire it yourself, or deploying somewhere else? The manual walkthrough is
 [`deploy/railway/README.md`](deploy/railway/README.md) (every variable pre-written in
 [`.env.railway.example`](deploy/railway/.env.railway.example)). On AWS EKS or any other Kubernetes cluster,
