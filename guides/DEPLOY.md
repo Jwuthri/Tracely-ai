@@ -20,6 +20,12 @@ works on any host running the same two containers.
 > **On AWS EKS / Kubernetes?** [`deploy/eks/README.md`](../deploy/eks/README.md) is a kustomize base
 > plus a per-cluster overlay for the whole stack (in-cluster Postgres, ClickHouse, Redis and MinIO, no IAM).
 
+> **Deploying with your agent on Floo?** [`deploy/floo/README.md`](../deploy/floo/README.md) runs
+> the backend, worker and frontend on Floo with Floo managed Postgres; ClickHouse, Redis and
+> MinIO stay external. Every variable is pre-written in
+> [`.env.floo.example`](../deploy/floo/.env.floo.example). Either way, come back here to
+> harden it for production.
+
 > **Moving the site to a new domain?** The `tracely-studio.xyz` → `tracely-ai.com` move is
 > written up as a reusable runbook in [`guides/DOMAIN_MIGRATION.md`](DOMAIN_MIGRATION.md) —
 > hostname map, the 308 redirect that keeps the old backlinks alive, and the env vars to flip.
