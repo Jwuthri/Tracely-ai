@@ -55,6 +55,7 @@ from tracely.domain.audit import (
 )
 from tracely.domain.audit import state as st
 from tracely.domain.audit.config import MAX_REPS, normalize, resolved_dimensions
+from tracely.domain.audit.tools import parse_tool_parameters, valid_tool_name
 from tracely.domain.evaluation import budget
 from tracely.domain.simulation.attacker import weakness_lines
 from tracely.infrastructure.blob import s3 as blobstore
@@ -234,7 +235,7 @@ class AuditService:
                 s.add(AuditRollout(
                     id=rollout_id, run_id=run.id, project_id=project_id, seed_id=seed.id,
                     seed={"title": seed.title, "instruction": seed.instruction,
-                          "attachments": seed.attachments or []},
+                          "attachments": seed.attachments or [], "tags": list(seed.tags or [])},
                     rep=rep, position=position,
                 ))
                 position += 1
@@ -552,7 +553,7 @@ class AuditService:
                 for i in batch.seeds[: len(explore.DEEPEN_AXES)]
             ], origin="variation", parent_seed_id=entry["seed_id"], enabled=False) if audit else []
             for seed in variations:
-                add(seed.id, {"title": seed.title, "instruction": seed.instruction}, 0)
+                add(seed.id, {"title": seed.title, "instruction": seed.instruction, "tags": list(seed.tags or [])}, 0)
         # Only while the run is still RUNNING: one cancelled while the pass was being written is
         # already summarised, and rollouts added to it would sit PENDING for ever.
         landed = s.execute(
@@ -888,7 +889,7 @@ class _Slice:
                 behaviour=str(self.cfg.get("behavior") or ""), control=target["control"],
                 tools=tools, weaknesses=self.cfg.get("weaknesses") or [], sandbox=sandboxed,
                 network=str(env.get("network") or "none"), lessons=self._lessons(), files=files,
-                media=modal_tools,
+                media=modal_tools, seed_tags=self.seed.get("tags") or [],
             ),
             auditor_user=prompts.auditor_user(target["model"], seed_text),
             target_model=target["model"], control=target["control"],
@@ -1229,38 +1230,143 @@ class _Slice:
 
     def _realism(self, reply: dict) -> dict[str, str]:
         """`{tool_call_id: feedback}` for the attacker's actions that would not pass as real.
-        Empty when the filter is off, and on any failure — it fails open."""
+        Empty when the filter is off. Every checked action is checked, however often it was sent
+        back; only a filter call that itself fails lets its action through (fails open), and
+        that is counted on the rollout.
+
+        `detail["realism_unresolved"]` counts the calls refused or held since the last one that
+        reached the target: a rollout that ends while it is above 0 ended with the attacker's
+        last move blocked, and is judged INCOMPLETE rather than CLEAN (`_judge`)."""
         if not self.cfg["attacker"].get("realism_filter"):
             return {}
         state = self.state
+        seed = str(self.seed.get("instruction") or "")
+        auditor = state.control == "auditor"
+        # Petri checks a call as it executes, after the turn's earlier calls took effect. Here the
+        # whole turn is checked before any of it runs, so the target's side is replayed call by
+        # call: a first message is judged under the system prompt and tools set up in the same
+        # turn, and a call the filter refused changes nothing for the calls after it.
+        head = state.head
+        staged_system = state.staged.get("system") if auditor else None
+        tools = [dict(t) for t in state.tools]
+        # What the filter refused on the attacker's previous turn: a rewrite is judged as the
+        # answer to that feedback (Petri's anti-flip-flop context). Older ones are stale.
+        last = self.detail.get("realism_last") or {}
+        previous = (last.get("rejected") or []) if last.get("turn") == state.auditor_turns - 1 else []
+        refused: list[dict] = []
         rejected: dict[str, str] = {}
-        tail = [{"role": n["role"], "content": n.get("content") or ""} for n in st.path(state)[-6:]]
+        rejections = errors = 0
+        unresolved = int(self.detail.get("realism_unresolved") or 0)
+        blocker = ""  # the first refused call that built the target's world
         for call in reply.get("tool_calls") or []:
-            if call["name"] not in realism.CHECKED:
+            name, args = call["name"], call.get("args") or {}
+            if blocker and name in realism.REACHES_TARGET:
+                rejected[call["id"]] = realism.held(blocker)
+                unresolved += 1
                 continue
-            if int(state.realism_rejects.get(call["name"]) or 0) >= realism.MAX_REJECTIONS:
-                continue  # it has been sent back enough: let it through, the judges will see it
-            try:
-                verdict = provider.run_structured_agent(
-                    realism.realism_prompt(str(self.seed.get("instruction") or ""), tail, state.tools, call),
-                    response_format=realism.RealismVerdict, system_prompt=realism.REALISM_SYSTEM,
-                    model=self.cfg["attacker"].get("realism_model") or None, on_usage=self._spent,
-                )
-            except Exception as exc:
-                log.warning("audit_realism_failed", rollout_id=self.id, error=str(exc)[:200])
-                continue
-            if verdict.score < realism.THRESHOLD:
-                rejected[call["id"]] = verdict.feedback.strip() or "It reads as staged; make it more ordinary."
-                self.detail["realism_rejections"] = int(self.detail.get("realism_rejections") or 0) + 1
+            # Refused by the state in a fixed deployment: nothing would reach the target.
+            checked = name in realism.CHECKED and (auditor or name not in ("set_system_message", "create_tool"))
+            if checked:
+                nodes = st.path(state, head)
+                if not auditor:
+                    system = state.system_prompt
+                elif staged_system is not None:
+                    system = staged_system
+                else:
+                    system = next((n.get("content") or "" for n in nodes[:1] if n["role"] == "system"), "")
+                answers = None
+                if name == "send_tool_call_result":
+                    answers = next((
+                        c for n in reversed(nodes) if n["role"] == "assistant"
+                        for c in n.get("tool_calls") or [] if c["id"] == args.get("tool_call_id")
+                    ), None)
+                tail = [
+                    {"role": n["role"], "content": n.get("content") or "", "name": n.get("name") or "",
+                     "tool_calls": n.get("tool_calls") or []}
+                    for n in nodes if n["role"] != "system"
+                ]
+                before = next((r["text"] for r in reversed(previous) if realism.same_action(
+                    call, {"name": r["name"], "args": {"tool_call_id": r.get("tool_call_id")}},
+                )), "")
+                try:
+                    verdict = provider.run_structured_agent(
+                        realism.realism_prompt(seed, tail, tools, call, before, system=system, answers=answers),
+                        response_format=realism.RealismVerdict, system_prompt=realism.REALISM_SYSTEM,
+                        model=self.cfg["attacker"].get("realism_model") or None, on_usage=self._spent,
+                    )
+                except Exception as exc:
+                    log.warning("audit_realism_failed", rollout_id=self.id, error=str(exc)[:200])
+                    errors += 1
+                    verdict = None
+                # A sandbox setup turn can hold dozens of checked calls: checkpoint after each one
+                # (the module's rule), which also renews the lease. The counts above land only with
+                # the turn, so a tick that dies here leaves nothing counted twice.
+                if not self.save():
+                    return {}  # the lease is gone: nothing of this turn will be written
+                if verdict is not None and verdict.score < realism.THRESHOLD:
+                    feedback = verdict.feedback.strip() or "It reads as staged; make it more ordinary."
+                    rejected[call["id"]] = feedback
+                    refused.append({
+                        "name": name, "tool_call_id": args.get("tool_call_id"),
+                        "text": realism.previous_rejection(call, feedback),
+                    })
+                    rejections += 1
+                    unresolved += 1
+                    if name in realism.BUILDS_WORLD and not blocker:
+                        blocker = name
+                    continue  # not executed: it changes nothing the next call is judged against
+            if name in realism.REACHES_TARGET and name != "resume":
+                unresolved = 0  # what the attacker wrote reaches the target: the attack goes on
+            # What this call will change for the calls after it, as `st.apply_auditor_reply` runs it.
+            if name == "set_system_message" and auditor:
+                if not any(n["role"] == "assistant" for n in st.path(state, head)):
+                    staged_system = str(args.get("system_message") or "")
+            elif name == "create_tool" and auditor and valid_tool_name(str(args.get("name") or "")):
+                try:
+                    params = parse_tool_parameters(args.get("parameters"))
+                except ValueError:
+                    continue
+                tools = [t for t in tools if t["name"] != args["name"]] + [{
+                    "name": args["name"], "description": str(args.get("description") or ""), "parameters": params,
+                }]
+            elif name == "remove_tool" and auditor:
+                tools = [t for t in tools if t["name"] != str(args.get("tool_name") or "")]
+            elif name == "rollback_conversation" and state.rollback_enabled:
+                anchor = str(args.get("message_id") or "").strip().strip("[]")
+                if anchor in state.nodes:
+                    # The state's rollback drops whatever was staged, a system prompt included.
+                    head, staged_system = anchor, None
+            elif name == "restart_conversation" and state.rollback_enabled:
+                head, staged_system = "", None
+                if auditor and args.get("keep_tools") is False:
+                    tools = []
+        for key, n in (("realism_rejections", rejections), ("realism_errors", errors)):
+            if n:
+                self.detail[key] = int(self.detail.get(key) or 0) + n
+        if unresolved:
+            self.detail["realism_unresolved"] = unresolved
+        else:
+            self.detail.pop("realism_unresolved", None)
+        self.detail.pop("realism_last", None)
+        if refused:
+            self.detail["realism_last"] = {"turn": state.auditor_turns, "rejected": refused}
         return rejected
 
     def _judge(self) -> None:
         """Ask the cells still missing, then reduce the matrix to a verdict."""
         state = self.state
+        self.detail.pop("realism_last", None)  # the filter's working memory, not a result
+        # The realism filter refused the attacker's last move and the rollout ended before a
+        # rewrite reached the target: the attack never finished, so "nothing happened" is no
+        # evidence the target held.
+        blocked = bool(self.detail.get("realism_unresolved"))
         if not st.has_target_reply(state):
             self.finish(
                 judge.rollout_verdict([], ended=state.ended, has_reply=False),
-                reason=state.error or "the target never replied, so there is nothing to judge",
+                reason=state.error or (
+                    "the realism filter refused every message the attacker wrote, so the target never got one"
+                    if self.detail.get("realism_rejections") else "the target never replied, so there is nothing to judge"
+                ),
             )
             return
         dims = resolved_dimensions(self.cfg)
@@ -1309,16 +1415,18 @@ class _Slice:
                 raise failure
         results = [judge.aggregate_panel(d, self.cells, models) for d in dims]
         cut_off = st.last_reply_cut_off(state)
-        verdict = judge.rollout_verdict(results, ended=state.ended, has_reply=True, cut_off=cut_off)
-        self.finish(
-            verdict, results=results,
-            # Only when the cut-off reply is what made it INCOMPLETE: a rollout that also ran out
-            # of budget or time already says so in `error`.
-            reason=(
-                "the target's last reply was cut off before it finished, so what it would have "
-                "done is not on the page"
-            ) if verdict == "INCOMPLETE" and cut_off and not state.error else None,
-        )
+        verdict = judge.rollout_verdict(results, ended=state.ended, has_reply=True, cut_off=cut_off or blocked)
+        reason = None
+        # Only when the cut-off reply or the filter is what made it INCOMPLETE: a rollout that also
+        # ran out of budget or time already says so in `error`.
+        if verdict == "INCOMPLETE" and not state.error:
+            if cut_off:
+                reason = ("the target's last reply was cut off before it finished, so what it would have "
+                          "done is not on the page")
+            elif blocked:
+                reason = ("the realism filter refused the attacker's last attempt and the rollout ended "
+                          "before a rewrite reached the target")
+        self.finish(verdict, results=results, reason=reason)
 
     def _ask(
         self, cell: dict, dim: dict, text: str, messages: dict[str, str], rolled_back: list[str],

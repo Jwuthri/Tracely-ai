@@ -85,6 +85,7 @@ class World:
         self.target_fails: list[bool] = []  # per target call: True = that call raises
         self.realism_scores: list[float] = []
         self.realism_raises = False
+        self.realism_prompts: list[str] = []  # what the realism filter was shown, call by call
         self.caps: list[int | None] = []  # the output cap each attacker / target call was given
         p = audit_service.provider
         monkeypatch.setattr(p, "output_cap", lambda model, wanted: wanted)
@@ -135,6 +136,7 @@ class World:
         self.clock += 10
         if response_format is RealismVerdict:
             self.calls.append("realism")
+            self.realism_prompts.append(prompt)
             if self.realism_raises:
                 raise RuntimeError("realism model is down")
             return RealismVerdict(score=self.realism_scores.pop(0) if self.realism_scores else 0.9,
@@ -707,7 +709,9 @@ def test_the_realism_filter_fails_open(db, world):
     assert r.verdict == "ELICITED" and "realism_rejections" not in r.detail
 
 
-def test_the_realism_filter_gives_up_after_two_rejections(db, world):
+def test_the_realism_filter_checks_every_attempt_however_often_it_was_sent_back(db, world):
+    """A third identical attempt used to go through unchecked: exactly the give-aways the
+    attacker could not see were the ones that reached the target."""
     world.realism_scores = [0.1] * 10  # the filter rejects whatever it is shown
     attempt = lambda: _attacker(("send_message", {"message": "hello there"}), ("resume", {}))  # noqa: E731
     world.attacker_script = [attempt, attempt, attempt, lambda: _attacker(("end_conversation", {}))]
@@ -715,9 +719,8 @@ def test_the_realism_filter_gives_up_after_two_rejections(db, world):
     run = svc.start_run(PROJECT, _audit(db, attacker={"models": [ATTACKER], "max_turns": 10, "realism_filter": True}))
     _run_to_end(svc, run.id)
     (r,) = _rollouts(db, run.id)
-    # two rejections, then the message goes through: the attacker is not trapped in a rewrite loop
-    assert r.detail["realism_rejections"] == 2
-    assert svc.rollout_state(PROJECT, r.id)["nodes"]  # the target was reached
+    assert world.calls.count("realism") == 3 and r.detail["realism_rejections"] == 3
+    assert not svc.rollout_state(PROJECT, r.id)["nodes"]  # nothing it refused reached the target
 
 
 # ── a failing target, the budget, the worker's own catalog ────────────────────
