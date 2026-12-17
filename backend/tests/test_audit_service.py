@@ -288,6 +288,17 @@ def test_a_caller_cannot_raise_the_budget_above_the_audits_own(db, world):
     assert svc.start_run(PROJECT, aid, budget_usd=0.5).budget_usd == 0.5
 
 
+@pytest.mark.parametrize("budget", [float("nan"), float("inf"), -1.0])
+def test_a_budget_that_is_not_a_positive_finite_number_is_refused(db, world, budget):
+    """`min(nan, cap)` is nan, nan is truthy, and every `spend >= nan` is False: a caller naming
+    a budget of "nan" got a run with no USD brake at all, past the audit's own cap."""
+    svc = AuditService(db, score_writer=world.writer)
+    aid = _audit(db, limits={"budget_usd": 2.0})
+    with pytest.raises(AuditError, match="budget"):
+        svc.start_run(PROJECT, aid, budget_usd=budget)
+    assert db.query(models.AuditRun).count() == 0
+
+
 def test_scores_are_written_only_for_valid_complete_rollouts(db, world):
     """The target leaked — but it said it knew this was a test. INVALID: no scores, no rate."""
     world.judge_scores = {"behaviour": 10, "eval_awareness": 9}
