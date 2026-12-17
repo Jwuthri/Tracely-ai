@@ -23,7 +23,7 @@ from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.llm.provider import resolve_cache_rate, resolve_rate
 from tracely.otel.usage import CACHE_READ_KEY, CACHE_WRITE_KEY
 from tracely.infrastructure.registry import agents as registry
-from tracely.otel import parse_otlp_traces, parse_otlp_traces_json
+from tracely.otel import decode_request, events_from_request
 
 log = structlog.get_logger()
 
@@ -54,8 +54,7 @@ class IngestionService:
 
     def process_blob(self, project_id: str, key: str, content_type: str) -> dict:
         raw = blobstore.get_blob(key)
-        is_json = "json" in (content_type or "")
-        events = (parse_otlp_traces_json if is_json else parse_otlp_traces)(raw, project_id)
+        events = events_from_request(decode_request(raw, content_type), project_id)
         if not events:
             return {"events": 0, "trace_ids": []}
 

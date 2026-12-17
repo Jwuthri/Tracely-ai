@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import zlib
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
@@ -9,10 +11,36 @@ from starlette.concurrency import run_in_threadpool
 from tracely.api.auth import get_project_id
 from tracely.config import settings
 from tracely.infrastructure.db.session import get_session
+from tracely.otel import OtlpDecodeError, decode_request
 from tracely.services.ingestion_service import ingest_otlp
 from tracely.services.quota_service import quota_gate
 
 router = APIRouter()
+
+
+def _inflate(raw: bytes, content_encoding: str, limit: int) -> bytes:
+    """Undo `Content-Encoding`. OTLP/HTTP exporters gzip by default (the Collector's `otlphttp`,
+    any SDK with OTEL_EXPORTER_OTLP_COMPRESSION=gzip). The size limit applies to the inflated
+    bytes too, so a small compressed body cannot expand into an unbounded one."""
+    encoding = content_encoding.strip().lower()
+    if encoding in ("", "identity"):
+        return raw
+    if encoding != "gzip":
+        raise HTTPException(status_code=415, detail=f"unsupported Content-Encoding: {encoding}")
+    out = b""
+    rest = raw
+    while rest:  # a gzip stream may be several concatenated members
+        inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)  # gzip framing
+        try:
+            out += inflater.decompress(rest, limit + 1 - len(out))
+        except zlib.error:
+            raise HTTPException(status_code=400, detail="body is not valid gzip") from None
+        if len(out) > limit:
+            raise HTTPException(status_code=413, detail="trace payload too large")
+        if not inflater.eof:
+            raise HTTPException(status_code=400, detail="gzip body is truncated")
+        rest = inflater.unused_data
+    return out
 
 
 @router.post("/v1/traces")
@@ -34,7 +62,14 @@ async def otlp_traces(
     raw = await request.body()
     if len(raw) > limit:
         raise HTTPException(status_code=413, detail="trace payload too large")
+    raw = _inflate(raw, request.headers.get("content-encoding", ""), limit)
     content_type = request.headers.get("content-type", "application/x-protobuf")
+    # A 200 tells the exporter the batch is safe and it never resends it, so only acknowledge a
+    # body the worker will be able to decode. Malformed input is the client's to fix: 400.
+    try:
+        await run_in_threadpool(decode_request, raw, content_type)
+    except OtlpDecodeError as e:
+        raise HTTPException(status_code=400, detail=f"not a valid OTLP trace export: {e}") from None
     # ingest_otlp does sync S3 put + Celery enqueue -> offload from the event loop
     await run_in_threadpool(ingest_otlp, project_id, content_type, raw)
     # OTLP success = 200 with an (empty) ExportTraceServiceResponse

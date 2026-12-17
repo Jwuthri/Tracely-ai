@@ -34,6 +34,28 @@ def events_from_request(
     return events
 
 
+class OtlpDecodeError(ValueError):
+    """The body is not an OTLP ExportTraceServiceRequest in the encoding its Content-Type names."""
+
+
+def decode_request(raw: bytes, content_type: str) -> ExportTraceServiceRequest:
+    """Decode an (already inflated) OTLP/HTTP body: JSON when the Content-Type says so, else
+    protobuf. The one place that rule lives, shared by the edge (which refuses a body it cannot
+    decode rather than acknowledging it) and the worker (which maps it)."""
+    from google.protobuf import json_format
+    from google.protobuf.message import DecodeError
+
+    req = ExportTraceServiceRequest()
+    try:
+        if "json" in (content_type or ""):
+            json_format.Parse(raw.decode("utf-8"), req)
+        else:
+            req.ParseFromString(raw)
+    except (DecodeError, json_format.ParseError, UnicodeDecodeError) as e:
+        raise OtlpDecodeError(str(e) or type(e).__name__) from e
+    return req
+
+
 def parse_otlp_traces(raw: bytes, project_id: str) -> list[dict[str, Any]]:
     """Parse an OTLP/protobuf ExportTraceServiceRequest into Tracely event dicts."""
     req = ExportTraceServiceRequest()
