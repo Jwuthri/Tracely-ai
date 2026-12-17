@@ -390,6 +390,62 @@ async def test_owner_can_delete_their_organization(client, hosted, sync_registry
     assert survivor in {p["id"] for p in me["projects"] if p["organization_id"] != org_id}
 
 
+async def test_a_member_whose_only_org_is_deleted_can_still_sign_in(
+    client, hosted, sync_registry, session
+):
+    """An account created by invite has no personal org. Deleting the org it was invited to
+    removed its only membership, and login (and password reset) answered 403 for ever."""
+    from sqlalchemy import delete
+
+    await _signup(client, "founder@x.test")
+    token = await _signup(client, "solo@x.test")
+    org_id = (
+        await client.post("/auth/organizations", json={"name": "Acme"}, headers=_bearer(token))
+    ).json()["id"]
+    me = (await client.get("/auth/me", headers=_bearer(token))).json()
+    h = {**_bearer(token), "X-Tracely-Project": next(
+        p["id"] for p in me["projects"] if p["organization_id"] == org_id
+    )}
+    inv = await client.post("/auth/invitations", json={"email": "m@x.test"}, headers=h)
+    r = await client.post(
+        "/auth/invitations/accept", json={"token": inv.json()["token"], "password": "member-pw-1"}
+    )
+    assert r.status_code == 200, r.text
+
+    r = await client.request("DELETE", "/auth/organizations", json={"confirm": "Acme"}, headers=h)
+    assert r.status_code == 200, r.text
+    # The registry half runs on `SyncSessionLocal` (patched empty); do here what it does there.
+    await session.execute(
+        delete(models.OrgMembership).where(models.OrgMembership.organization_id == org_id)
+    )
+    await session.commit()
+
+    r = await client.post("/auth/login", json={"email": "m@x.test", "password": "member-pw-1"})
+    assert r.status_code == 200, r.text
+    me = (await client.get("/auth/me", headers=_bearer(r.json()["token"]))).json()
+    assert me["organization_kind"] == "personal" and me["role"] == "OWNER"
+    assert all(p["organization_id"] != org_id for p in me["projects"])
+
+
+async def test_deleting_an_org_gives_no_extra_org_to_members_who_have_one(
+    client, hosted, sync_registry
+):
+    await _signup(client, "founder@x.test")
+    token = await _signup(client, "solo@x.test")
+    org_id = (
+        await client.post("/auth/organizations", json={"name": "Acme"}, headers=_bearer(token))
+    ).json()["id"]
+    me = (await client.get("/auth/me", headers=_bearer(token))).json()
+    before = {o["id"] for o in me["organizations"]}
+    h = {**_bearer(token), "X-Tracely-Project": next(
+        p["id"] for p in me["projects"] if p["organization_id"] == org_id
+    )}
+    r = await client.request("DELETE", "/auth/organizations", json={"confirm": "Acme"}, headers=h)
+    assert r.status_code == 200, r.text
+    me = (await client.get("/auth/me", headers=_bearer(token))).json()
+    assert {o["id"] for o in me["organizations"]} <= before  # the owner got nothing new
+
+
 async def test_delete_requires_the_exact_name(client, hosted):
     await _signup(client, "founder@x.test")
     token = await _signup(client, "solo@x.test")
