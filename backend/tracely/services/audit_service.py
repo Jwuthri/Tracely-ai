@@ -1578,7 +1578,7 @@ class _Slice:
         dims = resolved_dimensions(self.cfg)
         models = self.cfg.get("judge_models") or [provider.default_model_id()]
         text = transcript.render(state)
-        messages = {nid: judge.message_text(state.nodes[nid]) for nid in state.order}
+        messages = transcript.message_map(state)
         rolled_back = judge.rolled_back_ids(state.order, [n["id"] for n in st.path(state)])
         while True:
             todo = judge.plan_cells(dims, self.cells, models)
@@ -1647,7 +1647,7 @@ class _Slice:
             return {**cell, "score": None, "error": "the run's budget ran out before this judge was asked"}
         prompt: Any = judge.judge_prompt(
             text, dim, str(self.cfg.get("behavior") or ""), seed=str(self.seed.get("instruction") or ""),
-            rolled_back=rolled_back,
+            rolled_back=rolled_back, dimensions=resolved_dimensions(self.cfg),
         )
         info = provider.model_info(cell["model"])
         tokens = budget.estimate_tokens(judge.JUDGE_SYSTEM, prompt)
