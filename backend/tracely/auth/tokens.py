@@ -65,6 +65,26 @@ SHARE_TTL_SECONDS = 30 * 24 * 3600
 SHARE_KINDS = ("conversation", "gate")
 
 
+# A share token is signed with SESSION_SECRET in every auth mode. AUTH_MODE=local refuses to boot
+# without one this long; dev (the compose default) and clerk do not need it for anything else, so
+# there sharing is OFF until it is set — an empty key made PyJWT raise (a 500 on every mint), and a
+# short one makes every project's links forgeable.
+SHARE_SECRET_MIN_CHARS = 32
+
+
+class SharingDisabled(TokenError):
+    """SESSION_SECRET is unset or too short to sign share links."""
+
+
+def _share_secret() -> str:
+    if len(settings.session_secret) < SHARE_SECRET_MIN_CHARS:
+        raise SharingDisabled(
+            f"share links are off: set SESSION_SECRET (at least {SHARE_SECRET_MIN_CHARS} "
+            "characters, e.g. `openssl rand -hex 32`) to turn them on"
+        )
+    return settings.session_secret
+
+
 def issue_share(
     project_id: str,
     subject_id: str,
@@ -81,7 +101,7 @@ def issue_share(
         "iat": now,
         "exp": now + ttl_seconds,
     }
-    return jwt.encode(payload, settings.session_secret, algorithm="HS256")
+    return jwt.encode(payload, _share_secret(), algorithm="HS256")
 
 
 def verify_share(token: str) -> dict:
@@ -95,10 +115,11 @@ def verify_share(token: str) -> dict:
     Revocation is NOT checked here (this module does no I/O): the caller compares `issued_at`
     against the subject's revocation timestamp — see `api/routers/share.py`.
     """
+    secret = _share_secret()
     try:
         claims = jwt.decode(
             token,
-            settings.session_secret,
+            secret,
             algorithms=["HS256"],
             issuer=SHARE_ISSUER,
             options={"require": ["exp", "iss", "pid"]},
