@@ -198,7 +198,7 @@ def run_scenario_gate_task(
 
     try:
         grade_scenario_gate_task.apply_async(
-            (project_id, gate_run_id, min_pass_rate, scenario_ids, max_score_drop),
+            (project_id, gate_run_id, min_pass_rate, scenario_ids, max_score_drop, case_ids),
             countdown=settings.gate_scenario_span_grace_s,
         )
     except Exception:
@@ -218,6 +218,7 @@ def grade_scenario_gate_task(
     min_pass_rate: float | None = None,
     scenario_ids: list[str] | None = None,
     max_score_drop: float | None = None,
+    case_ids: list[str] | None = None,
 ) -> dict:
     """Phase 2: grade the driven conversations and finalize the run.
 
@@ -231,7 +232,7 @@ def grade_scenario_gate_task(
         try:
             gate = GateService(s).grade_scenarios(
                 gate_run_id, min_pass_rate, project_id=project_id, scenario_ids=scenario_ids,
-                max_score_drop=max_score_drop,
+                max_score_drop=max_score_drop, case_ids=case_ids,
             )
         except Exception:
             s.rollback()

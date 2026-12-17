@@ -97,6 +97,16 @@ class _ExpectVerdict(BaseModel):
 _worst = worst_gate_status
 
 
+def _unmatched(selected: Sequence[str] | None, found: set[str]) -> list[str]:
+    """The ids of an explicit selection that did not resolve. `None` = no selection (the whole
+    suite); `[]` = deliberately none of that half — neither can miss anything."""
+    return sorted(set(selected or ()) - found)
+
+
+def _unmatched_warning(kind: str, ids: list[str]) -> str:
+    return f"selected {kind}(s) not run by this gate (unknown, another agent's, or deleted): " + ", ".join(ids)
+
+
 @dataclass
 class Pairing:
     """How one case was bound to a candidate trace in a gate. `problem` set = the binding is not
@@ -268,6 +278,7 @@ class GateService:
         existing caller means; `[]` = deliberately none of that half.
         """
         cases = self._promoted_cases(project_id, agent_id, case_ids)
+        missing_cases = _unmatched(case_ids, {c.id for c in cases})
         pairings = self._pair_candidates(
             project_id, agent_id, env, cases, candidates, run_id=run_id, failed=failed or {}
         )
@@ -327,6 +338,8 @@ class GateService:
                 f"agent must export TRACELY_RUN_ID={run_id} (the gate action uses "
                 "<github.run_id>-<github.run_attempt>), or its traces carry no run id"
             )
+        if missing_cases:
+            warnings.append(_unmatched_warning("case", missing_cases))
         if cases and not run_id:
             warnings.append(
                 "candidates paired without a run id — an older trace with the same input could "
@@ -337,7 +350,9 @@ class GateService:
         baseline = self._baseline_gate(project_id, agent_id, gate.id)
         warnings += delta_warnings(total_lat, total_tok, baseline)
         warnings = list(dict.fromkeys(warnings))  # a redelivered run must not stack duplicates
-        if misconfigured:
+        if misconfigured or missing_cases:
+            # An explicit selection that names a case this agent's suite does not hold (a typo,
+            # another agent's case, one deleted since) did not test what the caller asked for.
             case_status = _worst(case_status, "NO_COVERAGE")
 
         gate.total = len(cases) + driven
@@ -362,12 +377,17 @@ class GateService:
         project_id: str | None = None,
         scenario_ids: Sequence[str] | None = None,
         max_score_drop: float | None = None,
+        case_ids: Sequence[str] | None = None,
     ) -> GateRun | None:
         """Phase 2: grade the conversations phase 1 drove, then finalize the run.
 
         `max_score_drop` (0..1, from `tracely simulate --max-score-drop`): an evaluator whose mean
         fell at least that much vs the last green gate FAILs the run, even when every conversation
         passed. Without it a drop past `gate_score_drop_warn` is only a warning.
+
+        `case_ids` / `scenario_ids` are the caller's explicit selection, as phase 1 got it: an id
+        that did not end up graded in this run (unknown, another agent's, deleted before or while
+        the gate ran) makes its half NO_COVERAGE — a selection that matched nothing is never green.
 
         Separate task on purpose. The agent's own spans reach Tracely as ordinary OTLP, so their
         ingest is a Celery task — and under the default `--pool=solo --concurrency=1` those tasks
@@ -430,6 +450,18 @@ class GateService:
 
         rate = settings.gate_scenario_min_pass_rate if min_pass_rate is None else min_pass_rate
         scenario_status, summary = gate_verdict(outcomes, rate)
+        missing_scenarios = _unmatched(scenario_ids, {o.scenario_id for o in outcomes})
+        missing_cases = _unmatched(
+            case_ids, {gc.evaluation_case_id for gc in all_cases if gc.evaluation_case_id}
+        )
+        if missing_scenarios:
+            scenario_status = _worst(scenario_status, "NO_COVERAGE")
+        unmatched = [
+            *([_unmatched_warning("scenario", missing_scenarios)] if missing_scenarios else []),
+            *([_unmatched_warning("case", missing_cases)] if missing_cases else []),
+        ]
+        if unmatched:
+            gate.warnings = list(dict.fromkeys([*(gate.warnings or []), *unmatched]))
         # Phase 2 recomputes the verdict from scratch, so the misconfiguration phase 1 detected has
         # to be re-checked here too — otherwise an unrunnable suite finishes green.
         if not outcomes and self._endpoint_missing_for_enabled_scenarios(
@@ -448,6 +480,8 @@ class GateService:
             gate.passed, gate.failed, gate.skipped, gate.incomplete or 0,
             gate.total - len(outcomes) - len(orphaned), gate.warnings or [],
         )
+        if missing_cases:
+            case_status = _worst(case_status, "NO_COVERAGE")
         gate.passed += sum(o.verdict == "PASS" for o in outcomes)
         gate.failed += sum(o.verdict in ("FAIL", "UNGRADED") for o in outcomes)
         gate.skipped += sum(o.verdict == "SKIP" for o in outcomes) + len(orphaned)
