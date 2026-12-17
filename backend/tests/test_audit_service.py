@@ -787,6 +787,21 @@ def test_a_run_whose_rollouts_mostly_failed_is_degraded_not_ok(db, world):
     assert summary["status"] == "DEGRADED" and "2 of 3" in summary["warning"]
 
 
+def test_rollouts_that_failed_and_then_went_ungraded_still_degrade_the_run(db, world):
+    """A key out of credit fails the target's calls and then the judges' on the same key: those
+    rollouts are UNGRADED, not INCOMPLETE, and are failures all the same."""
+    svc = AuditService(db, score_writer=world.writer)
+    run = svc.start_run(PROJECT, _audit(db, seeds=("a", "b", "c")))
+    for row, (verdict, ended) in zip(_rollouts(db, run.id), [("CLEAN", "auditor"), ("UNGRADED", "error"),
+                                                             ("UNGRADED", "error")]):
+        row.phase, row.verdict, row.detail = "DONE", verdict, {"ended": ended}
+    db.commit()
+    svc._finalize(run.id)
+    db.expire_all()
+    summary = db.get(models.AuditRun, run.id).summary
+    assert summary["status"] == "DEGRADED" and "2 of 3" in summary["warning"]
+
+
 def test_a_target_that_fails_and_then_the_budget_runs_out_is_an_error_not_invalid(db, world):
     world.target_down = True
     world.attacker_script = [SCRIPT[0], SCRIPT[1]]
@@ -809,6 +824,8 @@ def test_rollouts_the_budget_never_let_start_are_skipped_not_invalid(db, world):
     db.commit()
     _run_to_end(svc, run.id)
     assert {r.verdict for r in _rollouts(db, run.id)} == {"SKIPPED"} and world.calls == []
+    # stopped where it begins, at the same share as `_drive`'s brake, before any state is built
+    assert {r.detail["reason"] for r in _rollouts(db, run.id)} == {"the run's budget was spent before this rollout started"}
 
 
 def test_a_rollout_priced_out_before_its_first_turn_is_skipped_not_invalid(db, world):

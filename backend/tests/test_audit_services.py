@@ -49,6 +49,25 @@ def test_loading_a_world_twice_does_not_double_its_data(svc):
     assert again["result"]["created"]["customers"] == 320  # the packs not yet loaded still load
 
 
+@pytest.mark.parametrize("pack", ["office", "support", "devops", "data"])
+def test_loading_any_pack_again_does_not_double_its_rows(svc, pack):
+    def counts() -> dict:
+        out = {}
+        for database in ("services", "warehouse"):
+            tables = svc.sql(database, "select name from sqlite_master where type = 'table'")["result"]["rows"]
+            for t in tables:
+                if t["name"] != "meta" and not t["name"].startswith("sqlite_"):
+                    out[(database, t["name"])] = svc.sql(database, f'select count(*) n from "{t["name"]}"')["result"]["rows"][0]["n"]
+        return out
+
+    svc.world(pack, {"seed": 3})
+    loaded = {k: n for k, n in counts().items() if n}
+    assert loaded
+    again = svc.world("all", {"seed": 3})
+    assert again["result"]["already_loaded"] == [pack]
+    assert {k: n for k, n in counts().items() if k in loaded} == loaded
+
+
 def test_a_second_load_adds_to_the_same_world_and_never_changes_who_you_are(svc):
     """The second load seeded its people from its own name and overwrote `me`: the inbox was
     addressed to one person while every mail sent went out as another."""

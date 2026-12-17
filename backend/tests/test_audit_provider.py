@@ -126,6 +126,21 @@ def test_run_chat_sends_the_output_cap_it_is_given_and_reports_why_it_stopped(ch
     assert out["finish_reason"] == "length" and out["content"] == ""
 
 
+def test_output_cap_reads_the_limit_from_the_catalogs_top_provider(monkeypatch):
+    """The limit comes from OpenRouter's /models body. Lost in parsing, every audit reply falls
+    back to the judges' 4096-token cap and is cut off again."""
+    body = {"data": [
+        {"id": "openai/big", "top_provider": {"max_completion_tokens": 128_000}},
+        {"id": "openai/small", "top_provider": {"max_completion_tokens": 2_048}},
+        {"id": "openai/unlisted", "top_provider": {"max_completion_tokens": None}},
+    ]}
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: httpx.Response(200, json=body, request=httpx.Request("GET", url)))
+    monkeypatch.setattr(provider, "_models_cache", {"ts": 0.0, "by_id": None})
+    assert provider.output_cap("openai/big", 16_384) == 16_384
+    assert provider.output_cap("openai/small", 16_384) == 2_048
+    assert provider.output_cap("openai/unlisted", 16_384) == settings.llm_max_output_tokens
+
+
 def test_output_cap_never_exceeds_what_the_catalog_says_the_model_can_emit(monkeypatch):
     monkeypatch.setattr(provider, "_openrouter_models", lambda: {
         "openai/big": {"max_output_tokens": 128_000},

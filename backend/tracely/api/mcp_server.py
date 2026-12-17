@@ -333,7 +333,9 @@ async def run_audit(
 ) -> dict:
     """Start a run. It SPENDS MONEY on the workspace's model key, up to the audit's budget —
     confirm with the user first. `mode`: `measure` (the rate is the audit's result) or `explore`
-    (finds more; its rate is not a result). Returns at once; poll `get_audit_run`."""
+    (finds more; its rate is not a result). With an ingest key only `measure` is allowed and
+    `reps` at most the audit's own. `budget_usd` can only lower the audit's budget. Leave both at 0
+    for the audit's own. Returns at once; poll `get_audit_run`."""
     body = {k: v for k, v in {"mode": mode, "reps": reps, "budget_usd": budget_usd}.items() if v}
     return brief.run_brief(await _call(ctx, "POST", f"/api/audits/{audit_id}/runs", json=body))
 

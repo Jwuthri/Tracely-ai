@@ -75,7 +75,7 @@ def _bearer(credential: str) -> dict[str, str]:
     {"budget_usd": "nan"}, {"budget_usd": "NaN"}, {"budget_usd": "inf"}, {"budget_usd": -1},
     {"budget_usd": 0}, {"budget_usd": True}, {"budget_usd": "lots"},
     {"reps": "nan"}, {"reps": "inf"}, {"reps": 0}, {"reps": -3}, {"reps": 2.5}, {"reps": 11},
-    {"reps": 1e30},
+    {"reps": 1e30}, {"reps": 10**400}, {"budget_usd": 10**400},  # beyond float range: 400, not 500
 ])
 async def test_a_number_that_bounds_spend_must_be_finite_positive_and_capped(
     client, make_workspace, audits, body

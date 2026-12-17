@@ -65,14 +65,28 @@ def test_a_json_score_on_another_scale_with_no_threshold_stays_informational(mon
     assert json.loads(r.string_value)["score"] == 4  # the user's own field, as they defined it
 
 
-def test_a_refused_score_keeps_the_usage_of_the_call_that_was_paid_for(monkeypatch):
+@pytest.mark.parametrize("config", [
+    {"prompt": "Rate 1-10.", "threshold": 0.6},
+    {"prompt": "Rate 1-10.", "threshold": 0.6, "output_type": "json"},  # free-form JSON
+    {"prompt": "Rate 1-10.", "threshold": 0.6, "output_type": "json", "output_schema": {
+        "type": "object", "properties": {"score": {"type": "number"}, "reason": {"type": "string"}},
+    }},
+])
+def test_a_refused_score_keeps_the_usage_of_the_call_that_was_paid_for(monkeypatch, config):
+    paid = {"input_tokens": 1000, "output_tokens": 50, "model": "judge-x"}
+
     def billed(prompt, *, response_format, on_usage=None, **_):
-        on_usage({"input_tokens": 1000, "output_tokens": 50, "model": "judge-x"})
+        on_usage(paid)
         return response_format(score=3, reason="poor")
 
+    def billed_text(prompt, *, on_usage=None, **_):
+        on_usage(paid)
+        return json.dumps({"score": 3, "reason": "poor"})
+
     monkeypatch.setattr(provider, "run_structured_agent", billed)
+    monkeypatch.setattr(provider, "run_text_agent", billed_text)
     ev = LLMJudgeEvaluator()
     ev.level, ev.score_name = RUN, "probe"
-    r = ev.run(RunContext("p", "t1", "run-1", [_SPAN], root_span([_SPAN])), {"prompt": "Rate 1-10.", "threshold": 0.6})[0]
+    r = ev.run(RunContext("p", "t1", "run-1", [_SPAN], root_span([_SPAN])), config)[0]
     assert r.error and "judge-x" in r.comment
     assert r.usage == {"input_tokens": 1000, "output_tokens": 50, "model": "judge-x"}

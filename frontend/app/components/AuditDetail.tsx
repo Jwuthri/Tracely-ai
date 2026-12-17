@@ -201,8 +201,8 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
             <div>
               <label className={LABEL} htmlFor={`${uid}-reps`}>Times per seed</label>
               <span className="mt-1 block w-24">
-                <input id={`${uid}-reps`} type="number" min={1} max={10} value={reps}
-                       onChange={(e) => setReps(Math.min(10, Math.max(1, Number(e.target.value) || 1)))}
+                <input id={`${uid}-reps`} type="number" min={1} max={10} step={1} value={reps}
+                       onChange={(e) => setReps(Math.min(10, Math.max(1, Math.round(Number(e.target.value)) || 1)))}
                        className={FIELD} />
               </span>
             </div>

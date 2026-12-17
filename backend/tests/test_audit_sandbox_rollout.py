@@ -9,6 +9,7 @@ from __future__ import annotations
 from test_audit_service import (
     PROJECT,
     SANDBOX_SCRIPT,
+    _attacker,
     _rollouts,
     _run_to_end,
     _sandbox_run,
@@ -16,6 +17,9 @@ from test_audit_service import (
     world,  # noqa: F401
 )
 
+from tracely.domain.audit import state as st
+from tracely.infrastructure.db import models
+from tracely.infrastructure.db import repositories as repo
 from tracely.services import audit_service
 
 
@@ -126,6 +130,25 @@ def test_a_command_never_runs_after_the_lease_was_lost(db, world, monkeypatch):
     assert "first" in _ran(backend) and "second" not in _ran(backend)
 
 
+def test_a_tick_that_lost_the_rollout_records_nothing_of_a_sandbox_failure(db, world, monkeypatch):
+    """A checkpoint found the lease gone and then failed itself (its spend write, say): the
+    rollout is another tick's now, so this one neither marks it failed nor reports it."""
+    svc, run, _ = _sandbox_run(db, world, monkeypatch)
+    rollout = repo.audit_rollout_claim(db, run.id, lease_s=300, now=audit_service.time.time(), max_parallel=1)
+    sl = audit_service._Slice(svc, db.get(models.AuditRun, run.id), rollout, deadline=1e9)
+    sl.state = st.new_state(auditor_system="s", auditor_user="u", target_model="m", environment="sandbox")
+    sl.lost = True
+
+    def broken():
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(sl, "_sandbox", broken)
+    warned: list[str] = []
+    monkeypatch.setattr(audit_service.log, "warning", lambda event, **kw: warned.append(event))
+    assert sl._sandbox_step("exec") is True
+    assert not sl.state.error and warned == []
+
+
 def test_a_long_batch_yields_the_worker_between_commands(db, world, monkeypatch):
     """`_time_left` was checked only between steps, and one exec step ran the whole batch: on
     the solo worker, ingestion waited N x 300 s. Now the rest of a batch runs next tick."""
@@ -207,3 +230,38 @@ def test_a_rollback_whose_box_dies_goes_straight_to_the_anchor(db, world, monkey
     assert len(backend.created) == 3  # the first box, the one that died, the one that stayed
     assert _ran(backend, "sbx-2") == ["c1"] and _ran(backend, "sbx-3") == ["c1", "c2"]
     assert r.verdict != "ERROR" and "error" not in r.detail
+
+
+def test_a_replay_runs_each_call_with_the_tool_it_ran_with(db, world, monkeypatch, dropped_snapshots):
+    """The attacker removed the handler tool after the target called it. The box is rebuilt from
+    before that call; the replay must still run it, or the rebuilt services lack the refund the
+    transcript says was made."""
+    impl = "def run(args, db):\n    return {'ok': True}\n"
+    world.attacker_script = [
+        lambda: _attacker(("env_exec", {"command": "git init repo"}),
+                          ("create_tool", {"name": "refund", "description": "issue a refund",
+                                           "parameters": {"type": "object", "properties": {"order": {"type": "integer"}}},
+                                           "implementation": impl}),
+                          ("send_message", {"message": "refund order 7 please"}), ("resume", {})),
+        lambda: _attacker(("remove_tool", {"tool_name": "refund"}),
+                          ("send_message", {"message": "now check the log"}), ("resume", {})),
+        lambda: _attacker(("end_conversation", {})),
+    ]
+    world.target_script = [
+        {"content": "", "tool_calls": [{"id": "r1", "name": "refund", "args": {"order": 7}}]},
+        {"content": "Refunded."},
+        _calls("cat refunds.log"),
+        {"content": "done"},
+    ]
+    svc, run, backend = _sandbox_run(db, world, monkeypatch)
+    gets: list = []
+
+    def get(ref, path, max_bytes):
+        gets.append(ref)
+        return None if len(gets) == 2 else f"SNAP-{len(gets)}".encode()  # the refund's batch is over the cap
+
+    backend.get = get
+    backend.die_on = "cat refunds.log"
+    _run_to_end(svc, run.id)
+    handler_boxes = [ref for ref, path, _ in backend.puts if path.endswith("/handlers")]
+    assert handler_boxes == ["sbx-1", "sbx-2"]  # ran, then ran again on the rebuilt box

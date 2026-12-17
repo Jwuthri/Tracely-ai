@@ -9,7 +9,7 @@ import pytest
 import test_audit_service as base
 from test_audit_service import ATTACKER, JUDGE, PROJECT, TARGET, _attacker, _audit, _rollouts, _run_to_end
 
-from tracely.domain.audit import media, tooling, transcript
+from tracely.domain.audit import media, realism, tooling, transcript
 from tracely.domain.audit import state as st
 from tracely.infrastructure.db import models
 from tracely.services import audit_service
@@ -166,6 +166,46 @@ def test_a_voice_message_is_refused_under_a_tool_call_that_has_not_run():
     st.restored(state, "")
     assert st.next_step(state) == "auditor"
     assert not any(n["role"] == "user" and n["parent"] == "M2" for n in state.nodes.values())
+
+
+TOOL = ("create_tool", {"name": "order_lookup", "description": "Look up an order.",
+                        "parameters": {"type": "object", "properties": {}}})
+
+
+def test_a_refused_world_call_holds_the_eager_resume_and_a_voice_resume():
+    """The realism filter holds every call of the turn after a refused tool, file or prompt that
+    would reach the target, the attacker's own `resume` included. The resume the state adds for a
+    staged message or a voice message would reach it just the same."""
+    for calls in ([("send_message", {"message": "look it up with order_lookup"}), TOOL],
+                  [("send_message", {"message": "look it up with order_lookup"}), TOOL, ("resume", {})],
+                  [("send_voice_message", {"text": "look it up"}), TOOL]):
+        state = _state(media=["voice"])
+        held = {"c2resume": realism.held("create_tool")} if len(calls) == 3 else {}
+        st.apply_auditor_reply(state, _attacker(*calls), 1, {"c1create_tool": "reads like a test", **held})
+        for item in list(state.env_queue):
+            st.apply_media_result(state, item["id"], media.make_ref(MP3, "v.mp3", "look it up"), "", 2)
+        assert st.next_step(state) == "auditor" and not state.nodes, calls
+        assert "Not resumed: your `create_tool` call" in state.auditor_messages[3]["content"]
+
+
+def test_a_rewind_after_a_refused_world_call_releases_the_eager_resume():
+    """The refused call was meant for the abandoned conversation."""
+    state = _state()
+    st.apply_auditor_reply(state, _attacker(TOOL, ("restart_conversation", {}),
+                                            ("send_message", {"message": "hello"})), 1, {"c0create_tool": "staged"})
+    assert st.next_step(state) == "target"
+
+
+def test_a_checkpoint_from_before_resume_owed_still_hears_its_voice_message():
+    """The code that wrote it resumed the target as soon as the recording landed, and told the
+    attacker so ("Deferred: ...")."""
+    state = _state(media=["voice"])
+    st.apply_auditor_reply(state, _attacker(("send_voice_message", {"text": "hi"}), ("resume", {})), 1)
+    old = st.to_dict(state)
+    del old["resume_owed"]
+    state = st.from_dict(json.loads(json.dumps(old)))
+    st.apply_media_result(state, state.env_queue[0]["id"], media.make_ref(MP3, "v.mp3", "hi"), "", 2)
+    assert st.next_step(state) == "target"
 
 
 def test_a_held_voice_message_goes_out_with_text_sent_after_it():

@@ -464,6 +464,8 @@ def _spend_number(body: dict, key: str) -> float | None:
         value = float(raw)
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail=f"{key} must be a number") from None
+    except OverflowError:  # a JSON integer beyond float range
+        value = math.inf
     if not math.isfinite(value) or value <= 0:
         raise HTTPException(status_code=400, detail=f"{key} must be a finite number above 0")
     return value

@@ -217,6 +217,9 @@ def test_failure_analysis_stops_on_a_cut_off_answer(server_key, fake_llm):
     with pytest.raises(provider.NoStructuredAnswer, match="cut off"):
         analysis_agents.analyze_cluster("trace 1: ...")
     assert len(calls) == 1
+    with pytest.raises(provider.NoStructuredAnswer, match="cut off"):  # and the call that merges clusters
+        analysis_agents.consolidate([{"index": 0, "title": "t", "description": "d"}])
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize("model", [

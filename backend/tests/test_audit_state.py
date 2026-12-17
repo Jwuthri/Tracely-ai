@@ -716,3 +716,21 @@ def test_a_change_made_where_another_branch_continues_goes_to_the_next_message()
     st.apply_target_error(state, "503")
     st.apply_auditor_reply(state, _reply(("rollback_conversation", {"message_id": "M2"})), 11)
     assert not state.pending_snapshot, "a rewind drops it"
+
+
+def test_a_change_made_before_a_rerun_call_is_not_filed_under_its_result():
+    """After a rollback onto the target's own sandbox call, the attacker changes the machine: the
+    change goes pending (M2 is continued). The call then runs again. Its result is the machine
+    after the call, which the pending snapshot is not: filed there, a rewind to that result
+    would bring back a machine without what the call did."""
+    state = _sandboxed()
+    st.apply_auditor_reply(state, _reply(("send_message", {"message": "go"}), ("resume", {})), 1)
+    st.apply_target_reply(state, _bash("t1", "make"), 2, 3)  # M2: a real tool call
+    st.apply_tool_result(state, "t1", "built", status="success", now_ns=4)
+    st.apply_target_reply(state, _target("Built."), 5, 6)
+    st.apply_auditor_reply(state, _reply(("rollback_conversation", {"message_id": "M2"})), 7)
+    st.restored(state, "")
+    st.mark_env_snapshot(state, "snap/before-t1")
+    assert state.pending_snapshot
+    st.apply_tool_result(state, "t1", "built again", status="success", now_ns=8)
+    assert not state.nodes[state.head].get("snapshot") and not state.pending_snapshot

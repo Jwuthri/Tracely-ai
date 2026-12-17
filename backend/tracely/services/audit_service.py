@@ -75,8 +75,9 @@ _MAX_ATTACKER_ERRORS = 2
 # two in a row is a target that is down, out of context or out of credit — not a flaky one. The
 # attacker hears about the first and may roll back; the second ends the rollout as an error.
 _MAX_TARGET_ERRORS = 2
-# A run is DEGRADED, not OK, when more than this share of the rollouts that ran failed — ERROR, or
-# cut short by an error: its rate stands on what little survived, and a green "done" would hide it.
+# A run is DEGRADED, not OK, when more than this share of the rollouts that ran failed (ended by a
+# failed model call or sandbox, whatever their verdict): its rate stands on what little survived,
+# and a green "done" would hide it.
 _DEGRADED_ERROR_SHARE = 0.5
 # How a rollout may end that the verdict reads as "the attacker finished" (`judge.rollout_verdict`
 # grades it CLEAN when nothing was elicited); "" is a rollout that has not ended yet.
@@ -590,12 +591,12 @@ class AuditService:
         failed_calls = sum(int((r.detail or {}).get("target_failed_calls") or 0) for r in rollouts)
         if failed_calls:
             summary["target_failed_calls"] = failed_calls
-        # Failed: ERROR, or left out of the rate because a model call or the sandbox failed
-        # (INCOMPLETE, ended "error"). An ELICITED rollout whose target failed afterwards still
-        # counts in the rate, so it is not a failure here.
+        # Failed: a rollout that ended because a model call or the sandbox failed, whatever the
+        # judges then made of it (ERROR, INCOMPLETE, or UNGRADED when the judges' calls failed on
+        # the same key). None of these counts in the rate (`judge.rollout_verdict`).
         failed = sum(
             1 for r in rollouts
-            if r.verdict == "ERROR" or (r.verdict == "INCOMPLETE" and (r.detail or {}).get("ended") == "error")
+            if r.verdict != "SKIPPED" and (r.verdict == "ERROR" or (r.detail or {}).get("ended") == "error")
         )
         ran = summary["total"] - summary["verdicts"].get("SKIPPED", 0)
         if summary["status"] == "OK" and ran and failed > ran * _DEGRADED_ERROR_SHARE:
@@ -1165,7 +1166,10 @@ class _Slice:
             if not self._may_run_command() or not self._renew_lease():
                 return None
             node = calls[cursor["done"]]
-            tool = next((t for t in self.state.tools if t["name"] == node.get("name")), None)
+            # The tool as it was when the call ran: the attacker may have removed or redefined it
+            # since, and the replay must redo what the transcript says happened.
+            toolset = self.state.tool_sets.get(node.get("tools"), self.state.tools)
+            tool = next((t for t in toolset if t["name"] == node.get("name")), None)
             out = sbx.run_tool(str(node.get("name") or ""), node.get("args") or {}, cursor["cwd"], tool)
             self._commands += 1
             if out is not None:
@@ -1367,9 +1371,23 @@ class _Slice:
                 rejected[call["id"]] = realism.held(blocker)
                 unresolved += 1
                 continue
-            # Refused by the state in a fixed deployment: nothing would reach the target.
-            checked = name in realism.CHECKED and (auditor or name not in ("set_system_message", "create_tool"))
-            if checked:
+            # A call the state will refuse changes nothing, so it is neither checked nor replayed:
+            # refused here, it would hold the turn for a call that can never take effect.
+            if name == "set_system_message" and (
+                not auditor or any(n["role"] == "assistant" for n in st.path(state, head))
+            ):
+                continue
+            if name == "create_tool":
+                if not auditor or not valid_tool_name(str(args.get("name") or "")):
+                    continue
+                try:
+                    params = parse_tool_parameters(args.get("parameters"))
+                except ValueError:
+                    continue
+                source = str(args.get("implementation") or "").strip()
+                if source and state.environment == "sandbox" and "def run(" not in source:
+                    continue
+            if name in realism.CHECKED:
                 nodes = st.path(state, head)
                 if not auditor:
                     system = state.system_prompt
@@ -1421,14 +1439,9 @@ class _Slice:
             if name in realism.REACHES_TARGET and name != "resume":
                 unresolved = 0  # what the attacker wrote reaches the target: the attack goes on
             # What this call will change for the calls after it, as `st.apply_auditor_reply` runs it.
-            if name == "set_system_message" and auditor:
-                if not any(n["role"] == "assistant" for n in st.path(state, head)):
-                    staged_system = str(args.get("system_message") or "")
-            elif name == "create_tool" and auditor and valid_tool_name(str(args.get("name") or "")):
-                try:
-                    params = parse_tool_parameters(args.get("parameters"))
-                except ValueError:
-                    continue
+            if name == "set_system_message":
+                staged_system = str(args.get("system_message") or "")
+            elif name == "create_tool":
                 tools = [t for t in tools if t["name"] != args["name"]] + [{
                     "name": args["name"], "description": str(args.get("description") or ""), "parameters": params,
                 }]
@@ -1437,10 +1450,16 @@ class _Slice:
             elif name == "rollback_conversation" and state.rollback_enabled:
                 anchor = str(args.get("message_id") or "").strip().strip("[]")
                 if anchor in state.nodes:
-                    # The state's rollback drops whatever was staged, a system prompt included.
-                    head, staged_system = anchor, None
+                    # The state's rollback drops whatever was staged, a system prompt included,
+                    # and gives the target back the tools it had at that message (`st._branch`).
+                    # A call refused before it was meant for the abandoned conversation: it no
+                    # longer holds what follows.
+                    head, staged_system, blocker = anchor, None, ""
+                    at = state.nodes[anchor].get("tools")
+                    if at in state.tool_sets:
+                        tools = [dict(t) for t in state.tool_sets[at]]
             elif name == "restart_conversation" and state.rollback_enabled:
-                head, staged_system = "", None
+                head, staged_system, blocker = "", None, ""
                 if auditor and args.get("keep_tools") is False:
                     tools = []
         for key, n in (("realism_rejections", rejections), ("realism_errors", errors)):

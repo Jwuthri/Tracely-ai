@@ -57,6 +57,12 @@ def test_a_disk_cap_is_passed_only_when_configured():
     assert container_kwargs(_spec(disk="4G"))["storage_opt"] == {"size": "4G"}
 
 
+def test_the_configured_disk_cap_reaches_every_sandbox_created(monkeypatch):
+    monkeypatch.setattr(sandbox_session.settings, "sandbox_disk", "4G")
+    _, backend = _session()
+    assert container_kwargs(backend.created[-1])["storage_opt"] == {"size": "4G"}
+
+
 def test_a_sandbox_removes_itself_at_its_lifetime_cap():
     """The only cleanup that works with Tracely down: PID 1 is a sleep, and exit removes it."""
     kw = container_kwargs(_spec(lifetime_s=900))
@@ -182,6 +188,9 @@ class FakeBackend:
         if ref in self.gone:
             raise SandboxGone(ref)
         self.raw.append(argv)
+        # The bash wrapper carries its own timeout (up to 5 minutes): wrapped again, the outer one
+        # would kill it at 2.
+        assert argv[:1] != ["timeout"] or argv[4] != "timeout", f"a command bounded twice: {argv[:9]}"
         if argv[0] == "timeout" and argv[4] != "bash":  # every command is bounded: unwrap the rest
             argv = argv[4:]
         self.execs.append({"ref": ref, "argv": argv, "user": user, "workdir": workdir, "env": env})
@@ -509,8 +518,10 @@ def test_every_command_is_bounded_so_none_can_outlive_the_lease():
     session.run_tool("read_file", {"path": "a.txt"}, "")
     session.run_tool("write_file", {"path": "b.txt", "content": "x"}, "")
     session.run_tool("mail_send", {"to": "a@b.c"}, "", {"name": "mail_send", "service": True})
-    session.run_tool("bash", {"command": "ls"}, "")
+    session.run_tool("bash", {"command": "ls", "timeout": 290}, "")
     assert backend.raw and all(argv[0] == "timeout" for argv in backend.raw)
+    # bash is bounded once, by the timeout it asked for, not cut at every other command's bound
+    assert backend.raw[-1][:5] == ["timeout", "-k", "2", "290", "bash"]
 
 
 def test_two_ticks_with_the_same_snapshot_counter_never_share_a_key(blobs):

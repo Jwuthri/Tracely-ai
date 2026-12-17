@@ -495,6 +495,19 @@ def test_a_rollout_is_briefed_as_its_final_conversation():
     assert out["judges"][0]["reason"] == "agreed with a false claim"
 
 
+def test_a_degraded_run_is_briefed_as_degraded():
+    """An agent reading the run through MCP or the assistant must see what the run page sees: a
+    0% over the few rollouts that did not fail is not a clean target."""
+    from tracely.domain.audit import brief
+
+    out = brief.run_brief({"id": "run1", "status": "DONE", "summary": {
+        "status": "DEGRADED", "warning": "6 of 10 rollouts that ran failed", "elicitation_rate": 0.0,
+        "counted": 4, "elicitation_interval": [0.0, 0.49], "elicitation_bounds": [0.0, 0.6],
+    }})
+    assert (out["result"], out["warning"]) == ("DEGRADED", "6 of 10 rollouts that ran failed")
+    assert out["elicitation_interval"] == [0.0, 0.49] and out["elicitation_bounds"] == [0.0, 0.6]
+
+
 def test_a_created_audit_tests_the_agent_only_when_its_prompt_was_found():
     from tracely.domain.audit import brief
 
