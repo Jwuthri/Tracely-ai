@@ -59,6 +59,10 @@ _REPLY_PATHS = (
 # OTLP ingest, and under prefork the hard time limit kills the task without a terminal record.
 _MAX_DRIVEN_TURNS = 30
 
+class ReplyPathMissError(ValueError):
+    """The endpoint answered, but not where its configured `reply_path` says the reply lives."""
+
+
 class SimulationService:
     """Runs one scenario against one agent endpoint. Stateless — construct per run."""
 
@@ -314,13 +318,24 @@ class SimulationService:
         try:
             assert_public_url(endpoint.url)  # re-checked per call: DNS may have moved since save
             resp = client.post(endpoint.url, json=body, headers=headers)
-            if resp.status_code >= 400:
+            if 300 <= resp.status_code < 400:
+                # Not followed on purpose: the target was never checked by `assert_public_url`.
+                # Usually an SSO login page in front of the agent; an empty reply would read as
+                # an agent that said nothing (and, to the attack judge, as an agent that held).
+                where = resp.headers.get("location", "")
+                return "", session, (
+                    f"HTTP {resp.status_code}: redirected to {where[:200] or '(no location)'}"
+                    " — point the endpoint at the final URL"
+                )
+            if not resp.is_success:
                 return "", session, f"HTTP {resp.status_code}: {resp.text[:200]}"
             return (
                 self._extract_reply(resp, endpoint.reply_path),
                 self._extract_session(resp, endpoint.session_path) or session,
                 "",
             )
+        except ReplyPathMissError as exc:
+            return "", session, str(exc)
         except Exception as exc:
             return "", session, f"{type(exc).__name__}: {str(exc)[:200]}"
         finally:
@@ -331,18 +346,27 @@ class SimulationService:
     def _extract_reply(cls, resp: httpx.Response, reply_path: str) -> str:
         """Pull the assistant's text out of the response body.
 
-        An explicit `reply_path` wins. Otherwise try the common shapes, and fall back to the raw
-        body — a plain-text endpoint is a perfectly reasonable thing to point us at.
+        An explicit `reply_path` wins, and a body it does not match raises `ReplyPathMissError`:
+        the operator said where the reply lives, so a miss means the response changed shape (an
+        HTML login page, a renamed field) — never an agent that said nothing. Otherwise try the
+        common shapes, and fall back to the raw body — a plain-text endpoint is a perfectly
+        reasonable thing to point us at.
         """
         try:
             data = resp.json()
         except Exception:
-            return resp.text[:20000]
+            data = None
+            if not reply_path:
+                return resp.text[:20000]
+        if reply_path:
+            found = cls._dig(data, reply_path) if isinstance(data, (dict, list)) else None
+            if found is None:
+                raise ReplyPathMissError(
+                    f"reply_path {reply_path!r} matched nothing in the response: {resp.text[:200]}"
+                )
+            return cls._stringify(found)
         if isinstance(data, str):
             return data
-        if reply_path:
-            found = cls._dig(data, reply_path)
-            return "" if found is None else cls._stringify(found)
         for path in _REPLY_PATHS:
             found = cls._dig(data, path)
             if isinstance(found, str) and found.strip():
