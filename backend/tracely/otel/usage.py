@@ -20,7 +20,7 @@ from typing import Any
 
 from tracely.otel.attributes import _first, _ns_to_dt
 from tracely.otel.messages import _as_obj, _parse_litellm_attr
-from tracely.otel.types import EMBEDDING, GENERATION
+from tracely.otel.types import EMBEDDING, GENERATION, THINKING, map_observation_type
 
 
 CACHE_READ_KEY = "tracely.usage.cache_read_tokens"
@@ -96,7 +96,28 @@ def _cache_usage(attrs: dict[str, Any]) -> dict[str, int]:
     return out
 
 
+def _thinking_usage(attrs: dict[str, Any]) -> dict[str, int]:
+    """A THINKING span's own tokens: the reasoning a model produced as its own step
+    (`tracely.thinking()` + `set_usage(th, thinking_tokens=…)`), billed as output. Its
+    `output_tokens` is the total when given (the OTel convention: reasoning is part of output),
+    else its `reasoning_tokens` are the output. Only our own `gen_ai.usage.*` keys are read, not
+    the framework conventions `_llm_attrs` lifts: a callback stamping a parent's counts on an
+    enclosing span is the double count the non-LLM rule exists to stop."""
+    out: dict[str, int] = {}
+    inp = _int_or_none(attrs.get("gen_ai.usage.input_tokens"))
+    outp = _int_or_none(attrs.get("gen_ai.usage.output_tokens"))
+    if outp is None:
+        outp = _int_or_none(attrs.get("gen_ai.usage.reasoning_tokens"))
+    if inp is not None:
+        out["input"] = inp
+    if outp is not None:
+        out["output"] = outp
+    return out
+
+
 def _usage(attrs: dict[str, Any]) -> dict[str, int]:
+    if map_observation_type(attrs) == THINKING:
+        return _thinking_usage(attrs)
     out: dict[str, int] = {}
     lifted = _llm_attrs(attrs)
     if lifted is None:

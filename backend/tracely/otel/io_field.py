@@ -20,7 +20,7 @@ from tracely.otel.messages import (
     _parse_litellm_attr,
     _retrieval_documents,
 )
-from tracely.otel.types import EMBEDDING, GENERATION
+from tracely.otel.types import EMBEDDING, GENERATION, THINKING
 
 # Single-value I/O keys (escape hatches + legacy string conventions). The richer structured /
 # flattened message shapes are reassembled separately (see `_io_field`).
@@ -77,8 +77,9 @@ def _is_strippable_usage_for_non_llm(k: str, otype: str) -> bool:
     """Token-usage attrs that a framework callback (LiteLLM, etc.) may have accidentally stamped
     on a non-LLM span (AGENT, CHAIN, TOOL, …). Already captured in `usage_details` for real LLM
     spans — keeping them in metadata for non-LLM spans causes the frontend's per-span usage cell
-    to double-count tokens against the enclosing GENERATION children."""
-    if otype in (GENERATION, EMBEDDING):
+    to double-count tokens against the enclosing GENERATION children. A THINKING span's usage is
+    its own (`otel/usage._thinking_usage`), so it is kept too."""
+    if otype in (GENERATION, EMBEDDING, THINKING):
         return False
     return k.startswith(_USAGE_KEYS_TO_STRIP_FROM_NON_LLM)
 

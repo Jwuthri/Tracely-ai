@@ -20,7 +20,7 @@ from tracely.otel.attributes import _to_str as _stringify
 from tracely.otel.messages import _as_obj, _normalize_parsed
 from tracely.otel.span_events import events_io, exception_text, first_token_time
 from tracely.otel.tool_enrichment import _tool_call_names
-from tracely.otel.types import EMBEDDING, GENERATION, TOOL, map_observation_type
+from tracely.otel.types import EMBEDDING, GENERATION, THINKING, TOOL, map_observation_type
 from tracely.otel.usage import (
     CACHE_READ_KEY,
     CACHE_WRITE_KEY,
@@ -193,7 +193,9 @@ def _map_span(
                 or _invocation_model(a)
                 or ""
             )
-            if otype in (GENERATION, EMBEDDING)
+            # THINKING too: a reasoning step is the model's own output, counted and priced at
+            # its rate (`otel/usage._thinking_usage`), so it needs the model that produced it.
+            if otype in (GENERATION, EMBEDDING, THINKING)
             else ""
         ),
         "model_parameters": _model_parameters(a),

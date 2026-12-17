@@ -1282,7 +1282,9 @@ def set_usage(
     """Token counts, under the OTel convention: `input_tokens` and `output_tokens` are TOTALS, and
     the other three are breakdowns of them. `thinking_tokens` is the reasoning part of
     `output_tokens` (as OpenAI and Anthropic report it), so on a GENERATION pass the total output,
-    reasoning included: cost is priced from `output_tokens`, never from the breakdown."""
+    reasoning included: cost is priced from `output_tokens`, never from the breakdown. On a
+    `thinking()` span, `thinking_tokens` are that step's own output, counted and priced at its
+    `model`; record a piece of reasoning once, there or inside a GENERATION, never both."""
     if input_tokens is not None:
         span.set_attribute("gen_ai.usage.input_tokens", int(input_tokens))
     if output_tokens is not None:

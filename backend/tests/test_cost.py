@@ -249,3 +249,61 @@ def test_the_postgres_rollup_adds_a_stored_non_count_as_zero():
 
     assert f"nullif(g.metadata->>'{CACHE_READ_KEY}', '')::bigint" not in rollup.REFRESH
     assert f"WHEN (g.metadata->>'{CACHE_READ_KEY}') ~ '^[0-9]{{1,18}}$'" in rollup.REFRESH
+
+
+# ── a reasoning step's own tokens (THINKING spans) ───────────────────────────
+
+
+def _thinking_span(otype: str, usage: dict[str, int], model: str = "gpt-4o") -> dict:
+    import json
+
+    from tracely.otel.parser import parse_otlp_traces_json
+
+    attrs = [
+        {"key": "tracely.observation.type", "value": {"stringValue": otype}},
+        {"key": "gen_ai.request.model", "value": {"stringValue": model}},
+        *({"key": k, "value": {"intValue": str(v)}} for k, v in usage.items()),
+    ]
+    span = {
+        "traceId": "AAAAAAAAAAAAAAAAAAAAAA==", "spanId": "AAAAAAAAAAE=", "name": "thinking",
+        "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000001000000000",
+        "attributes": attrs,
+    }
+    body = {"resourceSpans": [{"resource": {}, "scopeSpans": [{"spans": [span]}]}]}
+    ev = parse_otlp_traces_json(json.dumps(body).encode(), "p")[0]
+    IngestionService._attach_costs([ev])
+    return ev
+
+
+@pytest.mark.parametrize("otype", ["THINKING", "reasoning"])
+def test_a_thinking_spans_reasoning_tokens_are_counted_and_priced(otype):
+    """`tracely.thinking(model=…)` + `set_usage(th, thinking_tokens=120)` — the documented way to
+    record a reasoning step — was dropped whole: a non-LLM span's counts were ignored and it had
+    no `model_id`, so the step showed no tokens and cost nothing."""
+    ev = _thinking_span(otype, {"gen_ai.usage.reasoning_tokens": 1_000_000})
+    assert ev["type"] == "THINKING" and ev["model_id"] == "gpt-4o"
+    assert ev["usage_details"] == {"output": 1_000_000}
+    assert ev["cost_details"] == {"output": 10.0}  # gpt-4o output rate, $10 / Mtok
+    assert ev["metadata"]["gen_ai.usage.reasoning_tokens"] == "1000000"  # the UI's breakdown
+
+
+def test_a_thinking_spans_output_total_wins_over_its_reasoning_breakdown():
+    ev = _thinking_span("THINKING", {
+        "gen_ai.usage.input_tokens": 10, "gen_ai.usage.output_tokens": 120,
+        "gen_ai.usage.reasoning_tokens": 100,
+    })
+    assert ev["usage_details"] == {"input": 10, "output": 120}
+
+
+def test_a_thinking_span_reads_only_its_own_usage_keys():
+    """A framework callback that stamps its LLM child's counts on an enclosing span (OpenLLMetry's
+    completion_tokens, OpenInference's token_count) is what the non-LLM rule stops: still ignored."""
+    ev = _thinking_span("THINKING", {
+        "gen_ai.usage.completion_tokens": 500, "llm.token_count.completion": 500,
+    })
+    assert ev["usage_details"] == {}
+
+
+def test_an_agent_spans_usage_is_still_its_childrens():
+    ev = _thinking_span("AGENT", {"gen_ai.usage.output_tokens": 500})
+    assert ev["usage_details"] == {} and ev["model_id"] == ""
