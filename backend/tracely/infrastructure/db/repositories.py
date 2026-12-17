@@ -973,6 +973,47 @@ def audit_rollout_checkpoint(
     return res.rowcount == 1
 
 
+def audit_rollouts_reset(s: Session, run_id: str, details: dict[str, dict], *, now: float) -> int:
+    """Put finished rollouts of a reopened run back to PENDING as if new — `details` maps each
+    rollout id to the detail it restarts with — in one transaction with the run's heartbeat and
+    `done`. The caller has already reopened the run (`AuditService.retry_failed`). Returns how many
+    were reset; 0, and nothing changed, when the run is no longer RUNNING by then (a cancel closed
+    it) or none of the rollouts is still DONE.
+
+    `spend_usd` is left alone: it was spent, and the run's spend already holds it. `done` is
+    recounted rather than decremented, so the progress bar stays right whatever the run's
+    counter said."""
+    # An UPDATE rather than a read: it holds the run's row until commit, so a cancel cannot
+    # summarise the run between this check and the rollouts' reset.
+    still_running = s.execute(
+        update(AuditRun).where(AuditRun.id == run_id, AuditRun.status == "RUNNING")
+        .values(heartbeat_at=now).execution_options(synchronize_session=False)
+    ).rowcount
+    reset = 0
+    if still_running:
+        for rollout_id, detail in details.items():
+            reset += s.execute(
+                update(AuditRollout)
+                .where(AuditRollout.id == rollout_id, AuditRollout.run_id == run_id, AuditRollout.phase == "DONE")
+                .values(phase="PENDING", verdict="", state=None, state_key="", scores={}, detail=detail,
+                        attempts=0, lease_token="", lease_expires_at=0.0, sandbox=None, finished_at=None)
+                .execution_options(synchronize_session=False)
+            ).rowcount
+    if not reset:
+        s.rollback()
+        return 0
+    done = s.execute(
+        select(func.count()).select_from(AuditRollout)
+        .where(AuditRollout.run_id == run_id, AuditRollout.phase == "DONE")
+    ).scalar_one()
+    s.execute(
+        update(AuditRun).where(AuditRun.id == run_id).values(done=int(done))
+        .execution_options(synchronize_session=False)
+    )
+    s.commit()
+    return reset
+
+
 def audit_run_touch(s: Session, run_id: str, *, now: float, spend_delta: float = 0.0) -> float:
     """Heartbeat a run and add to its spend atomically (two ticks may be spending at once).
     Returns the run's spend after the add — every chain's, so a caller's budget brake sees what

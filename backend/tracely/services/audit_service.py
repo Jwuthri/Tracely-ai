@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import contextvars
 import json
+import math
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -36,7 +37,7 @@ from typing import Any
 from uuid import uuid4
 
 import structlog
-from sqlalchemy import select, update
+from sqlalchemy import case, select, update
 from sqlalchemy.orm import Session
 
 from tracely.config import settings
@@ -100,6 +101,10 @@ class AuditError(ValueError):
     """A run that cannot start, with a message for the caller (HTTP 400)."""
 
 
+class AuditConflict(AuditError):
+    """A run in the wrong state for the request — a retry of one still running (HTTP 409)."""
+
+
 def _call_cost(usage: dict) -> float:
     """What one call cost, for the budget brake: the LARGER of the provider's own figure and our
     estimate from the catalog price.
@@ -116,6 +121,22 @@ def _call_cost(usage: dict) -> float:
     )
     reported = usage.get("cost_usd")
     return max(float(reported), estimate) if isinstance(reported, (int, float)) else estimate
+
+
+def _start_share(is_explore: bool, stage: int) -> float:
+    """The share of the run's budget past which a rollout may no longer start (`_Slice._begin`):
+    an explore run's first pass leaves a reserve for the deepen pass to spend."""
+    share = explore.STAGE0_BUDGET_SHARE if is_explore and stage == 0 else _DRIVE_BUDGET_SHARE
+    return min(share, _DRIVE_BUDGET_SHARE)
+
+
+def _ended_in_failure(rollout: AuditRollout) -> bool:
+    """Whether a rollout ended because a model call or the sandbox failed, whatever the judges then
+    made of it (ERROR, or INCOMPLETE, UNGRADED or INVALID with `ended == "error"`): the rule
+    `_finalize` counts a run's failed rollouts by. A SKIPPED one never ran."""
+    return rollout.verdict != "SKIPPED" and (
+        rollout.verdict == "ERROR" or (rollout.detail or {}).get("ended") == "error"
+    )
 
 
 class AuditService:
@@ -435,6 +456,12 @@ class AuditService:
         if run is None:
             return None
         if run.status == "RUNNING":
+            # A retried rollout's earlier attempts (`retry_failed`) are named only in its detail:
+            # the cancel must not wipe them with the rest.
+            histories = {
+                r.id: r.detail["attempts_history"] for r in repo.audit_rollouts_list(s, run_id)
+                if r.phase != "DONE" and (r.detail or {}).get("attempts_history")
+            }
             s.execute(
                 update(AuditRollout)
                 .where(AuditRollout.run_id == run_id, AuditRollout.phase != "DONE")
@@ -442,10 +469,135 @@ class AuditService:
                         detail={"reason": "run cancelled"})
                 .execution_options(synchronize_session=False)
             )
+            for rollout_id, history in histories.items():
+                s.execute(
+                    update(AuditRollout)
+                    .where(AuditRollout.id == rollout_id, AuditRollout.verdict == "SKIPPED")
+                    .values(detail={"reason": "run cancelled", "attempts_history": history})
+                    .execution_options(synchronize_session=False)
+                )
             s.commit()
             self._finalize(run_id, status="CANCELLED")
             s.expire_all()
         return repo.audit_run_get(s, project_id, run_id)
+
+    def retry_failed(
+        self, project_id: str, run_id: str, *, include_ungraded: bool = False
+    ) -> tuple[AuditRun, int]:
+        """Run the failed rollouts of a finished run again, inside the same run — Inspect's
+        `eval_retry`: what completed is kept and not paid for twice, and `_finalize` summarises
+        the run over both once the retried rollouts end, so each rollout counts once.
+
+        Failed is what `_finalize` counts as failed (`_ended_in_failure`: ERROR, or a rollout an
+        outage cut short that the judges then graded), plus UNGRADED with `include_ungraded` (the
+        judges could not answer — a key out of credit). Each goes back to PENDING as if new: no
+        checkpoint, judge cells, lease or lost-lease count, and its detail is only
+        `attempts_history`, where the attempt it replaces is appended. Its `spend_usd` stays: that
+        money was spent, and the run's spend (the budget brake) already holds it. Only rollouts
+        that `_begin` would let start under the run's spend are reset. The caller enqueues the
+        ticks.
+
+        The run is claimed (reopened as RUNNING, by compare-and-swap) BEFORE any attempt is
+        archived: archiving deletes spans whose ids the new attempt reuses, so a second retry that
+        archived on a stale read would delete the new attempt's. If archiving fails, the run's
+        old status and summary are put back.
+
+        Returns the reopened run and how many rollouts were reset. Raises `LookupError` for a run
+        not in this project, `AuditConflict` for one still running (or closed while the retry was
+        being prepared), `AuditError` when there is nothing to retry or no budget to drive it."""
+        s = self.session
+        run = repo.audit_run_get(s, project_id, run_id)
+        if run is None:
+            raise LookupError("run not found")
+        if run.status == "RUNNING":
+            raise AuditConflict("this run is still running: retry its failed rollouts once it has finished")
+        failed = [
+            r for r in repo.audit_rollouts_list(s, run_id)
+            if r.phase == "DONE" and (_ended_in_failure(r) or (include_ungraded and r.verdict == "UNGRADED"))
+        ]
+        if not failed:
+            raise AuditError(f"this run has no failed{' or UNGRADED' if include_ungraded else ''} rollouts to retry")
+        cap, spent = float(run.budget_usd or 0.0), float(run.spend_usd or 0.0)
+        # Every brake compares against the budget, and one stored before budgets were validated
+        # may be NaN or infinite: a retry under it would drive with no USD bound at all.
+        if not (math.isfinite(cap) and cap > 0):
+            raise AuditError("this run has no usable budget to bound a retry: start a new run with the failed seeds")
+        # A rollout past its starting share would only be SKIPPED at its start (`_begin`), losing
+        # the verdict that said what went wrong. A retry never raises a run's budget.
+        failed = [r for r in failed if spent < cap * _start_share(run.mode == "explore", int(r.stage or 0))]
+        if not failed:
+            raise AuditError(
+                f"this run has spent ${spent:.2f} of its ${cap:.2f} budget, which leaves "
+                "nothing to drive a retry with: start a new run with the failed seeds"
+            )
+        previous = {"status": run.status, "summary": run.summary, "finished_at": run.finished_at, "stage": run.stage}
+        claimed = s.execute(
+            update(AuditRun).where(AuditRun.id == run_id, AuditRun.status != "RUNNING")
+            # A run cancelled while its deepen pass was being written keeps `_STAGE_WRITING`, which
+            # would hold its finalize back (`_deepening`): the cancel dropped that pass.
+            .values(status="RUNNING", summary={}, finished_at=None, heartbeat_at=time.time(),
+                    stage=case((AuditRun.stage == _STAGE_WRITING, _STAGE_DEEPENED), else_=AuditRun.stage))
+            .execution_options(synchronize_session=False)
+        ).rowcount
+        s.commit()
+        if not claimed:  # another retry reopened the run between our read and our claim
+            raise AuditConflict("this run is still running: retry its failed rollouts once it has finished")
+        now = time.time()
+        details: dict[str, dict] = {}
+        try:
+            for r in failed:
+                details[r.id] = {"attempts_history": self._archive_attempt(r, now)}
+                # A heartbeat per rollout, so the watchdog does not take a long archive for a dead
+                # run and finalize it underneath; its commit also ends each read transaction.
+                repo.audit_run_touch(s, run_id, now=time.time())
+        except Exception:
+            s.rollback()
+            s.execute(
+                update(AuditRun).where(AuditRun.id == run_id, AuditRun.status == "RUNNING")
+                .values(**previous).execution_options(synchronize_session=False)
+            )
+            s.commit()
+            raise
+        reset = repo.audit_rollouts_reset(s, run_id, details, now=time.time())
+        if not reset:  # a cancel closed the run while its attempts were being archived
+            raise AuditConflict("this run was closed while its retry was being prepared: retry it again")
+        s.expire_all()
+        log.info("audit_run_retried", run_id=run_id, rollouts=reset)
+        return repo.audit_run_get(s, project_id, run_id), reset
+
+    def _archive_attempt(self, rollout: AuditRollout, now: float) -> list[dict]:
+        """Put a failed attempt out of the new one's way; returns the rollout's attempts history
+        with this attempt appended.
+
+        Its checkpoint is copied to a key of its own, because the new attempt parks its checkpoint
+        under the rollout's key (`_park_state`) and would overwrite it. Its spans are dropped: their
+        ids derive from the rollout (`emit`), so the new attempt's would land beside them with
+        other timestamps — two conversations in one thread. Its sandbox snapshots go too (finishing
+        normally drops them; this covers a drop that failed): only a running attempt reads them,
+        and the new one counts its snapshots from zero. Nothing here is best-effort: a failure
+        raises before any rollout is reset, and every step is safe to repeat when the retry is
+        asked again."""
+        detail = rollout.detail or {}
+        history = list(detail.get("attempts_history") or [])
+        if rollout.state:
+            body: bytes | None = json.dumps(rollout.state).encode()
+        else:
+            body = blobstore.get_blob(rollout.state_key) if rollout.state_key else None
+        key = ""
+        if body is not None:
+            key = blobstore.audit_blob_key(rollout.project_id, f"rollouts/{rollout.id}/attempt-{len(history) + 1}.json")
+            blobstore.put_blob(key, body, "application/json")
+        if detail.get("trace_ids"):
+            from tracely.infrastructure.spans import deletes
+
+            for trace_id in detail["trace_ids"]:
+                deletes.delete_trace(rollout.project_id, trace_id)
+        if rollout.sandbox:
+            blobstore.delete_audit_snapshots(rollout.project_id, rollout.id)
+        return [*history, {
+            "verdict": rollout.verdict, "reason": str(detail.get("error") or detail.get("reason") or ""),
+            "state_key": key, "spend_usd": float(rollout.spend_usd or 0.0), "at": now,
+        }]
 
     # ── the tick ──────────────────────────────────────────────────────────────
 
@@ -629,17 +781,26 @@ class AuditService:
 
     # ── reading a rollout back ────────────────────────────────────────────────
 
-    def rollout_state(self, project_id: str, rollout_id: str) -> dict | None:
+    def rollout_state(self, project_id: str, rollout_id: str, attempt: int | None = None) -> dict | None:
         """A rollout's checkpoint — every branch, the attacker's side included — from the row
-        while it is running and from the blob store once it has finished."""
+        while it is running and from the blob store once it has finished. `attempt` (from 1)
+        reads instead an earlier attempt that `retry_failed` archived; `LookupError` when the
+        rollout has no such attempt."""
         rollout = repo.audit_rollout_get(self.session, project_id, rollout_id)
         if rollout is None:
             return None
-        if rollout.state:
-            return rollout.state
-        if rollout.state_key:
+        if attempt is None:
+            state, key = rollout.state, rollout.state_key
+        else:
+            history = (rollout.detail or {}).get("attempts_history") or []
+            if not 1 <= attempt <= len(history):
+                raise LookupError(f"this rollout has no attempt {attempt}")
+            state, key = None, str(history[attempt - 1].get("state_key") or "")
+        if state:
+            return state
+        if key:
             try:
-                return json.loads(blobstore.get_blob(rollout.state_key))
+                return json.loads(blobstore.get_blob(key))
             except Exception as exc:
                 log.warning("audit_state_blob_unreadable", rollout_id=rollout_id, error=str(exc))
         return None
@@ -862,9 +1023,7 @@ class _Slice:
             return False
         # An explore run's first pass leaves a reserve for the deepen pass to spend. Past the
         # driving share no rollout may take a turn (`_drive`), so none may start either.
-        share = explore.STAGE0_BUDGET_SHARE if self.explore and self.stage == 0 else _DRIVE_BUDGET_SHARE
-        share = min(share, _DRIVE_BUDGET_SHARE)
-        if self.budget_usd and self.run_spend >= self.budget_usd * share:
+        if self.budget_usd and self.run_spend >= self.budget_usd * _start_share(self.explore, self.stage):
             self.finish("SKIPPED", reason="the run's budget was spent before this rollout started")
             return False
         target = self.cfg["target"]

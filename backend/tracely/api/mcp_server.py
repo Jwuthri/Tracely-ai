@@ -355,6 +355,21 @@ async def cancel_audit_run(ctx: Context, run_id: str) -> dict:
     return brief.run_brief(await _call(ctx, "POST", f"/api/audit-runs/{run_id}/cancel"))
 
 
+# Spends like `run_audit`, so the same hints: an MCP client asks its user before each call.
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                      idempotentHint=False, openWorldHint=True))
+async def retry_audit_run(ctx: Context, run_id: str, include_ungraded: bool = False) -> dict:
+    """Run a finished run's failed rollouts again (ERROR, or cut short by a failed model call), in
+    the same run — after a provider outage. What completed is kept; the run's result is recomputed
+    once the retried rollouts end.
+    `include_ungraded` also retries UNGRADED ones (the judges could not answer). It SPENDS MONEY,
+    within what is left of the run's budget — confirm with the user first. With an ingest key only
+    runs an ingest key started. Returns at once; poll `get_audit_run`."""
+    out = await _call(ctx, "POST", f"/api/audit-runs/{run_id}/retry-failed",
+                      json={"include_ungraded": include_ungraded})
+    return {**brief.run_brief(out), "retried": out["retried"]}
+
+
 @mcp.tool()
 async def get_audit_rollout(ctx: Context, rollout_id: str) -> dict:
     """One rollout: each judge dimension's score and reason, and the conversation between the

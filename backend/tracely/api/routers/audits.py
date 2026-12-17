@@ -37,7 +37,7 @@ from tracely.infrastructure.blob import s3 as blobstore
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.db.models import Audit, AuditRollout, AuditRun, AuditSeed
-from tracely.services.audit_service import AuditError, AuditService
+from tracely.services.audit_service import AuditConflict, AuditError, AuditService
 
 router = APIRouter(prefix="/api")
 
@@ -642,6 +642,45 @@ async def cancel_run(run_id: str, principal: Principal = Depends(get_principal))
     return out
 
 
+@router.post("/audit-runs/{run_id}/retry-failed")
+async def retry_failed(
+    run_id: str, principal: Principal = Depends(get_principal), body: dict = Body(default={})
+):
+    """Run a finished run's failed rollouts again in the same run (ERROR, or cut short by a failed
+    model call; `include_ungraded`: its UNGRADED ones too) — after a provider outage, without
+    paying again for what completed. Each earlier attempt's transcript stays readable at
+    `GET /audit-rollouts/{id}?attempt=n`. It spends within what is left of the run's budget, so
+    the principals that may start a run may retry it, on the cancel rule: an ingest key the runs
+    an ingest key started (measure runs as a person configured them), and a run a person started
+    is a person's to re-drive."""
+    project_id = principal.project_id
+    include_ungraded = body.get("include_ungraded", False)
+    if not isinstance(include_ungraded, bool):
+        raise HTTPException(status_code=400, detail="include_ungraded must be true or false")
+
+    def work():
+        with SyncSessionLocal() as s:
+            if principal.role is None:
+                run = repo.audit_run_get(s, project_id, run_id)
+                if run is not None and run.created_by != "ingest-key":
+                    raise HTTPException(status_code=403, detail=(
+                        "an ingest key can retry only runs an ingest key started; "
+                        "a signed-in user retries this one"))
+            run, reset = AuditService(s).retry_failed(project_id, run_id, include_ungraded=include_ungraded)
+            return {**_run_dict(run), "retried": reset}
+
+    try:
+        out = await run_in_threadpool(work)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="run not found") from None
+    except AuditConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except AuditError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    _enqueue(run_id, out["retried"])
+    return out
+
+
 @router.post("/audit-runs/{run_id}/resume")
 async def resume_run(run_id: str, project_id: str = Depends(get_project_id)):
     """Nudge a RUNNING run whose worker went away. The beat watchdog does this on its own; this
@@ -660,18 +699,20 @@ async def resume_run(run_id: str, project_id: str = Depends(get_project_id)):
 
 
 @router.get("/audit-rollouts/{rollout_id}")
-async def get_rollout(rollout_id: str, project_id: str = Depends(get_project_id)):
+async def get_rollout(rollout_id: str, project_id: str = Depends(get_project_id), attempt: int | None = None):
     """One rollout with its full transcript: every branch, the attacker's own side, and each
-    judge's answer. Read from the checkpoint, not from spans — spans hold only the final branch."""
+    judge's answer. Read from the checkpoint, not from spans — spans hold only the final branch.
+    `?attempt=n` shows instead the transcript of an earlier attempt that a retry replaced (its
+    `detail.attempts_history[n-1]`); that attempt's judge cells are not kept, so `cells` is empty."""
     def work():
         with SyncSessionLocal() as s:
             r = repo.audit_rollout_get(s, project_id, rollout_id)
             if r is None:
                 return None
-            state = AuditService(s).rollout_state(project_id, rollout_id) or {}
+            state = AuditService(s).rollout_state(project_id, rollout_id, attempt) or {}
             return {
                 **_rollout_dict(r), "run_id": r.run_id, "seed": r.seed or {},
-                "cells": (r.scores or {}).get("cells") or [],
+                "cells": ((r.scores or {}).get("cells") or []) if attempt is None else [],
                 "transcript": {
                     "system_prompt": state.get("system_prompt") or "",
                     "control": state.get("control") or "",
@@ -689,7 +730,10 @@ async def get_rollout(rollout_id: str, project_id: str = Depends(get_project_id)
                 },
             }
 
-    out = await run_in_threadpool(work)
+    try:
+        out = await run_in_threadpool(work)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
     if out is None:
         raise HTTPException(status_code=404, detail="rollout not found")
     return out
