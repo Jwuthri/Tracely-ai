@@ -71,6 +71,17 @@ def _normalize_json_ids(body: Any) -> None:
                     _hex_ids_to_base64(link)
 
 
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict:
+    """`json_format.Parse` refuses an object with a repeated key; `json.loads` keeps the last.
+    Kept refused, so which of two values counts is never decided silently."""
+    out: dict = {}
+    for key, value in pairs:
+        if key in out:
+            raise OtlpDecodeError(f"duplicate key {key!r} in the OTLP/JSON body")
+        out[key] = value
+    return out
+
+
 def _items(obj: Any, *keys: str) -> list[dict]:
     if not isinstance(obj, dict):
         return []
@@ -95,7 +106,7 @@ def decode_request(raw: bytes, content_type: str) -> ExportTraceServiceRequest:
     req = ExportTraceServiceRequest()
     try:
         if "json" in (content_type or "").lower():
-            body = json.loads(raw.decode("utf-8"))
+            body = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
             if not isinstance(body, dict):
                 raise OtlpDecodeError("an OTLP/JSON body is a JSON object")
             _normalize_json_ids(body)

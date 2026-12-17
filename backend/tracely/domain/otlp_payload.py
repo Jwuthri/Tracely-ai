@@ -4,10 +4,10 @@ Two features write traces rather than only reading them — emulated conversatio
 (`domain/simulation/emit.py`) and internal-run recording (`domain/introspection.py`) — and both
 hit the same trap, so the encoding lives here once.
 
-**IDs are base64, never hex.** `parse_otlp_traces_json` runs protobuf's `json_format.Parse`, whose
-canonical mapping decodes `bytes` fields as *base64*. Handing it hex does NOT raise: protobuf
-base64-decodes the hex text into 24 bytes of garbage and the span lands under a trace id nothing
-can look up. Pinned by `test_simulation.py::test_turn_payload_ids_survive_the_json_parser`.
+**IDs are base64, never hex.** The JSON parser decodes `bytes` fields as *base64* (protobuf's
+canonical mapping); it rewrites only hex of exactly the OTLP spec length (32/16 chars) first, so
+any other hex does NOT raise and lands under a garbage id nothing can look up. Pinned by
+`test_simulation.py::test_turn_payload_ids_survive_the_json_parser`.
 """
 
 from __future__ import annotations

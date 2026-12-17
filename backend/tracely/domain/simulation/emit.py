@@ -5,10 +5,11 @@ emulated turn walks the exact same blob → Celery → ClickHouse → auto-eval 
 traffic. That reuse is the point: emulated traces are graded by the customer's own evaluators,
 with no parallel scoring path to keep in sync.
 
-**The ID encoding is a trap.** `parse_otlp_traces_json` runs protobuf's `json_format.Parse`,
-whose canonical mapping decodes `bytes` fields as *base64* — not the hex that OTLP/JSON normally
-carries. Handing it hex does NOT raise: protobuf base64-decodes the hex text into 24 bytes of
-garbage and the turn lands under a trace id nothing can look up. Always base64 (see
+**The ID encoding is a trap.** OTLP/JSON carries hex, and `otel/parser.py` rewrites hex of exactly
+the spec length (32/16 chars) before protobuf's `json_format`, whose canonical mapping decodes
+`bytes` fields as *base64*. Any other hex — a trimmed id, a 128-bit span id — is not rewritten,
+does NOT raise, and base64-decodes into garbage under an id nothing can look up. Base64 is the one
+encoding read the same by every path. Always base64 (see
 `test_simulation.py::test_turn_payload_ids_survive_the_json_parser`).
 """
 

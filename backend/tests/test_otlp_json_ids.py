@@ -71,7 +71,9 @@ def test_base64_ids_are_still_read_as_base64():
     assert (ev["trace_id"], ev["span_id"]) == (TID, SID)
 
 
-@pytest.mark.parametrize("raw", [b"{not json", b"[]", b'"text"'])
+@pytest.mark.parametrize(
+    "raw", [b"{not json", b"[]", b'"text"', b'{"resourceSpans": [], "resourceSpans": []}']
+)
 def test_a_body_that_is_not_an_otlp_object_is_a_decode_error(raw):
     with pytest.raises(OtlpDecodeError):
         decode_request(raw, "application/json")
