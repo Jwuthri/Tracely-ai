@@ -358,3 +358,88 @@ def test_a_created_audit_tests_the_agent_only_when_its_prompt_was_found():
     assert model["config"]["target"]["control"] == "auditor" and model["agent"] == ""
     assert model["config"]["environment"] == {"mode": "sandbox", "packs": ["office"]}
     assert model["config"]["limits"] == {"budget_usd": 2.0}
+
+
+# ── ids are one path segment, whatever a prompt-injected model passes ─────────
+
+
+@pytest.fixture
+def sent_paths(monkeypatch):
+    """Every path the toolbox actually puts on the wire (the ASGI transport sits below this)."""
+    import httpx
+
+    paths: list[str] = []
+    real = httpx.AsyncClient.request
+
+    async def spy(self, method, url, *a, **kw):
+        paths.append(str(url))
+        return await real(self, method, url, *a, **kw)
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", spy)
+    return paths
+
+
+@pytest.mark.parametrize("bad_id", ["../project/llm-key", "x/run", "..", ".", ""])
+async def test_an_id_that_would_leave_its_route_is_refused_before_sending(
+    client, sync_db, make_workspace, tools, sent_paths, bad_id
+):
+    """Interpolated raw, `delete_evaluator("../project/llm-key")` was `DELETE /api/project/llm-key`
+    with the person's own rights. A `/` cannot be encoded away (Starlette decodes `%2F` before
+    routing), and `.`/`..` collapse in the client — so they are refused, as text."""
+    _proj, user, _key = await make_workspace("tools-path", "tools_key_path", "path@x.test")
+    out = await tools(tokens.issue_session(user.id))["delete_evaluator"].ainvoke(
+        {"evaluator_id": bad_id}
+    )
+    assert isinstance(out, str) and out.startswith("error:")
+    assert "not a valid id" in out
+    assert sent_paths == []
+
+
+@pytest.mark.parametrize(
+    "odd_id,wire",
+    [
+        ("%2e%2e", "/api/evaluators/%252e%252e"),
+        ("a?b=1", "/api/evaluators/a%3Fb%3D1"),
+        ("a#b", "/api/evaluators/a%23b"),
+    ],
+)
+async def test_odd_characters_stay_inside_the_segment(
+    client, sync_db, make_workspace, tools, sent_paths, odd_id, wire
+):
+    _proj, user, _key = await make_workspace("tools-odd", "tools_key_odd", "odd@x.test")
+    out = await tools(tokens.issue_session(user.id))["delete_evaluator"].ainvoke(
+        {"evaluator_id": odd_id}
+    )
+    assert sent_paths == [wire]
+    assert out.startswith("error: Tracely API 404")  # no such evaluator — and nothing else hit
+
+
+def test_api_path_encodes_each_id_as_one_segment():
+    from tracely.api.internal_client import api_path
+
+    assert api_path("/api/audits/{}/seeds/{}", "a b", "s#1") == "/api/audits/a%20b/seeds/s%231"
+    for bad in ("..", ".", "", "a/b"):
+        with pytest.raises(ValueError):
+            api_path("/api/cases/{}", bad)
+
+
+async def test_a_path_interpolated_by_hand_still_cannot_traverse():
+    """The backstop in `api_call` for a future call site that forgets `api_path`."""
+    from tracely.api.internal_client import api_call
+
+    for path in ("/api/evaluators/../project/llm-key", "/api/evaluators/x?y=1", "/api/x#y"):
+        with pytest.raises(ValueError, match="non-canonical"):
+            await api_call({}, "DELETE", path)
+
+
+def test_no_tool_interpolates_an_id_into_a_path():
+    """Ids reach a path only through `api_call`'s `path_ids`; an f-string path would bypass it."""
+    import pathlib
+    import re
+
+    import tracely
+
+    root = pathlib.Path(tracely.__file__).parent
+    for rel in ("services/assistant_tools.py", "api/mcp_server.py"):
+        src = (root / rel).read_text()
+        assert not re.search(r'f["\']/(api|auth)/', src), rel

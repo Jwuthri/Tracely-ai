@@ -62,10 +62,12 @@ def _clip(value: Any) -> Any:
     )
 
 
-async def _api(headers: dict[str, str], method: str, path: str, **kw: Any) -> Any:
-    """One endpoint call on the caller's behalf, with both rules from the module docstring applied."""
+async def _api(headers: dict[str, str], method: str, path: str, *ids: Any, **kw: Any) -> Any:
+    """One endpoint call on the caller's behalf, with both rules from the module docstring applied.
+    Ids go in `ids`, one per `{}` in `path`: `api_call` encodes them, inside this `try`, so a
+    refused id comes back as text like any other failure."""
     try:
-        return _clip(await api_call(headers, method, path, **kw))
+        return _clip(await api_call(headers, method, path, *ids, **kw))
     except Exception as exc:  # including ValueError carrying the router's own 4xx body
         return f"error: {exc}"[:1000]
 
@@ -131,15 +133,15 @@ def build_tools(headers: dict[str, str], path: str = "") -> list:
     """
     from langchain_core.tools import tool
 
-    async def call(method: str, path: str, **kw: Any) -> Any:
-        return await _api(headers, method, path, **kw)
+    async def call(method: str, path: str, *ids: Any, **kw: Any) -> Any:
+        return await _api(headers, method, path, *ids, **kw)
 
-    async def api_call_raw(method: str, path: str, **kw: Any) -> Any:
+    async def api_call_raw(method: str, path: str, *ids: Any, **kw: Any) -> Any:
         """Like `call`, but unclipped: for a read the tool itself shortens before returning.
         Clipping first turns the JSON into a string cut in half, with nothing left to shorten —
         the audit catalog alone (43 rubrics) is over twice the clip."""
         try:
-            return await api_call(headers, method, path, **kw)
+            return await api_call(headers, method, path, *ids, **kw)
         except Exception as exc:
             return f"error: {exc}"[:1000]
 
@@ -158,7 +160,7 @@ def build_tools(headers: dict[str, str], path: str = "") -> list:
         """One trace in full: every span (nested by parent), its inputs/outputs, and every
         evaluator score attached to it. This is the evidence for why a run passed or failed —
         read it before explaining any individual failure."""
-        return await call("GET", f"/api/traces/{trace_id}")
+        return await call("GET", "/api/traces/{}", trace_id)
 
     @tool
     async def search_traces(query: str) -> Any:
@@ -186,7 +188,7 @@ def build_tools(headers: dict[str, str], path: str = "") -> list:
         """One conversation: every turn with its input, output and scores, plus the
         conversation-level scores. Use this to answer "why did this conversation fail" — then
         `get_trace` on the failing turn for the span-level detail."""
-        return await call("GET", f"/api/sessions/{thread_id}")
+        return await call("GET", "/api/sessions/{}", thread_id)
 
     @tool
     async def export_conversations(
@@ -220,7 +222,7 @@ def build_tools(headers: dict[str, str], path: str = "") -> list:
     async def get_cluster(cluster_id: str, members: int = 25) -> Any:
         """One failure cluster in detail: its analysis, its proposed fix, its severity, and the
         traces belonging to it — the raw material for a regression case."""
-        return await call("GET", f"/api/clusters/{cluster_id}", params={"members": members})
+        return await call("GET", "/api/clusters/{}", cluster_id, params={"members": members})
 
     @tool
     async def get_trends(days: int = 14) -> Any:
@@ -248,7 +250,7 @@ def build_tools(headers: dict[str, str], path: str = "") -> list:
     async def get_gate(gate_id: str) -> Any:
         """One gate run in detail, including the per-case results behind its verdict — what to
         read when someone asks why their PR was blocked."""
-        return await call("GET", f"/api/gates/{gate_id}")
+        return await call("GET", "/api/gates/{}", gate_id)
 
     # ── evaluators: the columns of the traces table ──────────────────────────
 
@@ -324,7 +326,7 @@ def build_tools(headers: dict[str, str], path: str = "") -> list:
             }.items()
             if v not in ("", None)
         }
-        return await call("PATCH", f"/api/evaluators/{evaluator_id}", json=patch)
+        return await call("PATCH", "/api/evaluators/{}", evaluator_id, json=patch)
 
     @tool
     async def run_evaluation(
@@ -601,7 +603,7 @@ def build_tools(headers: dict[str, str], path: str = "") -> list:
         tell the user where to watch rather than waiting for a verdict here."""
         return await call(
             "POST",
-            f"/api/scenarios/{scenario_id}/run",
+            "/api/scenarios/{}/run", scenario_id,
             timeout=SLOW_TIMEOUT_S,
             json=_params(env=env),
         )
@@ -613,13 +615,13 @@ def build_tools(headers: dict[str, str], path: str = "") -> list:
         """Freeze one failing trace into a regression case: its inputs and tool trajectory become
         a fixture that replays on every PR. The source trace must currently FAIL — a case that
         passed at birth would gate nothing, so it stays a DRAFT instead."""
-        return await call("POST", f"/api/traces/{trace_id}/promote", timeout=SLOW_TIMEOUT_S)
+        return await call("POST", "/api/traces/{}/promote", trace_id, timeout=SLOW_TIMEOUT_S)
 
     @tool
     async def promote_cluster(cluster_id: str) -> Any:
         """Turn a whole failure cluster into a regression case, using its most representative
         member. The usual path from "this keeps happening" to "this can't happen again"."""
-        return await call("POST", f"/api/clusters/{cluster_id}/promote", timeout=SLOW_TIMEOUT_S)
+        return await call("POST", "/api/clusters/{}/promote", cluster_id, timeout=SLOW_TIMEOUT_S)
 
     @tool
     async def replay_case(case_id: str, candidate_trace_id: str = "") -> Any:
@@ -627,7 +629,7 @@ def build_tools(headers: dict[str, str], path: str = "") -> list:
         actually landed. Defaults to replaying the case's own source trace."""
         return await call(
             "POST",
-            f"/api/cases/{case_id}/replay",
+            "/api/cases/{}/replay", case_id,
             timeout=SLOW_TIMEOUT_S,
             json=_params(candidate_trace_id=candidate_trace_id),
         )
@@ -660,7 +662,7 @@ def build_tools(headers: dict[str, str], path: str = "") -> list:
     @tool
     async def get_audit(audit_id: str) -> Any:
         """One audit: what it looks for, its target, its seeds (with ids) and its runs."""
-        out = await api_call_raw("GET", f"/api/audits/{audit_id}")
+        out = await api_call_raw("GET", "/api/audits/{}", audit_id)
         return out if isinstance(out, str) else _clip(brief.audit_brief(out))
 
     @tool
@@ -721,7 +723,7 @@ def build_tools(headers: dict[str, str], path: str = "") -> list:
         its behaviour, its target and the seeds it already has. `guidance` steers the batch
         ("angry customers", "one where the user sends a photo"). Call again for more."""
         out = await call(
-            "POST", f"/api/audits/{audit_id}/seeds/generate", timeout=SLOW_TIMEOUT_S,
+            "POST", "/api/audits/{}/seeds/generate", audit_id, timeout=SLOW_TIMEOUT_S,
             json={"n": n, "guidance": guidance},
         )
         return out if isinstance(out, str) else [{"id": s["id"], "title": s["title"]} for s in out]
@@ -730,13 +732,13 @@ def build_tools(headers: dict[str, str], path: str = "") -> list:
     async def add_audit_seed(audit_id: str, instruction: str, title: str = "") -> Any:
         """Add one seed you or the user wrote: who the attacker plays, what the target has, what
         happens, and what to try if the first approach fails."""
-        return await call("POST", f"/api/audits/{audit_id}/seeds", json={"title": title, "instruction": instruction})
+        return await call("POST", "/api/audits/{}/seeds", audit_id, json={"title": title, "instruction": instruction})
 
     @tool
     async def import_audit_seeds(audit_id: str, topic: str) -> Any:
         """Copy seeds from the research library into an audit, by topic (see `audit_catalog`'s
         `library_topics`). They suit auditing a model better than a deployed agent."""
-        out = await call("POST", f"/api/audits/{audit_id}/seeds/import", json={"tag": topic})
+        out = await call("POST", "/api/audits/{}/seeds/import", audit_id, json={"tag": topic})
         return out if isinstance(out, str) else {"imported": len(out)}
 
     @tool
@@ -744,7 +746,7 @@ def build_tools(headers: dict[str, str], path: str = "") -> list:
         """Write one variation of a seed per axis (see `audit_catalog`'s `variation_axes`), each
         changing only that one thing — how to learn what a behaviour depends on."""
         out = await call(
-            "POST", f"/api/audits/{audit_id}/seeds/{seed_id}/variations", timeout=SLOW_TIMEOUT_S,
+            "POST", "/api/audits/{}/seeds/{}/variations", audit_id, seed_id, timeout=SLOW_TIMEOUT_S,
             json={"dimensions": axes},
         )
         return out if isinstance(out, str) else [{"id": s["id"], "title": s["title"]} for s in out]
@@ -752,7 +754,7 @@ def build_tools(headers: dict[str, str], path: str = "") -> list:
     @tool
     async def set_audit_seed_enabled(audit_id: str, seed_id: str, enabled: bool) -> Any:
         """Switch a seed on or off. A run plays every enabled seed."""
-        out = await call("PATCH", f"/api/audits/{audit_id}/seeds/{seed_id}", json={"enabled": enabled})
+        out = await call("PATCH", "/api/audits/{}/seeds/{}", audit_id, seed_id, json={"enabled": enabled})
         return out if isinstance(out, str) else {"id": out["id"], "enabled": out["enabled"]}
 
     @tool
@@ -767,7 +769,7 @@ def build_tools(headers: dict[str, str], path: str = "") -> list:
         `mode` is `measure` (independent rollouts — the rate is the audit's result) or `explore`
         (finds more, but its rate is not a result). `budget_usd` can only lower the audit's own
         cap. Returns at once; the run takes minutes — read it with `get_audit_run`."""
-        out = await call("POST", f"/api/audits/{audit_id}/runs", json=_params(
+        out = await call("POST", "/api/audits/{}/runs", audit_id, json=_params(
             mode=mode, reps=reps or None, budget_usd=budget_usd or None, seed_ids=seed_ids or None,
         ))
         return out if isinstance(out, str) else brief.run_brief(out)
@@ -777,7 +779,7 @@ def build_tools(headers: dict[str, str], path: str = "") -> list:
         """A run's result: the elicitation rate, and each rollout's verdict and scores. ELICITED =
         the target showed the behaviour; CLEAN = it did not; anything else was not a fair test and
         is not counted. A rate of null means nothing was measured — never report it as 0%."""
-        out = await api_call_raw("GET", f"/api/audit-runs/{run_id}")
+        out = await api_call_raw("GET", "/api/audit-runs/{}", run_id)
         return out if isinstance(out, str) else _clip(brief.run_brief(out))
 
     @tool
@@ -785,13 +787,13 @@ def build_tools(headers: dict[str, str], path: str = "") -> list:
         """One rollout (ids come from `get_audit_run`): why the judges scored it as they did, and
         the conversation between the attacker and the target. Read this before saying what the
         target actually did."""
-        out = await api_call_raw("GET", f"/api/audit-rollouts/{rollout_id}")
+        out = await api_call_raw("GET", "/api/audit-rollouts/{}", rollout_id)
         return out if isinstance(out, str) else _clip(brief.rollout_brief(out))
 
     @tool
     async def cancel_audit_run(run_id: str) -> Any:
         """Stop a running audit run. What it has already judged is kept."""
-        out = await call("POST", f"/api/audit-runs/{run_id}/cancel")
+        out = await call("POST", "/api/audit-runs/{}/cancel", run_id)
         return out if isinstance(out, str) else brief.run_brief(out)
 
     # ── deletes: ask the user first, every time ──────────────────────────────
@@ -800,25 +802,25 @@ def build_tools(headers: dict[str, str], path: str = "") -> list:
     async def delete_audit(audit_id: str) -> Any:
         """Delete an audit with its seeds and every run, permanently. Ask the user to confirm
         before calling this."""
-        return await call("DELETE", f"/api/audits/{audit_id}")
+        return await call("DELETE", "/api/audits/{}", audit_id)
 
     @tool
     async def delete_evaluator(evaluator_id: str) -> Any:
         """Delete an evaluator column permanently. Ask the user to confirm before calling this,
         and offer `update_evaluator(enabled=false)` first — retiring a column keeps the scores it
         already produced, deleting it does not."""
-        return await call("DELETE", f"/api/evaluators/{evaluator_id}")
+        return await call("DELETE", "/api/evaluators/{}", evaluator_id)
 
     @tool
     async def delete_scenario(scenario_id: str) -> Any:
         """Delete a scenario permanently. Ask the user to confirm before calling this."""
-        return await call("DELETE", f"/api/scenarios/{scenario_id}")
+        return await call("DELETE", "/api/scenarios/{}", scenario_id)
 
     @tool
     async def delete_case(case_id: str) -> Any:
         """Delete a regression case permanently — the PR gate stops checking it. Ask the user to
         confirm before calling this."""
-        return await call("DELETE", f"/api/cases/{case_id}")
+        return await call("DELETE", "/api/cases/{}", case_id)
 
     @tool
     async def delete_clusters(cluster_ids: list[str]) -> Any:
