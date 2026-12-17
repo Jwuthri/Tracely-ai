@@ -23,6 +23,8 @@ import jwt
 from jwt import PyJWKClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import dataclasses
+
 from tracely.auth import queries
 from tracely.auth.principal import AuthError, Principal, select_membership
 from tracely.config import settings
@@ -87,12 +89,31 @@ async def resolve_clerk_jwt(
         org_id=claims.get("org_id"),
         role=_role_from_claims(claims),
     )
+    token_org = claims.get("org_id") or None
+    principal = dataclasses.replace(principal, clerk_org_id=token_org)
     # X-Tracely-Project override: only honor a project the user is actually a member of
     if not x_project or x_project == principal.project_id:
         return principal
     target = await select_membership(principal.user_id, x_project, session, kind="clerk")
-    if target.organization_id and target.organization_id != principal.organization_id:
-        org = await queries.get_organization(session, target.organization_id)
-        if org is not None and provisioning.is_clerk_company_org(org):
-            raise AuthError(403, "switch to that organization in Clerk first")
-    return target
+    project = await queries.get_project(session, target.project_id)
+    mirrored = await queries.clerk_orgs_mirrored(
+        session, [target.organization_id] if target.organization_id else []
+    )
+    if project is None or not reachable(
+        project.source, project.external_id, mirrored.get(target.organization_id, set()), token_org
+    ):
+        raise AuthError(403, "switch to that organization in Clerk first")
+    return dataclasses.replace(target, clerk_org_id=token_org)
+
+
+def reachable(
+    source: str, external_id: str | None, mirrored: set[str], token_org: str | None
+) -> bool:
+    """May a session whose token names `token_org` enter this workspace? Not a Clerk org's own
+    workspace unless it is the token's org; not any workspace of an org that mirrors Clerk orgs
+    (`queries.clerk_orgs_mirrored`) unless the token's org is one of them. Everything else —
+    personal accounts, Tracely-native orgs — is decided by our own membership rows."""
+    ext = external_id or ""
+    if source == "clerk" and ext and not ext.startswith("user:") and ext != token_org:
+        return False
+    return not mirrored or token_org in mirrored
