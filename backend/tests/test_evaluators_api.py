@@ -568,3 +568,48 @@ async def test_dependencies_across_passes_are_rejected(client, sync_db):
         "run_if": [{"column": "tracely.run.intent", "field": "label", "op": "in", "values": ["x"]}]},
     })
     assert batch.status_code == 400 and "sequential" in batch.json()["detail"], batch.text
+
+
+async def test_an_ingest_key_cannot_move_a_column_to_another_level(
+    client, sync_db, make_workspace, monkeypatch
+):
+    """Moving a column retracts every verdict it produced — the very effect DELETE refuses an
+    ingest key. A leaked CI key must cost traces, not a column's history."""
+    import tracely.api.routers.evaluators as evaluators_router
+
+    retracted: list[str] = []
+    monkeypatch.setattr(evaluators_router, "_retract_scores", lambda pid, name: retracted.append(name))
+    await make_workspace("ws", "tk_ci_key", "o@x.test")
+    h = _bearer("tk_ci_key")
+    created = await client.post("/api/evaluators", headers=h, json={
+        "name": "Correctness", "level": "AGENT_RUN",
+        "config": {"prompt": "Is it right?", "output_type": "boolean"}})
+    assert created.status_code == 200, created.text
+    eid = created.json()["id"]
+
+    moved = await client.patch(f"/api/evaluators/{eid}", headers=h, json={"level": "SPAN"})
+    assert moved.status_code == 403
+    assert retracted == []
+    listed = await client.get("/api/evaluators", headers=h)
+    assert next(e for e in listed.json() if e["id"] == eid)["level"] == "AGENT_RUN"
+
+    # the same level, and edits that retract nothing, still go through with the key (MCP)
+    same = await client.patch(f"/api/evaluators/{eid}", headers=h, json={"level": "AGENT_RUN"})
+    renamed = await client.patch(f"/api/evaluators/{eid}", headers=h, json={"name": "Right?"})
+    assert (same.status_code, renamed.status_code) == (200, 200)
+    assert retracted == []
+
+
+async def test_a_signed_in_user_can_move_a_column(client, sync_db, monkeypatch):
+    import tracely.api.routers.evaluators as evaluators_router
+
+    retracted: list[str] = []
+    monkeypatch.setattr(evaluators_router, "_retract_scores", lambda pid, name: retracted.append(name))
+    tok = await _owner_token(client)
+    created = await client.post("/api/evaluators", headers=_bearer(tok), json={
+        "name": "Correctness", "level": "AGENT_RUN",
+        "config": {"prompt": "Is it right?", "output_type": "boolean"}})
+    eid = created.json()["id"]
+    moved = await client.patch(f"/api/evaluators/{eid}", headers=_bearer(tok), json={"level": "SPAN"})
+    assert moved.status_code == 200, moved.text
+    assert retracted == ["custom.correctness"]

@@ -183,7 +183,8 @@ async def update_evaluator(
     """Patch an evaluator — only the fields you pass change. `enabled=False` retires a column
     without losing the scores it already produced. `config` REPLACES the whole config: read it
     with list_evaluators, change what you need (e.g. add `run_if`), send all of it back. `sampling` (0.0–1.0) grades a deterministic
-    fraction of traces; `target_agent` / `target_env` scope it to one agent or environment."""
+    fraction of traces; `target_agent` / `target_env` scope it to one agent or environment.
+    Changing `level` deletes the column's existing scores, so an ingest key is refused it (403)."""
     patch = {
         k: v
         for k, v in {

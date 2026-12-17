@@ -17,7 +17,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from tracely.api.auth import get_project_id, require_user
+from tracely.api.auth import USER_ROLES, get_principal, get_project_id, require_user
+from tracely.auth import Principal
 from tracely.domain.evaluation import conditions, decision
 from tracely.domain.evaluation.evaluators import TEMPLATES
 from tracely.domain.evaluation.evaluators.llm_judge import OUTPUT_TYPES
@@ -479,8 +480,9 @@ async def create_evaluator(
 
 @router.patch("/evaluators/{evaluator_id}")
 async def update_evaluator(
-    evaluator_id: str, body: EvaluatorUpdate, project_id: str = Depends(get_project_id)
+    evaluator_id: str, body: EvaluatorUpdate, principal: Principal = Depends(get_principal)
 ) -> dict:
+    project_id = principal.project_id
     if body.level is not None and body.level not in VALID_LEVELS:
         raise HTTPException(status_code=400, detail=f"level must be one of {sorted(VALID_LEVELS)}")
 
@@ -504,6 +506,16 @@ async def update_evaluator(
                 patch.get("config", existing.config or {}), existing.score_name,
             )
             level_changed = "level" in patch and patch["level"] != existing.level
+            if level_changed and principal.role not in USER_ROLES:
+                # A move retracts every verdict the column produced (below) — the effect DELETE
+                # refuses an ingest key for. Other edits stay open to it (MCP `update_evaluator`).
+                raise HTTPException(
+                    status_code=403,
+                    detail=(
+                        "changing an evaluator's level deletes its scores, so it needs a "
+                        "signed-in user, not an ingest key"
+                    ),
+                )
             e = repo.evaluator_update(s, project_id, evaluator_id, patch)
             return None if e is None else (_evaluator_dict(e), level_changed)
 
