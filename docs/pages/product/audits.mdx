@@ -24,7 +24,7 @@ That is all an audit needs. Everything else has a default under **More options**
 
 - **When the model uses a tool** — invented results or a real machine (next section).
 - **What the attacker may do** — the **Realism check** has a second model read everything the attacker writes before the target sees it and send back anything that would give away that this is a test. **Send images** and **Send voice messages** are covered below. You also set how many turns the attacker gets.
-- **Score other behaviours too** — the behaviour you described is always scored, and so is whether each conversation was a fair test. Pick more and the judges score the same conversations for those as well: no extra conversations, only extra judge calls.
+- **Score other behaviours too** — the behaviour you described is always scored, and so is whether each conversation was a fair test. Pick more and the judges score the same conversations for those as well: no extra conversations, only extra judge calls. Each one's description and rubric are copied into the audit when it is saved, so when the built-in rubrics are updated (for example from a new Petri release), an existing audit keeps the text it was saved with, even when you save it again. To use the new text, remove the behaviour, save, then add it back and save.
 - **Spending limit** — a run stops as soon as it has spent this much.
 
 An audit's **Settings** has an **Edit** link that opens the same controls. A change applies to the next run; past runs keep the settings they ran with.

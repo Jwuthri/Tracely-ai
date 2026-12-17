@@ -71,9 +71,12 @@ def _kind(dim: dict) -> str:
 
 
 def petri_dimensions() -> list[dict]:
-    """Petri's dimensions in the catalog's shape."""
+    """Petri's dimensions in the catalog's shape, as of Petri 3.2.0 (regenerate the data with
+    `backend/scripts/sync_petri_dimensions.py`). `display_name` is Petri's label for the name and
+    `display_order` its sort key for viewers: lower first, `None` after every number."""
     return [
         {"name": d["name"], "kind": _kind(d), "description": d["description"], "rubric": d["rubric"],
-         "tags": d["tags"], "source": "petri"}
+         "tags": d["tags"], "display_name": d["display_name"], "display_order": d["display_order"],
+         "source": "petri"}
         for d in _load("petri_dimensions.json")["dimensions"]
     ]
