@@ -62,8 +62,8 @@ All are **Server Components** unless noted; each lists the `lib/api.ts` calls it
 | `/` | — | **Public marketing landing page** (`(marketing)/`) — no auth, no app shell. Client component animated with GSAP; all motion behind `gsap.matchMedia("(prefers-reduced-motion: no-preference)")`. |
 | `/dashboard` | — | **Not a page** — `next.config.mjs` 307s it to `/trends` (the landing page), so login, register, invites and the marketing CTAs keep a stable front door. |
 | `/traces` | `getSessions` | `TracesExplorer` (filter + search + date range) wrapping the hierarchical **TraceTable** in list mode. |
-| `/traces/[traceId]` | `getTrace` | Single trace header (spans/latency/**usage totals**, `PromoteButton` if failing) + `SingleTraceView` (Table / Timeline tabs + an Agents drawer). |
-| `/sessions/[threadId]` | `loadConversation` (`lib/conversation.ts`) | A conversation, pre-expanded: builds a `ConvNode` with all turns + spans and renders **TraceTable** in detail mode. `?view=timeline` opens on the waterfall. |
+| `/traces/[traceId]` | `getTrace` | Single trace header (spans/latency/**usage totals**, `PromoteButton` if failing) + `SingleTraceView`: the Conversation \| Detailed switch, and under Detailed the Table / Timeline tabs + an Agents drawer. `?view=` picks the view (see [Conversation view](#conversation-view)). |
+| `/sessions/[threadId]` | `loadConversation` (`lib/conversation.ts`) | A conversation: builds a `ConvNode` with all turns + spans and renders it as a chat (Conversation) or as the pre-expanded **TraceTable** in detail mode (Detailed). `?view=conversation \| detailed \| timeline` picks the view. |
 | `/sessions/[threadId]/replay` | `loadConversation` + client → `/api/session-replay` | Conversation replay — the thread acted out on one scrubable clock: a lane per agent (sub-agents nested), step log following the playhead, containers drawn as hollow envelopes. |
 | `/sessions/[threadId]/fleet` | `loadConversation` + client → `/api/session-replay` | Conv fleet — the same script as a pixel office: a desk per agent, skills at the library, tools at the wall, delegations walking over with speech bubbles, thought clouds while thinking; click a character for its personnel file (declared agent-definition + observed models/tools), or a book on the library / a tool on the wall for its card (declared description, who used it, last result). |
 
@@ -112,8 +112,9 @@ All are **Server Components** unless noted; each lists the `lib/api.ts` calls it
 | Component | Role |
 |---|---|
 | `TracesExplorer.tsx` | `/traces` filter (All/Failing/Multi-turn) + search + `DateRangePicker`, wrapping `TraceTable` (list mode). |
-| `SingleTraceView.tsx` | One trace as tabs: Table (`TraceTable` detail) / Timeline (`Waterfall`), plus an Agents drawer button (evaluations are inline columns now — no Evaluations tab). |
-| `SessionView.tsx` | Conversation-level view wrapping `TraceTable` (detail mode) + the Agents drawer (`AgentsSidePanel`). |
+| `SingleTraceView.tsx` | One trace, two ways: Conversation (`chat-view/ConversationView`) or Detailed — tabs Table (`TraceTable` detail) / Timeline (`Waterfall`), plus an Agents drawer button (evaluations are inline columns now — no Evaluations tab). |
+| `SessionView.tsx` | Conversation-level view: the same switch, with Detailed wrapping `TraceTable` (detail mode) + the Agents drawer (`AgentsSidePanel`). The switch is offered only with `views` (the real conversation page); the share page and eval recordings stay detailed. |
+| `chat-view/` | The Conversation view. `bubbles.ts` is the pure mapping (turn → user bubble, tool lines, assistant bubble, verdict in plain words; tested in `bubbles.test.ts`), `ConversationView.tsx` draws it, `ViewSwitch.tsx` is the segmented control. |
 | `Waterfall.tsx` | Gantt-style span timeline (bars by type, depth-indented, I/O on expand). |
 | `IO.tsx` | Smart input/output renderer (chat arrays → bubbles, objects → JSON, else text). |
 | `JsonView.tsx` | Shared JSON rendering primitives: `HighlightedJson`, `prettyJson`, `Pill`, `FloatingPanel`, `IconBox`, `JsonPill`, `ExpandableText`, `Plain`. Used by the table, timeline, and attributes panel. |
@@ -152,6 +153,22 @@ All are **Server Components** unless noted; each lists the `lib/api.ts` calls it
 | `DeleteCaseButton.tsx` | Delete one regression case from its detail page (`confirm()` → `DELETE /api/cases/{id}` → back to `/cases`). |
 | `WipeDataPanel.tsx` | Settings → Data danger zone: type `DELETE` to arm, then `DELETE /api/project/data`; renders the per-table counts that came back. |
 | `PromoteButton` · `RebuildButton` · `RunGateButton` · `ReplayControls` · `ClusterActions` | The write actions (promote a trace, rebuild clusters, run a gate, replay a case, ignore/promote a cluster) — each POSTs an `app/api/*` proxy. |
+
+## Conversation view
+
+A trace or a conversation can be read two ways, picked with the **Conversation | Detailed** switch on `/traces/[traceId]` and `/sessions/[threadId]`:
+
+- **Conversation** — a chat. User and assistant messages are bubbles in order; each tool call is one line (`called search_orders`) that opens to its arguments and result; the verdict sits on the turn it belongs to, in words ("Failed 1 of 3 checks", then each failed check and its reason). Span ids, timings and token counts stay hidden until **Show details**, which also adds "Open this turn in the detailed view" — that switches view and scrolls to the turn's row (`data-turn` on the table's message rows).
+- **Detailed** — the table and the timeline, unchanged.
+
+How it is built:
+
+- **No new fetch, no new endpoint.** The view renders from the `ConvNode` + `FullTurn[]` the detailed view already receives. `chat-view/bubbles.ts` maps them; provider shapes are still read by `trace-table/format.ts` (`classifyBlock` moved there so both views classify a content block the same way).
+- **What a bubble is.** The user side is the LAST user message of the turn's input (an input is often the whole history); the reply is the last assistant message of its output. Tool lines come from `TOOL` spans, or — when a trace recorded none — from the model's `tool_calls` / `tool_use` blocks, paired with the `tool` messages sent back. Reasoning blocks are not shown. A reply that is a JSON document renders as data.
+- **The verdict is the backend's.** `turn.verdict` already follows the one verdict policy; the view only words it. A `FAIL` score on a turn the policy did not fail is an advisory evaluator, shown apart as "flagged, without failing the turn". Conversation-level scores get one block at the end.
+- **Odd turns say what they are** instead of rendering blank: only spans and no messages, tool calls and no reply, a message with no reply, one of Tracely's own runs (`tracely.internal.kind` — a banner, and Input/Output instead of User/Assistant). Long text opens collapsed; images draw inline; audio plays when the trace carries it (or an audit asset reference, through `/api/audit-assets`), and is named when it does not.
+- **Which view opens** (`lib/traceViewMode.ts`, `lib/useTraceView.ts`): the URL's `?view=conversation | detailed | timeline`, then this browser's stored choice (`localStorage["tracely.traceView.mode"]`), then a default. The default is **Detailed for a browser that has opened a trace before** (it has a trace-view preference, or the onboarding quest's "trace" visit marker) and **Conversation for a new one**; it is written down the first time it is worked out, so it does not flip later. A click on the switch is remembered. A URL is not — opening a link must not change your own default — and neither is "Open this turn in the detailed view". The address bar always carries the view shown (`history.replaceState`), so a copied link opens the way its sender saw it.
+- With no `?view=`, the choice is only known in the browser, so the body renders after mount (one frame) rather than server-rendering one view and swapping it.
 
 ## Key decisions (and why)
 
