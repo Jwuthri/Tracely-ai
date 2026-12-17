@@ -32,6 +32,9 @@ _SPAN_COLS = [
     "caller_agent_id", "callee_agent_id",
     # the span attribute map — replay execution evidence (`tracely.replay.*`) is read from it
     "metadata",
+    # non-empty on Tracely's own recordings (`domain/introspection.py`): `EvaluationService`
+    # refuses to grade a trace or thread whose spans carry it, so it must be read here.
+    "internal_kind",
     # per-span spend, summed in ClickHouse (same idiom as the ops readers) — the replay's
     # cost ticker reads these; harmless extras for every other _SPAN_COLS consumer.
     "toUInt64(arraySum(mapValues(usage_details))) AS tokens",

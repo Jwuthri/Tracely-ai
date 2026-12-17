@@ -68,6 +68,7 @@ SPAN_COLS = [
     "caller_agent_id",
     "callee_agent_id",
     "metadata",
+    "internal_kind",  # the evaluation guard reads it (see the ClickHouse list)
     "tokens",
     "cost",
 ]
