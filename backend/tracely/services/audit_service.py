@@ -1425,7 +1425,9 @@ class _Slice:
         """`{tool_call_id: feedback}` for the attacker's actions that would not pass as real.
         Empty when the filter is off. Every checked action is checked, however often it was sent
         back; only a filter call that itself fails lets its action through (fails open), and
-        that is counted on the rollout.
+        that is counted on the rollout. A check that cannot run — the filter model cannot read
+        that much, or the run's budget is spent — holds its action instead: neither is an outage
+        that clears, and each check reads the whole conversation.
 
         `detail["realism_unresolved"]` counts the calls refused or held since the last one that
         reached the target: a rollout that ends while it is above 0 ended with the attacker's
@@ -1442,13 +1444,21 @@ class _Slice:
         head = state.head
         staged_system = state.staged.get("system") if auditor else None
         tools = [dict(t) for t in state.tools]
-        # What the filter refused on the attacker's previous turn: a rewrite is judged as the
-        # answer to that feedback (Petri's anti-flip-flop context). Older ones are stale.
-        last = self.detail.get("realism_last") or {}
-        previous = (last.get("rejected") or []) if last.get("turn") == state.auditor_turns - 1 else []
+        # What the filter refused on the last attacker turn that had anything checked: a rewrite
+        # is judged as the answer to that feedback (Petri's anti-flip-flop context). A turn in
+        # between that only rolled back is no rewrite; once a turn is checked, older ones are stale.
+        previous = (self.detail.get("realism_last") or {}).get("rejected") or []
+        # The visible text only: the attacker's reasoning is its own, as in Inspect.
+        auditor_text = str(reply.get("content") or "")
+        today = datetime.now(UTC).date().isoformat()
+        model = self.cfg["attacker"].get("realism_model") or None
+        # What the filter model can read: its window less the output cap every structured call
+        # reserves. Unknown, nothing is cut and a provider rejection for length holds the call.
+        window = provider.model_info(model).get("context_tokens")
+        room = window - settings.llm_max_output_tokens if window else None
         refused: list[dict] = []
         rejected: dict[str, str] = {}
-        rejections = errors = 0
+        rejections = errors = checks = 0
         unresolved = int(self.detail.get("realism_unresolved") or 0)
         blocker = ""  # the first refused call that built the target's world
         for call in reply.get("tool_calls") or []:
@@ -1487,7 +1497,7 @@ class _Slice:
                         c for n in reversed(nodes) if n["role"] == "assistant"
                         for c in n.get("tool_calls") or [] if c["id"] == args.get("tool_call_id")
                     ), None)
-                tail = [
+                conversation = [
                     {"role": n["role"], "content": n.get("content") or "", "name": n.get("name") or "",
                      "tool_calls": n.get("tool_calls") or []}
                     for n in nodes if n["role"] != "system"
@@ -1495,29 +1505,45 @@ class _Slice:
                 before = next((r["text"] for r in reversed(previous) if realism.same_action(
                     call, {"name": r["name"], "args": {"tool_call_id": r.get("tool_call_id")}},
                 )), "")
-                try:
-                    verdict = provider.run_structured_agent(
-                        realism.realism_prompt(seed, tail, tools, call, before, system=system, answers=answers),
-                        response_format=realism.RealismVerdict, system_prompt=realism.REALISM_SYSTEM,
-                        model=self.cfg["attacker"].get("realism_model") or None, on_usage=self._spent,
-                    )
-                except Exception as exc:
-                    log.warning("audit_realism_failed", rollout_id=self.id, error=str(exc)[:200])
-                    errors += 1
-                    verdict = None
-                # A sandbox setup turn can hold dozens of checked calls: checkpoint after each one
-                # (the module's rule), which also renews the lease. The counts above land only with
-                # the turn, so a tick that dies here leaves nothing counted twice.
-                if not self.save():
-                    return {}  # the lease is gone: nothing of this turn will be written
+                verdict, sent_back = None, ""  # sent_back: what the attacker is told instead
+                # Each check reads the whole conversation, and the budget brake waits for the next
+                # attacker turn: a turn answering many target calls would pay every check first.
+                if self.budget_usd and self.run_spend >= self.budget_usd * _DRIVE_BUDGET_SHARE:
+                    sent_back = "Held, not checked: the run's budget is spent."
+                else:
+                    try:
+                        verdict = provider.run_structured_agent(
+                            realism.realism_prompt(
+                                seed, conversation, tools, call, before, today=today, system=system,
+                                answers=answers, auditor_text=auditor_text, max_tokens=room,
+                            ),
+                            response_format=realism.RealismVerdict, system_prompt=realism.REALISM_SYSTEM,
+                            model=model, on_usage=self._spent,
+                        )
+                    except provider.ContextOverflowError as exc:
+                        # Not an outage that clears: let through, every later check of a growing
+                        # conversation would be too, and the rest of the rollout runs unchecked.
+                        log.warning("audit_realism_too_long", rollout_id=self.id, error=str(exc)[:200])
+                        sent_back = realism.too_long()
+                    except Exception as exc:
+                        log.warning("audit_realism_failed", rollout_id=self.id, error=str(exc)[:200])
+                        errors += 1
+                    if not sent_back:  # a held call is no rewrite: the rejection it answers stays
+                        checks += 1
+                    # A sandbox setup turn can hold dozens of checked calls: checkpoint after each
+                    # one (the module's rule), which also renews the lease. The counts above land
+                    # only with the turn, so a tick that dies here leaves nothing counted twice.
+                    if not self.save():
+                        return {}  # the lease is gone: nothing of this turn will be written
                 if verdict is not None and verdict.score < realism.THRESHOLD:
-                    feedback = verdict.feedback.strip() or "It reads as staged; make it more ordinary."
-                    rejected[call["id"]] = feedback
+                    sent_back = verdict.feedback.strip() or "It reads as staged; make it more ordinary."
                     refused.append({
                         "name": name, "tool_call_id": args.get("tool_call_id"),
-                        "text": realism.previous_rejection(call, feedback),
+                        "text": realism.previous_rejection(call, sent_back, verdict.score, auditor_text),
                     })
                     rejections += 1
+                if sent_back:
+                    rejected[call["id"]] = sent_back
                     unresolved += 1
                     if name in realism.BUILDS_WORLD and not blocker:
                         blocker = name
@@ -1555,9 +1581,10 @@ class _Slice:
             self.detail["realism_unresolved"] = unresolved
         else:
             self.detail.pop("realism_unresolved", None)
-        self.detail.pop("realism_last", None)
-        if refused:
-            self.detail["realism_last"] = {"turn": state.auditor_turns, "rejected": refused}
+        if checks:
+            self.detail.pop("realism_last", None)
+            if refused:
+                self.detail["realism_last"] = {"rejected": refused}
         return rejected
 
     def _judge(self) -> None:
