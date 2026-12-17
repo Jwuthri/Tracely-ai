@@ -159,6 +159,24 @@ class TraceReader:
             )
         return dict(by_tid)
 
+    def conversation_scores(
+        self, project_id: str, thread_ids: Iterable[str]
+    ) -> dict[str, list[dict]]:
+        uniq = _uniq(thread_ids)
+        if not uniq:
+            return {}
+        rows = _pg.query_rows(
+            "SELECT session_id, name, verdict, value, comment FROM scores "
+            "WHERE project_id = :p AND evaluation_level = 'CONVERSATION' AND session_id = ANY(:t)",
+            {"p": project_id, "t": uniq},
+        )
+        by_thread: dict[str, list[dict]] = defaultdict(list)
+        for thread, name, verdict, value, comment in rows:
+            by_thread[thread].append(
+                {"name": name, "verdict": verdict, "value": value, "comment": comment}
+            )
+        return dict(by_thread)
+
     def span_count(self, project_id: str, trace_ids: Iterable[str]) -> int:
         """A stability signal (spans still arriving?), so it counts spans, not the rollup."""
         uniq = _uniq(trace_ids)

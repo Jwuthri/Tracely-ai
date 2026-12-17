@@ -57,12 +57,18 @@ def db():
 class _Reader:
     """TraceReader stand-in: canned spans + pooled scores, zero span growth."""
 
-    def __init__(self, scores: dict | None = None, spans: dict | None = None):
+    def __init__(
+        self, scores: dict | None = None, spans: dict | None = None, conv: dict | None = None
+    ):
         self._scores = scores or {}
         self._spans = spans or {}
+        self._conv = conv or {}  # CONVERSATION-level rows: keyed by thread, no trace id
 
     def scores_by_trace(self, project_id, trace_ids):
         return {t: self._scores.get(t, []) for t in trace_ids}
+
+    def conversation_scores(self, project_id, thread_ids):
+        return {t: self._conv[t] for t in thread_ids if t in self._conv}
 
     def read_spans(self, project_id, trace_id):
         return self._spans.get(trace_id, [])
@@ -113,6 +119,24 @@ def test_transport_error_fails_the_conversation(db, monkeypatch):
     _svc(db, reader)._grade_conversations(PROJECT, [o])
     assert o.verdict == "FAIL"
     assert any("errored mid-run" in f for f in o.detail["failed_expectations"])
+
+
+def test_a_conversation_level_fail_sinks_the_conversation(db, monkeypatch):
+    """A CONVERSATION-level evaluator's score is stored on the thread with no trace id, so a
+    read by turn trace ids never saw it: the turns passed, the gate went green, and the Threads
+    view showed the same conversation failing."""
+    monkeypatch.setattr(settings, "gate_scenario_span_grace_s", 0)
+    reader = _Reader(
+        scores={"t1": [{"name": "turn_ok", "verdict": "PASS"}],
+                "t2": [{"name": "turn_ok", "verdict": "PASS"}]},
+        conv={"c1": [{"name": "goal_met", "verdict": "FAIL", "value": 0.0}],
+              "other": [{"name": "goal_met", "verdict": "PASS", "value": 1.0}]},
+    )
+    o = ScenarioOutcome(scenario_id="sc1", title="", conversation_id="c1", trace_ids=["t1", "t2"])
+    _svc(db, reader)._grade_conversations(PROJECT, [o])
+    assert o.verdict == "FAIL"
+    assert o.detail["failed_scores"] == ["goal_met"]
+    assert o.detail["scores"] == 3
 
 
 def test_drive_failure_without_turns_fails_not_skips(db, monkeypatch):

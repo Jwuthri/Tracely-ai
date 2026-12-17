@@ -77,3 +77,21 @@ def test_max_score_drop_makes_it_block(db, monkeypatch):  # noqa: F811
 def test_drop_below_max_score_drop_still_passes(db, monkeypatch):  # noqa: F811
     gate = _run(db, monkeypatch, 0.5)
     assert gate.status == "PASS" and gate.warnings
+
+
+def test_a_conversation_level_score_drop_is_reported(db, monkeypatch):  # noqa: F811
+    """CONVERSATION-level scores sit on the thread (`candidate_trace_id`), not on a turn's
+    trace, so a drop in a conversation evaluator used to be invisible here."""
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setattr(settings, "gate_scenario_span_grace_s", 0)
+    db.add(models.Scenario(id="sc1", project_id=PROJECT, agent_id="a1", title="s", kind="SCRIPTED", turns=[]))
+    now = datetime.now(timezone.utc)
+    _gate(db, "old", "PASS", ["t-old"], now - timedelta(days=1))
+    _gate(db, "new", "RUNNING", ["t-new"], now)
+    reader = _Reader(conv={
+        "c-old": [{"name": "resolved", "verdict": "PASS", "value": 0.9}],
+        "c-new": [{"name": "resolved", "verdict": "PASS", "value": 0.5}],
+    })
+    gate = _svc(db, reader=reader).grade_scenarios("new")
+    assert any(w.startswith("score drop: resolved -0.40") for w in gate.warnings)

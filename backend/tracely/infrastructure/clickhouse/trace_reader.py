@@ -251,6 +251,29 @@ class TraceReader:
             )
         return dict(by_tid)
 
+    def conversation_scores(
+        self, project_id: str, thread_ids: Iterable[str]
+    ) -> dict[str, list[dict]]:
+        """`{thread_id: [{name, verdict, value, comment}, ...]}` — the CONVERSATION-level scores
+        of each thread. Those rows are stored on the thread (`session_id`) with no trace id, so
+        `scores_by_trace` never returns them; the gate adds them to an emulated conversation's
+        pool so a conversation evaluator's FAIL reaches the verdict."""
+        uniq = sorted({t for t in thread_ids if t})
+        if not uniq:
+            return {}
+        rows = self.client.query(
+            "SELECT session_id, name, verdict, value, comment FROM scores FINAL "
+            "WHERE project_id = {p:String} AND evaluation_level = 'CONVERSATION' "
+            "AND session_id IN {t:Array(String)} AND is_deleted = 0",
+            parameters={"p": project_id, "t": uniq},
+        ).result_rows
+        by_thread: dict[str, list[dict]] = defaultdict(list)
+        for thread, name, verdict, value, comment in rows:
+            by_thread[thread].append(
+                {"name": name, "verdict": verdict, "value": value, "comment": comment}
+            )
+        return dict(by_thread)
+
     def span_count(self, project_id: str, trace_ids: Iterable[str]) -> int:
         """Total spans across `trace_ids`. The gate samples this to tell when a customer's own
         spans have finished arriving on an emulated conversation (count stops growing).

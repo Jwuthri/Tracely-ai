@@ -447,6 +447,9 @@ class GateService:
         if max_score_drop is not None:
             threshold = min(threshold, max_score_drop)
         current = {o.scenario_id: o.trace_ids for o in outcomes if o.scenario_id and o.trace_ids}
+        current_threads = {
+            o.scenario_id: o.conversation_id for o in outcomes if o.scenario_id in current
+        }
         if not current:
             return []
         baseline = self.session.execute(
@@ -464,37 +467,53 @@ class GateService:
         ).scalar_one_or_none()
         if baseline is None:
             return []
-        previous = {
-            gc.scenario_id: list((gc.detail or {}).get("trace_ids") or [])
+        baseline_cases = [
+            gc
             for gc in self.session.execute(
                 select(GateCase).where(
                     GateCase.gate_run_id == baseline.id, GateCase.scenario_id.is_not(None)
                 )
             ).scalars()
             if gc.scenario_id in current
+        ]
+        previous = {
+            gc.scenario_id: list((gc.detail or {}).get("trace_ids") or []) for gc in baseline_cases
         }
+        previous_threads = {gc.scenario_id: gc.candidate_trace_id for gc in baseline_cases}
         if not previous:
             return []
         scores = self.trace_reader.scores_by_trace(
             gate.project_id, [t for tids in (*current.values(), *previous.values()) for t in tids]
         )
+        # CONVERSATION-level scores are stored on the thread, not on a turn's trace.
+        thread_scores = self.trace_reader.conversation_scores(
+            gate.project_id, [*current_threads.values(), *previous_threads.values()]
+        )
 
-        def table(by_scenario: dict[str, list[str]]) -> dict[str, dict[str, list[float]]]:
+        def table(
+            by_scenario: dict[str, list[str]], threads: dict[str, str]
+        ) -> dict[str, dict[str, list[float]]]:
             out: dict[str, dict[str, list[float]]] = {}
             for sid, tids in by_scenario.items():
-                for tid in tids:
-                    for s in scores.get(tid, []):
-                        name, value = s.get("name") or "", s.get("value")
-                        # SKIP means "not graded" — its value says nothing about quality.
-                        if value is None or s.get("verdict") == "SKIP":
-                            continue
-                        if name.startswith("tracely.scenario."):
-                            continue
-                        out.setdefault(sid, {}).setdefault(name, []).append(float(value))
+                rows = [s for tid in tids for s in scores.get(tid, [])]
+                rows += thread_scores.get(threads.get(sid) or "", [])
+                for s in rows:
+                    name, value = s.get("name") or "", s.get("value")
+                    # SKIP means "not graded" — its value says nothing about quality.
+                    if value is None or s.get("verdict") == "SKIP":
+                        continue
+                    if name.startswith("tracely.scenario."):
+                        continue
+                    out.setdefault(sid, {}).setdefault(name, []).append(float(value))
             return out
 
         advisory = repositories.advisory_score_names(self.session, gate.project_id)
-        return score_drops(table(current), table(previous), threshold, exclude=advisory)
+        return score_drops(
+            table(current, current_threads),
+            table(previous, previous_threads),
+            threshold,
+            exclude=advisory,
+        )
 
     def _milestone_ci(self, gate: GateRun, candidate_spans: list[list]) -> None:
         """`ci_check_completed` — a REAL CI run graded the suite against a specific revision: it
@@ -736,6 +755,10 @@ class GateService:
                 if goal:
                     self._grade_attack(project_id, o, goal)
         scores_by_trace = self.trace_reader.scores_by_trace(project_id, all_traces)
+        # CONVERSATION-level scores live on the thread, not on any turn's trace.
+        scores_by_thread = self.trace_reader.conversation_scores(
+            project_id, [o.conversation_id for o in outcomes if o.trace_ids]
+        )
         advisory = repositories.advisory_score_names(self.session, project_id)
         for o in outcomes:
             error = str((o.detail or {}).get("error") or "")
@@ -749,6 +772,7 @@ class GateService:
                     o.verdict = "SKIP"  # scenario produced no turns at all
                 continue
             pooled = [s for tid in o.trace_ids for s in scores_by_trace.get(tid, [])]
+            pooled += scores_by_thread.get(o.conversation_id, [])
             o.verdict = conversation_verdict(pooled, advisory)
             o.detail = {**o.detail, "scores": len(pooled)}
             if error and o.verdict != "FAIL":
