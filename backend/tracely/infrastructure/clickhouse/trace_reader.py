@@ -9,6 +9,7 @@ parameter shapes, so a schema change touches one file.
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import timezone
 from typing import Any, Iterable
 
 from clickhouse_connect.driver.client import Client
@@ -99,10 +100,14 @@ class TraceReader:
 
     def trace_generations(self, project_id: str, trace_id: str) -> list[tuple]:
         """`(input, output, start_time)` of one trace's GENERATION spans — the ingest-time
-        "Agent workflow" root fill (was raw SQL inside `IngestionService`)."""
+        "Agent workflow" root fill (was raw SQL inside `IngestionService`).
+
+        `start_time` is tz-aware UTC, as the Postgres store returns it and as a batch's own spans
+        carry it: the caller sorts stored and in-flight spans together, and Python refuses to
+        compare the naive UTC that clickhouse-connect returns by default with an aware time."""
         return [
-            tuple(r)
-            for r in self.client.query(
+            (i, o, st.replace(tzinfo=timezone.utc) if st.tzinfo is None else st)
+            for i, o, st in self.client.query(
                 "SELECT input, output, start_time FROM events FINAL PREWHERE trace_id = {t:String} "
                 "WHERE project_id = {p:String} AND is_deleted = 0 AND type = 'GENERATION'",
                 parameters={"t": trace_id, "p": project_id},
