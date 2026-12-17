@@ -521,6 +521,27 @@ async def test_an_unpriced_model_on_the_workspaces_own_key_answers(db, monkeypat
     assert out["reply"] == "ok"
 
 
+@pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
+async def test_a_free_model_answers_on_our_key_whatever_the_catalog(db, monkeypatch, warm):
+    """The catalog prices a free model "0", read as "no price": refused while the catalog was
+    warm, allowed while it was cold (the fallback table says 0.00). A $0 model cannot defeat
+    the budget."""
+    import time
+
+    model = "inclusionai/ling-3.0-flash:free"
+    by_id = {model: {"name": "free", "prompt_per_mtok": None, "completion_per_mtok": None}}
+    monkeypatch.setattr(
+        provider, "_models_cache", {"ts": time.monotonic(), "by_id": by_id if warm else {}}
+    )
+    _on_our_key(monkeypatch, model)
+    monkeypatch.setattr(
+        svc.provider, "stream_agent",
+        lambda prompt, **kw: _stream({"type": "final", "text": "ok", "usage": {}}),
+    )
+    out = await turn("p1", "u1", chat_id=None, message="hi")
+    assert out["reply"] == "ok"
+
+
 async def test_with_no_budget_configured_an_unpriced_model_answers_on_our_key(db, monkeypatch):
     _on_our_key(monkeypatch, "openrouter/auto")
     monkeypatch.setattr(svc.settings, "assistant_budget_usd", 0.0)

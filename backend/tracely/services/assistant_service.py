@@ -265,6 +265,11 @@ def unpriced_on_our_credit(model: str) -> str:
         return ""  # no cap configured, so there is nothing for a missing price to defeat
     if provider.model_pricing(model) != (None, None):
         return ""
+    # OpenRouter's free variants. The catalog prices them "0", which `_per_mtok` reads as unknown
+    # (so that "not priced" stays distinct from "$0" in the cost columns), but a $0 model cannot
+    # defeat a budget. A variable price ("-1", `openrouter/auto`) has no such suffix.
+    if model.endswith(":free"):
+        return ""
     return (
         f"{model} has no known price, so this workspace's assistant budget cannot cap it. "
         "Pick a priced model in Settings → API keys, or add your own OpenRouter key."
