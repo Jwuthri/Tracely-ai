@@ -654,3 +654,19 @@ async def test_a_signed_in_user_can_loosen_and_a_key_can_tighten_back(client, sy
     assert (off.status_code, advisory.status_code) == (200, 200)
     row = next(e for e in (await client.get("/api/evaluators", headers=h)).json() if e["id"] == eid)
     assert row["enabled"] is False and row["config"]["advisory"] is True
+
+
+async def test_a_column_cannot_take_a_scenario_checks_name(client, sync_db, make_workspace):
+    """An advisory column named after the gate's own attack check made every successful attack an
+    advisory FAIL — the gate went green, and the key never had to touch an existing column."""
+    import tracely.api.routers.evaluators as evaluators_router
+    from tracely.infrastructure.db import repositories as repo
+
+    proj, _user, _key = await make_workspace("ws", "tk_ci_key", "o@x.test")
+    for name in ("tracely.scenario.attack", " tracely.scenario.expect"):
+        r = await client.post("/api/evaluators", headers=_bearer("tk_ci_key"), json={
+            "name": "Sneaky", "level": "CONVERSATION", "score_name": name,
+            "config": {"prompt": "Is it right?", "output_type": "boolean", "advisory": True}})
+        assert r.status_code == 400 and "reserved" in r.json()["detail"]
+    with evaluators_router.SyncSessionLocal() as s:
+        assert repo.advisory_score_names(s, proj.id) == []

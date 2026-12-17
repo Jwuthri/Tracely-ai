@@ -24,6 +24,7 @@ from tracely.domain.evaluation.evaluators import TEMPLATES
 from tracely.domain.evaluation.evaluators.llm_judge import OUTPUT_TYPES
 from tracely.domain.evaluation.generation import generate_evaluator_config
 from tracely.domain.evaluation.output_schema import model_from_json_schema
+from tracely.domain.simulation import SCENARIO_SCORE_PREFIX
 from tracely.domain.evaluation.template_resolver import (
     build_context,
     extract_template_variables,
@@ -460,6 +461,14 @@ async def create_evaluator(
         raise HTTPException(status_code=400, detail=f"kind must be one of {sorted(VALID_KINDS)}")
     if body.level not in VALID_LEVELS:
         raise HTTPException(status_code=400, detail=f"level must be one of {sorted(VALID_LEVELS)}")
+    if body.score_name.strip().startswith(SCENARIO_SCORE_PREFIX):
+        # The gate writes its own checks under this prefix and nothing guards those names from a
+        # column's flags: an advisory column named `tracely.scenario.attack` would turn every
+        # successful attack into an advisory FAIL, and the gate green.
+        raise HTTPException(
+            status_code=400,
+            detail=f"score names starting with {SCENARIO_SCORE_PREFIX!r} are reserved for scenario checks",
+        )
 
     config = _with_condition_deps(_stamp_advanced(body.config or {}))
     _validate_evaluator(body.kind, body.level, config)
