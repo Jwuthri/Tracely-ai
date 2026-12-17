@@ -504,6 +504,7 @@ def run_scenario_task(
             scenario_id,
             result.get("trace_ids") or [],
             result.get("error") or "",
+            bool(result.get("goal_achieved")),
         ),
         countdown=settings.gate_scenario_span_grace_s,
     )
@@ -522,6 +523,7 @@ def grade_scenario_turns_task(
     scenario_id: str = "",
     trace_ids: list[str] | None = None,
     error: str = "",
+    goal_achieved: bool = False,
 ) -> dict:
     """Phase 2 of a one-click run: grade the conversation the drive produced.
 
@@ -542,7 +544,8 @@ def grade_scenario_turns_task(
         if scenario_id:
             with SyncSessionLocal() as s:
                 return GateService(s).grade_standalone_scenario(
-                    project_id, scenario_id, conversation_id, trace_ids or [], error=error
+                    project_id, scenario_id, conversation_id, trace_ids or [], error=error,
+                    goal_achieved=goal_achieved,
                 )
         return EvaluationService().evaluate_thread(project_id, conversation_id)
     except Exception as exc:

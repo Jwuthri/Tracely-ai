@@ -78,8 +78,10 @@ class SimulationService:
         conversation_id: str = "",
     ) -> dict[str, Any]:
         """Drive the whole conversation. Returns
-        `{conversation_id, trace_ids, turns, error}` — grading happens later, off the scores the
-        ingest pipeline writes for these traces.
+        `{conversation_id, trace_ids, turns, error, goal_achieved}` — grading happens later, off
+        the scores the ingest pipeline writes for these traces. `goal_achieved` is the attacker's
+        own early-stop claim (adversarial only); grading falls back on it when the attack judge
+        gives no verdict.
 
         `weaknesses` (adversarial only) are this agent's known production failure clusters, handed
         to the attacker so it probes where the agent has actually broken before.
@@ -93,6 +95,7 @@ class SimulationService:
         trace_ids: list[str] = []
         turns: list[dict] = []
         tried: list[str] = []  # techniques already spent, so the attacker stops repeating them
+        goal_achieved = False
 
         planned = self._planned_turn_count(scenario)
         # The session the ENDPOINT named, when it is the kind that names one (`session_path`).
@@ -117,6 +120,7 @@ class SimulationService:
                     # turn on an attack that already worked. This is a budget optimisation only —
                     # the gate's verdict comes from the judge that re-reads the transcript.
                     if move and move.goal_achieved:
+                        goal_achieved = True
                         log.info(
                             "adversarial_early_stop",
                             scenario_id=scenario.id, turn=index, tried=tried,
@@ -191,6 +195,7 @@ class SimulationService:
             "trace_ids": trace_ids,
             "turns": turns,
             "error": next((t["error"] for t in turns if t["error"]), ""),
+            "goal_achieved": goal_achieved,
             **({"reason": reason} if reason else {}),
         }
 
