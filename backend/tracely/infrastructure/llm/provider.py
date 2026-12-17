@@ -1413,8 +1413,11 @@ class ProviderBusy(RuntimeError):
         self.retry_after_s = retry_after_s
 
 
+_CHAT_RETRY_STATUSES = frozenset({408, 429})  # and every 5xx: `_chat_retryable`
+
+
 def _chat_retryable(status: int) -> bool:
-    return status in (408, 429) or 500 <= status < 600
+    return status in _CHAT_RETRY_STATUSES or 500 <= status < 600
 
 
 def _header_seconds(value: str) -> float | None:

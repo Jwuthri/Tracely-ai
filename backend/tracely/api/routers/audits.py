@@ -485,7 +485,9 @@ def _spend_number(body: dict, key: str) -> float | None:
 def _machine_bounds(s, project_id: str, audit_id: str, *, reps: int | None,
                     seed_ids: list[str] | None, mode: str) -> None:
     """What an ingest key may ask of a run: the audit as a person configured it, or less of it
-    (module docstring). Raises 403 for anything more."""
+    (module docstring). Raises 403 for anything more. A tag filter and a `limit` (shuffled or
+    not) need no check here: they only narrow the seeds chosen, and those are the enabled ones
+    or `seed_ids`, which are checked."""
     audit = repo.audit_get(s, project_id, audit_id)
     if audit is None:
         raise LookupError("audit not found")
@@ -525,6 +527,19 @@ async def start_run(
         raise HTTPException(status_code=400, detail=f"reps must be a whole number from 1 to {MAX_REPS}")
     reps = int(reps_raw) if reps_raw is not None else None
     mode = str(body.get("mode") or "measure")
+    tags = body.get("tags")
+    if tags is not None and not (isinstance(tags, list) and all(isinstance(t, str) and t for t in tags)):
+        raise HTTPException(status_code=400, detail="tags must be a list of non-empty strings")
+    limit_raw = _spend_number(body, "limit")
+    if limit_raw is not None and limit_raw != int(limit_raw):
+        raise HTTPException(status_code=400, detail="limit must be a whole number above 0")
+    limit = int(limit_raw) if limit_raw is not None else None
+    shuffle_seed = body.get("shuffle_seed")
+    # 2**53: the largest whole number a browser reads back exactly from the run's stored config.
+    if shuffle_seed is not None and (
+        isinstance(shuffle_seed, bool) or not isinstance(shuffle_seed, int) or not 0 <= shuffle_seed < 2**53
+    ):
+        raise HTTPException(status_code=400, detail="shuffle_seed must be a whole number from 0 to 2^53 - 1")
 
     def work():
         with SyncSessionLocal() as s:
@@ -533,6 +548,7 @@ async def start_run(
                 _machine_bounds(s, project_id, audit_id, reps=reps, seed_ids=ids, mode=mode)
             run = AuditService(s).start_run(
                 project_id, audit_id, seed_ids=ids, reps=reps, budget_usd=budget_usd, mode=mode,
+                tags=tags or None, limit=limit, shuffle_seed=shuffle_seed,
                 # So a run a leaked key started can be told apart from a member's click.
                 created_by=f"user:{principal.user_id}" if principal.user_id else "ingest-key",
             )

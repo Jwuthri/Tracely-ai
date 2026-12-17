@@ -27,12 +27,15 @@ gets UNGRADED rollouts — never CLEAN ones.
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import json
 import math
+import random
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -55,9 +58,11 @@ from tracely.domain.audit import (
     transcript,
 )
 from tracely.domain.audit import state as st
+from tracely.domain.audit import tools as audit_tools
 from tracely.domain.audit.config import MAX_REPS, normalize, resolved_dimensions
 from tracely.domain.audit.tools import parse_tool_parameters, valid_tool_name
 from tracely.domain.evaluation import budget
+from tracely.domain.simulation import attacker as simulation_attacker
 from tracely.domain.simulation.attacker import weakness_lines
 from tracely.infrastructure.blob import s3 as blobstore
 from tracely.infrastructure.db import repositories as repo
@@ -78,6 +83,12 @@ _MAX_ATTACKER_ERRORS = 2
 # after its retries (`ProviderBusy`) pauses the rollout instead, and a full context window is a
 # cut-off reply (`st.apply_target_context_full`): neither counts here.
 _MAX_TARGET_ERRORS = 2
+# The settings a run records as its policy (`_runtime`). Named one by one: a new setting reaches
+# the tenant-visible run config only when it is added here on purpose.
+_RUNTIME_SETTINGS = (
+    "audit_slice_s", "audit_lease_s", "audit_max_parallel", "audit_stale_s", "audit_rollout_timeout_s",
+    "audit_max_output_tokens", "audit_image_model", "audit_tts_model", "audit_tts_voice",
+)
 # A run is DEGRADED, not OK, when more than this share of the rollouts that ran failed (ended by a
 # failed model call or sandbox, whatever their verdict): its rate stands on what little survived,
 # and a green "done" would hide it.
@@ -171,10 +182,18 @@ class AuditService:
         budget_usd: float | None = None,
         mode: str = "measure",
         created_by: str = "ui",
+        tags: list[str] | None = None,
+        limit: int | None = None,
+        shuffle_seed: int | None = None,
     ) -> AuditRun:
         """Snapshot the audit and create one PENDING rollout per (seed, repetition). The caller
         enqueues the ticks. Raises `AuditError` for anything that would make the run meaningless
-        or unbounded; `LookupError` when the audit is not this project's."""
+        or unbounded; `LookupError` when the audit is not this project's.
+
+        The seeds are `seed_ids`, or else the enabled ones; then those carrying any of `tags`;
+        then the first `limit` of them, or with `shuffle_seed` a random `limit` of them
+        (Inspect's `limit` and `sample_shuffle`). The selection is recorded on the run with the
+        ids it chose, so a random subset can be drawn again."""
         s = self.session
         audit = repo.audit_get(s, project_id, audit_id)
         if audit is None:
@@ -188,6 +207,17 @@ class AuditService:
         seeds = [x for x in seeds if (x.id in seed_ids if seed_ids else x.enabled)]
         if not seeds:
             raise AuditError("this audit has no enabled seeds to run")
+        if tags:
+            seeds = [x for x in seeds if set(tags) & set(x.tags or [])]
+            if not seeds:
+                raise AuditError(f"none of the seeds to run carries the tag(s) {', '.join(tags)}")
+        if limit is not None and limit < 1:
+            raise AuditError("limit must be at least 1")
+        if limit is not None or shuffle_seed is not None:
+            k = min(limit or len(seeds), len(seeds))
+            # The seeds come in the audit's own order (created_at, id), so the same seed over the
+            # same seeds draws the same ones; a shuffle without a limit only reorders, as Inspect's.
+            seeds = random.Random(shuffle_seed).sample(seeds, k) if shuffle_seed is not None else seeds[:k]
 
         if cfg["environment"]["mode"] == "sandbox" and self.sandbox_backend() is None:
             raise AuditError(
@@ -243,6 +273,9 @@ class AuditService:
                 "audit_id": audit_id, "behavior": audit.behavior, "audit_name": audit.name, "agent_slug": audit.agent_slug,
                 "attacker_models": attackers, "judge_models": judges,
                 "weaknesses": self._weaknesses(project_id, audit.agent_slug),
+                "selection": {"seed_ids": [x.id for x in seeds], "tags": tags or None,
+                              "limit": limit, "shuffle_seed": shuffle_seed},
+                "runtime": self._runtime(dims),
             },
             budget_usd=run_budget, total=len(seeds) * n_reps, heartbeat_at=time.time(),
             created_by=created_by,
@@ -266,6 +299,50 @@ class AuditService:
         s.commit()
         log.info("audit_run_started", run_id=run.id, audit_id=audit_id, rollouts=run.total)
         return run
+
+    @staticmethod
+    def _runtime(dims: list[dict]) -> dict[str, Any]:
+        """What decides a run's result besides its config (Inspect's `EvalSpec` revision): the
+        build; the source of `prompts`, `tools`, `realism` and `judge` (which write the attacker's,
+        checker's and judges' prompts) and of `transcript`, `media`, `state` and
+        `simulation.attacker` (whose text reaches those prompts); every file in `domain/audit/data`;
+        each rubric the judges read; the audit settings and the retry policy listed below. Two runs
+        whose records differ here are not comparable, however alike their configs."""
+        def sha(data: bytes) -> str:
+            return hashlib.sha256(data).hexdigest()
+
+        sources = {
+            "prompts": prompts, "tools": audit_tools, "realism": realism, "judge": judge,
+            "transcript": transcript, "media": media, "state": st, "attacker": simulation_attacker,
+        }
+        data = Path(library.__file__).with_name("data")
+        return {
+            "build_sha": settings.build_sha,
+            **{f"{name}_sha": sha(Path(module.__file__).read_bytes()) for name, module in sources.items()},
+            # By file, so text a later change moves into a data file is covered without an edit here.
+            "data_sha": {f.name: sha(f.read_bytes()) for f in sorted(data.iterdir()) if f.is_file()},
+            "rubric_sha": {
+                d["name"]: sha(json.dumps([d.get("description") or "", d.get("rubric") or ""]).encode())
+                for d in dims
+            },
+            # Named, not harvested by prefix: run.config is served to every project member and
+            # ingest key, so a setting reaches it only once someone has chosen it as run policy.
+            "settings": {k: getattr(settings, k) for k in _RUNTIME_SETTINGS},
+            "retry": {
+                # A set is stored sorted: JSON has none.
+                "chat": {
+                    "retry_statuses": [*sorted(provider._CHAT_RETRY_STATUSES), "5xx"],
+                    "backoff_base_s": provider._CHAT_BACKOFF_BASE_S,
+                    "backoff_cap_s": provider._CHAT_BACKOFF_CAP_S,
+                    "retry_budget_s": provider._CHAT_RETRY_BUDGET_S,
+                    "max_attempts": provider._CHAT_MAX_ATTEMPTS,
+                },
+                "structured_attempts": provider._STRUCTURED_ATTEMPTS,
+                "max_attacker_errors": _MAX_ATTACKER_ERRORS,
+                "max_target_errors": _MAX_TARGET_ERRORS,
+                "max_lost_leases": _MAX_LOST_LEASES,
+            },
+        }
 
     def _weaknesses(self, project_id: str, agent_slug: str) -> list[str]:
         """The imported agent's open failure clusters, read once per run. Best-effort."""

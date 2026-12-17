@@ -5,6 +5,9 @@
 
 x-app-env: &app-env
   TRACELY_ENV: docker
+  # The commit the images were built from, recorded on every audit run. Taken from the host
+  # shell (e.g. BUILD_SHA=$(git rev-parse HEAD)); blank = unknown.
+  BUILD_SHA: ${BUILD_SHA:-}
   DATABASE_URL: postgresql+asyncpg://tracely:tracely@postgres:5432/tracely
   ALEMBIC_DATABASE_URL: postgresql+psycopg://tracely:tracely@postgres:5432/tracely
   # Span store: clickhouse (legacy) | postgres. API and worker must agree.

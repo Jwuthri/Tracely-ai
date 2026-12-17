@@ -14,6 +14,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     tracely_env: str = "dev"
+    # The commit this deployment was built from. Recorded on every audit run
+    # (`AuditService._runtime`) so two runs can be told apart by code version. Blank = unknown.
+    # No image build or deploy manifest sets it yet: the operator must pass BUILD_SHA.
+    build_sha: str = ""
 
     # Postgres
     database_url: str = "postgresql+asyncpg://tracely:tracely@localhost:5432/tracely"
