@@ -135,6 +135,14 @@ def test_a_run_whose_agent_step_never_stamped_the_run_id_says_how_to_fix_it(db):
     assert any("must export TRACELY_RUN_ID=123-1" in w for w in g.warnings)
 
 
+def test_a_replay_run_gets_no_run_id_hint(db):
+    """`tracely replay` stamps the run id itself; telling it to export one misleads."""
+    reader = _Reader({"unstamped": _trace("unstamped", "")})
+    g = _gate(db, reader, run_id="123-1", execution_mode="recorded")
+    assert g.status == "INCOMPLETE"
+    assert not any("TRACELY_RUN_ID" in w for w in g.warnings)
+
+
 def test_a_run_with_its_own_traces_gets_no_run_id_hint(db):
     g = _gate(db, _Reader({"new": _trace("new", "run-1")}), run_id="run-1")
     assert g.status == "PASS"
