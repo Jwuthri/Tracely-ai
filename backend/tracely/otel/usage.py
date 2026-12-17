@@ -34,12 +34,14 @@ _CACHE_READ_KEYS = [
     "llm.openai.usage.cache_read_input_tokens",  # LiteLLM (Anthropic route)
     "llm.openai.usage.prompt_tokens_details.cached_tokens",  # LiteLLM (OpenAI route)
     "ai.usage.cachedInputTokens",  # Vercel AI SDK
+    CACHE_READ_KEY,  # sent under our own canonical name; read like any other, as an integer
 ]
 _CACHE_WRITE_KEYS = [
     "gen_ai.usage.cache_creation_input_tokens",
     "gen_ai.usage.cache_creation.input_tokens",
     "llm.token_count.prompt_details.cache_write",
     "llm.openai.usage.cache_creation_input_tokens",
+    CACHE_WRITE_KEY,
 ]
 
 

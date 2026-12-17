@@ -187,3 +187,65 @@ def test_input_beside_cache_is_folded_into_the_total_input():
     openai = {"gen_ai.usage.input_tokens": 1000, "gen_ai.usage.cache_read_input_tokens": 900}
     assert _usage(openai) == {"input": 1000}
     assert CACHE_WRITE_KEY in _cache_usage(anthropic)
+
+
+# ── a raw attribute under the canonical name ─────────────────────────────────
+
+
+def _mapped(otype: str, value: dict) -> dict:
+    import json
+
+    from tracely.otel.parser import parse_otlp_traces_json
+
+    span = {
+        "traceId": "AAAAAAAAAAAAAAAAAAAAAA==", "spanId": "AAAAAAAAAAE=", "name": "step",
+        "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000001000000000",
+        "attributes": [
+            {"key": "tracely.observation.type", "value": {"stringValue": otype}},
+            {"key": "gen_ai.request.model", "value": {"stringValue": "claude-sonnet-4-5"}},
+            {"key": "gen_ai.usage.input_tokens", "value": {"intValue": "1000000"}},
+            {"key": CACHE_READ_KEY, "value": value},
+        ],
+    }
+    body = {"resourceSpans": [{"resource": {}, "scopeSpans": [{"spans": [span]}]}]}
+    return parse_otlp_traces_json(json.dumps(body).encode(), "p")[0]
+
+
+@pytest.mark.parametrize("otype", ["SPAN", "GENERATION"])
+@pytest.mark.parametrize("value", [{"stringValue": "1.5"}, {"stringValue": "12.0"}, {"stringValue": "lots"}])
+def test_a_non_integer_canonical_cache_attribute_never_reaches_metadata(otype, value):
+    """`tracely.usage.cache_read_tokens: 1.5` passed through the mapper verbatim: `_attach_costs`
+    then raised on `int()` (both stores) and Postgres's rollup on `::bigint`, so the batch was
+    retried six times and dropped — every other span in it with it."""
+    ev = _mapped(otype, value)
+    assert CACHE_READ_KEY not in ev["metadata"]
+    IngestionService._attach_costs([ev])  # and pricing the batch does not raise
+
+
+def test_an_integer_canonical_cache_attribute_still_counts():
+    ev = _mapped("GENERATION", {"intValue": "1000000"})
+    assert ev["metadata"][CACHE_READ_KEY] == "1000000"
+    IngestionService._attach_costs([ev])
+    assert ev["cost_details"] == {"cache_read": 0.3}
+
+
+def test_a_float_canonical_cache_attribute_is_read_as_a_whole_count():
+    """`doubleValue: 12.0` is how some exporters send every number; it is read like the other
+    cache keys (`int()`), and stored as the integer the readers expect."""
+    ev = _mapped("GENERATION", {"doubleValue": 12.0})
+    assert ev["metadata"][CACHE_READ_KEY] == "12"
+    IngestionService._attach_costs([ev])
+
+
+def test_a_non_llm_span_keeps_no_canonical_cache_count():
+    """Its counts belong to its GENERATION children; a stored copy would double-count them."""
+    assert CACHE_READ_KEY not in _mapped("SPAN", {"intValue": "12"})["metadata"]
+
+
+def test_the_postgres_rollup_adds_a_stored_non_count_as_zero():
+    """Rows stored before the mapper fix may hold `12.0`; a strict `::bigint` failed the refresh
+    (and every later batch of that trace). Twin of ClickHouse's `toUInt64OrZero`."""
+    from tracely.infrastructure.spans import rollup
+
+    assert f"nullif(g.metadata->>'{CACHE_READ_KEY}', '')::bigint" not in rollup.REFRESH
+    assert f"WHEN (g.metadata->>'{CACHE_READ_KEY}') ~ '^[0-9]{{1,18}}$'" in rollup.REFRESH
