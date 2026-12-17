@@ -77,9 +77,11 @@ def _is_strippable_usage_for_non_llm(k: str, otype: str) -> bool:
     """Token-usage attrs that a framework callback (LiteLLM, etc.) may have accidentally stamped
     on a non-LLM span (AGENT, CHAIN, TOOL, …). Already captured in `usage_details` for real LLM
     spans — keeping them in metadata for non-LLM spans causes the frontend's per-span usage cell
-    to double-count tokens against the enclosing GENERATION children. A THINKING span's usage is
-    its own (`otel/usage._thinking_usage`), so it is kept too."""
-    if otype in (GENERATION, EMBEDDING, THINKING):
+    to double-count tokens against the enclosing GENERATION children. A THINKING span keeps the
+    one count that is its own, `gen_ai.usage.reasoning_tokens` (`otel/usage._thinking_usage`)."""
+    if otype in (GENERATION, EMBEDDING):
+        return False
+    if otype == THINKING and k == "gen_ai.usage.reasoning_tokens":
         return False
     return k.startswith(_USAGE_KEYS_TO_STRIP_FROM_NON_LLM)
 

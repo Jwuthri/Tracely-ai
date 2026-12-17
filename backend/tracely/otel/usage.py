@@ -98,21 +98,12 @@ def _cache_usage(attrs: dict[str, Any]) -> dict[str, int]:
 
 def _thinking_usage(attrs: dict[str, Any]) -> dict[str, int]:
     """A THINKING span's own tokens: the reasoning a model produced as its own step
-    (`tracely.thinking()` + `set_usage(th, thinking_tokens=…)`), billed as output. Its
-    `output_tokens` is the total when given (the OTel convention: reasoning is part of output),
-    else its `reasoning_tokens` are the output. Only our own `gen_ai.usage.*` keys are read, not
-    the framework conventions `_llm_attrs` lifts: a callback stamping a parent's counts on an
-    enclosing span is the double count the non-LLM rule exists to stop."""
-    out: dict[str, int] = {}
-    inp = _int_or_none(attrs.get("gen_ai.usage.input_tokens"))
-    outp = _int_or_none(attrs.get("gen_ai.usage.output_tokens"))
-    if outp is None:
-        outp = _int_or_none(attrs.get("gen_ai.usage.reasoning_tokens"))
-    if inp is not None:
-        out["input"] = inp
-    if outp is not None:
-        out["output"] = outp
-    return out
+    (`tracely.thinking()` + `set_usage(th, thinking_tokens=…)`), billed as output. Only
+    `gen_ai.usage.reasoning_tokens` is read; every other count on the span stays ignored, as on any
+    non-LLM span (a callback stamping its LLM child's counts on an enclosing span is the double
+    count that rule exists to stop). Priced only when the span names its model."""
+    n = _int_or_none(attrs.get("gen_ai.usage.reasoning_tokens"))
+    return {"output": n} if n is not None else {}
 
 
 def _usage(attrs: dict[str, Any]) -> dict[str, int]:

@@ -261,7 +261,7 @@ def _thinking_span(otype: str, usage: dict[str, int], model: str = "gpt-4o") -> 
 
     attrs = [
         {"key": "tracely.observation.type", "value": {"stringValue": otype}},
-        {"key": "gen_ai.request.model", "value": {"stringValue": model}},
+        *([{"key": "gen_ai.request.model", "value": {"stringValue": model}}] if model else []),
         *({"key": k, "value": {"intValue": str(v)}} for k, v in usage.items()),
     ]
     span = {
@@ -287,21 +287,44 @@ def test_a_thinking_spans_reasoning_tokens_are_counted_and_priced(otype):
     assert ev["metadata"]["gen_ai.usage.reasoning_tokens"] == "1000000"  # the UI's breakdown
 
 
-def test_a_thinking_spans_output_total_wins_over_its_reasoning_breakdown():
+def test_a_thinking_span_counts_only_its_reasoning_tokens():
+    """Every other count on a THINKING span stays ignored, as on any non-LLM span: a callback
+    stamping its LLM child's counts on an enclosing span is the double count that rule stops."""
     ev = _thinking_span("THINKING", {
-        "gen_ai.usage.input_tokens": 10, "gen_ai.usage.output_tokens": 120,
+        "gen_ai.usage.input_tokens": 10, "gen_ai.usage.output_tokens": 500,
+        "gen_ai.usage.completion_tokens": 500, "llm.token_count.completion": 500,
         "gen_ai.usage.reasoning_tokens": 100,
     })
-    assert ev["usage_details"] == {"input": 10, "output": 120}
+    assert ev["usage_details"] == {"output": 100}
+    usage_keys = {k for k in ev["metadata"] if k.startswith(("gen_ai.usage.", "llm.token_count."))}
+    assert usage_keys == {"gen_ai.usage.reasoning_tokens"}  # the cell shows what was counted
 
 
-def test_a_thinking_span_reads_only_its_own_usage_keys():
-    """A framework callback that stamps its LLM child's counts on an enclosing span (OpenLLMetry's
-    completion_tokens, OpenInference's token_count) is what the non-LLM rule stops: still ignored."""
-    ev = _thinking_span("THINKING", {
-        "gen_ai.usage.completion_tokens": 500, "llm.token_count.completion": 500,
+def test_a_thinking_span_with_no_model_is_counted_but_not_priced():
+    """No model, no price — never one guessed from a sibling or a parent."""
+    ev = _thinking_span("THINKING", {"gen_ai.usage.reasoning_tokens": 120}, model="")
+    assert ev["model_id"] == ""
+    assert ev["usage_details"] == {"output": 120}
+    assert not ev.get("cost_details")
+
+
+def test_a_generations_reasoning_breakdown_is_not_added_to_its_output():
+    """A GENERATION's `output_tokens` is the total (the OTel convention): its `reasoning_tokens`
+    is a breakdown, never added on top."""
+    ev = _thinking_span("GENERATION", {
+        "gen_ai.usage.input_tokens": 100, "gen_ai.usage.output_tokens": 910,
+        "gen_ai.usage.reasoning_tokens": 900,
     })
-    assert ev["usage_details"] == {}
+    assert ev["usage_details"] == {"input": 100, "output": 910}
+
+
+def test_re_ingesting_a_thinking_span_gives_the_same_row():
+    """Ids, tokens and cost come from the body alone, so a redelivered batch converges on the
+    same row instead of adding to it."""
+    first = _thinking_span("THINKING", {"gen_ai.usage.reasoning_tokens": 1_000_000})
+    again = _thinking_span("THINKING", {"gen_ai.usage.reasoning_tokens": 1_000_000})
+    keys = ("trace_id", "span_id", "start_time", "model_id", "usage_details", "cost_details")
+    assert {k: first[k] for k in keys} == {k: again[k] for k in keys}
 
 
 def test_an_agent_spans_usage_is_still_its_childrens():

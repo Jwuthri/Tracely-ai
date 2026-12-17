@@ -1283,8 +1283,9 @@ def set_usage(
     the other three are breakdowns of them. `thinking_tokens` is the reasoning part of
     `output_tokens` (as OpenAI and Anthropic report it), so on a GENERATION pass the total output,
     reasoning included: cost is priced from `output_tokens`, never from the breakdown. On a
-    `thinking()` span, `thinking_tokens` are that step's own output, counted and priced at its
-    `model`; record a piece of reasoning once, there or inside a GENERATION, never both."""
+    `thinking()` span, `thinking_tokens` are that step's own output and the only count read from
+    it: priced at the span's `model`, counted but not priced without one. Put reasoning tokens on
+    the THINKING span OR inside a GENERATION's `output_tokens`, never both, or they are billed twice."""
     if input_tokens is not None:
         span.set_attribute("gen_ai.usage.input_tokens", int(input_tokens))
     if output_tokens is not None:
