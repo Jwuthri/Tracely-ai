@@ -345,6 +345,11 @@ function Node({ node, abandoned }: { node: TranscriptNode; abandoned: boolean })
             → {c.name}({JSON.stringify(c.args)})
           </span>
         ))}
+        {node.cut_off && (
+          <span className="mt-2 block text-[11.5px] text-warn">
+            Cut off before the target finished: {node.cut_off}.
+          </span>
+        )}
       </Bubble>
     </div>
   );

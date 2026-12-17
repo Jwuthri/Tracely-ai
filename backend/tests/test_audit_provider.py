@@ -113,3 +113,32 @@ def test_run_chat_raises_context_overflow_as_its_own_type(chat):
     chat(httpx.Response(400, json={"error": {"message": "maximum context length is 8000 tokens"}}))
     with pytest.raises(provider.ContextOverflowError):
         provider.run_chat([{"role": "user", "content": "x" * 10}])
+
+
+def test_run_chat_sends_the_output_cap_it_is_given_and_reports_why_it_stopped(chat):
+    cut = httpx.Response(200, json={
+        "choices": [{"message": {"role": "assistant", "content": ""}, "finish_reason": "length"}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 16},
+    })
+    fake = chat(cut)
+    out = provider.run_chat([{"role": "user", "content": "hi"}], model="openai/m", max_output_tokens=16)
+    assert fake.requests[0]["json"]["max_tokens"] == 16
+    assert out["finish_reason"] == "length" and out["content"] == ""
+
+
+def test_output_cap_never_exceeds_what_the_catalog_says_the_model_can_emit(monkeypatch):
+    monkeypatch.setattr(provider, "_openrouter_models", lambda: {
+        "openai/big": {"max_output_tokens": 128_000},
+        "openai/small": {"max_output_tokens": 2_048},
+        "openai/no-limit-listed": {"max_output_tokens": None},
+    })
+    assert provider.output_cap("openai/big", 16_384) == 16_384
+    assert provider.output_cap("openai/small", 16_384) == 2_048
+    # No known limit: the cap every call has without this, never a guess.
+    assert provider.output_cap("openai/no-limit-listed", 16_384) == settings.llm_max_output_tokens
+    assert provider.output_cap("vendor/unknown", 16_384) == settings.llm_max_output_tokens
+    # …and never more than was asked for, known limit or not.
+    assert provider.output_cap("vendor/unknown", 1_000) == 1_000
+    assert provider.output_cap("openai/big", 1_000) == 1_000
+    # A routing variant the catalog does not list takes its model's limit.
+    assert provider.output_cap("openai/small:nitro", 16_384) == 2_048

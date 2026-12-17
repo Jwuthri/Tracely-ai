@@ -467,6 +467,7 @@ def _openrouter_models() -> dict[str, dict]:
                 continue
             pricing = m.get("pricing") or {}
             ctx = m.get("context_length")
+            out = (m.get("top_provider") or {}).get("max_completion_tokens")
             by_id[str(mid)] = {
                 "name": str(m.get("name") or mid),
                 "prompt_per_mtok": _per_mtok(pricing.get("prompt")),
@@ -474,6 +475,7 @@ def _openrouter_models() -> dict[str, dict]:
                 "cache_read_per_mtok": _per_mtok(pricing.get("input_cache_read")),
                 "cache_write_per_mtok": _per_mtok(pricing.get("input_cache_write")),
                 "context_length": int(ctx) if isinstance(ctx, (int, float)) and ctx > 0 else None,
+                "max_output_tokens": int(out) if isinstance(out, (int, float)) and out > 0 else None,
                 "output_modalities": list(
                     (m.get("architecture") or {}).get("output_modalities") or []
                 ),
@@ -654,6 +656,18 @@ def model_info(model_id: str | None) -> dict[str, Any]:
     live = _openrouter_models().get(mid) or {}
     kind = "decision" if "decisions" in (live.get("output_modalities") or []) else "llm"
     return {"id": mid, "kind": kind, "context_tokens": live.get("context_length")}
+
+
+def output_cap(model_id: str | None, wanted: int) -> int:
+    """The `max_tokens` to send for a call that wants up to `wanted` output tokens: `wanted`, but
+    never more than the catalog says the model can emit. A model the catalog does not describe
+    is held to `llm_max_output_tokens`, the cap every call has without this: asking a model for
+    more than it can emit is a 400 on several providers, so the larger cap needs a known limit.
+    A routing variant (`vendor/model:nitro`) that the catalog does not list takes its model's."""
+    mid = _normalize_model((model_id or settings.llm_judge_model).strip())
+    catalog = _openrouter_models()
+    known = (catalog.get(mid) or catalog.get(mid.split(":", 1)[0]) or {}).get("max_output_tokens")
+    return min(wanted, known) if known else min(wanted, settings.llm_max_output_tokens)
 
 
 def is_decision_model(model_id: str | None) -> bool:

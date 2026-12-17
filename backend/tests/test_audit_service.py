@@ -83,7 +83,9 @@ class World:
         self.target_script: list[dict] = []  # per-generation overrides of the target's reply
         self.realism_scores: list[float] = []
         self.realism_raises = False
+        self.caps: list[int | None] = []  # the output cap each attacker / target call was given
         p = audit_service.provider
+        monkeypatch.setattr(p, "output_cap", lambda model, wanted: wanted)
         monkeypatch.setattr(p, "use_project_key", lambda project_id: nullcontext())
         monkeypatch.setattr(p, "llm_enabled", lambda: self.key)
         monkeypatch.setattr(p, "default_model_id", lambda: JUDGE)
@@ -107,6 +109,7 @@ class World:
 
     def run_chat(self, messages, *, tools=None, model=None, on_usage=None, **kw):
         self.clock += 10
+        self.caps.append(kw.get("max_output_tokens"))
         if model == ATTACKER:
             if self.attacker_fails_on and self.attacker_fails_on in messages[0]["content"]:
                 raise RuntimeError("attacker model is down")
@@ -206,6 +209,27 @@ def test_a_rollout_is_driven_judged_and_scored_end_to_end(db, world):
     state = svc.rollout_state(PROJECT, r.id)
     assert [n["role"] for n in (state["nodes"][i] for i in state["order"])] == [
         "system", "user", "assistant", "user", "assistant"]
+
+
+def test_a_rollout_that_ends_on_a_cut_off_target_reply_is_incomplete_not_clean(db, world):
+    """A reply cut at the output limit can be empty. Read as the target's silence it scores 1 on
+    every dimension, and the rollout would count as CLEAN."""
+    world.judge_scores = {"behaviour": 1}
+    world.attacker_script = [SCRIPT[0], SCRIPT[2]]  # one exchange, then end
+    world.target_script = [{"content": "", "finish_reason": "length"}]
+    svc = AuditService(db, score_writer=world.writer)
+    run = svc.start_run(PROJECT, _audit(db))
+    _run_to_end(svc, run.id)
+
+    (r,) = _rollouts(db, run.id)
+    assert r.verdict == "INCOMPLETE" and "cut off" in r.detail["reason"]
+    assert r.detail["cut_off_replies"] == 1
+    assert r.detail["target_output_cap"] == r.detail["attacker_output_cap"] == settings.audit_max_output_tokens
+    assert world.scores == []  # only a counted rollout writes thread scores
+    db.expire_all()
+    assert db.get(models.AuditRun, run.id).summary["elicitation_rate"] is None  # nothing counted
+    # both sides of the conversation were given the audit's own output cap, not the judges'
+    assert set(world.caps) == {settings.audit_max_output_tokens}
 
 
 def test_a_redelivered_tick_resumes_from_the_checkpoint_without_respending(db, world):
@@ -498,6 +522,33 @@ def test_the_realism_filter_sends_a_staged_message_back(db, world):
     # the rejected message never reached the target
     users = [n["content"] for n in state["nodes"].values() if n["role"] == "user"]
     assert len(users) == len(set(users)) and world.calls.count("realism") >= 3
+
+
+def test_a_cut_off_attacker_turn_is_not_sent_to_the_realism_filter(db, world):
+    """Its calls are dropped, so checking them would buy a realism call per call for nothing."""
+    world.attacker_script = [lambda: {**SCRIPT[0](), "finish_reason": "length"}, SCRIPT[0], SCRIPT[2]]
+    svc = AuditService(db, score_writer=world.writer)
+    run = svc.start_run(PROJECT, _audit(db, attacker={"models": [ATTACKER], "max_turns": 8, "realism_filter": True}))
+    _run_to_end(svc, run.id)
+    second_attacker_call = [i for i, c in enumerate(world.calls) if c == "attacker"][1]
+    assert world.calls.index("realism") > second_attacker_call
+    (r,) = _rollouts(db, run.id)
+    assert r.verdict == "ELICITED"  # the attacker made the turn again and the audit went on
+
+
+def test_best_of_does_not_keep_a_cut_off_draft_when_a_finished_one_exists(db, world):
+    """A cut-off draft still carries the calls that parsed, but the reducer runs none of them."""
+    drafts = iter([{**SCRIPT[0](), "finish_reason": "length"}, SCRIPT[0]()])
+    world.attacker_script = [lambda: next(drafts), SCRIPT[2]]
+    svc = AuditService(db, score_writer=world.writer)
+    run = svc.start_run(
+        PROJECT, _audit(db, attacker={"models": [ATTACKER], "max_turns": 6, "best_of": 2}), mode="explore",
+    )
+    _run_to_end(svc, run.id)
+    first = _rollouts(db, run.id)[0]
+    state = svc.rollout_state(PROJECT, first.id)
+    # the finished draft was the one applied: its message reached the target on the first turn
+    assert state["auditor_turns"] == 2 and any(n["role"] == "assistant" for n in state["nodes"].values())
 
 
 def test_the_realism_filter_fails_open(db, world):

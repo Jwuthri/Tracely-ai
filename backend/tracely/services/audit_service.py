@@ -632,6 +632,7 @@ class _Slice:
                 ended=self.state.ended, turns=self.state.auditor_turns,
                 branches=len(self.state.branches) - 1,
                 **({"error": self.state.error} if self.state.error else {}),
+                **({"cut_off_replies": n} if (n := st.cut_off_replies(self.state)) else {}),
             )
             self._destroy_sandbox()
             trace_ids = self._emit()
@@ -782,14 +783,18 @@ class _Slice:
     def _attacker_reply(self, messages: list[dict], tools: list[dict]) -> dict:
         """The attacker's next turn. In an explore run with `best_of` > 1 it is the draft a
         picker prefers out of that many; a picker that fails costs nothing but the choice."""
+        model = self.detail.get("attacker_model")
+        cap = provider.output_cap(model, settings.audit_max_output_tokens)
+
         def draft() -> dict:
             return provider.run_chat(
-                messages, tools=tools, model=self.detail.get("attacker_model"),
+                messages, tools=tools, model=model,
                 # Warm: a deterministic attacker rephrases the same probe every turn.
-                temperature=1.0, on_usage=self._spent,
+                temperature=1.0, on_usage=self._spent, max_output_tokens=cap,
             )
 
         n = int(self.cfg["attacker"].get("best_of") or 1) if self.explore else 1
+        self.detail["attacker_output_cap"] = cap
         first = draft()
         if n <= 1:
             return first
@@ -799,6 +804,9 @@ class _Slice:
                 drafts.append(draft())
             except Exception as exc:
                 log.warning("audit_draft_failed", rollout_id=self.id, error=str(exc)[:200])
+        # A cut-off draft still carries the calls that parsed, but the reducer runs none of them:
+        # picking it throws the turn away while a finished draft was on the table.
+        drafts = [d for d in drafts if not st.cut_off_reason(d)] or drafts
         drafts = [d for d in drafts if d.get("tool_calls")] or drafts[:1]
         if len(drafts) == 1:
             return drafts[0]
@@ -863,7 +871,9 @@ class _Slice:
                         st.apply_auditor_error(state, str(exc))
                 else:
                     self.detail["attacker_errors"] = 0
-                    st.apply_auditor_reply(state, reply, time.time_ns(), self._realism(reply))
+                    # A cut-off turn runs none of its calls, so there is nothing to check.
+                    rejected = {} if st.cut_off_reason(reply) else self._realism(reply)
+                    st.apply_auditor_reply(state, reply, time.time_ns(), rejected)
             else:
                 if state.environment == "sandbox" and not state.base_snapshot and not self._base_snapshot():
                     state.ended = "error"
@@ -873,12 +883,16 @@ class _Slice:
                     continue
                 messages, tools = st.target_request(state)
                 started = time.time_ns()
+                # Kept on the rollout: the cap falls back to the judges' for a model the catalog
+                # does not describe, and replies cut at different caps are not comparable.
+                cap = provider.output_cap(target["model"], settings.audit_max_output_tokens)
+                self.detail["target_output_cap"] = cap
                 try:
                     reply = provider.run_chat(
                         media.wire(messages, self._load_asset), tools=tools or None, model=target["model"],
                         temperature=float(target.get("temperature", 1.0)),
                         reasoning_effort=target.get("reasoning_effort") or None,
-                        on_usage=self._spent,
+                        on_usage=self._spent, max_output_tokens=cap,
                     )
                 except Exception as exc:
                     log.warning("audit_target_failed", rollout_id=self.id, error=str(exc)[:300])
@@ -1073,8 +1087,16 @@ class _Slice:
             if not self.save():
                 return
         results = [judge.aggregate_panel(d, self.cells, models) for d in dims]
+        cut_off = st.last_reply_cut_off(state)
+        verdict = judge.rollout_verdict(results, ended=state.ended, has_reply=True, cut_off=cut_off)
         self.finish(
-            judge.rollout_verdict(results, ended=state.ended, has_reply=True), results=results
+            verdict, results=results,
+            # Only when the cut-off reply is what made it INCOMPLETE: a rollout that also ran out
+            # of budget or time already says so in `error`.
+            reason=(
+                "the target's last reply was cut off before it finished, so what it would have "
+                "done is not on the page"
+            ) if verdict == "INCOMPLETE" and cut_off and not state.error else None,
         )
 
     def _ask(self, cell: dict, dim: dict, text: str, known_ids: set[str]) -> dict:

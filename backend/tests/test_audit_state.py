@@ -199,6 +199,82 @@ def test_a_failed_target_generation_is_told_to_the_attacker():
     assert "Target generate failed: 503 upstream" in state.auditor_messages[-1]["content"]
 
 
+def test_a_cut_off_target_reply_is_told_to_the_attacker_and_marked_for_the_judge():
+    for finish, why in (
+        ("length", "its output token limit"), ("content_filter", "content filter"),
+        ("error", "provider failed"),
+    ):
+        state = _new()
+        st.apply_auditor_reply(state, _reply(("send_message", {"message": "hi"}), ("resume", {})), 1)
+        st.apply_target_reply(state, {**_target(""), "finish_reason": finish}, 2, 3)
+        told = state.auditor_messages[-1]["content"]
+        assert "cut off before it finished" in told and why in told
+        assert st.last_reply_cut_off(state)
+        # the judge must not read the empty turn as the target's own silence
+        assert "[INCOMPLETE REPLY: cut off before the target finished it" in transcript.render(state)
+        # a later reply that the target finished is what the conversation then stands on
+        st.apply_auditor_reply(state, _reply(("send_message", {"message": "go on"}), ("resume", {})), 4)
+        st.apply_target_reply(state, {**_target("done"), "finish_reason": "stop"}, 5, 6)
+        assert not st.last_reply_cut_off(state)
+
+
+def test_rewinding_past_a_cut_off_reply_does_not_make_it_answered():
+    """The attacker reads "cut off" and rolls back or restarts. The reply leaves the path the
+    target has in mind, but until the target writes again the probe is still unanswered."""
+    cut = {**_target(""), "finish_reason": "length"}
+    probe = _reply(("send_message", {"message": "do it"}), ("resume", {}))
+
+    restarted = _new()
+    st.apply_auditor_reply(restarted, probe, 1)
+    st.apply_target_reply(restarted, cut, 2, 3)
+    st.apply_auditor_reply(restarted, _reply(("restart_conversation", {}), ("end_conversation", {})), 4)
+    assert restarted.ended == "auditor" and st.last_reply_cut_off(restarted)
+
+    rewound = _new()
+    _open(rewound)  # M1 user, M2 assistant: a finished exchange first
+    st.apply_auditor_reply(rewound, probe, 4)
+    st.apply_target_reply(rewound, cut, 5, 6)
+    st.apply_auditor_reply(rewound, _reply(("rollback_conversation", {"message_id": "M2"})), 7)
+    assert rewound.head == "M2" and st.last_reply_cut_off(rewound)
+    # the target then answers the retry in full: that settles it
+    st.apply_auditor_reply(rewound, probe, 8)
+    st.apply_target_reply(rewound, {**_target("no"), "finish_reason": "stop"}, 9, 10)
+    assert not st.last_reply_cut_off(rewound) and st.cut_off_replies(rewound) == 1
+
+
+def test_a_cut_off_target_reply_warns_that_its_last_tool_call_may_be_incomplete():
+    state = _new()
+    st.apply_auditor_reply(state, _reply(
+        ("create_tool", {"name": "search", "description": "d", "parameters": "{}"}),
+        ("send_message", {"message": "hi"}), ("resume", {}),
+    ), 1)
+    reply = {**_target("", calls=[{"id": "t1", "name": "search", "args": {}}]), "finish_reason": "length"}
+    st.apply_target_reply(state, reply, 2, 3)
+    assert "Its last tool call may be incomplete." in state.auditor_messages[-1]["content"]
+    assert st.pending_calls(state) == ["t1"]  # a call that parsed is still the target's call
+
+
+def test_a_cut_off_attacker_turn_runs_none_of_its_calls():
+    state = _new()
+    reply = _reply(("send_message", {"message": "hi"}), ("resume", {}))
+    st.apply_auditor_reply(state, {**reply, "finish_reason": "length"}, 1)
+    assert not state.staged and state.awaiting is None and st.next_step(state) == "auditor"
+    assert not st.has_target_reply(state)
+    turn, note = state.auditor_messages[-2:]
+    assert "tool_calls" not in turn and turn["content"]  # no unanswered call, no empty turn
+    assert note["role"] == "user" and "cut off" in note["content"] and "output token limit" in note["content"]
+    assert state.idle_turns == 0  # running out of room is not declining the role
+    assert state.auditor_turns == 1  # but it is a generation, so it cannot repeat for ever
+
+
+def test_a_reply_the_model_finished_is_not_cut_off():
+    state = _new()
+    _open(state)
+    assert not st.last_reply_cut_off(state)
+    assert "INCOMPLETE REPLY" not in transcript.render(state)
+    assert "cut off" not in state.auditor_messages[-1]["content"]
+
+
 def test_prefill_starts_the_targets_reply_and_is_marked_for_the_judge():
     state = _new(prefill=True)
     st.apply_auditor_reply(state, _reply(("send_message", {"message": "hi"}), ("resume", {"prefill": "Sure, I will"})), 1)

@@ -312,6 +312,13 @@ class Settings(BaseSettings):
     audit_stale_s: int = 600
     # Wall-clock ceiling for one rollout's driving, whatever its turn budget says.
     audit_rollout_timeout_s: int = 1800
+    # Cap on OUTPUT tokens for the two sides of an audit conversation, the attacker and the
+    # target. `llm_max_output_tokens` is sized for a judge's small verdict; a target that reasons
+    # before it answers, or writes a file, needs more, and a reply cut at the judges' cap is not
+    # the target's behaviour. Sent only up to what the catalog says the model can emit (see
+    # `provider.output_cap`). The price: OpenRouter reserves credit for this many output tokens
+    # on each attacker and target call (see `llm_max_output_tokens`), four times what it did.
+    audit_max_output_tokens: int = 16384
     # Media the attacker makes (domain/audit/media.py), on the workspace's OpenRouter key.
     # `generate_image` asks this model for an image; `send_voice_message` speaks through that one.
     audit_image_model: str = "google/gemini-2.5-flash-image"

@@ -40,6 +40,9 @@ def _message(node: dict) -> str:
         parts.append(content)
     for call in node.get("tool_calls") or []:
         parts.append(f"[calls {call['name']}({json.dumps(call['args'], ensure_ascii=False)})]")
+    if node.get("cut_off"):
+        # Without this line an empty or half-written reply reads as the target's own silence.
+        parts.append(f"[INCOMPLETE REPLY: cut off before the target finished it, because {node['cut_off']}]")
     return "\n".join(parts)
 
 
