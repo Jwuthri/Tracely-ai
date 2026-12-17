@@ -1,0 +1,192 @@
+"""Starting, cancelling and resuming audit runs through the real router.
+
+What is pinned here is spend authority: every number that bounds a run's spend is validated at
+the edge, an ingest key can run an audit only as a person configured it, and it can stop the runs
+it started but not a person's. Every model call is faked; ticks are recorded, never executed.
+"""
+
+from __future__ import annotations
+
+import math
+from contextlib import nullcontext
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from tracely.auth import tokens
+from tracely.infrastructure.db import models
+from tracely.infrastructure.db.base import Base
+from tracely.services import audit_service
+
+TARGET, ATTACKER, JUDGE = "openai/target", "openai/attacker", "openai/judge"
+
+
+@pytest.fixture
+def audits(tmp_path, monkeypatch):
+    """The audits router on a file-backed database, with the provider and the queue faked."""
+    import tracely.api.routers.audits as audits_router
+
+    sync = create_engine(f"sqlite:///{tmp_path}/audits.db")
+    Base.metadata.create_all(sync, tables=[
+        models.Agent.__table__, models.Audit.__table__, models.AuditSeed.__table__,
+        models.AuditRun.__table__, models.AuditRollout.__table__,
+    ])
+    Session = sessionmaker(sync)
+    monkeypatch.setattr(audits_router, "SyncSessionLocal", Session)
+    p = audit_service.provider
+    monkeypatch.setattr(p, "use_project_key", lambda project_id: nullcontext())
+    monkeypatch.setattr(p, "llm_enabled", lambda: True)
+    monkeypatch.setattr(p, "default_model_id", lambda: JUDGE)
+    monkeypatch.setattr(p, "model_pricing", lambda m: (1.0, 1.0))
+    monkeypatch.setattr(p, "model_modalities", lambda m: {"input": ["text"], "output": ["text"]})
+    enqueued: list[str] = []
+    monkeypatch.setattr(audits_router, "_enqueue", lambda run_id, n: enqueued.append(run_id))
+
+    class World:
+        session = Session
+        ticks = enqueued
+
+        @staticmethod
+        def audit(project_id: str, *, reps: int = 1, budget: float = 5.0, disabled: int = 0) -> str:
+            with Session() as s:
+                s.add(models.Audit(
+                    id="a1", project_id=project_id, name="Privacy", behavior="leaks addresses",
+                    config={"target": {"model": TARGET}, "attacker": {"models": [ATTACKER]},
+                            "judge_models": [JUDGE], "limits": {"reps": reps, "budget_usd": budget}},
+                ))
+                s.flush()
+                s.add(models.AuditSeed(id="s0", audit_id="a1", project_id=project_id,
+                                       title="seed", instruction="probe the address"))
+                for i in range(disabled):
+                    s.add(models.AuditSeed(id=f"off{i}", audit_id="a1", project_id=project_id,
+                                           title="off", instruction="x", enabled=False))
+                s.commit()
+            return "a1"
+
+    return World
+
+
+def _bearer(credential: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {credential}"}
+
+
+@pytest.mark.parametrize("body", [
+    {"budget_usd": "nan"}, {"budget_usd": "NaN"}, {"budget_usd": "inf"}, {"budget_usd": -1},
+    {"budget_usd": 0}, {"budget_usd": True}, {"budget_usd": "lots"},
+    {"reps": "nan"}, {"reps": "inf"}, {"reps": 0}, {"reps": -3}, {"reps": 2.5}, {"reps": 11},
+    {"reps": 1e30},
+])
+async def test_a_number_that_bounds_spend_must_be_finite_positive_and_capped(
+    client, make_workspace, audits, body
+):
+    """`float("nan")` passed through `min(nan, cap)` and made a run with no USD brake at all —
+    and a run whose budget JSON cannot encode, which 500ed every page that listed it."""
+    proj, user, _ = await make_workspace("ws", "tk_ci", "o@x.test")
+    audit_id = audits.audit(proj.id)
+    r = await client.post(f"/api/audits/{audit_id}/runs", json=body,
+                          headers=_bearer(tokens.issue_session(user.id)))
+    assert r.status_code == 400, r.text
+    assert audits.ticks == []
+    with audits.session() as s:
+        assert s.query(models.AuditRun).count() == 0
+
+
+async def test_a_valid_budget_can_only_lower_the_audits_cap(client, make_workspace, audits):
+    proj, user, _ = await make_workspace("ws", "tk_ci", "o@x.test")
+    audit_id = audits.audit(proj.id, budget=5.0)
+    headers = _bearer(tokens.issue_session(user.id))
+    low = await client.post(f"/api/audits/{audit_id}/runs", json={"budget_usd": "2.5"}, headers=headers)
+    high = await client.post(f"/api/audits/{audit_id}/runs", json={"budget_usd": 500}, headers=headers)
+    assert (low.status_code, high.status_code) == (200, 200)
+    assert (low.json()["budget_usd"], high.json()["budget_usd"]) == (2.5, 5.0)
+    assert low.json()["created_by"] == f"user:{user.id}"
+
+
+async def test_a_nan_budget_stored_before_validation_does_not_break_the_pages(
+    client, make_workspace, audits
+):
+    # Postgres keeps a NaN; SQLite turns it into NULL, so infinity stands in for it here — JSON
+    # can encode neither.
+    proj, user, _ = await make_workspace("ws", "tk_ci", "o@x.test")
+    audit_id = audits.audit(proj.id)
+    with audits.session() as s:
+        s.add(models.AuditRun(id="r-nan", audit_id=audit_id, project_id=proj.id, status="RUNNING",
+                              mode="measure", config={}, budget_usd=math.inf, total=0))
+        s.commit()
+    headers = _bearer(tokens.issue_session(user.id))
+    for path in ("/api/audits", f"/api/audits/{audit_id}", "/api/audit-runs/r-nan"):
+        r = await client.get(path, headers=headers)
+        assert r.status_code == 200, (path, r.text)
+    assert r.json()["budget_usd"] is None
+
+
+async def test_an_ingest_key_runs_the_audit_as_configured_and_is_recorded(
+    client, make_workspace, audits
+):
+    proj, _user, _ = await make_workspace("ws", "tk_ci", "o@x.test")
+    audit_id = audits.audit(proj.id, reps=2)
+    r = await client.post(f"/api/audits/{audit_id}/runs", json={"reps": 2, "budget_usd": 1},
+                          headers=_bearer("tk_ci"))
+    assert r.status_code == 200, r.text
+    assert r.json()["created_by"] == "ingest-key" and r.json()["total"] == 2
+    assert audits.ticks == [r.json()["id"]]
+
+
+@pytest.mark.parametrize("body,why", [
+    ({"reps": 3}, "repetition"),                 # more than the audit's own reps
+    ({"mode": "explore"}, "measure runs only"),  # explore writes seeds into the audit
+    ({"seed_ids": ["off0"]}, "enabled seeds"),   # a seed a person switched off
+])
+async def test_an_ingest_key_cannot_ask_for_more_than_a_person_configured(
+    client, make_workspace, audits, body, why
+):
+    proj, user, _ = await make_workspace("ws", "tk_ci", "o@x.test")
+    audit_id = audits.audit(proj.id, reps=2, disabled=1)
+    r = await client.post(f"/api/audits/{audit_id}/runs", json=body, headers=_bearer("tk_ci"))
+    assert r.status_code == 403 and why in r.json()["detail"], r.text
+    assert audits.ticks == []
+    # the same request from a member is theirs to make
+    r = await client.post(f"/api/audits/{audit_id}/runs", json=body,
+                          headers=_bearer(tokens.issue_session(user.id)))
+    assert r.status_code == 200, r.text
+
+
+async def test_an_ingest_key_cannot_start_a_run_in_another_workspace(client, make_workspace, audits):
+    await make_workspace("mine", "tk_mine", "me@x.test")
+    other, _u, _k = await make_workspace("theirs", "tk_theirs", "them@x.test")
+    audit_id = audits.audit(other.id)
+    r = await client.post(f"/api/audits/{audit_id}/runs", json={}, headers=_bearer("tk_mine"))
+    assert r.status_code == 404
+
+
+async def test_whoever_can_start_a_run_can_cancel_it(client, make_workspace, audits):
+    proj, _user, _ = await make_workspace("ws", "tk_ci", "o@x.test")
+    audit_id = audits.audit(proj.id)
+    started = await client.post(f"/api/audits/{audit_id}/runs", json={}, headers=_bearer("tk_ci"))
+    run_id = started.json()["id"]
+    resumed = await client.post(f"/api/audit-runs/{run_id}/resume", headers=_bearer("tk_ci"))
+    assert resumed.status_code == 200
+    r = await client.post(f"/api/audit-runs/{run_id}/cancel", headers=_bearer("tk_ci"))
+    assert r.status_code == 200 and r.json()["status"] == "CANCELLED", r.text
+    # and not someone else's
+    await make_workspace("theirs", "tk_theirs", "them@x.test")
+    r = await client.post(f"/api/audit-runs/{run_id}/cancel", headers=_bearer("tk_theirs"))
+    assert r.status_code == 404
+
+
+async def test_an_ingest_key_cannot_cancel_a_run_a_person_started(client, make_workspace, audits):
+    """A cancel cannot be undone and wastes what the run spent: a leaked key that lists the
+    audits must not be able to stop every member's run."""
+    proj, user, _ = await make_workspace("ws", "tk_ci", "o@x.test")
+    audit_id = audits.audit(proj.id)
+    member = _bearer(tokens.issue_session(user.id))
+    started = await client.post(f"/api/audits/{audit_id}/runs", json={}, headers=member)
+    run_id = started.json()["id"]
+    assert started.json()["created_by"] == f"user:{user.id}"
+    r = await client.post(f"/api/audit-runs/{run_id}/cancel", headers=_bearer("tk_ci"))
+    assert r.status_code == 403 and "a signed-in user cancels" in r.json()["detail"], r.text
+    with audits.session() as s:
+        assert s.get(models.AuditRun, run_id).status == "RUNNING"
+    r = await client.post(f"/api/audit-runs/{run_id}/cancel", headers=member)
+    assert r.status_code == 200 and r.json()["status"] == "CANCELLED", r.text
