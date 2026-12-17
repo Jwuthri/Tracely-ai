@@ -708,6 +708,88 @@ def list_models() -> list[dict[str, Any]]:
     return _by_label(out)
 
 
+def _catalog_entry(mid: str, info: dict[str, Any]) -> dict[str, Any]:
+    """One OpenRouter catalog model as the settings search shows it."""
+    return {
+        "id": mid,
+        "name": info.get("name") or mid,
+        "vendor": mid.split("/")[0],
+        "context_length": info.get("context_length"),
+        "prompt_per_mtok": info.get("prompt_per_mtok"),
+        "completion_per_mtok": info.get("completion_per_mtok"),
+        "input_modalities": list(info.get("input_modalities") or []),
+        "output_modalities": list(info.get("output_modalities") or []),
+    }
+
+
+def catalog_model(model_id: str) -> dict[str, Any] | None:
+    """The catalog entry for one OpenRouter id, or None when the catalog doesn't list it (or is
+    unreachable — `catalog_reachable` tells the two apart)."""
+    info = _openrouter_models().get(model_id)
+    return _catalog_entry(model_id, info) if info else None
+
+
+def catalog_reachable() -> bool:
+    """Whether OpenRouter's catalog is loaded: fetched within `_MODELS_TTL_S` (an hour), or the
+    last good copy after a failed refresh. False only when it has never been fetched."""
+    return bool(_openrouter_models())
+
+
+def search_catalog(
+    query: str = "", modality: str = "", limit: int = 50
+) -> tuple[list[dict[str, Any]], int]:
+    """OpenRouter's public catalog filtered for the settings search: `(first `limit` matches,
+    total matches)`. Every word of `query` must appear in the id, the name or the vendor (case
+    ignored); `modality` keeps models that take that input (`image`, `audio`, `video`, `file`).
+    Sorted by vendor, then name. Served from the same hour-long cache that prices spans."""
+    words = query.lower().split()
+    out = []
+    for mid, info in _openrouter_models().items():
+        entry = _catalog_entry(mid, info)
+        haystack = f"{mid} {entry['name']} {entry['vendor']}".lower()
+        if any(w not in haystack for w in words):
+            continue
+        if modality and modality not in entry["input_modalities"]:
+            continue
+        out.append(entry)
+    out.sort(key=lambda e: (e["vendor"], e["name"].lower()))
+    return out[:limit], len(out)
+
+
+def outputs_text(entry: dict[str, Any]) -> bool:
+    """Every picker needs a model that writes text (a judge, an attacker, the assistant). A
+    catalog entry with no output modalities listed is taken to be a chat model."""
+    return not entry["output_modalities"] or "text" in entry["output_modalities"]
+
+
+def is_built_in(model_id: str) -> bool:
+    return any(mid == model_id for mid, _ in _CURATED_MODELS) or model_id in _DECISION_MODELS
+
+
+def picker_models(added: list[str]) -> list[dict[str, Any]]:
+    """What every model picker offers in one workspace: the built-in list (`list_models`) plus
+    the models the workspace added from OpenRouter's catalog (`project_models`), each tagged
+    `source` = "built_in" | "added". An added model stays listed while the catalog is
+    unreachable — under its id, since the label comes from the catalog — so a catalog outage
+    never takes a model away from a picker."""
+    out = [{**m, "source": "built_in"} for m in list_models()]
+    listed = {m["id"] for m in out}
+    for mid in added:
+        if mid in listed:
+            continue
+        entry = catalog_model(mid)
+        if entry and not outputs_text(entry):
+            continue
+        out.append({
+            "id": mid,
+            "label": entry["name"] if entry else mid,
+            "kind": "llm",
+            "context_tokens": entry["context_length"] if entry else None,
+            "source": "added",
+        })
+    return _by_label(out)
+
+
 def _by_label(models: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Alphabetical by label, which groups the pickers by provider. Sorted here rather than in
     each `<select>` so every caller shows the same order."""

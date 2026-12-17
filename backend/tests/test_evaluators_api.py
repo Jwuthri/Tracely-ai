@@ -26,6 +26,7 @@ _TABLES = [
     models.Invitation.__table__,
     models.Evaluator.__table__,
     models.EvalChainProgress.__table__,
+    models.ProjectModel.__table__,
 ]
 
 
@@ -240,7 +241,8 @@ async def test_models_endpoint_filters_to_available(client, sync_db, monkeypatch
     tok = await _owner_token(client)
     r = await client.get("/api/evaluators/models", headers=_bearer(tok))
     assert r.json()["models"] == [
-        {"id": "openai/gpt-6-luna", "label": "OpenAI: GPT-6 Luna", "kind": "llm", "context_tokens": None}
+        {"id": "openai/gpt-6-luna", "label": "OpenAI: GPT-6 Luna", "kind": "llm", "context_tokens": None,
+         "source": "built_in"}
     ]
     # no workspace key → no Decisions API → a new column starts on the text default
     assert r.json()["default"] == "openai/gpt-6-luna"

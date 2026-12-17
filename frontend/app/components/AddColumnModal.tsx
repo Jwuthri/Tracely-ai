@@ -18,6 +18,7 @@ import {
   type JudgeModelOption,
   type JudgeModels,
   type RunIfCondition,
+  fmtContext,
   isDecisionOutput,
   unlistedModelLabel,
 } from "../lib/evaluators";
@@ -123,11 +124,6 @@ const LLM_OUTPUT_VALUES = new Set(["score", "number", "boolean", "text", "json"]
 // grading a rubric, so picking one swaps the rubric fields for a question + criteria editor.
 function isDecisionModelId(models: JudgeModelOption[] | undefined, id: string): boolean {
   return Boolean(id) && (models ?? []).some((m) => m.id === id && m.kind === "decision");
-}
-
-function fmtContext(tokens: number | null | undefined): string {
-  if (!tokens) return "";
-  return tokens >= 1_000_000 ? `${Math.round(tokens / 100_000) / 10}M` : `${Math.round(tokens / 1000)}k`;
 }
 
 // Which step span types a Step (SPAN) judge grades — stored as `config.span_types` and honored

@@ -15,7 +15,7 @@ from tracely.infrastructure.db.base import Base
 _TABLES = [
     models.Project.__table__, models.IngestKey.__table__, models.User.__table__,
     models.Membership.__table__, models.Organization.__table__, models.OrgMembership.__table__,
-    models.Invitation.__table__, models.Evaluator.__table__,
+    models.Invitation.__table__, models.Evaluator.__table__, models.ProjectModel.__table__,
 ]
 
 

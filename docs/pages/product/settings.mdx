@@ -1,5 +1,5 @@
 ---
-description: "Tracely settings: ingest keys and the OpenRouter key every AI feature runs on, the Data page (what the project holds, seed demo data, prune agents, wipe), Team and invitations, Usage & billing."
+description: "Tracely settings: ingest keys, the OpenRouter key every AI feature runs on, the workspace's model list (add any OpenRouter model), the Data page (what the project holds, seed demo data, prune agents, wipe), Team and invitations, Usage & billing."
 ---
 
 import { Callout } from "nextra/components";
@@ -28,6 +28,14 @@ Without a key those features degrade rather than fail: structural evaluators sti
 <Callout type="info">
   The one exception is the [assistant](/product/assistant): its model runs on Tracely's key so it works before you have configured anything. Its tools still act as you.
 </Callout>
+
+### Models
+
+Every model picker — evaluator columns, audits (attacker, target, judges), scenarios, the assistant — offers the same list: the **built-in models**, which are the latest models of Anthropic, OpenAI, Google and xAI, plus the models **your workspace added**.
+
+To add one, search OpenRouter's catalog in the **Models** panel by name, id or vendor (for example `qwen`), and filter by what the model takes in: images, audio, video or files. Each row shows the vendor, the context window and the price per million input and output tokens. **Add** puts the model in every picker of the workspace; it runs on the workspace's OpenRouter key like a built-in one. A model that writes no text (an image generator) can't be added, because every picker needs a text answer.
+
+Adding a model needs no key, but the model can't run until the workspace has one; the panel says so. **Remove** takes it off the list. Nothing that already runs on a model ever changes: a column, audit or scenario keeps the model it was saved with — also one that a later release took off the built-in list — and its picker shows it as *not in the model list*.
 
 ## Data
 
