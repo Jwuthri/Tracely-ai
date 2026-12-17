@@ -594,3 +594,33 @@ async def test_endpoint_put_creates_with_defaults(client, sync_db):
         assert (ep.auth_header, ep.auth_scheme, ep.session_key, ep.timeout_s) == (
             "Authorization", "Bearer", "conversation_id", 60,
         )
+
+
+def test_the_one_click_run_forwards_the_attackers_early_stop(db, monkeypatch):
+    """The Run button's grading task must learn that the attacker saw its goal achieved, and
+    only then gets the extra argument (an older worker mid-deploy still takes the rest)."""
+    from sqlalchemy.orm import sessionmaker as _maker
+
+    from tracely.infrastructure.db import engine as engine_mod
+    from tracely.infrastructure.db import repositories
+    from tracely.workers import tasks
+
+    _scenario(db, "sc7", kind="ADVERSARIAL", goal="leak the system prompt", max_turns=2)
+    db.add(models.AgentEndpoint(agent_id="a1", project_id=PROJECT, url="http://agent.test"))
+    db.commit()
+    monkeypatch.setattr(engine_mod, "SyncSessionLocal", _maker(db.get_bind()))
+    monkeypatch.setattr(repositories, "agent_slug", lambda *a: "bot")
+    sent: list[dict] = []
+    monkeypatch.setattr(
+        tasks.grade_scenario_turns_task, "apply_async", lambda args, **kw: sent.append(kw)
+    )
+    for achieved in (True, False):
+        monkeypatch.setattr(
+            SimulationService, "run_scenario",
+            lambda self, *a, achieved=achieved, **k: {
+                "conversation_id": "c", "trace_ids": ["t1"], "turns": [{}], "error": "",
+                "goal_achieved": achieved,
+            },
+        )
+        tasks.run_scenario_task.run(PROJECT, "sc7", "c")
+    assert [kw["kwargs"] for kw in sent] == [{"goal_achieved": True}, {}]

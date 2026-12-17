@@ -504,8 +504,10 @@ def run_scenario_task(
             scenario_id,
             result.get("trace_ids") or [],
             result.get("error") or "",
-            bool(result.get("goal_achieved")),
         ),
+        # Sent only when set, so during a rolling deploy a worker that predates the argument
+        # still takes every other run.
+        kwargs={"goal_achieved": True} if result.get("goal_achieved") else {},
         countdown=settings.gate_scenario_span_grace_s,
     )
     return {
