@@ -55,6 +55,13 @@ inputs:
     description: "tracely.env tag the CI traces were emitted with"
     required: false
     default: "ci"
+  status-context:
+    description: >
+      Name of the commit status this run posts (default "tracely/regression-gate"); the PR comment
+      follows it. Give each job of a matrix its own (e.g. "tracely/simulate/<agent>"):
+      jobs that share one replace each other's result, so the last to finish wins.
+    required: false
+    default: ""
   github-token:
     description: "Token used to post the commit status and PR comment"
     required: false
@@ -81,6 +88,7 @@ runs:
         TRACELY_KEY: ${{ inputs.key }}
         TRACELY_WEB_URL: ${{ inputs.web-url }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
+        TRACELY_STATUS_CONTEXT: ${{ inputs.status-context }}
         MODE: ${{ inputs.mode }}
         AGENT: ${{ inputs.agent }}
         GATE_ENV: ${{ inputs.env }}

@@ -31,6 +31,22 @@ from tracely_sdk.export import download_export
 
 MARKER = "<!-- tracely-gate -->"
 STATUS_CONTEXT = "tracely/regression-gate"
+
+
+def comment_marker(context: str = STATUS_CONTEXT) -> str:
+    """The hidden marker our PR comment is found by. GitHub keys the commit status by context, so
+    a run with its own `--status-context` (one job of a CI matrix) gets its own comment as well;
+    the default context keeps the marker it always had, so existing comments are still updated."""
+    return MARKER if context == STATUS_CONTEXT else f"<!-- tracely-gate:{context} -->"
+
+
+def status_context(value: str) -> str:
+    """argparse type for `--status-context`: a name GitHub shows as the check, and that sits
+    inside an HTML comment as the marker, so it may not end that comment early."""
+    value = value.strip()
+    if not value or "--" in value or len(value) > 200:
+        raise argparse.ArgumentTypeError("a non-empty name of at most 200 characters, without '--'")
+    return value
 ICON = {
     "PASS": "✓", "FAIL": "✗", "ERROR": "✗", "SKIP": "–",
     "NO_COVERAGE": "⚠", "UNGRADED": "⚠", "INCOMPLETE": "⚠",
@@ -236,14 +252,15 @@ def checks_summary(detail: dict) -> str:
     return " ".join(parts)
 
 
-REQUIRED_CHECK_NOTE = (
-    "_To make this block merges, mark `tracely/regression-gate` as a **required status check** "
-    "in the repository's branch protection (Settings → Branches). Tracely does not verify branch "
-    "protection; a green comment here is not proof the check is required._"
-)
+def required_check_note(context: str = STATUS_CONTEXT) -> str:
+    return (
+        f"_To make this block merges, mark `{context}` as a **required status check** "
+        "in the repository's branch protection (Settings → Branches). Tracely does not verify branch "
+        "protection; a green comment here is not proof the check is required._"
+    )
 
 
-def render_markdown(data: dict, web_url: str, sha: str) -> str:
+def render_markdown(data: dict, web_url: str, sha: str, context: str = STATUS_CONTEXT) -> str:
     status = data["status"]
     head = _HEAD.get(status, "⚪")
     sha_txt = f"`{sha[:7]}`" if sha else ""
@@ -254,7 +271,7 @@ def render_markdown(data: dict, web_url: str, sha: str) -> str:
     if data.get("run_id"):
         manifest = f" · run `{data['run_id']}`" + (f" · {data['execution_mode']}" if data.get("execution_mode") else "")
     lines = [
-        MARKER,
+        comment_marker(context),
         f"### {head} Tracely regression gate — **{status}**",
         "",
         f"`{data.get('agent')}` · {counts} · env `{data.get('env')}` · {sha_txt}{manifest}",
@@ -320,22 +337,26 @@ def render_markdown(data: dict, web_url: str, sha: str) -> str:
         lines.append("")
         lines.append("<sub>✓ passed · ✗ failed · ? could not run · ᵃ advisory</sub>")
     lines.append("")
-    lines.append(REQUIRED_CHECK_NOTE)
+    lines.append(required_check_note(context))
     return "\n".join(lines)
 
 
-def render_markdown_all(results: list[dict], web_url: str, sha: str) -> str:
+def render_markdown_all(
+    results: list[dict], web_url: str, sha: str, context: str = STATUS_CONTEXT
+) -> str:
     """One comment covering every agent gated in this run.
 
     It has to be one: GitHub keys the commit status by context and our comment by the hidden
     marker, so posting per agent would leave only the last one visible — a red agent could be
-    silently overwritten by a green one that finished after it.
+    silently overwritten by a green one that finished after it. Separate CLI runs on one commit
+    (a CI matrix) share it the same way unless each passes its own `--status-context`.
     """
+    marker = comment_marker(context)
     if len(results) == 1:
-        return render_markdown(results[0], web_url, sha)
+        return render_markdown(results[0], web_url, sha, context)
     worst = worst_status(results)
     lines = [
-        MARKER,
+        marker,
         f"### {_HEAD.get(worst, '⚪')} Tracely gate — **{worst}** · {len(results)} agents",
         "",
         "| | Agent | Result | Cases |",
@@ -349,7 +370,7 @@ def render_markdown_all(results: list[dict], web_url: str, sha: str) -> str:
     for d in results:
         # ponytail: reuse the single-agent renderer and drop its marker rather than parameterising
         # the heading level — one line instead of splitting a 50-line function in two.
-        body = render_markdown(d, web_url, sha).replace(MARKER, "").strip()
+        body = render_markdown(d, web_url, sha, context).replace(marker, "").strip()
         lines += [
             "",
             "<details>",
@@ -423,19 +444,22 @@ class GitHub:
             print(f"github {method} {path} -> {e.code}: {e.read().decode()[:300]}")
             return None
 
-    def commit_status(self, repo: str, sha: str, state: str, description: str, target_url: str):
+    def commit_status(
+        self, repo: str, sha: str, state: str, description: str, target_url: str,
+        context: str = STATUS_CONTEXT,
+    ):
         self._call(
             "POST",
             f"/repos/{repo}/statuses/{sha}",
             {
                 "state": state,  # success | failure | error | pending
-                "context": STATUS_CONTEXT,
+                "context": context,
                 "description": description[:140],
                 **({"target_url": target_url} if target_url else {}),
             },
         )
 
-    def upsert_comment(self, repo: str, pr: int, body: str):
+    def upsert_comment(self, repo: str, pr: int, body: str, marker: str = MARKER):
         # update our previous comment in place (keyed by the hidden marker) instead of spamming
         existing = (
             []
@@ -443,7 +467,7 @@ class GitHub:
             else (self._call("GET", f"/repos/{repo}/issues/{pr}/comments?per_page=100") or [])
         )
         prior = next(
-            (c for c in existing if isinstance(c, dict) and MARKER in (c.get("body") or "")), None
+            (c for c in existing if isinstance(c, dict) and marker in (c.get("body") or "")), None
         )
         if prior:
             self._call("PATCH", f"/repos/{repo}/issues/comments/{prior['id']}", {"body": body})
@@ -506,10 +530,13 @@ def post_pr_check(
     target = gate_link(results[0], web_url) if len(results) == 1 else ""
     if not target and web_url:
         target = f"{web_url.rstrip('/')}/gates"
+    context = args.status_context
     if sha:
-        gh.commit_status(repo, sha, state, desc, target)
+        gh.commit_status(repo, sha, state, desc, target, context)
     if pr:
-        gh.upsert_comment(repo, pr, render_markdown_all(results, web_url, sha))
+        gh.upsert_comment(
+            repo, pr, render_markdown_all(results, web_url, sha, context), comment_marker(context)
+        )
     print(
         f"posted gate check to {repo}"
         + (f" PR #{pr}" if pr else "")
@@ -586,7 +613,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         return 2
 
     render_console(data, sha)
-    write_step_summary(render_markdown(data, web_url, sha))
+    write_step_summary(render_markdown(data, web_url, sha, args.status_context))
     post_pr_check(args, [data], web_url, repo, sha, pr, api, key)
     return exit_code(data["status"])
 
@@ -733,7 +760,7 @@ def cmd_simulate(args: argparse.Namespace) -> int:
         worst = worst_status(results)
         passed = sum(r["status"] == "PASS" for r in results)
         print(f"  {passed}/{len(results)} agents passed · Result: {worst}\n")
-    write_step_summary(render_markdown_all(results, web_url, sha))
+    write_step_summary(render_markdown_all(results, web_url, sha, args.status_context))
     post_pr_check(args, results, web_url, repo, sha, pr, api, key)
     # 0 pass · 1 the gate said no · 2 we never got an answer (timeout, unreachable API, or the
     # server marked the run ERROR). All non-zero, so the merge blocks either way — the split just
@@ -965,7 +992,7 @@ def cmd_replay(args: argparse.Namespace) -> int:
     )
 
     render_console(data, sha)
-    write_step_summary(render_markdown(data, web_url, sha))
+    write_step_summary(render_markdown(data, web_url, sha, args.status_context))
     post_pr_check(args, [data], web_url, repo, sha, pr, api, key)
     return exit_code(data["status"])
 
@@ -1011,6 +1038,14 @@ def _add_common_gate_flags(sp: argparse.ArgumentParser) -> None:
         "--no-github", action="store_true", help="never touch GitHub even inside Actions"
     )
     sp.add_argument("--token", help="GitHub token (else GITHUB_TOKEN)")
+    sp.add_argument(
+        "--status-context",
+        type=status_context,
+        default=status_context(os.environ.get("TRACELY_STATUS_CONTEXT") or STATUS_CONTEXT),
+        help=f"commit status name, and the PR comment it keeps (TRACELY_STATUS_CONTEXT; default "
+        f"{STATUS_CONTEXT}). Give each job of a CI matrix its own, or the last job to finish "
+        "replaces the others' result",
+    )
     sp.add_argument(
         "--dry-run", action="store_true", help="print the GitHub calls instead of sending"
     )
