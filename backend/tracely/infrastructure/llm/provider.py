@@ -452,6 +452,10 @@ def _openrouter_models() -> dict[str, dict]:
     now = time.monotonic()
     if _models_cache["by_id"] is not None and now - _models_cache["ts"] < _MODELS_TTL_S:
         return _models_cache["by_id"]
+    if now < _models_cache.get("retry_at", 0.0):
+        # The last fetch failed under a minute ago. Holds with no copy at all too: unreachable
+        # since boot, every span batch and picker lookup would otherwise wait out its own timeout.
+        return _models_cache["by_id"] or {}
     key = effective_openrouter_key()
     try:
         import httpx
@@ -488,7 +492,7 @@ def _openrouter_models() -> dict[str, dict]:
     except Exception as exc:
         log.warning("openrouter_models_fetch_failed", error=str(exc))
         # serve stale (or nothing) and retry in 60s instead of on every request
-        _models_cache["ts"] = now - _MODELS_TTL_S + 60
+        _models_cache["retry_at"] = now + 60
         return _models_cache["by_id"] or {}
 
 
