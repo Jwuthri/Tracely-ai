@@ -84,11 +84,15 @@ class IngestionService:
             "events": len(events),
             "trace_ids": list(trace_ids),
             "internal_trace_ids": list(internal),
-            # the conversations these spans belong to — the worker re-arms each one's debounce,
-            # so a thread pass never grades a turn whose spans are still arriving
-            "conversation_ids": sorted({
-                ev["conversation_id"] for ev in real if ev.get("conversation_id")
-            }),
+            # the threads these spans belong to — the worker re-arms each one's debounce, so a
+            # thread pass never grades a turn whose spans are still arriving. A trace with no
+            # conversation id is its own thread (`evaluate_trace`: thread_id = trace_id), and its
+            # trace id goes in even when the batch also names a conversation: a trace whose
+            # conversation id rides on some spans only is graded under whichever it settles on.
+            "thread_ids": sorted(
+                {ev["conversation_id"] for ev in real if ev.get("conversation_id")}
+                | {ev["trace_id"] for ev in real}
+            ),
         }
 
     # ── internals ─────────────────────────────────────────────────────────────
