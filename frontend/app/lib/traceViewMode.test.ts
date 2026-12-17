@@ -2,11 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   defaultMode,
   hrefWithView,
-  knowsDetailedView,
   MODE_KEY,
+  PIN_DEFAULT_SCRIPT,
   paramFromView,
   resolveView,
   storedMode,
+  usedBefore,
   viewFromParam,
 } from "@/app/lib/traceViewMode";
 
@@ -61,24 +62,57 @@ describe("which view opens", () => {
 describe("the default, when nothing was chosen", () => {
   it("is the conversation view for a new browser", () => {
     expect(defaultMode(store())).toBe("conversation");
-    // has looked around the app, has never opened a trace
-    expect(defaultMode(store({ tracely_quest_v1: JSON.stringify({ visited: ["trends", "keys"] }) }))).toBe("conversation");
+    expect(defaultMode(store({ "tracely-theme": "light" }))).toBe("conversation"); // a theme is not use of the app
   });
 
-  it("stays detailed for a browser that has opened a trace before", () => {
-    expect(defaultMode(store({ tracely_quest_v1: JSON.stringify({ visited: ["trends", "trace"] }) }))).toBe("detailed");
-    expect(defaultMode(store({ tracely_quest_v1: JSON.stringify({ visited: ["replay"] }) }))).toBe("detailed");
+  it("stays detailed for a browser that used Tracely before", () => {
+    expect(usedBefore(store({ tracely_quest_v1: JSON.stringify({ visited: ["trends"] }) }))).toBe(true);
+    expect(usedBefore(store({ "tracely.traceTable.prefs": '{"hidden":[]}' }))).toBe(true);
+    expect(usedBefore(store({ "tracely.traceView.wide": "0" }))).toBe(true);
+    expect(defaultMode(store({ "tracely.traceTable.prefs": "{}" }))).toBe("detailed");
   });
 
-  it("stays detailed for a browser with a trace-view preference", () => {
-    expect(knowsDetailedView(store({ "tracely.traceView.wide": "0" }))).toBe(true);
-    expect(knowsDetailedView(store({ "tracely.traceTable.prefs": "{}" }))).toBe(true);
-  });
-
-  it("does not throw on a broken quest record or blocked storage", () => {
-    expect(defaultMode(store({ tracely_quest_v1: "{not json" }))).toBe("conversation");
+  it("does not throw on blocked storage", () => {
     const blocked = { getItem: () => { throw new Error("SecurityError"); } };
     expect(defaultMode(blocked)).toBe("conversation");
     expect(storedMode(blocked)).toBeNull();
+  });
+});
+
+describe("pinning the default on the first page load", () => {
+  /** Run the root layout's inline script against a fake localStorage. */
+  function firstLoad(items: Record<string, string>) {
+    const storage = {
+      getItem: (k: string) => items[k] ?? null,
+      setItem: (k: string, v: string) => void (items[k] = v),
+    };
+    new Function("localStorage", PIN_DEFAULT_SCRIPT)(storage);
+    return items[MODE_KEY];
+  }
+
+  it("pins conversation in a browser with no trace of the app", () => {
+    expect(firstLoad({})).toBe("conversation");
+  });
+
+  it("pins detailed where the app was used before", () => {
+    expect(firstLoad({ tracely_quest_v1: "{}" })).toBe("detailed");
+    expect(firstLoad({ "tracely.traceTable.prefs": '{"hidden":[]}' })).toBe("detailed");
+  });
+
+  it("stays pinned once the app has written its own items", () => {
+    // the bug this guards: the trace list's table writes its prefs on mount, so deciding any
+    // later than the first load reads every new browser as an old one
+    const items: Record<string, string> = {};
+    expect(firstLoad(items)).toBe("conversation");
+    items["tracely.traceTable.prefs"] = '{"hidden":[]}';
+    items.tracely_quest_v1 = JSON.stringify({ visited: ["trace"] });
+    expect(firstLoad(items)).toBe("conversation");
+    expect(resolveView(undefined, { getItem: (k) => items[k] ?? null }).view.mode).toBe("conversation");
+  });
+
+  it("never replaces a choice, and survives blocked storage", () => {
+    expect(firstLoad({ [MODE_KEY]: "detailed" })).toBe("detailed");
+    const blocked = { getItem: () => { throw new Error("SecurityError"); }, setItem: () => {} };
+    new Function("localStorage", PIN_DEFAULT_SCRIPT)(blocked); // must not throw
   });
 });

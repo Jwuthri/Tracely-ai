@@ -5,6 +5,7 @@ import "./globals.css";
 import { AuthRootProvider } from "./_providers/AuthRootProvider";
 import { PostHogProvider } from "./_providers/PostHogProvider";
 import { SITE_DESCRIPTION, SITE_TITLE, SITE_URL } from "./lib/site";
+import { PIN_DEFAULT_SCRIPT } from "./lib/traceViewMode";
 
 // Site-wide defaults. `metadataBase` is what turns the relative OG/canonical paths every other
 // route emits into the absolute URLs Google and Slack require — without it Next warns and falls
@@ -67,7 +68,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             components/ThemeToggle.tsx. */}
         <script
           dangerouslySetInnerHTML={{
-            __html: `try{if(localStorage.getItem("tracely-theme")==="light")document.documentElement.dataset.theme="light"}catch(e){}`,
+            __html:
+              `try{if(localStorage.getItem("tracely-theme")==="light")document.documentElement.dataset.theme="light"}catch(e){}` +
+              // Same reason, other preference: which trace view a browser defaults to has to be
+              // settled before the app writes anything to storage (see lib/traceViewMode.ts).
+              PIN_DEFAULT_SCRIPT,
           }}
         />
       </head>

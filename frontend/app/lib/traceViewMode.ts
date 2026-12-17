@@ -12,13 +12,15 @@ export type TraceView = { mode: ViewMode; tab: DetailTab };
 
 export const MODE_KEY = "tracely.traceView.mode";
 
-/** localStorage items that only exist once someone has worked with the detailed view or opened
- *  a trace. They belong to other modules (`useWide`, the trace table's prefs, the onboarding
- *  quest); spelled out here because this module must stay importable from a Server Component. */
+/** localStorage items the app writes as it is used: the trace table's prefs (written the first
+ *  time a table mounts), the Enlarge toggle, the onboarding quest (written on the first app
+ *  page). Any of them means this browser used Tracely before the switch existed. They belong
+ *  to other modules; spelled out here because this module must stay importable from a Server
+ *  Component and from the inline script below. */
 const WIDE_ITEM = "tracely.traceView.wide";
 const TABLE_PREFS_ITEM = "tracely.traceTable.prefs";
 const QUEST_ITEM = "tracely_quest_v1";
-const TRACE_VISITS = ["trace", "replay", "fleet"];
+const USED_BEFORE = [QUEST_ITEM, TABLE_PREFS_ITEM, WIDE_ITEM];
 
 type Store = Pick<Storage, "getItem">;
 
@@ -45,25 +47,32 @@ export function storedMode(store: Store | null): ViewMode | null {
   }
 }
 
-/** Has this browser opened a trace before the switch existed? Then the detailed view is what
- *  its user knows, and it stays their default. Read from state the app already keeps: a
- *  trace-view preference, or the onboarding quest's "opened a trace" marker. */
-export function knowsDetailedView(store: Store | null): boolean {
+/** Has this browser used Tracely before? Then the detailed view is what its user knows, and
+ *  it stays their default. */
+export function usedBefore(store: Store | null): boolean {
   try {
-    if (!store) return false;
-    if (store.getItem(WIDE_ITEM) != null || store.getItem(TABLE_PREFS_ITEM) != null) return true;
-    const quest = JSON.parse(store.getItem(QUEST_ITEM) ?? "{}") as { visited?: unknown };
-    return Array.isArray(quest.visited) && quest.visited.some((m) => TRACE_VISITS.includes(String(m)));
+    return !!store && USED_BEFORE.some((item) => store.getItem(item) != null);
   } catch {
     return false;
   }
 }
 
-/** The default when nothing was chosen: detailed for a browser that already knows it,
+/** The default when nothing was chosen: detailed for a browser that already used Tracely,
  *  conversation for a new one — the view a beginner can read. */
 export function defaultMode(store: Store | null): ViewMode {
-  return knowsDetailedView(store) ? "detailed" : "conversation";
+  return usedBefore(store) ? "detailed" : "conversation";
 }
+
+/**
+ * `defaultMode`, decided ONCE and written down — as an inline script in the root layout, so it
+ * runs on the first page this browser ever loads, before React hydrates and before anything
+ * else writes to storage. Later is too late: by the time a trace page mounts, the list's table
+ * and the onboarding quest have already left the very items that mark a browser as "used
+ * before", and every new user would look like an existing one.
+ */
+export const PIN_DEFAULT_SCRIPT =
+  `try{var s=localStorage,k=${JSON.stringify(MODE_KEY)};if(s.getItem(k)==null)s.setItem(k,` +
+  `${JSON.stringify(USED_BEFORE)}.some(function(i){return s.getItem(i)!=null})?"detailed":"conversation")}catch(e){}`;
 
 export type ViewSource = "url" | "stored" | "default";
 
