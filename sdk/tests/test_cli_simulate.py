@@ -134,6 +134,15 @@ def test_poll_raises_rather_than_reporting_green(monkeypatch):
         cli.poll_gate("http://api.test", "k", "g1", timeout=0, quiet=True)
 
 
+def test_poll_reads_a_finished_gate_even_with_no_budget_left(monkeypatch):
+    """`simulate --all` shares one deadline: a later agent gets `timeout=0` for a gate that
+    finished while the earlier ones were polled. It must read it, not report a timeout."""
+    monkeypatch.setattr(cli, "_get_json", lambda url, key: {"id": "g1", "finished_at": "now"})
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    assert cli.poll_gate("http://api.test", "k", "g1", timeout=0, quiet=True)["finished_at"]
+
+
 @pytest.mark.parametrize(
     "status,code",
     # 1 = the gate said no · 2 = we never got a verdict (a server-side ERROR is an infra

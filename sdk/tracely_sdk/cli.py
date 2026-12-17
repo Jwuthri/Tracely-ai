@@ -643,15 +643,18 @@ def poll_gate(api: str, key: str, gate_id: str, timeout: int, quiet: bool = Fals
     url = f"{api.rstrip('/')}/api/gates/{gate_id}"
     deadline = time.time() + timeout
     waited = 0
-    while time.time() < deadline:
+    # Read the gate at least once, even with no budget left: `simulate --all` shares one deadline
+    # across agents, so a later agent can get `timeout=0` for a gate that finished long ago.
+    while True:
         data = _get_json(url, key)
         if data.get("finished_at"):
             return data
+        if time.time() >= deadline:
+            raise TimeoutError(f"gate {gate_id} did not finish within {timeout}s")
         if not quiet and waited and waited % 30 == 0:
             print(f"  … still running ({waited}s)")
         time.sleep(5)
         waited += 5
-    raise TimeoutError(f"gate {gate_id} did not finish within {timeout}s")
 
 
 def discover_agents(api: str, key: str) -> list[str]:
