@@ -226,6 +226,7 @@ def test_a_failed_regrade_keeps_the_fail(store):
 
     _seed(store)
     ScoreWriter().write_eval_scores(P, "T1", "T1", [_Res("tool_ok", "ERROR")], thread_id="C")
+    ScoreWriter().write_eval_scores(P, "T1", "T1", [_Res("tool_ok", "SKIP")], thread_id="C")
     ScoreWriter().write_eval_scores(P, "T1", "T1", [_Res("fresh", "ERROR")], thread_id="C")
     got = dict(store.query_rows("SELECT name, verdict FROM scores WHERE trace_id = 'T1'"))
     assert got["tool_ok"] == "FAIL" and got["fresh"] == "ERROR"

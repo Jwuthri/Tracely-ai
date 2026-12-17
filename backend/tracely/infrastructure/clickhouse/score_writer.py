@@ -23,9 +23,10 @@ from tracely.infrastructure.clickhouse.client import get_client, insert_rows
 _ONLINE_EVAL_NS = uuid.UUID("c0ffee00-0000-0000-0000-000000000001")
 
 _CONVERSATION = "CONVERSATION"
-# `domain.evaluation.verdict.ERROR`: a grade that was attempted and failed. Repeated rather than
-# imported, as `_CONVERSATION` is, to keep this adapter free of domain imports.
-_ERROR = "ERROR"
+# Verdicts that record a check which did not grade: `domain.evaluation.verdict.ERROR` (the
+# attempt failed) and the scenario checks' `SKIP` (not judged). Repeated rather than imported, as
+# `_CONVERSATION` is, to keep this adapter free of domain imports.
+_UNGRADED = ("ERROR", "SKIP")
 
 _ONLINE_EVAL_COLS = [
     "project_id", "id", "trace_id", "observation_id", "session_id", "agent_run_id", "name",
@@ -88,9 +89,12 @@ class ScoreWriter:
             return
         now = datetime.now(timezone.utc)
         ids = [self.eval_score_id(trace_id, thread_id, r.name, r.level, r.target_span_id) for r in results]
-        # A failed re-grade must not erase the grade it was retrying: the row id is deterministic,
-        # so writing the ERROR would replace an earlier FAIL and turn the trace green.
-        keep = self._graded_ids(project_id, [sid for sid, r in zip(ids, results) if r.verdict == _ERROR])
+        # A re-grade that did not grade must not erase the grade it was retrying: the row id is
+        # deterministic, so writing its ERROR or SKIP would replace an earlier FAIL and turn the
+        # trace (or the gate, on a redelivered grading task) green.
+        keep = self._graded_ids(
+            project_id, [sid for sid, r in zip(ids, results) if r.verdict in _UNGRADED]
+        )
         rows = []
         for sid, r in zip(ids, results):
             if sid in keep:

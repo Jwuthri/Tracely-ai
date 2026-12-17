@@ -288,7 +288,7 @@ def test_rate_limit_is_retried(monkeypatch):
 
 
 def test_other_errors_are_a_visible_neutral_error(monkeypatch):
-    """A failed call writes a neutral "Error" result (replacing the last grade) instead of nothing."""
+    """A failed call writes a visible "Error" result (verdict ERROR, never replacing a PASS/FAIL) instead of nothing."""
     _install(monkeypatch, _Decisions(httpx.Response(401, json={"error": {"message": "bad key"}})))
     [r] = _judge().run(_ctx([_span()]), dict(NOUL))
     assert (r.string_value, r.verdict, r.graded) == ("Error", "ERROR", False) and "bad key" in r.comment

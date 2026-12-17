@@ -80,6 +80,9 @@ def test_a_failed_regrade_does_not_replace_a_fail():
         error = EvalResult("judge", "TRACE", "ERROR", data_type="TEXT", string_value="Error", graded=False, error=True)
         other = EvalResult("judge", "TRACE", "ERROR", target_span_id="s9", graded=False, error=True)
         sw.write_eval_scores("p", "t1", "t1", [error, other], thread_id="c1")
+        # a scenario check that was not judged on redelivery (SKIP) is held back the same way
+        skip = EvalResult("judge", "TRACE", "SKIP", comment="the judge errored")
+        sw.write_eval_scores("p", "t1", "t1", [skip], thread_id="c1")
     finally:
         sw_mod.insert_rows = orig
     written = {row[1] for row in inserted}
