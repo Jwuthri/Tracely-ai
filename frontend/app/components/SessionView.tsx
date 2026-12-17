@@ -42,6 +42,7 @@ export function SessionView({
 }) {
   const { view, setMode, setTab } = useTraceView(urlView, views);
   const chat = view?.mode === "conversation";
+  const detailed = view?.mode === "detailed";
   const tab = view?.tab ?? "table";
   // "Open this turn in the detailed view": switch, then land on that turn's row.
   const [focusTurn, setFocusTurn] = useState<string | null>(null);
@@ -76,9 +77,9 @@ export function SessionView({
         onSelect={views ? setTab : undefined}
         mode={view?.mode ?? null}
         onMode={views ? setMode : undefined}
-        right={chat ? (
+        right={!detailed ? (
           // The chat keeps one thing up here: did it pass. State, Agents and Enlarge belong to
-          // the detailed view.
+          // the detailed view (and wait for the view to be known, so they do not flash).
           <EvalsPill threadId={conv.thread} verdict={overallVerdict} link={!shared} />
         ) : (
           <>
@@ -129,11 +130,11 @@ export function SessionView({
           turns={turns}
           onOpenDetailed={(traceId) => {
             setFocusTurn(traceId ?? null);
-            setMode("detailed", false); // a look at one turn's steps, not a new default
+            setTab("table"); // the table has the turn's row; a look at one turn's steps, not a new default
           }}
         />
       )}
-      {view?.mode === "detailed" && (
+      {detailed && (
         <div style={wide ? WIDE_STYLE : undefined} className="transition-[width,margin] duration-200">
           {tab === "table" && <TraceTable conversations={[conv]} embedded shared={shared} />}
           {tab === "timeline" && <Waterfall spans={allSpans} />}

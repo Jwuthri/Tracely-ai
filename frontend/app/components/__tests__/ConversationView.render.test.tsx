@@ -124,6 +124,8 @@ describe("the Conversation | Detailed switch", () => {
     window.history.replaceState(null, "", "/traces/trace-1");
   });
 
+  // The root layout's script pins the default on a browser's first page load; with no stored
+  // choice at all the view falls back to working it out itself.
   it("opens the conversation view in a new browser, and pins that default", async () => {
     view();
     expect(await screen.findByTestId("conversation-view")).toBeInTheDocument();
@@ -157,6 +159,24 @@ describe("the Conversation | Detailed switch", () => {
     view("detailed");
     expect(screen.getByTestId("detailed-table")).toBeInTheDocument();
     expect(localStorage.getItem(MODE_KEY)).toBe("conversation");
+  });
+
+  it("opens a turn's steps on the table, even when the timeline was the last lens", async () => {
+    localStorage.setItem(MODE_KEY, "conversation");
+    view("timeline");
+    fireEvent.click(screen.getByRole("button", { name: "Conversation" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show details" }));
+    fireEvent.click(screen.getByRole("button", { name: /Open this turn in the detailed view/ }));
+    expect(screen.getByTestId("detailed-table")).toBeInTheDocument(); // the timeline has no turn rows
+    expect(window.location.search).toBe("?view=detailed");
+  });
+
+  it("shows an errored step beside a passing verdict", () => {
+    const pass: EvalScore = { ...FAIL, name: "Answers the question", verdict: "PASS", value: 1, comment: "" };
+    const errored = [turn({ verdict: "PASS", failing: 1, scores: [pass], spans: [...SPANS, span({ span_id: "boom", level: "ERROR", status_message: "card declined" })] })];
+    render(<ConversationView conv={conv(errored)} turns={errored} onOpenDetailed={() => {}} />);
+    expect(screen.getByText("Passed its check")).toBeInTheDocument();
+    expect(screen.getByText("card declined")).toBeInTheDocument();
   });
 
   it("opening one turn's steps is a look, not a new default", async () => {

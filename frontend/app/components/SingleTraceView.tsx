@@ -32,6 +32,7 @@ export function SingleTraceView({
 }) {
   const { view, setMode, setTab } = useTraceView(urlView);
   const chat = view?.mode === "conversation";
+  const detailed = view?.mode === "detailed";
   const tab = view?.tab ?? "table";
   const [focusTurn, setFocusTurn] = useState<string | null>(null);
   useEffect(() => {
@@ -48,7 +49,7 @@ export function SingleTraceView({
       <div className="flex flex-wrap items-center justify-between gap-1 border-b border-line">
         <div className="flex items-center gap-1">
           <span className="mr-2"><ViewSwitch mode={view?.mode ?? null} onChange={setMode} /></span>
-          {view?.mode === "detailed" && (
+          {detailed && (
             <>
               <TabButton active={tab === "table"} onClick={() => setTab("table")}>
                 Table
@@ -66,7 +67,7 @@ export function SingleTraceView({
             </Badge>
           )}
           {/* State, Agents and Enlarge belong to the detailed view; the chat keeps the verdict. */}
-          {!chat && hasState && (
+          {detailed && hasState && (
             <button
               onClick={() => setShowState(true)}
               title="Shared state threaded through this trace"
@@ -76,7 +77,7 @@ export function SingleTraceView({
               State
             </button>
           )}
-          {!chat && (
+          {detailed && (
             <button
               onClick={() => setShowAgents(true)}
               title="Agents & tools in this trace"
@@ -90,7 +91,7 @@ export function SingleTraceView({
               Agents
             </button>
           )}
-          {!chat && <WideToggle wide={wide} onToggle={() => setWide(!wide)} />}
+          {detailed && <WideToggle wide={wide} onToggle={() => setWide(!wide)} />}
         </div>
       </div>
       {chat && (
@@ -99,11 +100,11 @@ export function SingleTraceView({
           turns={conv.turnsData ?? []}
           onOpenDetailed={(traceId) => {
             setFocusTurn(traceId ?? null);
-            setMode("detailed", false); // a look at the steps, not a new default
+            setTab("table"); // the table has the turn's row; a look at the steps, not a new default
           }}
         />
       )}
-      {view?.mode === "detailed" && (
+      {detailed && (
         <div style={wide ? WIDE_STYLE : undefined} className="transition-[width,margin] duration-200">
           {tab === "table" && <TraceTable conversations={[conv]} embedded />}
           {tab === "timeline" && <Waterfall spans={spans} />}

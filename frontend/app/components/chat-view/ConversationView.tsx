@@ -185,6 +185,10 @@ function Bubble({ item, label, details }: { item: MessageItem; label: string; de
   );
 }
 
+// A file link comes from the trace's content: another site, or one of our own stored assets —
+// never an arbitrary path on this origin.
+const LINKABLE = /^(https?:\/\/|\/api\/audit-assets\/[0-9a-f]{64}$)/;
+
 function PartView({ part }: { part: ChatPart }) {
   if (part.kind === "text") return <LongText text={part.text} />;
   if (part.kind === "image") return <ImagePart url={part.url} label={part.label} />;
@@ -201,7 +205,7 @@ function PartView({ part }: { part: ChatPart }) {
     );
   }
   if (part.kind === "file") {
-    return part.url && /^(https?:\/\/|\/api\/)/.test(part.url) ? (
+    return part.url && LINKABLE.test(part.url) ? (
       <a href={part.url} target="_blank" rel="noopener noreferrer" className="inline-block">
         <Chip>File · {part.label} ↗</Chip>
       </a>
@@ -262,11 +266,26 @@ function LongText({ text }: { text: string }) {
   );
 }
 
+/** Formatted JSON. Collapsed like long text: a large tool result or structured reply is
+ *  thousands of highlighted tokens, and nobody reads it by scrolling a small box. */
 function Code({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const { head, hidden } = useMemo(() => clampText(text), [text]);
   return (
-    <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line/60 bg-ink-900/50 p-2.5 font-mono text-[11.5px] leading-relaxed text-fg">
-      <HighlightedJson text={text} />
-    </pre>
+    <div>
+      <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line/60 bg-ink-900/50 p-2.5 font-mono text-[11.5px] leading-relaxed text-fg">
+        <HighlightedJson text={open || hidden === 0 ? text : `${head}\n…`} />
+      </pre>
+      {hidden > 0 && (
+        <button
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          className="mt-1.5 text-[12px] font-medium text-signal hover:underline"
+        >
+          {open ? "Show less" : `Show all (${hidden.toLocaleString("en-US")} more characters)`}
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -320,40 +339,51 @@ function Field({ label, value }: { label: string; value: string | null }) {
 const TONE = {
   pass: { box: "border-ok/25 bg-ok/[0.05]", text: "text-ok", Icon: IconCheck },
   fail: { box: "border-fail/30 bg-fail/[0.05]", text: "text-fail", Icon: IconX },
-  error: { box: "border-warn/30 bg-warn/[0.05]", text: "text-warn", Icon: IconError },
 };
 
 function VerdictBlock({ verdict: v, details }: { verdict: Verdict; details: boolean }) {
   const [showPassed, setShowPassed] = useState(false);
-  if (v.tone === "none") return v.advisory.length > 0 ? <Advisory checks={v.advisory} details={details} /> : null;
-  const tone = TONE[v.tone];
+  const tone = v.tone === "none" ? null : TONE[v.tone];
+  if (!tone && !v.error && v.advisory.length === 0) return null;
   return (
     <div className="space-y-2">
-      <div className={clsx("rounded-xl border px-3.5 py-2.5", tone.box)}>
-        <div className={clsx("flex items-center gap-2 text-[13px] font-medium", tone.text)}>
-          <tone.Icon className="h-3.5 w-3.5 shrink-0" />
-          {v.headline}
+      {/* An errored step is told apart from the verdict: checks decide pass or fail, and a turn
+          can hit an error, recover, and pass. */}
+      {v.error && (
+        <div className="rounded-xl border border-warn/30 bg-warn/[0.05] px-3.5 py-2.5">
+          <div className="flex items-center gap-2 text-[13px] font-medium text-warn">
+            <IconError className="h-3.5 w-3.5 shrink-0" />
+            A step in this turn reported an error
+          </div>
+          <p className="mt-1.5 break-words text-[12.5px] leading-relaxed text-fg-muted">{v.error}</p>
         </div>
-        {v.error && <p className="mt-1.5 break-words text-[12.5px] leading-relaxed text-fg-muted">{v.error}</p>}
-        {v.failed.length > 0 && <CheckList checks={v.failed} details={details} />}
-        {v.passed.length > 0 && v.tone !== "pass" && (
-          <p className="mt-2 text-[12px] text-fg-faint">
-            {v.passed.length} other check{v.passed.length === 1 ? "" : "s"} passed.
-          </p>
-        )}
-        {v.passed.length > 0 && v.tone === "pass" && (
-          <>
-            <button
-              onClick={() => setShowPassed((s) => !s)}
-              aria-expanded={showPassed}
-              className="mt-1 text-[12px] text-fg-muted hover:text-fg"
-            >
-              {showPassed ? "Hide the checks" : "See the checks"}
-            </button>
-            {showPassed && <CheckList checks={v.passed} details={details} />}
-          </>
-        )}
-      </div>
+      )}
+      {tone && (
+        <div className={clsx("rounded-xl border px-3.5 py-2.5", tone.box)}>
+          <div className={clsx("flex items-center gap-2 text-[13px] font-medium", tone.text)}>
+            <tone.Icon className="h-3.5 w-3.5 shrink-0" />
+            {v.headline}
+          </div>
+          {v.failed.length > 0 && <CheckList checks={v.failed} details={details} />}
+          {v.passed.length > 0 && v.tone === "fail" && (
+            <p className="mt-2 text-[12px] text-fg-faint">
+              {v.passed.length} other check{v.passed.length === 1 ? "" : "s"} passed.
+            </p>
+          )}
+          {v.passed.length > 0 && v.tone === "pass" && (
+            <>
+              <button
+                onClick={() => setShowPassed((s) => !s)}
+                aria-expanded={showPassed}
+                className="mt-1 text-[12px] text-fg-muted hover:text-fg"
+              >
+                {showPassed ? "Hide the checks" : "See the checks"}
+              </button>
+              {showPassed && <CheckList checks={v.passed} details={details} />}
+            </>
+          )}
+        </div>
+      )}
       {v.advisory.length > 0 && <Advisory checks={v.advisory} details={details} />}
     </div>
   );

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   hrefWithView,
   MODE_KEY,
@@ -35,7 +35,7 @@ function remember(mode: ViewMode) {
  * `null` until mount, and the caller renders no body for that one frame rather than mounting
  * the wrong view and swapping it.
  *
- * A click on the switch is remembered. A URL is not, and neither is `setMode(mode, false)` —
+ * `setMode` is the switch: a click is remembered. A URL is not, and neither is `setTab` —
  * opening someone's link, or looking at one turn's steps, must not change your own default.
  * The address bar always carries the view shown, so copying it shares that view.
  *
@@ -47,7 +47,8 @@ export function useTraceView(
   switchable = true,
 ): {
   view: TraceView | null;
-  setMode: (mode: ViewMode, keep?: boolean) => void;
+  setMode: (mode: ViewMode) => void;
+  /** Show the detailed view on this tab. */
   setTab: (tab: DetailTab) => void;
 } {
   const [view, setView] = useState<TraceView | null>(() =>
@@ -57,13 +58,25 @@ export function useTraceView(
   useEffect(() => {
     if (view) return;
     const resolved = resolveView(null, storage());
-    // Pin the default the first time it is worked out: what marks a browser as new (no trace
-    // opened yet) stops being true the moment this page is recorded as visited.
+    // Normally the root layout's script has pinned the default already. If it could not (first
+    // load raced, storage was cleared since), pin it here so it does not flip on a later visit.
     if (resolved.source === "default") remember(resolved.view.mode);
     setView(resolved.view);
     // Mount only: after it, `view` changes through setMode / setTab.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // A navigation that keeps this page mounted and names another view (a link to the same
+  // conversation with a different `?view=`) is the URL overriding again.
+  const mounted = useRef(false);
+  useEffect(() => {
+    if (!mounted.current) {
+      mounted.current = true;
+      return;
+    }
+    const next = switchable ? viewFromParam(urlView) : null;
+    if (next) setView(next);
+  }, [urlView, switchable]);
 
   useEffect(() => {
     if (!view || !switchable) return;
@@ -72,8 +85,8 @@ export function useTraceView(
     if (next !== here) window.history.replaceState(null, "", next);
   }, [view, switchable]);
 
-  const setMode = useCallback((mode: ViewMode, keep = true) => {
-    if (keep) remember(mode);
+  const setMode = useCallback((mode: ViewMode) => {
+    remember(mode);
     setView((v) => ({ mode, tab: v?.tab ?? "table" }));
   }, []);
   const setTab = useCallback((tab: DetailTab) => setView({ mode: "detailed", tab }), []);
