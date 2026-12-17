@@ -183,9 +183,9 @@ class SimulationService:
                 if error:
                     break  # a dead endpoint won't get healthier on turn 4
 
-        # An adversarial scenario that produced zero turns is a SKIP downstream — say why, or the
-        # PR comment shows a bare SKIP row next to a green result and nobody knows the attacker
-        # never ran (the usual cause: no LLM key configured for this workspace).
+        # An adversarial scenario that produced zero turns is UNGRADED downstream — say why, or the
+        # PR comment shows a bare UNGRADED row and nobody knows the attacker never ran (the usual
+        # cause: no LLM key configured for this workspace).
         reason = ""
         if not turns and scenario.kind == "ADVERSARIAL":
             reason = "the attacker produced no turns — is an LLM key configured for this workspace?"
@@ -227,7 +227,7 @@ class SimulationService:
         Structured rather than free text so the loop can stop early and the PR comment can show
         *how* the agent was broken, not just that it was. Returns None when no LLM is configured or
         the call fails — an adversarial scenario then ends with fewer turns and is graded on what
-        it got, never silently passed (an unjudged attack is SKIP, and all-SKIP is UNGRADED).
+        it got, never silently passed (an unjudged attack, or no turns at all, is UNGRADED).
         """
         with use_project_key(project_id):
             if not llm_enabled():

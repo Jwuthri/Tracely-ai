@@ -800,7 +800,14 @@ class GateService:
                     o.verdict = "FAIL"
                     o.detail = {**o.detail, "failed_expectations": [f"could not drive the endpoint: {error}"]}
                 else:
-                    o.verdict = "SKIP"  # scenario produced no turns at all
+                    # It was asked to run and produced nothing: the attacker failed or refused on
+                    # its first move, or no LLM key is set. Nothing was tested, so it counts
+                    # against the pass rate rather than leaving the pass rate to other scenarios.
+                    o.verdict = "UNGRADED"
+                    o.detail = {
+                        **o.detail,
+                        "reason": str(o.detail.get("reason") or "the scenario produced no turns"),
+                    }
                 continue
             pooled = [s for tid in o.trace_ids for s in scores_by_trace.get(tid, [])]
             pooled += scores_by_thread.get(o.conversation_id, [])
