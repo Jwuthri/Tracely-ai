@@ -1279,6 +1279,10 @@ def set_usage(
     cached_tokens: int | None = None,
     cache_write_tokens: int | None = None,
 ) -> None:
+    """Token counts, under the OTel convention: `input_tokens` and `output_tokens` are TOTALS, and
+    the other three are breakdowns of them. `thinking_tokens` is the reasoning part of
+    `output_tokens` (as OpenAI and Anthropic report it), so on a GENERATION pass the total output,
+    reasoning included: cost is priced from `output_tokens`, never from the breakdown."""
     if input_tokens is not None:
         span.set_attribute("gen_ai.usage.input_tokens", int(input_tokens))
     if output_tokens is not None:
