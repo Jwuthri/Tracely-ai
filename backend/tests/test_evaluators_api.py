@@ -613,3 +613,44 @@ async def test_a_signed_in_user_can_move_a_column(client, sync_db, monkeypatch):
     moved = await client.patch(f"/api/evaluators/{eid}", headers=_bearer(tok), json={"level": "SPAN"})
     assert moved.status_code == 200, moved.text
     assert retracted == ["custom.correctness"]
+
+
+async def test_an_ingest_key_cannot_loosen_a_column(client, sync_db, make_workspace):
+    """Disabling a column or marking it advisory stops its FAILs from failing traces and gates.
+    A key leaked from CI must not be able to do that quietly."""
+    await make_workspace("ws", "tk_ci_key", "o@x.test")
+    h = _bearer("tk_ci_key")
+    cfg = {"prompt": "Is it right?", "output_type": "boolean"}
+    created = await client.post("/api/evaluators", headers=h, json={
+        "name": "Correctness", "level": "AGENT_RUN", "config": cfg})
+    assert created.status_code == 200, created.text
+    eid = created.json()["id"]
+
+    off = await client.patch(f"/api/evaluators/{eid}", headers=h, json={"enabled": False})
+    advisory = await client.patch(
+        f"/api/evaluators/{eid}", headers=h, json={"config": {**cfg, "advisory": True}})
+    assert (off.status_code, advisory.status_code) == (403, 403)
+    assert "signed-in user" in off.json()["detail"]
+    row = next(e for e in (await client.get("/api/evaluators", headers=h)).json() if e["id"] == eid)
+    assert row["enabled"] is True and not (row["config"] or {}).get("advisory")
+
+    # tightening, and edits that leave the column as strict as it was, stay open to the key
+    on = await client.patch(f"/api/evaluators/{eid}", headers=h, json={"enabled": True})
+    prompt = await client.patch(
+        f"/api/evaluators/{eid}", headers=h, json={"config": {**cfg, "prompt": "Is it correct?"}})
+    assert (on.status_code, prompt.status_code) == (200, 200)
+
+
+async def test_a_signed_in_user_can_loosen_and_a_key_can_tighten_back(client, sync_db):
+    tok = await _owner_token(client)
+    h = _bearer(tok)
+    cfg = {"prompt": "Is it right?", "output_type": "boolean"}
+    created = await client.post("/api/evaluators", headers=h, json={
+        "name": "Correctness", "level": "AGENT_RUN", "config": cfg})
+    eid = created.json()["id"]
+    off = await client.patch(f"/api/evaluators/{eid}", headers=h, json={"enabled": False})
+    advisory = await client.patch(
+        f"/api/evaluators/{eid}", headers=h, json={"config": {**cfg, "advisory": True}})
+    assert (off.status_code, advisory.status_code) == (200, 200)
+    row = next(e for e in (await client.get("/api/evaluators", headers=h)).json() if e["id"] == eid)
+    assert row["enabled"] is False and row["config"]["advisory"] is True

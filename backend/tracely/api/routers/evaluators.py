@@ -506,15 +506,33 @@ async def update_evaluator(
                 patch.get("config", existing.config or {}), existing.score_name,
             )
             level_changed = "level" in patch and patch["level"] != existing.level
-            if level_changed and principal.role not in USER_ROLES:
-                # A move retracts every verdict the column produced (below) — the effect DELETE
-                # refuses an ingest key for. Other edits stay open to it (MCP `update_evaluator`).
+            # Edits that delete a column's history or stop its FAILs from failing traces and
+            # gates need a signed-in user: a key leaked from CI must cost traces, not quietly
+            # loosen the gate. A move retracts every verdict the column produced (below), the
+            # effect DELETE refuses an ingest key for. Adding and tightening columns stays open
+            # to the key (MCP `update_evaluator`).
+            was_advisory = (existing.config or {}).get("advisory") is True
+            loosened = [
+                why
+                for why, hit in (
+                    ("changing an evaluator's level deletes its scores", level_changed),
+                    (
+                        "disabling an evaluator stops its FAILs from failing anything",
+                        patch.get("enabled") is False and existing.enabled,
+                    ),
+                    (
+                        "making an evaluator advisory stops its FAILs from failing anything",
+                        isinstance(patch.get("config"), dict)
+                        and patch["config"].get("advisory") is True
+                        and not was_advisory,
+                    ),
+                )
+                if hit
+            ]
+            if loosened and principal.role not in USER_ROLES:
                 raise HTTPException(
                     status_code=403,
-                    detail=(
-                        "changing an evaluator's level deletes its scores, so it needs a "
-                        "signed-in user, not an ingest key"
-                    ),
+                    detail=f"{'; '.join(loosened)}, so it needs a signed-in user, not an ingest key",
                 )
             e = repo.evaluator_update(s, project_id, evaluator_id, patch)
             return None if e is None else (_evaluator_dict(e), level_changed)
