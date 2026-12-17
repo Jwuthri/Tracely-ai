@@ -528,6 +528,13 @@ async def accept_invitation(
 
 # ── clerk mode ────────────────────────────────────────────────────────────────
 
+def is_clerk_company_org(org: Organization) -> bool:
+    """A company org mirrored from a Clerk org (`upsert_clerk_principal` slugs it `clerk-<org_id>`,
+    and Clerk org ids are `org_…`). A Tracely-native slug is `[a-z0-9-]` only, so it can never
+    start with `clerk-org_`."""
+    return org.kind == KIND_COMPANY and org.slug.startswith("clerk-org_")
+
+
 async def upsert_clerk_principal(
     session: AsyncSession,
     *,

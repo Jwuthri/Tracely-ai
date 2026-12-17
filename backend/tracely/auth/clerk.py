@@ -7,7 +7,15 @@ Membership are then upserted from those verified claims.
 
 Note: org claims (`org_id`, `org_role`) are present in Clerk session tokens when organizations are
 active; `email`/`name` require a Clerk JWT template (the frontend requests it via getToken({template})).
-Tenant mapping relies only on `sub` + `org_id`, so a missing email is cosmetic, never a security issue."""
+Tenant mapping relies only on `sub` + `org_id`, so a missing email is cosmetic, never a security issue.
+
+Membership of a Clerk org is Clerk's to decide, and the token is the only proof of it we can verify:
+it names the ONE org the user has active. Our `OrgMembership` rows for Clerk orgs are upserted from
+tokens and never removed, so they are a cache, not an authority — a user removed from (or demoted
+in) a Clerk org keeps the row. The workspace switcher may therefore cross into a Clerk org only when
+that org is the token's; switching between Clerk orgs goes through Clerk's own org switcher.
+Personal accounts (one seat, never shared) and Tracely-native orgs (memberships Tracely itself
+manages) are unaffected."""
 
 from __future__ import annotations
 
@@ -15,6 +23,7 @@ import jwt
 from jwt import PyJWKClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from tracely.auth import queries
 from tracely.auth.principal import AuthError, Principal, select_membership
 from tracely.config import settings
 
@@ -79,6 +88,11 @@ async def resolve_clerk_jwt(
         role=_role_from_claims(claims),
     )
     # X-Tracely-Project override: only honor a project the user is actually a member of
-    if x_project and x_project != principal.project_id:
-        return await select_membership(principal.user_id, x_project, session, kind="clerk")
-    return principal
+    if not x_project or x_project == principal.project_id:
+        return principal
+    target = await select_membership(principal.user_id, x_project, session, kind="clerk")
+    if target.organization_id and target.organization_id != principal.organization_id:
+        org = await queries.get_organization(session, target.organization_id)
+        if org is not None and provisioning.is_clerk_company_org(org):
+            raise AuthError(403, "switch to that organization in Clerk first")
+    return target

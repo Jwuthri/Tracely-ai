@@ -129,3 +129,52 @@ async def test_clerk_wrong_issuer_rejected(session, clerk_mode):
     bad = _token(priv, iss="https://evil.example.com")
     with pytest.raises(AuthError):
         await resolve_principal(token=bad, x_project=None, session=session)
+
+
+async def test_switching_into_a_clerk_org_needs_that_org_in_the_token(session, clerk_mode):
+    """Our membership row for a Clerk org outlives the user's removal from it in Clerk, so the
+    switcher header may name a Clerk org only when the verified token does too."""
+    priv, _ = clerk_mode
+    in_a = _token(priv, sub="user_mover", org_id="org_a", org_role="org:admin")
+    in_b = _token(priv, sub="user_mover", org_id="org_b", org_role="org:member")
+    personal = _token(priv, sub="user_mover")
+
+    p_a = await resolve_principal(token=in_a, x_project=None, session=session)
+    p_b = await resolve_principal(token=in_b, x_project=None, session=session)
+    p_personal = await resolve_principal(token=personal, x_project=None, session=session)
+
+    # Now removed from org_a in Clerk: tokens only ever carry org_b. The stale row must not let
+    # the header carry the old ADMIN role back in.
+    with pytest.raises(AuthError) as e:
+        await resolve_principal(token=in_b, x_project=p_a.project_id, session=session)
+    assert e.value.status == 403
+
+    # The token's own org still resolves, header or not.
+    same = await resolve_principal(token=in_a, x_project=p_a.project_id, session=session)
+    assert same.project_id == p_a.project_id and same.role == "ADMIN"
+
+    # A personal account is one seat that is never shared, so it stays reachable from any token.
+    mine = await resolve_principal(token=in_b, x_project=p_personal.project_id, session=session)
+    assert mine.project_id == p_personal.project_id and mine.role == "OWNER"
+    assert p_b.project_id != p_personal.project_id
+
+
+async def test_switching_into_a_tracely_native_org_is_unchanged(session, clerk_mode):
+    """Memberships of an org Tracely created itself are Tracely's own records, so they stay the
+    authority there even in Clerk mode."""
+    from tracely.auth import provisioning
+
+    priv, _ = clerk_mode
+    tok = _token(priv, sub="user_native", org_id="org_z", org_role="org:member")
+    p = await resolve_principal(token=tok, x_project=None, session=session)
+    org = await provisioning.create_organization(
+        session, name="Clerk Org", kind="company", owner_user_id=p.user_id
+    )
+    ws = models.Project(
+        id="ws-native", slug="ws-native", name="native", source="local", organization_id=org.id
+    )
+    session.add(ws)
+    await session.commit()
+
+    got = await resolve_principal(token=tok, x_project="ws-native", session=session)
+    assert got.project_id == "ws-native" and got.role == "OWNER"
