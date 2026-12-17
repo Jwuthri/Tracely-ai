@@ -374,17 +374,19 @@ def use_server_key() -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def use_assistant_key(project_id: str) -> Iterator[None]:
+def use_assistant_key(project_id: str) -> Iterator[bool]:
     """The in-app assistant's scope: the workspace's OWN key when it configured one
     (`use_project_key`), otherwise OURS (`use_server_key`), so the widget still works in a
     workspace that brought no key. A workspace that set a key gets every LLM call on it, the
-    assistant included — and never pays for a broken server key it cannot see or fix."""
+    assistant included — and never pays for a broken server key it cannot see or fix.
+
+    Yields True when the block runs on OUR credit, so a caller can hold that spend to a budget."""
     with use_project_key(project_id):
         if llm_enabled():
-            yield
+            yield False
             return
     with use_server_key():
-        yield
+        yield True
 
 
 def project_scoped() -> bool:

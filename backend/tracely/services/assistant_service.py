@@ -254,6 +254,23 @@ def spent_usd(history: list[dict]) -> float:
     return sum(float(m.get("cost_usd") or 0.0) for m in history if m.get("role") == "assistant")
 
 
+def unpriced_on_our_credit(model: str) -> str:
+    """Why `model` may not answer on OUR credit, or "" when it may.
+
+    The per-conversation budget is the real brake on what the assistant spends of our key, and it
+    reads `estimate_cost_usd`, which is 0.0 for a model with no known price (a variable-price
+    router such as `openrouter/auto`, or a model the catalog does not list — a cold catalog
+    included). On such a model every turn costs "0.0" and the budget never trips."""
+    if float(settings.assistant_budget_usd or 0.0) <= 0:
+        return ""  # no cap configured, so there is nothing for a missing price to defeat
+    if provider.model_pricing(model) != (None, None):
+        return ""
+    return (
+        f"{model} has no known price, so this workspace's assistant budget cannot cap it. "
+        "Pick a priced model in Settings → API keys, or add your own OpenRouter key."
+    )
+
+
 def _turn_cost_usd(usage: dict, model: str) -> float:
     """What this turn cost, from the ANSWERING model's tokens.
 
@@ -330,9 +347,14 @@ async def answer_stream(
     # call fails closed — "we pay for this one" must not look like a forgot-to-wrap bug. Nothing
     # yields inside the wrap: `stream_agent` bakes the key into the model as it is constructed,
     # so the streaming itself belongs outside.
-    with provider.use_assistant_key(project_id):
+    refused = ""
+    with provider.use_assistant_key(project_id) as on_our_credit:
         enabled = provider.llm_enabled()
-        if enabled:
+        if enabled and on_our_credit:
+            # Checked every turn, not only when the model is saved: the workspace may have removed
+            # its own key since, or the catalog that priced the model may be unreachable now.
+            refused = await run_in_threadpool(unpriced_on_our_credit, model)
+        if enabled and not refused:
             text = await run_in_threadpool(_transcript, project_id, history, path, context)
             images = await run_in_threadpool(_image_blocks, project_id, attachments)
             prompt = [{"type": "text", "text": text}, *images] if images else text
@@ -370,6 +392,10 @@ async def answer_stream(
             )
     if not enabled:
         yield {"type": "disabled"}
+        return
+    if refused:
+        log.warning("assistant_unpriced_model_refused", project_id=project_id, model=model)
+        yield {"type": "error", "detail": refused}
         return
 
     reply, usage, stopped = "", {}, None

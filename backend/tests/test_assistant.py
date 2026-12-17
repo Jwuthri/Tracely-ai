@@ -485,6 +485,53 @@ async def test_a_conversation_that_spent_its_budget_is_refused_before_the_model(
     assert out["budget_usd"] == 0.01 and out["spent_usd"] == pytest.approx(0.02)
 
 
+def _on_our_key(monkeypatch, assistant_model: str) -> None:
+    """A workspace with no key of its own whose assistant was set to `assistant_model`."""
+    monkeypatch.setattr(provider.settings, "openrouter_api_key", "sk-ours")
+    monkeypatch.setattr(provider, "_encrypted_key_for", lambda _p: None)
+    monkeypatch.setattr(svc.settings, "assistant_budget_usd", 1.0)
+    with svc.SyncSessionLocal() as s:
+        s.add(models.Project(id="p1", slug="p1", name="P1", assistant_model=assistant_model))
+        s.commit()
+
+
+async def test_an_unpriced_model_on_our_key_is_refused_before_the_model(db, monkeypatch):
+    """`openrouter/auto` (price "-1") or a model a cold catalog does not list costs 0.0 a turn,
+    so the per-conversation budget on OUR credit never trips. Checked per turn: the model may
+    have been saved while the workspace had its own key."""
+    _on_our_key(monkeypatch, "openrouter/auto")
+    monkeypatch.setattr(
+        svc.provider, "stream_agent",
+        lambda *a, **k: pytest.fail("an unpriced model must not answer on our key"),
+    )
+    out = await turn("p1", "u1", chat_id=None, message="hi")
+    assert out["type"] == "error"
+    assert "openrouter/auto has no known price" in out["detail"]
+
+
+async def test_an_unpriced_model_on_the_workspaces_own_key_answers(db, monkeypatch):
+    _on_our_key(monkeypatch, "openrouter/auto")
+    monkeypatch.setattr(provider, "_encrypted_key_for", lambda _p: "token")
+    monkeypatch.setattr(provider, "_decrypt_project_key", lambda _t: "sk-theirs")
+    monkeypatch.setattr(
+        svc.provider, "stream_agent",
+        lambda prompt, **kw: _stream({"type": "final", "text": "ok", "usage": {}}),
+    )
+    out = await turn("p1", "u1", chat_id=None, message="hi")
+    assert out["reply"] == "ok"
+
+
+async def test_with_no_budget_configured_an_unpriced_model_answers_on_our_key(db, monkeypatch):
+    _on_our_key(monkeypatch, "openrouter/auto")
+    monkeypatch.setattr(svc.settings, "assistant_budget_usd", 0.0)
+    monkeypatch.setattr(
+        svc.provider, "stream_agent",
+        lambda prompt, **kw: _stream({"type": "final", "text": "ok", "usage": {}}),
+    )
+    out = await turn("p1", "u1", chat_id=None, message="hi")
+    assert out["reply"] == "ok"
+
+
 async def test_the_turns_remaining_budget_is_what_reaches_the_loop(db, model, monkeypatch):
     """A single runaway turn has to be stoppable too, so the loop gets what's LEFT, not the whole
     allowance — otherwise turn two of a nearly-spent chat could spend the budget over again."""
