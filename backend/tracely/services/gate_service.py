@@ -316,6 +316,15 @@ class GateService:
         warnings = list(gate.warnings or [])
         if misconfigured:
             warnings.append("scenarios are enabled but this agent has no endpoint configured")
+        if cases and run_id and not candidates and not case_to_trace:
+            # The usual cause is a workflow step that ran the agent without the run id: the gate
+            # action exports it to the gate step only. Name the fix, or every case reads as an
+            # unexplained INCOMPLETE.
+            warnings.append(
+                f"no case matched a trace stamped with run id {run_id} — the step that runs your "
+                f"agent must export TRACELY_RUN_ID={run_id} (the gate action uses "
+                "<github.run_id>-<github.run_attempt>), or its traces carry no run id"
+            )
         if cases and not run_id:
             warnings.append(
                 "candidates paired without a run id — an older trace with the same input could "

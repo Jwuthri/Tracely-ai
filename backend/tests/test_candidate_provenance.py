@@ -126,6 +126,21 @@ def test_an_older_trace_with_identical_input_cannot_satisfy_this_run(db):
     assert g.status == "INCOMPLETE" and "no trace from this run" in _gc(db).detail["reason"]
 
 
+def test_a_run_whose_agent_step_never_stamped_the_run_id_says_how_to_fix_it(db):
+    """The gate action exports TRACELY_RUN_ID to the gate step only. An agent step that did not
+    export it too (README Option B never said to) left every case INCOMPLETE with no hint."""
+    reader = _Reader({"unstamped": _trace("unstamped", "")})
+    g = _gate(db, reader, run_id="123-1")
+    assert g.status == "INCOMPLETE"
+    assert any("must export TRACELY_RUN_ID=123-1" in w for w in g.warnings)
+
+
+def test_a_run_with_its_own_traces_gets_no_run_id_hint(db):
+    g = _gate(db, _Reader({"new": _trace("new", "run-1")}), run_id="run-1")
+    assert g.status == "PASS"
+    assert not any("TRACELY_RUN_ID" in w for w in g.warnings)
+
+
 def test_missing_and_wrong_project_candidates_are_incomplete(db):
     reader = _Reader({"new": _trace("new", "run-1")})
     g = _gate(db, reader, candidates={"c1": "nope"}, run_id="run-1")
