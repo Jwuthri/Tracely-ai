@@ -19,7 +19,7 @@ from tracely.domain.audit import dimensions as catalog
 from tracely.domain.audit import library
 from tracely.domain.audit.judge import BEHAVIOUR, DEFAULT_THRESHOLD, INFO, VALIDITY
 from tracely.domain.audit.tools import attacker_tools, parse_tool_parameters, valid_tool_name
-from tracely.infrastructure.llm.provider import _CHAT_RETRY_BUDGET_S
+from tracely.infrastructure.llm.provider import chat_timeout_ceiling
 
 MAX_TURNS_CAP = 40  # attacker generations; the default is Petri's 30
 MAX_REPS = 10
@@ -81,11 +81,14 @@ class ProviderRouting(BaseModel):
 
 def _within_lease(v: int | None) -> int | None:
     """A per-call timeout the rollout lease can cover. A tick makes each model call while it holds
-    the lease, and the transport may retry for `_CHAT_RETRY_BUDGET_S` before its last attempt: a
-    longer call would outlive the lease, and a second tick would drive the same rollout."""
-    cap = int(settings.audit_lease_s - _CHAT_RETRY_BUDGET_S)
+    the lease, and the transport may retry before its last attempt: a longer call would outlive
+    the lease, and a second tick would drive the same rollout. The bound is the one `run_chat`
+    applies (`provider.chat_timeout_ceiling`), so a value it accepts is never cut."""
+    cap = int(chat_timeout_ceiling())
     if v is not None and v > cap:
-        raise ValueError(f"at most {cap} seconds on this server (the rollout lease less the retry window)")
+        raise ValueError(
+            f"at most {cap} seconds on this server (the rollout lease less the retry window and a margin)"
+        )
     return v
 
 
@@ -117,12 +120,14 @@ class Target(BaseModel):
     # Not wired yet (generation-params-wiring), each of the five below: stored, and not sent to
     # the provider until then. None = the provider's default.
     top_p: float | None = Field(default=None, gt=0.0, le=1.0)
-    seed: int | None = None
+    # Within ±2**53: the largest whole numbers a browser reads back exactly, and the Settings form
+    # sends the stored target back whole on every save.
+    seed: int | None = Field(default=None, gt=-(2**53), lt=2**53)
     reasoning_max_tokens: int | None = Field(default=None, ge=1)
     verbosity: Literal["", "low", "medium", "high"] = ""
     provider_routing: ProviderRouting | None = None
     # Not wired yet (generation-params-wiring): seconds one target call may take. None = the
-    # transport's own timeout. At most the rollout lease less the transport's retry window.
+    # transport's own timeout. At most `provider.chat_timeout_ceiling()`.
     timeout_s: int | None = Field(default=None, ge=1)
 
     _timeout_within_lease = field_validator("timeout_s")(_within_lease)

@@ -113,8 +113,9 @@ class ConcurrencyLimiter:
         initial: The limit a (key, model) pair starts at.
         minimum: The floor a rate-limit cut stops at.
         maximum: The ceiling growth stops at.
-        lease_ttl_s: How long a held slot survives its holder. Must outlast one model call,
-            retries included: a call still running past it no longer counts toward the limit.
+        lease_ttl_s: How long a held slot survives its holder. Must outlast what one slot is
+            held for (one chat call with its retries, or one HTTP attempt of a structured call):
+            a call still running past it no longer counts toward the limit.
         sleep: Waits between two attempts at a full limit (a fake clock in tests).
     """
 

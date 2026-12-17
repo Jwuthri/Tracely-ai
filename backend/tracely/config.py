@@ -170,9 +170,13 @@ class Settings(BaseSettings):
     llm_concurrency_initial: int = 20
     llm_concurrency_min: int = 10
     llm_concurrency_max: int = 100
-    # How long a held slot survives a worker that died holding it. Must outlast one model call
-    # with its retries (`provider._CHAT_RETRY_BUDGET_S` plus the last attempt's timeout).
-    llm_concurrency_lease_ttl_s: int = 300
+    # How long a held slot survives a worker that died holding it. Must outlast what one slot is
+    # held for. One `run_chat` call with its retries (`provider._CHAT_RETRY_BUDGET_S` plus the last
+    # attempt's timeout) stays under `audit_lease_s`: left unset this follows `audit_lease_s`, and a
+    # value below it refuses to boot. A structured call (judges, realism checker, scanner) can run
+    # far longer — `_STRUCTURED_ATTEMPTS` x (1 + `_CHAT_MODEL_MAX_RETRIES`) x `_CHAT_MODEL_TIMEOUT_S`
+    # — so wiring the limiter to it must hold a slot per HTTP attempt, not per call.
+    llm_concurrency_lease_ttl_s: int = 420
 
     @model_validator(mode="after")
     def _llm_concurrency_bounds(self) -> Settings:
@@ -197,6 +201,13 @@ class Settings(BaseSettings):
             )
         if self.llm_concurrency_lease_ttl_s <= 0:
             raise ValueError("LLM_CONCURRENCY_LEASE_TTL_S must be > 0")
+        if "llm_concurrency_lease_ttl_s" not in given:
+            self.llm_concurrency_lease_ttl_s = self.audit_lease_s
+        if self.llm_concurrency_lease_ttl_s < self.audit_lease_s:
+            raise ValueError(
+                f"LLM_CONCURRENCY_LEASE_TTL_S={self.llm_concurrency_lease_ttl_s} is shorter than one "
+                f"chat call may take: it must be at least AUDIT_LEASE_S={self.audit_lease_s}"
+            )
         return self
 
     # AI Observability (PostHog). Every LLM call funnels through infrastructure/llm/provider.py,

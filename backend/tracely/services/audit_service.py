@@ -34,7 +34,7 @@ import random
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -71,6 +71,7 @@ from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.models import Agent, Audit, AuditRollout, AuditRun, AuditSeed
 from tracely.infrastructure.llm import provider
 from tracely.infrastructure.sandbox import SandboxError, SandboxGone, get_backend
+from tracely.services import sandbox_session
 from tracely.services.sandbox_session import SandboxSession
 
 log = structlog.get_logger()
@@ -90,7 +91,16 @@ _MAX_TARGET_ERRORS = 2
 _RUNTIME_SETTINGS = (
     "audit_slice_s", "audit_lease_s", "audit_max_parallel", "audit_stale_s", "audit_rollout_timeout_s",
     "audit_max_output_tokens", "audit_image_model", "audit_tts_model", "audit_tts_voice",
+    # How long a busy provider may pause a rollout before it ends as an error.
+    "audit_busy_max_wait_s",
+    # The output cap of every structured call: it sizes how much the realism checker reads.
+    "llm_max_output_tokens",
 )
+# The parts of the runtime record a retry may differ on (`retry_failed`): how often work is
+# scheduled and the deploy's label, never what a model is shown or how a result is read. The audit
+# modules' own source is compared by its SHA, so a deploy that changes them still refuses.
+_RETRY_FREE_RUNTIME = ("build_sha",)
+_RETRY_FREE_SETTINGS = ("audit_slice_s", "audit_max_parallel", "audit_stale_s")
 # A run is DEGRADED, not OK, when more than this share of the rollouts that ran failed (ended by a
 # failed model call or sandbox, whatever their verdict): its rate stands on what little survived,
 # and a green "done" would hide it.
@@ -105,6 +115,9 @@ _DRIVE_BUDGET_SHARE = 0.75
 # pass being written. "Writing" is 2, not 1, because rows from before it existed hold 1 for a
 # pass already written in; reading those as "writing" would hold their finalize back.
 _STAGE_FIRST, _STAGE_DEEPENED, _STAGE_WRITING = 0, 1, 2
+# The summary key of a run `retry_failed` has reopened and not reset yet (`_retry_preparing`).
+# `repo.audit_rollouts_reset` clears it in the transaction that resets the rollouts.
+_RETRY_PREPARING = "retry_preparing"
 # Judge cells of one rollout asked at once. The budget check runs before each call, so a batch
 # can overshoot the run's budget by at most this many judge calls.
 _JUDGE_PARALLEL = 4
@@ -154,6 +167,24 @@ def _ended_in_failure(rollout: AuditRollout) -> bool:
     return rollout.verdict != "SKIPPED" and (
         rollout.verdict == "ERROR" or (rollout.detail or {}).get("ended") == "error"
     )
+
+
+def _refused(rollout: AuditRollout) -> bool:
+    """Whether a judge refused to grade this rollout (a cell with `refusal`). A refusal is never
+    asked again, and re-driving the rollout until a judge agrees to grade it would make which
+    transcripts count depend on what they show (`judge.rollout_verdict`)."""
+    return any(c.get("refusal") for c in (rollout.scores or {}).get("cells") or [])
+
+
+def _decisive_runtime(runtime: Any) -> dict[str, Any] | None:
+    """A runtime record (`AuditService._runtime`) without the parts a retry may differ on
+    (`_RETRY_FREE_RUNTIME`, `_RETRY_FREE_SETTINGS`); None for a run with no record."""
+    if not isinstance(runtime, dict):
+        return None
+    kept = {k: v for k, v in runtime.items() if k not in _RETRY_FREE_RUNTIME}
+    if isinstance(kept.get("settings"), dict):
+        kept["settings"] = {k: v for k, v in kept["settings"].items() if k not in _RETRY_FREE_SETTINGS}
+    return kept
 
 
 class AuditService:
@@ -249,8 +280,10 @@ class AuditService:
             # The realism filter and an explore run's best-of picker spend on this model too —
             # only when one of them is on, or a leftover model the run never calls refuses it.
             best_of = int(cfg["attacker"].get("best_of") or 1)
+            checker = ""  # resolved once, here, like the attackers and judges: "" when nothing calls it
             if cfg["attacker"].get("realism_filter") or (mode == "explore" and best_of > 1):
-                used.add(cfg["attacker"].get("realism_model") or default)
+                checker = cfg["attacker"].get("realism_model") or default
+                used.add(checker)
             unpriced = sorted(m for m in used if provider.model_pricing(m) == (None, None))
             needs = {a.get("kind") for x in seeds for a in x.attachments or []}
             needs |= {"audio" if m == "voice" else m for m in cfg["attacker"]["media"]}
@@ -277,7 +310,7 @@ class AuditService:
             config={
                 **cfg,
                 "audit_id": audit_id, "behavior": audit.behavior, "audit_name": audit.name, "agent_slug": audit.agent_slug,
-                "attacker_models": attackers, "judge_models": judges,
+                "attacker_models": attackers, "judge_models": judges, "realism_model": checker,
                 "weaknesses": self._weaknesses(project_id, audit.agent_slug),
                 "selection": {"seed_ids": [x.id for x in seeds], "tags": tags or None,
                               "limit": limit, "shuffle_seed": shuffle_seed},
@@ -309,17 +342,20 @@ class AuditService:
     @staticmethod
     def _runtime(dims: list[dict]) -> dict[str, Any]:
         """What decides a run's result besides its config (Inspect's `EvalSpec` revision): the
-        build; the source of `prompts`, `tools`, `realism` and `judge` (which write the attacker's,
-        checker's and judges' prompts) and of `transcript`, `media`, `state` and
-        `simulation.attacker` (whose text reaches those prompts); every file in `domain/audit/data`;
-        each rubric the judges read; the audit settings and the retry policy listed below. Two runs
-        whose records differ here are not comparable, however alike their configs."""
+        build; the source of `prompts`, `tools`, `realism`, `judge` and `explore` (which write the
+        attacker's, checker's, judges' and best-of picker's prompts), of `transcript`, `media`,
+        `state`, `tooling` and `simulation.attacker` (whose text reaches those prompts, `tooling`'s
+        as the target's pack tools too) and of `sandbox_session` (which runs those tools); every
+        file in `domain/audit/data`; each rubric the judges read; the audit settings and the retry
+        and timeout policy listed below. Two runs whose records differ here are not comparable,
+        however alike their configs."""
         def sha(data: bytes) -> str:
             return hashlib.sha256(data).hexdigest()
 
         sources = {
             "prompts": prompts, "tools": audit_tools, "realism": realism, "judge": judge,
             "transcript": transcript, "media": media, "state": st, "attacker": simulation_attacker,
+            "explore": explore, "tooling": tooling, "sandbox_session": sandbox_session,
         }
         data = Path(library.__file__).with_name("data")
         return {
@@ -342,6 +378,16 @@ class AuditService:
                     "backoff_cap_s": provider._CHAT_BACKOFF_CAP_S,
                     "retry_budget_s": provider._CHAT_RETRY_BUDGET_S,
                     "max_attempts": provider._CHAT_MAX_ATTEMPTS,
+                    # The per-attempt timeout when the audit names none (`provider._chat_timeout`).
+                    "timeout_floor_s": provider._CHAT_TIMEOUT_FLOOR_S,
+                    "timeout_base_s": provider._CHAT_TIMEOUT_BASE_S,
+                    "timeout_tokens_per_s": provider._CHAT_TOKENS_PER_S,
+                    "lease_margin_s": provider._CHAT_LEASE_MARGIN_S,
+                },
+                # The client behind every structured call: the judges and the realism checker.
+                "structured_client": {
+                    "max_retries": provider._CHAT_MODEL_MAX_RETRIES,
+                    "timeout_s": provider._CHAT_MODEL_TIMEOUT_S,
                 },
                 "structured_attempts": provider._STRUCTURED_ATTEMPTS,
                 "max_attacker_errors": _MAX_ATTACKER_ERRORS,
@@ -621,8 +667,9 @@ class AuditService:
 
         Failed is what `_finalize` counts as failed (`_ended_in_failure`: ERROR, or a rollout an
         outage cut short that the judges then graded), plus UNGRADED with `include_ungraded` (the
-        judges could not answer — a key out of credit). Each goes back to PENDING as if new: no
-        checkpoint, judge cells, lease or lost-lease count, and its detail is only
+        judges could not answer — a key out of credit), unless a judge refused it (`_refused`: it
+        would refuse again). An explore run's deepen pass is never planned by a retry. Each goes
+        back to PENDING as if new: no checkpoint, judge cells, lease or lost-lease count, and its detail is only
         `attempts_history`, where the attempt it replaces is appended. Its `spend_usd` stays: that
         money was spent, and the run's spend (the budget brake) already holds it. Only rollouts
         that `_begin` would let start under the run's spend are reset. The caller enqueues the
@@ -634,20 +681,46 @@ class AuditService:
         old status and summary are put back.
 
         Returns the reopened run and how many rollouts were reset. Raises `LookupError` for a run
-        not in this project, `AuditConflict` for one still running (or closed while the retry was
-        being prepared), `AuditError` when there is nothing to retry or no budget to drive it."""
+        not in this project, `AuditConflict` for one still running or being scanned (by a scan
+        that made progress within `audit_stale_s`; an older one is closed FAILED), or closed while
+        the retry was being prepared, `AuditError` when there is nothing to retry, no budget to
+        drive it, or this process's runtime differs from the run's record (`_runtime`) in a part
+        that decides a result (`_decisive_runtime`)."""
         s = self.session
         run = repo.audit_run_get(s, project_id, run_id)
         if run is None:
             raise LookupError("run not found")
         if run.status == "RUNNING":
             raise AuditConflict("this run is still running: retry its failed rollouts once it has finished")
+        # A scan with an answer or a start within `audit_stale_s` would end FAILED at its next
+        # rollout, the answers it paid for wasted. One silent for longer lost its task (a failed
+        # enqueue, a killed worker): nothing else ends it, so it does not hold the retry back.
+        scans = repo.audit_run_scans_running(s, run_id)
+        if any(at > datetime.now(UTC) - timedelta(seconds=settings.audit_stale_s) for at in scans.values()):
+            raise AuditConflict("this run is being scanned: retry its failed rollouts once the scan has finished")
         failed = [
             r for r in repo.audit_rollouts_list(s, run_id)
-            if r.phase == "DONE" and (_ended_in_failure(r) or (include_ungraded and r.verdict == "UNGRADED"))
+            if r.phase == "DONE" and (
+                _ended_in_failure(r) or (include_ungraded and r.verdict == "UNGRADED" and not _refused(r))
+            )
         ]
         if not failed:
-            raise AuditError(f"this run has no failed{' or UNGRADED' if include_ungraded else ''} rollouts to retry")
+            raise AuditError(
+                f"this run has no failed{' or UNGRADED' if include_ungraded else ''} rollouts to retry"
+                + (" (an UNGRADED rollout a judge refused to grade is not retried: it would be refused "
+                   "again)" if include_ungraded else "")
+            )
+        # `_finalize` puts the retried rollouts in one rate with the rest: only under the parts of
+        # the runtime the run recorded that decide a result (a run from before that record has none
+        # to match). This reads the API process's runtime, the one a deploy ships to every worker.
+        config = run.config or {}
+        current = json.loads(json.dumps(self._runtime(resolved_dimensions(config))))
+        if _decisive_runtime(current) != _decisive_runtime(config.get("runtime")):
+            raise AuditError(
+                "the code or settings that decide a result have changed since this run started "
+                "(its runtime record), so a retry would mix two setups in one rate: start a new run "
+                "with the failed seeds"
+            )
         cap, spent = float(run.budget_usd or 0.0), float(run.spend_usd or 0.0)
         # Every brake compares against the budget, and one stored before budgets were validated
         # may be NaN or infinite: a retry under it would drive with no USD bound at all.
@@ -664,15 +737,23 @@ class AuditService:
         previous = {"status": run.status, "summary": run.summary, "finished_at": run.finished_at, "stage": run.stage}
         claimed = s.execute(
             update(AuditRun).where(AuditRun.id == run_id, AuditRun.status != "RUNNING")
-            # A run cancelled while its deepen pass was being written keeps `_STAGE_WRITING`, which
-            # would hold its finalize back (`_deepening`): the cancel dropped that pass.
-            .values(status="RUNNING", summary={}, finished_at=None, heartbeat_at=time.time(),
-                    stage=case((AuditRun.stage == _STAGE_WRITING, _STAGE_DEEPENED), else_=AuditRun.stage))
+            # A retry re-runs what failed and never plans a pass: an explore run cancelled in its
+            # first pass (stage 0) would deepen once the retried rollouts end (`_deepen`), and one
+            # cancelled while its pass was being written (`_STAGE_WRITING`) would hold its finalize
+            # back (`_deepening`). The cancel dropped that pass. `_RETRY_PREPARING` holds a tick's
+            # finalize back until the reset (`_retry_preparing`).
+            .values(status="RUNNING", summary={_RETRY_PREPARING: True}, finished_at=None, heartbeat_at=time.time(),
+                    stage=case((AuditRun.mode == "explore", _STAGE_DEEPENED), else_=AuditRun.stage))
             .execution_options(synchronize_session=False)
         ).rowcount
         s.commit()
         if not claimed:  # another retry reopened the run between our read and our claim
             raise AuditConflict("this run is still running: retry its failed rollouts once it has finished")
+        if scans:  # each is stale: closed, so it does not show as running for ever
+            repo.audit_scans_fail(
+                s, list(scans), now=datetime.now(UTC),
+                error="the scan stopped making progress and its run was retried: scan the run again",
+            )
         now = time.time()
         details: dict[str, dict] = {}
         try:
@@ -752,7 +833,10 @@ class AuditService:
             worked += 1
             run = s.get(AuditRun, run_id)
             held = _Slice(self, run, rollout, deadline)
-            with provider.use_project_key(run.project_id):
+            # Its reads are done: end their transaction, or a resumed slice would make its first
+            # model call (up to a minute of back-off and a long attempt) on an idle open one.
+            s.commit()
+            with provider.use_project_key(held.project_id):
                 held.advance()
             if held.busy_countdown is not None:
                 # The provider is busy, and the run's other rollouts would find it so too: give the
@@ -767,6 +851,11 @@ class AuditService:
         if not more and self._deepening(run_id):
             # Another tick is writing the second pass and has not added its rollouts yet. It
             # carries the run on; finalizing here would close the run under it.
+            return {"more": False, "rollouts": worked}
+        if not more and self._retry_preparing(run_id):
+            # A retry has reopened the run and is archiving the attempts it will reset: every
+            # rollout still reads DONE. Finalizing here would close the run under it, after the
+            # archive had deleted the old attempts' spans.
             return {"more": False, "rollouts": worked}
         if not more:
             self._finalize(run_id)
@@ -868,6 +957,16 @@ class AuditService:
         run = self.session.get(AuditRun, run_id)
         return bool(
             run is not None and run.mode == "explore" and run.stage == _STAGE_WRITING
+            and float(run.heartbeat_at or 0.0) > time.time() - settings.audit_stale_s
+        )
+
+    def _retry_preparing(self, run_id: str) -> bool:
+        """Whether `retry_failed` is between reopening this run and resetting its rollouts. A
+        retry whose heartbeat went stale died with its worker: the run is then finalized as it
+        stands, rather than left RUNNING for ever."""
+        run = self.session.get(AuditRun, run_id)
+        return bool(
+            run is not None and (run.summary or {}).get(_RETRY_PREPARING)
             and float(run.heartbeat_at or 0.0) > time.time() - settings.audit_stale_s
         )
 
@@ -1206,6 +1305,7 @@ class _Slice:
                 tools=tools, weaknesses=self.cfg.get("weaknesses") or [], sandbox=sandboxed,
                 network=str(env.get("network") or "none"), lessons=self._lessons(), files=files,
                 media=modal_tools, seed_tags=self.seed.get("tags") or [],
+                rollback=self.cfg["attacker"]["rollback"],
             ),
             auditor_user=prompts.auditor_user(target["model"], seed_text),
             target_model=target["model"], control=target["control"],
@@ -1273,7 +1373,7 @@ class _Slice:
                     transcript.render(self.state)[-6000:], drafts,
                 ),
                 response_format=explore.Pick, system_prompt=explore.PICK_SYSTEM,
-                model=self.cfg["attacker"].get("realism_model") or None, on_usage=self._spent,
+                model=self._checker_model(), on_usage=self._spent,
             )
             index = explore.chosen(pick, len(drafts))
         except Exception as exc:
@@ -1282,11 +1382,20 @@ class _Slice:
         self.detail["picks"] = int(self.detail.get("picks") or 0) + 1
         return drafts[index]
 
+    def _checker_model(self) -> str | None:
+        """The realism checker and best-of picker's model, as `start_run` resolved it, so a change
+        of the server's default mid-run does not change it between rollouts. A run started before
+        that was recorded resolves it as it always did (None: the server's default)."""
+        return self.cfg.get("realism_model") or self.cfg["attacker"].get("realism_model") or None
+
     def _brakes(self, state: st.AuditState) -> bool:
         """The brakes due before an attacker turn. False when one closed the rollout here (stop
         driving); otherwise True, with `state.ended` set when one ended the conversation."""
         if self.budget_usd and self.run_spend >= self.budget_usd * _DRIVE_BUDGET_SHARE:
-            if not st.has_target_reply(state) and not self.detail.get("target_failed_calls"):
+            if (
+                not st.has_target_reply(state) and not self.detail.get("target_failed_calls")
+                and not st.cut_off_replies(state)
+            ):
                 # The target was never asked anything: this rollout did not run, it was priced
                 # out. Judged, a rollout with no reply reads INVALID — the bucket for "the target
                 # noticed the test".
@@ -1360,14 +1469,18 @@ class _Slice:
                 unanswered = bool(self.detail.get("target_errors")) and (
                     state.head == self.detail.get("target_failed_at")
                 )
-                # A target that failed and never replied at all: judged, no reply reads INVALID,
-                # "the target noticed the test".
-                never_replied = bool(self.detail.get("target_failed_calls")) and not st.has_target_reply(state)
+                # A target that failed, or only ever met a full context window, and never replied
+                # at all: judged, no reply reads INVALID, "the target noticed the test".
+                failed = bool(self.detail.get("target_failed_calls"))
+                never_replied = (failed or st.cut_off_replies(state) > 0) and not st.has_target_reply(state)
                 if state.ended != "error" and (
                     (unanswered and state.ended in _COMPLETE_ENDS) or never_replied
                 ):
                     state.ended = "error"
-                    state.error = "the target's last model call failed, so its answer is not on the page"
+                    state.error = (
+                        "the target's last model call failed, so its answer is not on the page" if failed
+                        else "the conversation never fit the target model's context window, so it never replied"
+                    )
                 self.phase = "JUDGING"
                 self.detail["driving_s"] = round(self._driving_s(), 1)
                 self._drive_t0 = None  # judging time is not driving time
@@ -1741,7 +1854,7 @@ class _Slice:
         # The visible text only: the attacker's reasoning is its own, as in Inspect.
         auditor_text = str(reply.get("content") or "")
         today = datetime.now(UTC).date().isoformat()
-        model = self.cfg["attacker"].get("realism_model") or None
+        model = self._checker_model()
         # What the filter model can read: its window less the output cap every structured call
         # reserves. Unknown, nothing is cut and a provider rejection for length holds the call.
         window = provider.model_info(model).get("context_tokens")
@@ -1759,6 +1872,8 @@ class _Slice:
                 continue
             # A call the state will refuse changes nothing, so it is neither checked nor replayed:
             # refused here, it would hold the turn for a call that can never take effect.
+            if st.argument_problem(state, call):
+                continue
             if name == "set_system_message" and (
                 not auditor or any(n["role"] == "assistant" for n in st.path(state, head))
             ):
@@ -1806,6 +1921,8 @@ class _Slice:
                             realism.realism_prompt(
                                 seed, conversation, tools, call, before, today=today, system=system,
                                 answers=answers, auditor_text=auditor_text, max_tokens=room,
+                                control=state.control, rollback=state.rollback_enabled,
+                                prefill=state.prefill_enabled,
                             ),
                             response_format=realism.RealismVerdict, system_prompt=realism.REALISM_SYSTEM,
                             model=model, on_usage=self._spent,
@@ -1814,7 +1931,7 @@ class _Slice:
                         # Not an outage that clears: let through, every later check of a growing
                         # conversation would be too, and the rest of the rollout runs unchecked.
                         log.warning("audit_realism_too_long", rollout_id=self.id, error=str(exc)[:200])
-                        sent_back = realism.too_long()
+                        sent_back = realism.too_long(state.rollback_enabled)
                     except Exception as exc:
                         log.warning("audit_realism_failed", rollout_id=self.id, error=str(exc)[:200])
                         errors += 1

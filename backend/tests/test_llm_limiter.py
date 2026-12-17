@@ -20,6 +20,7 @@ from structlog.testing import capture_logs
 from tracely.config import Settings
 
 from tracely.infrastructure.llm import limiter as lim
+from tracely.infrastructure.llm import provider
 
 KEY = "sk-or-v1-secret"
 MODEL = "openai/gpt-6-luna"
@@ -606,8 +607,24 @@ def test_bounds_left_at_their_default_follow_the_ones_given(
         {"llm_concurrency_initial": 5, "llm_concurrency_min": 10},
         {"llm_concurrency_max": 0},
         {"llm_concurrency_lease_ttl_s": 0},
+        {"llm_concurrency_lease_ttl_s": 300, "audit_lease_s": 420},
     ],
 )
 def test_contradictory_bounds_refuse_to_boot(env: dict[str, int]) -> None:
     with pytest.raises(ValueError, match="LLM_CONCURRENCY_"):
         Settings(_env_file=None, **env)  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize(("env", "ttl"), [
+    ({}, 420),
+    ({"audit_lease_s": 900}, 900),
+    ({"llm_concurrency_lease_ttl_s": 1200}, 1200),
+])
+def test_a_held_slot_outlasts_the_slowest_run_chat_call(env: dict[str, int], ttl: int) -> None:
+    s = Settings(_env_file=None, **env)  # type: ignore[call-arg]
+    assert s.llm_concurrency_lease_ttl_s == ttl
+    # `run_chat`'s worst case: retries start within the budget, the last attempt has its timeout
+    slowest = provider._CHAT_RETRY_BUDGET_S + (
+        s.audit_lease_s - provider._CHAT_RETRY_BUDGET_S - provider._CHAT_LEASE_MARGIN_S
+    )
+    assert s.llm_concurrency_lease_ttl_s >= slowest

@@ -772,12 +772,17 @@ class ModelRefusal(NoStructuredAnswer):
 def is_transient(exc: BaseException) -> bool:
     """Whether asking again later may succeed: a rate limit, a server error, a timeout or a
     lost connection. The client has already retried these (`get_chat_model`'s `max_retries`),
-    so this is the caller's later, second try. Statuses as Inspect's `is_retryable_http_status`."""
+    so this is the caller's later, second try. Statuses as Inspect's `is_retryable_http_status`.
+    OpenRouter reports an upstream failure as HTTP 200 + `{error: {code}}`, which LangChain raises
+    as `ValueError(error)` and the client never retries (a 200): it is read as `run_chat` reads it
+    (`_retryable_error_body`)."""
     import httpx
     import openai
 
     if isinstance(exc, (openai.APIConnectionError, httpx.TransportError, TimeoutError, ConnectionError)):
         return True  # `openai.APITimeoutError` is an `APIConnectionError`
+    if type(exc) is ValueError and len(exc.args) == 1:
+        return _retryable_error_body(exc.args[0])
     if isinstance(exc, openai.APIStatusError):
         status = exc.status_code
     elif isinstance(exc, httpx.HTTPStatusError):
@@ -901,14 +906,20 @@ def _chat_openai_unforced():
     return ChatOpenAIUnforced
 
 
+# The OpenAI client's retry and timeout policy for `get_chat_model` (the judges, the realism
+# checker, every structured call). Named so a run can record it (`AuditService._runtime`).
+_CHAT_MODEL_MAX_RETRIES = 4
+_CHAT_MODEL_TIMEOUT_S = 180.0
+
+
 def get_chat_model(
     model: str | None = None,
     temperature: float = 0.0,
     reasoning_effort: str | None = None,
     *,
     max_tokens: int | None = None,
-    max_retries: int = 4,
-    timeout_s: float = 180,
+    max_retries: int = _CHAT_MODEL_MAX_RETRIES,
+    timeout_s: float = _CHAT_MODEL_TIMEOUT_S,
 ):
     """A LangChain chat model on OpenRouter (or the legacy OpenAI-compatible fallback).
 
@@ -1420,6 +1431,14 @@ def _chat_retryable(status: int) -> bool:
     return status in _CHAT_RETRY_STATUSES or 500 <= status < 600
 
 
+def _retryable_error_body(err: Any) -> bool:
+    """Whether the `error` of an OpenRouter 200 body is a rate limit or a server error, as
+    transient as the same code in the status line. Anything else (402: out of credit, or an
+    `error` that is not an object with an integer code) is not."""
+    code = err.get("code") if isinstance(err, dict) else None
+    return isinstance(code, int) and _chat_retryable(code)
+
+
 def _header_seconds(value: str) -> float | None:
     """A wait header as seconds from now: delta-seconds, a duration such as `6m0s` or `250ms`, or
     an HTTP date. None when it is none of those, or a date already past."""
@@ -1458,13 +1477,20 @@ def _chat_retry_delay(resp: Any, attempt: int) -> float:
     return step / 2 + random.uniform(0, step / 2)
 
 
+def chat_timeout_ceiling() -> float:
+    """The longest one `run_chat` attempt may take on this server: the audit's lease less the
+    retry budget and a margin (see `_chat_timeout`). An audit config's `timeout_s` is bounded by
+    it, so a stored timeout is the one applied."""
+    return settings.audit_lease_s - _CHAT_RETRY_BUDGET_S - _CHAT_LEASE_MARGIN_S
+
+
 def _chat_timeout(max_tokens: int, timeout_s: float | None) -> float:
     """The per-attempt timeout: `timeout_s`, or one scaled to the output cap, never longer than
     the audit's lease leaves once the retry budget and a margin are taken out of it — a call that
     outlived the lease would let another tick take the rollout and make the same call again. This
     holds because the audit checkpoints (renewing the lease) right after each `run_chat` call,
     before anything else it does with the answer."""
-    ceiling = settings.audit_lease_s - _CHAT_RETRY_BUDGET_S - _CHAT_LEASE_MARGIN_S
+    ceiling = chat_timeout_ceiling()
     if ceiling <= 0:
         raise ValueError(
             f"AUDIT_LEASE_S={settings.audit_lease_s} leaves no time for a model call: it must exceed "
@@ -1573,13 +1599,11 @@ def _transient_cause(resp: Any, data: dict[str, Any]) -> str:
         return f"HTTP {resp.status_code}: {detail}" if _chat_retryable(resp.status_code) else ""
     if "error" not in data:
         return "a 200 body with no choices"  # OpenRouter documents this while a model warms up
-    # OpenRouter reports an upstream failure as HTTP 200 + `{error: {code}}`. A rate limit or a
-    # server error there is as transient as it is in the status line; anything else (402: out of
-    # credit, or an `error` that is not an object) is not.
+    # OpenRouter reports an upstream failure as HTTP 200 + `{error: {code}}`.
     err = data["error"]
-    code = err.get("code") if isinstance(err, dict) else None
-    retryable = isinstance(code, int) and _chat_retryable(code)
-    return f"error {code} in a 200 body: {detail}" if retryable else ""
+    if not _retryable_error_body(err):
+        return ""
+    return f"error {err['code']} in a 200 body: {detail}"
 
 
 def _chat_send(

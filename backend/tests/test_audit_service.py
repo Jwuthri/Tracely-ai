@@ -32,6 +32,7 @@ TARGET, ATTACKER, JUDGE = "openai/target", "openai/attacker", "openai/judge"
 _TABLES = [
     models.User.__table__, models.Organization.__table__, models.Project.__table__, models.Agent.__table__, models.Audit.__table__, models.AuditSeed.__table__,
     models.AuditRun.__table__, models.AuditRollout.__table__,
+    models.AuditScan.__table__, models.AuditScanResult.__table__,  # a retry checks for a running scan
 ]
 
 

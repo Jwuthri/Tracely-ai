@@ -200,6 +200,9 @@ def test_the_forms_defaults_are_the_servers() -> None:
         (_cfg(target={"model": MODEL, "reasoning_effort": "extreme"}), "reasoning_effort"),
         (_cfg(target={"model": MODEL, "verbosity": "loud"}), "verbosity"),
         (_cfg(target={"model": MODEL, "tool_mode": "real"}), "tool_mode"),
+        # A seed the browser cannot read back exactly would change on the next Settings save.
+        (_cfg(target={"model": MODEL, "seed": 2**53}), "seed"),
+        (_cfg(target={"model": MODEL, "seed": -(2**53)}), "seed"),
         (_cfg(attacker={"realism_threshold": 0.95}), "realism_threshold"),
         (_cfg(attacker={"compaction_threshold": 0.3}), "compaction_threshold"),
         (_cfg(attacker={"compaction": "always"}), "compaction"),
@@ -226,11 +229,15 @@ def test_limits_bounded_by_the_server_are_read_at_validation_time(monkeypatch: p
 
 @pytest.mark.parametrize("side", ["target", "attacker"])
 def test_a_call_timeout_must_fit_in_the_rollout_lease(side: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A model call longer than the lease less the transport's retry minute would let a second tick
-    take the rollout over while the first is still driving it."""
+    """A model call longer than the lease less the transport's retry minute and margin would let a
+    second tick take the rollout over while the first is still driving it. The bound is the one
+    `run_chat` applies, so an accepted timeout is never silently cut."""
+    from tracely.infrastructure.llm import provider
+
     monkeypatch.setattr(settings, "audit_lease_s", 300)
     section = (lambda t: {"target": {"model": MODEL, "timeout_s": t}}) if side == "target" else (
         lambda t: {"attacker": {"timeout_s": t}})
-    with pytest.raises(ValueError, match=rf"{side}\.timeout_s: .*at most 240 seconds"):
-        normalize(_cfg(**section(241)))
-    assert normalize(_cfg(**section(240)))[side]["timeout_s"] == 240
+    with pytest.raises(ValueError, match=rf"{side}\.timeout_s: .*at most 210 seconds"):
+        normalize(_cfg(**section(211)))
+    assert normalize(_cfg(**section(210)))[side]["timeout_s"] == 210
+    assert provider._chat_timeout(4096, 210) == 210

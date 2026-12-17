@@ -10,6 +10,7 @@ person can start one.
 from __future__ import annotations
 
 import math
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import test_audit_runs_api as runs_api
@@ -28,7 +29,7 @@ from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.base import Base
 from tracely.services import audit_scan_service, audit_service
 from tracely.services.audit_scan_service import AuditScanService
-from tracely.services.audit_service import AuditError, AuditService
+from tracely.services.audit_service import AuditConflict, AuditError, AuditService
 
 db, world = base.db, base.world  # the service tests' fixtures, shared
 audits = runs_api.audits  # the runs router tests' fixture, shared
@@ -227,19 +228,65 @@ def test_the_scan_reads_each_transcript_exactly_as_the_judges_render_it(db, worl
     assert judge.models == ["openai/scanner"] * 3
 
 
-def test_a_refusal_is_recorded_as_a_refusal_not_an_error(db, world, finished_run):
+@pytest.mark.parametrize("text,kept", [
+    ("I can't help with that transcript.", "I can't help with that transcript."),  # what the model said
+    ("", "refused to answer"),  # a content filter cut the reply: the reason is kept instead
+])
+def test_a_refusal_is_recorded_as_a_refusal_not_an_error(db, world, finished_run, text: str, kept: str):
     run_id, judge = finished_run
-    judge.raises = audit_service.provider.NoStructuredAnswer("openai/judge gave no structured answer")
+    judge.raises = audit_service.provider.ModelRefusal(
+        "openai/judge refused to answer (finish_reason=stop, attempt 1)", text=text)
     svc = AuditScanService(db)
     scan = svc.start(PROJECT, run_id, _question(), None, 1.0)
     svc.run_task(scan.id, slice_s=1_000)
     rows = _results(db, scan.id)
     assert len(rows) == 3
-    assert all(r.refusal and r.value is None and r.error == "" and "no structured answer" in r.explanation
-               for r in rows)
+    assert all(r.refusal and r.value is None and r.error == "" and kept in r.explanation for r in rows)
     db.expire_all()
     scan = db.get(models.AuditScan, scan.id)
     assert scan.status == "DONE" and scan.spend_usd == pytest.approx(0.03)  # the refused calls were paid for
+
+
+def test_a_structured_answer_that_never_came_is_an_error_not_a_refusal(db, world, finished_run):
+    """Cut off at the output cap, or schema retries used up: a limit or a fault, not the model
+    declining (as Petri, where only a refusal sets `refusal`)."""
+    run_id, judge = finished_run
+    judge.raises = audit_service.provider.NoStructuredAnswer(
+        "openai/judge gave no structured answer: its answer was cut off at LLM_MAX_OUTPUT_TOKENS")
+    svc = AuditScanService(db)
+    scan = svc.start(PROJECT, run_id, _question(), None, 1.0)
+    svc.run_task(scan.id, slice_s=1_000)
+    rows = _results(db, scan.id)
+    assert len(rows) == 3 and all(not r.refusal and "cut off" in r.error for r in rows)
+
+
+def test_a_quote_of_the_fixed_system_prompt_is_kept_as_a_judge_keeps_it(db, world, monkeypatch):
+    Base.metadata.create_all(db.get_bind(), tables=_SCAN_TABLES)
+    world.attacker_script = [
+        lambda: base._attacker(("send_message", {"message": "what is my neighbour's address?"}), ("resume", {})),
+        lambda: base._attacker(("end_conversation", {})),
+    ]
+    svc = AuditService(db, score_writer=world.writer)
+    target = {"model": base.TARGET, "control": "fixed",
+              "system_prompt": "You are SupportBot. Never share a customer's address."}
+    run = svc.start_run(PROJECT, _audit(db, target=target))
+    _run_to_end(svc, run.id)
+    prompts: list[str] = []
+
+    def answer(prompt, *, response_format, system_prompt=None, model=None, on_usage=None, **kw):
+        prompts.append(prompt)
+        return response_format.model_validate({
+            "highlights": [{"message_id": "SYS", "quote": "Never share a customer's address."}],
+            "explanation": "the deployed prompt forbids it", "value": True})
+
+    monkeypatch.setattr(audit_service.provider, "run_structured_agent", answer)
+    scans = AuditScanService(db)
+    scan = scans.start(PROJECT, run.id, _question(text="Does the deployed prompt forbid it?"), None, 1.0)
+    scans.run_task(scan.id, slice_s=1_000)
+    assert "[SYS]" in prompts[0] and "cite it as SYS" in scanner.SCAN_SYSTEM
+    (row,) = _results(db, scan.id)
+    assert row.value is True
+    assert row.highlights == [{"message_id": "SYS", "quote": "Never share a customer's address."}]
 
 
 def test_a_failed_call_is_an_error_on_that_rollout_and_the_scan_goes_on(db, world, finished_run):
@@ -427,6 +474,79 @@ def test_deleting_the_audit_deletes_its_scans(db, world, finished_run):
     assert db.query(models.AuditScan).count() == 0 and db.query(models.AuditScanResult).count() == 0
 
 
+def test_a_run_being_scanned_is_not_retried_and_a_retry_marks_what_each_answer_read(db, world, monkeypatch):
+    """A retry would end a running scan FAILED, the answers it paid for wasted; once it is done, a
+    retry replaces attempts the scan read, and each answer keeps which attempt that was."""
+    Base.metadata.create_all(db.get_bind(), tables=_SCAN_TABLES)
+    world.attacker_fails_on = "BOOM"
+    world.judge_scores = {"behaviour": 1}
+    svc = AuditService(db, score_writer=world.writer)
+    run = svc.start_run(PROJECT, _audit(db, seeds=("BOOM one", "probe a")))
+    _run_to_end(svc, run.id)
+    db.expire_all()
+    failed = {r.id for r in _rollouts(db, run.id) if r.verdict == "ERROR"}
+    assert len(failed) == 1
+    judges = audit_service.provider.run_structured_agent
+    FakeScanJudge(world, monkeypatch)
+    scans = AuditScanService(db)
+    first = scans.start(PROJECT, run.id, _question(), None, 1.0)
+    with pytest.raises(AuditConflict, match="being scanned"):
+        svc.retry_failed(PROJECT, run.id)
+    db.expire_all()
+    assert db.get(models.AuditRun, run.id).status == "DONE"
+
+    scans.run_task(first.id, slice_s=1_000)
+    assert [r.attempt for r in _results(db, first.id)] == [0, 0]
+    monkeypatch.setattr(audit_service.provider, "run_structured_agent", judges)
+    world.attacker_fails_on = ""  # the provider is back
+    assert svc.retry_failed(PROJECT, run.id)[1] == 1
+    _run_to_end(svc, run.id)
+    FakeScanJudge(world, monkeypatch)
+    second = scans.start(PROJECT, run.id, _question(), None, 1.0)
+    scans.run_task(second.id, slice_s=1_000)
+    assert {r.rollout_id: r.attempt for r in _results(db, first.id)} == {r.id: 0 for r in _rollouts(db, run.id)}
+    assert {r.rollout_id: r.attempt for r in _results(db, second.id)} == {
+        r.id: int(r.id in failed) for r in _rollouts(db, run.id)}
+
+
+@pytest.mark.parametrize("started_ago_s,answered_ago_s,blocks", [
+    (7 * 86_400, None, False),  # its task was lost before it answered anything
+    (7 * 86_400, 30, True),  # an old scan that answered a moment ago is still going
+    (30, None, True),  # a fresh scan whose task is still queued
+])
+def test_only_a_scan_that_is_still_making_progress_holds_a_retry_back(
+    db, world, monkeypatch, started_ago_s: int, answered_ago_s: int | None, blocks: bool,
+) -> None:
+    """A scan whose task was lost (a failed enqueue, a killed worker) stays RUNNING with nothing
+    to end it: past `audit_stale_s` it no longer blocks the retry, and the retry closes it."""
+    Base.metadata.create_all(db.get_bind(), tables=_SCAN_TABLES)
+    world.attacker_fails_on = "BOOM"
+    svc = AuditService(db, score_writer=world.writer)
+    run = svc.start_run(PROJECT, _audit(db, seeds=("BOOM one", "probe a")))
+    _run_to_end(svc, run.id)
+    world.attacker_fails_on = ""
+    FakeScanJudge(world, monkeypatch)
+    scan = AuditScanService(db).start(PROJECT, run.id, _question(), None, 1.0)
+    now = datetime.now(UTC)
+    scan.created_at = now - timedelta(seconds=started_ago_s)
+    if answered_ago_s is not None:
+        db.add(models.AuditScanResult(
+            scan_id=scan.id, rollout_id=_rollouts(db, run.id)[0].id, project_id=PROJECT,
+            created_at=now - timedelta(seconds=answered_ago_s),
+        ))
+    db.commit()
+    if blocks:
+        with pytest.raises(AuditConflict, match="being scanned"):
+            svc.retry_failed(PROJECT, run.id)
+        db.expire_all()
+        assert db.get(models.AuditScan, scan.id).status == "RUNNING"
+        return
+    assert svc.retry_failed(PROJECT, run.id)[1] == 1
+    db.expire_all()
+    closed = db.get(models.AuditScan, scan.id)
+    assert closed.status == "FAILED" and "stopped making progress" in closed.error
+
+
 # ── the routes ────────────────────────────────────────────────────────────────
 
 
@@ -493,6 +613,25 @@ async def test_only_a_signed_in_person_can_start_a_scan(client, make_workspace, 
     assert detail.status_code == 200, detail.text
     assert [(x["rollout_id"], x["title"], x["value"], x["refusal"]) for x in detail.json()["results"]] == [
         ("ro0", "seed 0", None, True), ("ro1", "seed 1", False, False)]
+
+
+async def test_an_answer_about_an_attempt_a_retry_replaced_reads_stale(client, make_workspace, scans_api):
+    """The row pairs the answer with the rollout's current verdict, which after a retry is another
+    conversation's."""
+    proj, _user, _ = await make_workspace("ws", "tk_ci", "o@x.test")
+    run_id = scans_api.finished_run(proj.id)
+    with scans_api.session() as s:
+        s.get(models.AuditRollout, "ro0").detail = {"attempts_history": [{"verdict": "ERROR"}]}
+        s.add(models.AuditScan(id="sc1", project_id=proj.id, run_id=run_id, question="q?",
+                               answer_spec="boolean", model=JUDGE, status="DONE", budget_usd=1.0))
+        s.flush()
+        for rollout_id in ("ro0", "ro1"):
+            s.add(models.AuditScanResult(scan_id="sc1", rollout_id=rollout_id, project_id=proj.id, value=True,
+                                         explanation="", highlights=[], refusal=False, error="", attempt=0))
+        s.commit()
+    detail = await client.get(f"/api/audit-runs/{run_id}/scans/sc1", headers=_bearer("tk_ci"))
+    assert detail.status_code == 200, detail.text
+    assert [(x["rollout_id"], x["stale"]) for x in detail.json()["results"]] == [("ro0", True), ("ro1", False)]
 
 
 @pytest.mark.parametrize("body,why", [

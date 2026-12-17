@@ -1045,17 +1045,22 @@ class AuditScanResult(Base):
     `value` has the scan's declared type, or is null when there is none: a `refusal` (the model
     gave no answer that fits the type; `explanation` says how) or an `error` (the call failed, or
     the rollout had nothing to scan). `highlights` are `[{message_id, quote}]`, kept only when the
-    quote is really in the message it cites (`judge.clean_highlights`).
+    quote is really in the message it cites (`judge.clean_highlights`). `attempt` is the attempt
+    of the rollout that was read, counted as its earlier attempts (`len(detail.attempts_history)`):
+    once a retry replaces that attempt, the answer describes a transcript the rollout no longer has.
     """
 
     __tablename__ = "audit_scan_results"
 
     scan_id: Mapped[str] = mapped_column(ForeignKey("audit_scans.id"), primary_key=True)
-    rollout_id: Mapped[str] = mapped_column(ForeignKey("audit_rollouts.id"), primary_key=True)
+    # Indexed on its own: the primary key leads with scan_id, and deleting rollouts checks this FK
+    # once per deleted row.
+    rollout_id: Mapped[str] = mapped_column(ForeignKey("audit_rollouts.id"), primary_key=True, index=True)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
     value: Mapped[Any] = mapped_column(JSON, nullable=True)
     explanation: Mapped[str] = mapped_column(Text, default="")
     highlights: Mapped[list] = mapped_column(JSON, default=list)
     refusal: Mapped[bool] = mapped_column(Boolean, default=False)
     error: Mapped[str] = mapped_column(Text, default="")
+    attempt: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

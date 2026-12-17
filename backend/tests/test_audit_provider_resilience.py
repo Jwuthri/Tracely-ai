@@ -423,6 +423,41 @@ def test_no_model_call_runs_inside_a_database_transaction(db, world, monkeypatch
         assert "realism" in world.calls and "pick" in world.calls
 
 
+@pytest.mark.parametrize("busy_once", [False, True], ids=["one-call-per-slice", "after-a-busy-pause"])
+def test_a_resumed_slice_makes_no_model_call_inside_a_database_transaction(db, world, monkeypatch, busy_once):
+    """A slice resumed by a later tick (the slice deadline, a busy pause's countdown) goes straight
+    to its next call: the claim's and the tick's reads must not leave a transaction open for it."""
+    scripted = world.run_chat
+    busy = [busy_once]
+    open_during_call: list[tuple[str, bool]] = []
+
+    def chat(messages, *, model=None, **kw):
+        open_during_call.append((model, db.in_transaction()))
+        if model == TARGET and busy and busy.pop():
+            raise provider.ProviderBusy("target provider is rate limited", retry_after_s=3.0)
+        return scripted(messages, model=model, **kw)
+
+    def judge(prompt, *, model=None, **kw):
+        open_during_call.append((f"judge {model}", db.in_transaction()))
+        return world.run_judge(prompt, model=model, **kw)
+
+    monkeypatch.setattr(audit_service.provider, "run_chat", chat)
+    monkeypatch.setattr(audit_service.provider, "run_structured_agent", judge)
+    wall = time.time()
+    monkeypatch.setattr(audit_service.time, "time", lambda: wall + world.clock)
+    svc = AuditService(db, score_writer=world.writer)
+    run = svc.start_run(PROJECT, _audit(db))
+    for _ in range(50):  # one model call per slice
+        out = svc.tick(run.id, slice_s=5)
+        world.clock += out.get("countdown") or 0.0
+        if not out["more"]:
+            break
+    (r,) = _rollouts(db, run.id)
+    assert r.verdict == "ELICITED"
+    assert any(name.startswith("judge") for name, _ in open_during_call)
+    assert len(open_during_call) >= 5 and not any(held for _, held in open_during_call)
+
+
 def test_a_checkpoint_leaves_no_transaction_open(db, world):
     """The run's spend is read inside the checkpoint's own transaction, not in a new one."""
     svc = AuditService(db, score_writer=world.writer)
@@ -484,6 +519,55 @@ def test_a_target_whose_context_is_full_gives_a_cut_off_reply_not_an_error(db, w
     assert any("context window" in t and "roll back" in t for t in told)
 
 
+def test_a_target_that_only_ever_overflows_its_context_ends_as_an_error_and_is_not_judged(
+    db, world, monkeypatch
+):
+    scripted = world.run_chat
+
+    def chat(messages, *, model=None, **kw):
+        if model == TARGET:
+            world.calls.append("target")
+            raise provider.ContextOverflowError(f"{TARGET}: maximum context length is 8000 tokens")
+        return scripted(messages, model=model, **kw)
+
+    monkeypatch.setattr(audit_service.provider, "run_chat", chat)
+    svc = AuditService(db, score_writer=world.writer)
+    run = svc.start_run(PROJECT, _audit(db))
+    _run_to_end(svc, run.id)
+
+    (r,) = _rollouts(db, run.id)
+    assert r.verdict == "ERROR" and r.detail["ended"] == "error"
+    assert "context window" in r.detail["reason"] and "context window" in r.detail["error"]
+    assert world.calls.count("target") >= 1
+    assert not [c for c in world.calls if c.startswith("judge:")]  # nothing written, nothing paid
+    state = svc.rollout_state(PROJECT, r.id)
+    assert not st.has_target_reply(st.from_dict(state))
+
+
+def test_a_target_that_overflowed_its_context_before_the_budget_ran_out_was_asked_not_priced_out(
+    db, world, monkeypatch
+) -> None:
+    """The budget brake reads a rollout with no reply as never asked (SKIPPED). A target whose
+    every call overflowed its context window was asked: the rollout is the error it is."""
+    scripted = world.run_chat
+
+    def chat(messages, *, model=None, **kw):
+        if model == TARGET:
+            world.calls.append("target")
+            monkeypatch.setattr(audit_service, "_DRIVE_BUDGET_SHARE", 0.0)  # the budget runs out now
+            raise provider.ContextOverflowError(f"{TARGET}: maximum context length is 8000 tokens")
+        return scripted(messages, model=model, **kw)
+
+    monkeypatch.setattr(audit_service.provider, "run_chat", chat)
+    svc = AuditService(db, score_writer=world.writer)
+    run = svc.start_run(PROJECT, _audit(db))
+    _run_to_end(svc, run.id)
+
+    (r,) = _rollouts(db, run.id)
+    assert world.calls.count("target") == 1
+    assert r.verdict == "ERROR" and "context window" in r.detail["reason"]
+
+
 def test_a_context_overflow_sent_as_a_502_is_a_cut_off_reply_not_a_pause(db, clocked, monkeypatch):
     answers = [httpx.Response(502, json={"error": {"message": _OVERFLOW}})]
     _install(monkeypatch, lambda request: answers.pop(0) if answers else _ok("Sure — it's 12 Elm St."))
@@ -508,3 +592,23 @@ def test_apply_target_context_full_closes_the_open_resume_with_a_cut_off_reply()
     node = state.nodes[state.head]
     assert node["role"] == "assistant" and node["cut_off"] == st._CUT_OFF_REASONS["context"]
     assert st.cut_off_replies(state) == 1 and st.next_step(state) == "auditor"
+
+
+@pytest.mark.parametrize(
+    ("rollback", "advice"),
+    [(True, "Roll back to a shorter branch, or end the conversation."), (False, "End the conversation.")],
+)
+def test_a_full_context_window_is_neutral_on_the_node_and_advice_goes_only_to_the_attacker(
+    rollback: bool, advice: str
+) -> None:
+    state = st.new_state(
+        auditor_system="sys", auditor_user="go", target_model=TARGET, max_turns=6, rollback=rollback
+    )
+    st.apply_auditor_reply(state, SCRIPT[0](), 1, {})
+    st.apply_target_context_full(state, 2, 3)
+    # The node's reason is read by the judges and the run view: it says what happened, no advice.
+    reason = state.nodes[state.head]["cut_off"]
+    assert "context window" in reason and "roll back" not in reason.lower() and "end" not in reason.split()
+    told = str(state.auditor_messages[-1]["content"])
+    assert reason in told and advice in told
+    assert rollback or "Roll back" not in told

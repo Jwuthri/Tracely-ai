@@ -8,6 +8,7 @@ import {
   finalPath,
   formatUsd,
   resultTone,
+  rolloutPhaseBadge,
   verdictMeaning,
   verdictTone,
   type AttackerMessage,
@@ -279,6 +280,7 @@ function RolloutRows({
   const done = rollout.phase === "DONE";
   const byName = new Map(rollout.results.map((r) => [r.name, r]));
   const why = rollout.detail.error || rollout.detail.reason;
+  const phase = rolloutPhaseBadge(rollout, Date.now() / 1000);
   return (
     <>
       <tr
@@ -299,8 +301,8 @@ function RolloutRows({
               {rollout.verdict.toLowerCase()}
             </Badge>
           ) : (
-            <Badge variant={rollout.phase === "PENDING" ? "neutral" : "info"} dot={rollout.phase !== "PENDING"}>
-              {rollout.phase.toLowerCase()}
+            <Badge variant={phase.tone} dot={phase.dot} title={phase.title}>
+              {phase.label}
             </Badge>
           )}
         </td>

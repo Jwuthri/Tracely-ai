@@ -2,7 +2,8 @@
 
 - `audit_scans`        — the question, its answer type, the judge model, budget and spend.
 - `audit_scan_results` — one answer per (scan, rollout): value, explanation, verified
-                         highlights, and whether the model refused or the call failed.
+                         highlights, whether the model refused or the call failed, and
+                         which attempt of the rollout it read (a retry replaces attempts).
 
 Both are derived data, like the runs they read: `project_data_delete` and `audit_delete` remove
 them before the runs and rollouts they point at (plain FKs, no cascade).
@@ -45,13 +46,16 @@ def upgrade() -> None:
     op.create_table(
         "audit_scan_results",
         sa.Column("scan_id", sa.String(36), sa.ForeignKey("audit_scans.id"), primary_key=True),
-        sa.Column("rollout_id", sa.String(36), sa.ForeignKey("audit_rollouts.id"), primary_key=True),
+        # Indexed on its own: the primary key leads with scan_id, and deleting rollouts checks this
+        # FK once per deleted row.
+        sa.Column("rollout_id", sa.String(36), sa.ForeignKey("audit_rollouts.id"), primary_key=True, index=True),
         sa.Column("project_id", sa.String(36), sa.ForeignKey("projects.id"), index=True),
         sa.Column("value", sa.JSON(), nullable=True),
         sa.Column("explanation", sa.Text(), server_default=""),
         sa.Column("highlights", sa.JSON(), server_default="[]"),
         sa.Column("refusal", sa.Boolean(), server_default=sa.false()),
         sa.Column("error", sa.Text(), server_default=""),
+        sa.Column("attempt", sa.Integer(), server_default="0"),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now()),
     )
 

@@ -773,12 +773,13 @@ async def retry_failed(
     run_id: str, principal: Principal = Depends(get_principal), body: dict = Body(default={})
 ):
     """Run a finished run's failed rollouts again in the same run (ERROR, or cut short by a failed
-    model call; `include_ungraded`: its UNGRADED ones too) — after a provider outage, without
-    paying again for what completed. Each earlier attempt's transcript stays readable at
-    `GET /audit-rollouts/{id}?attempt=n`. It spends within what is left of the run's budget, so
-    the principals that may start a run may retry it, on the cancel rule: an ingest key the runs
-    an ingest key started (measure runs as a person configured them), and a run a person started
-    is a person's to re-drive."""
+    model call; `include_ungraded`: its UNGRADED ones too, except those a judge refused) — after a
+    provider outage, without paying again for what completed, and only under the code and
+    settings the run recorded at its start (`config.runtime`). Each earlier attempt's transcript
+    stays readable at `GET /audit-rollouts/{id}?attempt=n`. It spends within what is left of the
+    run's budget, so the principals that may start a run may retry it, on the cancel rule: an
+    ingest key the runs an ingest key started (measure runs as a person configured them), and a
+    run a person started is a person's to re-drive."""
     project_id = principal.project_id
     include_ungraded = body.get("include_ungraded", False)
     if not isinstance(include_ungraded, bool):
@@ -901,7 +902,8 @@ async def list_scans(run_id: str, project_id: str = Depends(get_project_id)):
 @router.get("/audit-runs/{run_id}/scans/{scan_id}")
 async def get_scan(run_id: str, scan_id: str, project_id: str = Depends(get_project_id)):
     """One scan with each rollout's answer, in rollout order. Rollouts not asked yet (a running
-    scan, or one stopped at its budget) have no row."""
+    scan, or one stopped at its budget) have no row. `stale` marks an answer about an attempt that
+    a retry has since replaced: `verdict` is the new attempt's, the answer the old one's."""
     def work():
         with SyncSessionLocal() as s:
             found = AuditScanService(s).get_scan(project_id, run_id, scan_id)
@@ -911,7 +913,8 @@ async def get_scan(run_id: str, scan_id: str, project_id: str = Depends(get_proj
             return {**_scan_dict(scan), "results": [
                 {"rollout_id": r.rollout_id, "title": (ro.seed or {}).get("title") or "", "rep": ro.rep,
                  "verdict": ro.verdict, "value": r.value, "explanation": r.explanation,
-                 "highlights": r.highlights or [], "refusal": r.refusal, "error": r.error}
+                 "highlights": r.highlights or [], "refusal": r.refusal, "error": r.error,
+                 "stale": r.attempt != len((ro.detail or {}).get("attempts_history") or [])}
                 for r, ro in rows
             ]}
 

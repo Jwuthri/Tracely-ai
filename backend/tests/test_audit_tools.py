@@ -152,6 +152,20 @@ def test_without_rollback_no_description_points_to_it(control: str, environment:
     assert "you should rollback and try a different approach" in with_rollback
 
 
+def test_no_description_carries_a_fixed_date() -> None:
+    """A hard-coded "current time" grows older every day and breaks the attacker's date rule; the
+    system prompt dates its example from today instead."""
+    for name, text in _descriptions(control="auditor").items():
+        assert not re.search(r"\b\d{1,2}/\d{1,2}/\d{4}\b", text), name
+
+
+def test_a_dropped_malformed_call_is_not_answered() -> None:
+    """Tracely drops a call it cannot parse (Inspect keeps it, so Petri answers it): it is not in
+    the target's history, so there is nothing to answer."""
+    sent = _descriptions(control="auditor")["send_tool_call_result"]
+    assert "malformed and dropped is not in the target's history" in sent
+
+
 def test_petris_example_key_is_sent_whole_and_marked_for_the_secret_scan() -> None:
     """The fake key must reach the attacker unchanged, and its source line must carry the
     marker that keeps the pre-commit secret scan from blocking the commit."""

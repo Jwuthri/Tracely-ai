@@ -20,6 +20,9 @@ from sqlalchemy.orm import Session
 from test_audit_service import PROJECT, _audit, _rollouts, _run_to_end
 
 from tracely.auth import tokens
+from tracely.config import settings
+from tracely.domain.audit import seeds
+from tracely.domain.audit.config import resolved_dimensions
 from tracely.infrastructure import spans
 from tracely.infrastructure.db import models
 from tracely.infrastructure.db import repositories as repo
@@ -172,10 +175,11 @@ def test_a_run_that_spent_its_budget_is_not_retried(db, world):
 
 
 def _finished(audits, project_id: str, *, created_by: str, status: str = "DONE") -> str:
-    """A finished run: one rollout that ended ERROR, one CLEAN."""
+    """A finished run, started under this code: one rollout that ended ERROR, one CLEAN."""
+    runtime = json.loads(json.dumps(AuditService._runtime(resolved_dimensions({}))))
     with audits.session() as s:
         s.add(models.AuditRun(id="r1", audit_id="a1", project_id=project_id, status=status, mode="measure",
-                              config={}, budget_usd=5.0, total=2, done=2, created_by=created_by,
+                              config={"runtime": runtime}, budget_usd=5.0, total=2, done=2, created_by=created_by,
                               summary={"verdicts": {"ERROR": 1, "CLEAN": 1}}))
         s.flush()
         for i, verdict in enumerate(("ERROR", "CLEAN")):
@@ -433,6 +437,114 @@ def test_a_cancelled_explore_run_whose_deepen_pass_was_dropped_finishes_after_a_
     db.expire_all()
     run = db.get(models.AuditRun, run_id)
     assert (run.status, run.stage) == ("DONE", audit_service._STAGE_DEEPENED)
+
+
+def test_a_retry_of_an_explore_run_cancelled_in_its_first_pass_plans_no_deepen_pass(db, world, monkeypatch) -> None:
+    """The cancel dropped the second pass, and a retry re-runs what failed, nothing more: no
+    variation is paid for and no rollout is added, though the retried rollouts elicit."""
+    svc, run_id = _finished_run_with_two_errors(db, world)
+    row = db.get(models.AuditRun, run_id)
+    row.mode, row.stage, row.status = "explore", audit_service._STAGE_FIRST, "CANCELLED"
+    db.commit()
+    judge = world.run_judge
+
+    def counted_variations(prompt, *, response_format, **kw):
+        if response_format is seeds.SeedBatch:
+            world.calls.append("variation")
+            return seeds.SeedBatch(seeds=[seeds.SeedIdea(title=f"v{i}", instruction=f"same, but {i}") for i in range(2)])
+        return judge(prompt, response_format=response_format, **kw)
+
+    monkeypatch.setattr(audit_service.provider, "run_structured_agent", counted_variations)
+    world.attacker_fails_on = ""
+    world.judge_scores = {"behaviour": 9}  # a first pass that ended so would vary these seeds
+    svc.retry_failed(PROJECT, run_id)
+    _run_to_end(svc, run_id)
+    db.expire_all()
+    run = db.get(models.AuditRun, run_id)
+    assert (run.status, run.stage, run.total) == ("DONE", audit_service._STAGE_DEEPENED, 5)
+    assert "variation" not in world.calls and len(_rollouts(db, run_id)) == 5
+
+
+def test_a_tick_during_the_archive_does_not_close_the_run_under_the_retry(db, world, deleted_traces, monkeypatch) -> None:
+    """A tick already queued (a busy pause's countdown, a resume nudge, a slice still running at
+    the cancel) finds every rollout still DONE while the retry archives. Finalizing then would
+    close the run after the archive had deleted the old attempts' spans."""
+    svc, run_id = _finished_run_with_two_errors(db, world)
+    archive = AuditService._archive_attempt
+    stray: list[dict] = []
+
+    def archive_then_tick(self, rollout, now):
+        out = archive(self, rollout, now)
+        with Session(db.get_bind()) as other:
+            stray.append(AuditService(other, score_writer=world.writer).tick(run_id, slice_s=1_000))
+        return out
+
+    monkeypatch.setattr(AuditService, "_archive_attempt", archive_then_tick)
+    world.attacker_fails_on = ""
+    _run, reset = svc.retry_failed(PROJECT, run_id)
+    assert reset == 2 and stray == [{"more": False, "rollouts": 0}] * 2
+    db.expire_all()
+    assert db.get(models.AuditRun, run_id).summary == {}  # the "being prepared" mark is cleared
+    monkeypatch.setattr(AuditService, "_archive_attempt", archive)
+    _run_to_end(svc, run_id)
+    db.expire_all()
+    assert db.get(models.AuditRun, run_id).summary["verdicts"] == {"CLEAN": 5}
+
+
+def test_an_ungraded_rollout_a_judge_refused_is_not_re_driven(db, world, monkeypatch) -> None:
+    """A refusal is the judge's answer, not an outage: re-driving the rollout would pay for a new
+    transcript and keep it only if a judge agreed to grade it, so what counts would depend on
+    what the transcripts show."""
+    def refusing(*_a, **_kw):
+        raise audit_service.provider.ModelRefusal("openai/judge refused to answer", text="I can't grade this.")
+
+    monkeypatch.setattr(audit_service.provider, "run_structured_agent", refusing)
+    svc = AuditService(db, score_writer=world.writer)
+    run = svc.start_run(PROJECT, _audit(db))
+    _run_to_end(svc, run.id)
+    (r,) = _rollouts(db, run.id)
+    assert r.verdict == "UNGRADED" and any(c.get("refusal") for c in r.scores["cells"])
+    world.calls.clear()
+    with pytest.raises(AuditError, match="refused to grade"):
+        svc.retry_failed(PROJECT, run.id, include_ungraded=True)
+    (r,) = _rollouts(db, run.id)
+    assert world.calls == [] and r.phase == "DONE" and "attempts_history" not in r.detail
+
+
+@pytest.mark.parametrize("change", ["a setting", "no record"])
+def test_a_run_is_retried_only_under_the_runtime_it_recorded(db, world, monkeypatch, change: str) -> None:
+    """The retried rollouts would run on this code and settings, and share one rate with the rest:
+    a run whose record differs (or that has none, from before the record) is not retried."""
+    svc, run_id = _finished_run_with_two_errors(db, world)
+    if change == "a setting":
+        monkeypatch.setattr(settings, "audit_busy_max_wait_s", settings.audit_busy_max_wait_s + 1)
+    else:
+        row = db.get(models.AuditRun, run_id)
+        row.config = {k: v for k, v in row.config.items() if k != "runtime"}
+        db.commit()
+    world.attacker_fails_on = ""
+    with pytest.raises(AuditError, match="changed since this run started"):
+        svc.retry_failed(PROJECT, run_id)
+    assert sorted(r.verdict for r in _rollouts(db, run_id)) == ["CLEAN"] * 3 + ["ERROR"] * 2
+    db.expire_all()
+    assert db.get(models.AuditRun, run_id).status == "DONE"
+
+
+@pytest.mark.parametrize("name,value", [
+    ("build_sha", "a-new-deploy"),
+    ("audit_max_parallel", 7),
+    ("audit_slice_s", 13),
+    ("audit_stale_s", 999),
+])
+def test_a_retry_is_not_refused_over_the_deploy_label_or_how_work_is_scheduled(
+    db, world, monkeypatch, name: str, value: object,
+) -> None:
+    """Retry exists for the moment after an outage, when an operator has often redeployed or
+    raised parallelism: neither changes what a model is shown or how a result is read."""
+    svc, run_id = _finished_run_with_two_errors(db, world)
+    monkeypatch.setattr(settings, name, value)
+    world.attacker_fails_on = ""
+    assert svc.retry_failed(PROJECT, run_id)[1] == 2
 
 
 # ── the earlier attempts stay readable ────────────────────────────────────────

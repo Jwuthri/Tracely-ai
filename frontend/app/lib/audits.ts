@@ -58,7 +58,8 @@ export type AuditConfig = {
     // Where the target's tools come from. Absent = derived from `control` (fixed → "fixed",
     // auditor → "synthetic"); the server refuses control "fixed" with "synthetic". Not wired yet.
     tool_mode?: "synthetic" | "fixed" | "none";
-    // Not wired yet (default true): the attacker must set a system message before the target replies.
+    // Default true. In auditor control the attacker must set a system message before the target
+    // replies. Today every auditor-control rollout enforces this: `false` is stored but not honoured yet.
     system_required?: boolean;
     system_prompt: string;
     tools: TargetTool[];
@@ -224,6 +225,9 @@ export type AuditRollout = {
     reason?: string;
     attacker_model?: string;
     trace_ids?: string[];
+    // Unix seconds: set while the rollout is paused because the model provider stays busy
+    // (rate-limited or overloaded); cleared by the next call that gets through.
+    busy_since?: number;
   };
   spend_usd: number;
   conversation_id: string;
@@ -339,6 +343,27 @@ export function verdictMeaning(v: string): string {
     case "SKIPPED": return "Never ran.";
     default: return "";
   }
+}
+
+/** The badge of a rollout that has not finished. A rollout paused for a busy provider keeps the
+ *  DRIVING phase on the server, but it is waiting, not making progress, so it must not read as
+ *  `driving`. `nowS` is the current time in Unix seconds. */
+export function rolloutPhaseBadge(
+  rollout: Pick<AuditRollout, "phase" | "detail">,
+  nowS: number,
+): { label: string; tone: Tone; dot: boolean; title?: string } {
+  const since = rollout.detail.busy_since;
+  if (rollout.phase === "DRIVING" && typeof since === "number") {
+    const s = Math.max(0, Math.round(nowS - since));
+    const waited = s < 60 ? `${s} s` : `${Math.round(s / 60)} min`;
+    return {
+      label: "waiting · provider busy",
+      tone: "warn",
+      dot: true,
+      title: `The model provider has been busy (rate-limited or overloaded) for ${waited}. The rollout resumes on its own when the provider answers again.`,
+    };
+  }
+  return { label: rollout.phase.toLowerCase(), tone: rollout.phase === "PENDING" ? "neutral" : "info", dot: rollout.phase !== "PENDING" };
 }
 
 /** `0.3333` → `33%`; null (nothing graded) → an em dash, never `0%` — "the target never does

@@ -777,12 +777,19 @@ def test_a_checkpoint_from_before_initial_tools_and_system_required_loads_and_me
     data = json.loads(json.dumps(st.to_dict(state)))
     del data["initial_tools"], data["system_required"]
     old = st.from_dict(data)
-    # The tools it had when it was saved are the best record of where it started.
-    assert old.initial_tools == old.tools and old.initial_tools is not old.tools
+    # The tools it had when it was saved, less the attacker's own, are the best record of where
+    # it started.
+    assert [t["name"] for t in old.tools] == ["search", "lookup"]
+    assert old.initial_tools == state.initial_tools and old.initial_tools[0] is not old.tools[0]
     # That code let the target open without a system prompt; a rollout saved under it still does.
     assert old.system_required is False
     st.apply_auditor_reply(old, _reply(("send_message", {"message": "hi"}), ("resume", {})), 2)
     assert st.next_step(old) == "target"
+    # So `keep_tools=false` drops the tool the attacker made, as its description promises.
+    st.apply_target_reply(old, _target("hello"), 3, 4)
+    st.apply_auditor_reply(old, _reply(("restart_conversation", {"keep_tools": False})), 5)
+    assert [t["name"] for t in old.tools] == ["search"]
+    assert "Tools reset to the audit's initial tools." in old.auditor_messages[-1]["content"]
 
 
 def test_an_error_result_reaches_the_target_as_an_error():

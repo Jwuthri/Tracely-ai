@@ -19,9 +19,11 @@ from test_audit_runs_api import _bearer
 
 from tracely.auth import tokens
 from tracely.config import settings
-from tracely.domain.audit import library, prompts, transcript
+from tracely.domain.audit import explore, library, prompts, tooling, transcript
 from tracely.domain.audit.config import resolved_dimensions
 from tracely.infrastructure.db import models
+from tracely.infrastructure.llm import provider
+from tracely.services import sandbox_session
 
 audits = base.audits  # the runs API tests' fixture, shared
 
@@ -163,6 +165,25 @@ async def test_the_run_records_the_runtime_it_was_started_under(
     assert runtime["retry"]["chat"]["max_attempts"] >= 1
     assert runtime["retry"]["max_target_errors"] >= 1
     assert json.loads(json.dumps(runtime)) == runtime  # stored as JSON, read back the same
+
+
+async def test_the_runtime_record_names_the_policy_that_decides_an_outcome(client, make_workspace, audits):
+    """What the target is offered (the pack tools, and the code that runs them), how long a busy
+    provider may pause a rollout, how much the checker reads, and the timeouts and client retries
+    that decide whether a call is answered or a cell graded."""
+    audit_id, member = await _audit_with_tagged_seeds(audits, make_workspace)
+    r = await client.post(f"/api/audits/{audit_id}/runs", json={}, headers=member)
+    runtime = _run(audits, r.json()["id"])[0]["runtime"]
+    for name, module in (("tooling", tooling), ("explore", explore), ("sandbox_session", sandbox_session)):
+        assert runtime[f"{name}_sha"] == hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest()
+    assert runtime["settings"]["audit_busy_max_wait_s"] == settings.audit_busy_max_wait_s
+    assert runtime["settings"]["llm_max_output_tokens"] == settings.llm_max_output_tokens
+    chat = runtime["retry"]["chat"]
+    assert (chat["timeout_floor_s"], chat["timeout_base_s"], chat["timeout_tokens_per_s"], chat["lease_margin_s"]) == (
+        provider._CHAT_TIMEOUT_FLOOR_S, provider._CHAT_TIMEOUT_BASE_S, provider._CHAT_TOKENS_PER_S,
+        provider._CHAT_LEASE_MARGIN_S)
+    assert runtime["retry"]["structured_client"] == {
+        "max_retries": provider._CHAT_MODEL_MAX_RETRIES, "timeout_s": provider._CHAT_MODEL_TIMEOUT_S}
 
 
 async def test_the_prompts_hash_changes_with_the_prompts_text(

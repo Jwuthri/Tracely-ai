@@ -192,6 +192,7 @@ class AuditScanService:
         result = AuditScanResult(
             scan_id=scan.id, rollout_id=rollout.id, project_id=scan.project_id,
             value=None, explanation="", highlights=[], refusal=False, error="",
+            attempt=len((rollout.detail or {}).get("attempts_history") or []),
         )
         usages: list[dict] = []
         try:
@@ -230,13 +231,14 @@ class AuditScanService:
                 prompt, response_format=answer_model, system_prompt=scanner.SCAN_SYSTEM,
                 model=model, temperature=0.0, on_usage=usages.append,
             )
-        except provider.NoStructuredAnswer as exc:
+        except provider.ModelRefusal as exc:
             # Petri keeps a refusal as a null answer flagged `refusal`, so the rollout is still
-            # accounted for and the scan goes on; it is the model's answer, not a fault.
-            result.refusal, result.explanation = True, str(exc)[:1500]
+            # accounted for and the scan goes on; it is the model's answer, not a fault. Any other
+            # missing answer (cut off at the output cap, schema retries used up) is an error.
+            result.refusal, result.explanation = True, (exc.text or str(exc))[:1500]
             return
         dumped = answer.model_dump(mode="json", by_alias=True)
-        messages = {nid: judge.message_text(state.nodes[nid]) for nid in state.order}
+        messages = transcript.message_map(state)  # the ids `render` labels, SYS included, as for a judge
         highlights = judge.clean_highlights(dumped["highlights"], messages)
         result.value, result.explanation = dumped["value"], str(dumped["explanation"])[:1500]
         result.highlights = highlights

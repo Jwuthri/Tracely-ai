@@ -886,6 +886,35 @@ def audit_run_get(s: Session, project_id: str, run_id: str) -> AuditRun | None:
     return r if r is not None and r.project_id == project_id else None
 
 
+def audit_run_scans_running(s: Session, run_id: str) -> dict[str, datetime]:
+    """This run's RUNNING scans, each with when it last made progress (UTC): its latest answer,
+    or its start when it has none (a scan commits each answer as it gets it)."""
+    rows = s.execute(
+        select(AuditScan.id, AuditScan.created_at, func.max(AuditScanResult.created_at))
+        .outerjoin(AuditScanResult, AuditScanResult.scan_id == AuditScan.id)
+        .where(AuditScan.run_id == run_id, AuditScan.status == "RUNNING")
+        .group_by(AuditScan.id, AuditScan.created_at)
+    ).all()
+    return {
+        scan_id: max(_as_utc(at) for at in (started, answered) if at is not None)
+        for scan_id, started, answered in rows
+    }
+
+
+def audit_scans_fail(s: Session, scan_ids: list[str], *, error: str, now: datetime) -> None:
+    """Close these scans FAILED with `error`, each only while it is still RUNNING."""
+    s.execute(
+        update(AuditScan).where(AuditScan.id.in_(scan_ids), AuditScan.status == "RUNNING")
+        .values(status="FAILED", error=error, finished_at=now).execution_options(synchronize_session=False)
+    )
+    s.commit()
+
+
+def _as_utc(at: datetime) -> datetime:
+    """A stored timestamp as an aware UTC one: SQLite hands back `func.now()` defaults naive."""
+    return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
+
+
 def audit_rollouts_list(s: Session, run_id: str) -> list[AuditRollout]:
     """A run's rollouts in order. `state` (the checkpoint) is a deferred column and is NOT
     loaded here — it is hundreds of KB a row and no list needs it."""
@@ -992,7 +1021,8 @@ def audit_rollouts_reset(s: Session, run_id: str, details: dict[str, dict], *, n
     # summarise the run between this check and the rollouts' reset.
     still_running = s.execute(
         update(AuditRun).where(AuditRun.id == run_id, AuditRun.status == "RUNNING")
-        .values(heartbeat_at=now).execution_options(synchronize_session=False)
+        # `summary={}` clears the retry's "being prepared" mark (`AuditService._retry_preparing`).
+        .values(heartbeat_at=now, summary={}).execution_options(synchronize_session=False)
     ).rowcount
     reset = 0
     if still_running:

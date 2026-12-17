@@ -275,9 +275,36 @@ def test_a_plain_text_reply_on_native_structured_output_is_not_read_as_a_refusal
     (provider.NoStructuredAnswer("no answer"), False),
     (provider.ModelRefusal("refused", text="no"), False),
     (RuntimeError("LLM provider returned an error body instead of a completion"), False),
+    # OpenRouter's HTTP 200 + `{error: {code}}`, as LangChain raises it: read as `run_chat` reads it
+    (ValueError({"code": 429, "message": "rate-limited upstream"}), True),
+    (ValueError({"code": 502, "message": "upstream down"}), True),
+    (ValueError({"code": 402, "message": "out of credit"}), False),
+    (ValueError({"message": "no code"}), False),
+    (ValueError("score must be an integer"), False),
 ])
 def test_transient_failures_are_told_from_permanent_ones(exc: BaseException, transient: bool) -> None:
     assert provider.is_transient(exc) is transient
+
+
+@pytest.mark.parametrize(("code", "transient"), [(429, True), (503, True), (402, False)])
+def test_an_openrouter_error_in_a_200_body_is_classified_as_run_chat_classifies_it(
+    server_key: None, monkeypatch: pytest.MonkeyPatch, code: int, transient: bool
+) -> None:
+    body = {"error": {"code": code, "message": "Provider returned error"}}
+    calls: list[httpx.Request] = []
+
+    def fake_send(self: httpx.Client, request: httpx.Request, **kw: Any) -> httpx.Response:
+        calls.append(request)
+        response = httpx.Response(200, json=body)
+        response.request = request
+        return response
+
+    monkeypatch.setattr(httpx.Client, "send", fake_send)
+    with pytest.raises(Exception) as caught:
+        provider.run_structured_agent("grade", response_format=Verdict, model=MODEL)
+    assert len(calls) == 1  # a 200: the client does not retry it, so the judge's second ask must
+    assert provider.is_transient(caught.value) is transient
+    assert bool(provider._transient_cause(httpx.Response(200, json=body), body)) is transient
 
 
 # ── the matrix: a transient cell is planned once more, a refusal never ────────
