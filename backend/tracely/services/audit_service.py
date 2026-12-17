@@ -18,7 +18,8 @@ the last checkpoint without re-spending a single call.
 
 **Brakes.** A USD budget is never the only one — `estimate_cost_usd` is 0.0 for a model with no
 known price, which would make the budget a no-op. Attacker turns are capped, a rollout has a
-wall-clock ceiling, and `start_run` refuses a model it cannot price.
+wall-clock ceiling, and `start_run` refuses a model it cannot price. A free model (priced at
+$0) is accepted: its budget never trips, and those caps are what stop it.
 
 Everything runs inside `use_project_key`: the customer's own key, and a workspace without one
 gets UNGRADED rollouts — never CLEAN ones.

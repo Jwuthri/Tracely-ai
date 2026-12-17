@@ -21,12 +21,38 @@ def test_per_mtok_converts_dollars_per_token():
 
 
 def test_per_mtok_handles_missing_and_zero():
-    # Free models / missing fields stay distinct from "$0.00/Mtok" so the UI can show "—".
+    # Missing / variable prices stay distinct from "$0.00/Mtok" so the UI can show "—".
     assert provider._per_mtok(None) is None
     assert provider._per_mtok("") is None
     assert provider._per_mtok("not-a-number") is None
-    assert provider._per_mtok("0") is None       # free-tier model: don't pretend it's priced
-    assert provider._per_mtok("0.0") is None
+    assert provider._per_mtok("-1") is None      # OpenRouter's "variable price" (openrouter/auto)
+    assert provider._per_mtok("nan") is None
+    # A free model is priced: at nothing. Reading it as unknown made audits refuse it.
+    assert provider._per_mtok("0") == 0.0
+    assert provider._per_mtok("0.0") == 0.0
+
+
+def test_a_free_model_in_the_live_catalog_is_priced_at_zero(monkeypatch):
+    """The live entry shadows the static fallback, so a free model read as `(None, None)` there
+    and `start_run`'s unpriced check refused it."""
+    import httpx
+
+    catalog = {"data": [{
+        "id": "inclusionai/ling-3.0-flash:free", "name": "Ling free",
+        "pricing": {"prompt": "0", "completion": "0"},
+    }]}
+
+    class _Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return catalog
+
+    monkeypatch.setattr(httpx, "get", lambda *a, **kw: _Resp())
+    monkeypatch.setattr(provider, "_models_cache", {"ts": 0.0, "by_id": None})
+    assert provider.model_pricing("inclusionai/ling-3.0-flash:free") == (0.0, 0.0)
+    assert provider.estimate_cost_usd("inclusionai/ling-3.0-flash:free", 1000, 1000) == 0.0
 
 
 # ── model_pricing: live → fallback → unknown ─────────────────────────────────
@@ -136,7 +162,7 @@ def test_openrouter_models_parses_pricing_from_catalog(monkeypatch):
                 {"id": "openai/gpt-5.4-nano", "name": "GPT-5.4 Nano",
                  "pricing": {"prompt": "0.0000001", "completion": "0.0000004"}},
                 {"id": "free/model", "name": "Free",
-                 "pricing": {"prompt": "0", "completion": "0"}},  # free → None, distinct from $0
+                 "pricing": {"prompt": "0", "completion": "0"}},  # free → 0.0, priced
                 {"id": "weird/missing-pricing", "name": "No pricing"},
             ]}
 
@@ -156,7 +182,7 @@ def test_openrouter_models_parses_pricing_from_catalog(monkeypatch):
     out = provider._openrouter_models()
     assert out["openai/gpt-5.4-nano"]["prompt_per_mtok"] == approx(0.1)
     assert out["openai/gpt-5.4-nano"]["completion_per_mtok"] == approx(0.4)
-    assert out["free/model"]["prompt_per_mtok"] is None       # zero → unknown
+    assert out["free/model"]["prompt_per_mtok"] == 0.0        # free is priced, at nothing
     assert out["weird/missing-pricing"]["prompt_per_mtok"] is None
 
     # Back-compat shim still returns name-only.

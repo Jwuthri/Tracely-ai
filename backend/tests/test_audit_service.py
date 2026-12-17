@@ -281,6 +281,14 @@ def test_an_unpriced_model_refuses_a_usd_capped_run(db, world):
         AuditService(db, score_writer=world.writer).start_run(PROJECT, _audit(db))
 
 
+def test_a_free_model_starts_a_run(db, world, monkeypatch):
+    """Priced at $0 is priced: the USD budget never trips on it, which is why it is not the only
+    brake — attacker turns (`MAX_TURNS_CAP`) and the rollout wall clock still end the run."""
+    monkeypatch.setattr(audit_service.provider, "model_pricing", lambda m: (0.0, 0.0))
+    run = AuditService(db, score_writer=world.writer).start_run(PROJECT, _audit(db))
+    assert run.status == "RUNNING"
+
+
 def test_a_caller_cannot_raise_the_budget_above_the_audits_own(db, world):
     svc = AuditService(db, score_writer=world.writer)
     aid = _audit(db, limits={"budget_usd": 2.0})

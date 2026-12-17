@@ -265,9 +265,9 @@ def unpriced_on_our_credit(model: str) -> str:
         return ""  # no cap configured, so there is nothing for a missing price to defeat
     if provider.model_pricing(model) != (None, None):
         return ""
-    # OpenRouter's free variants. The catalog prices them "0", which `_per_mtok` reads as unknown
-    # (so that "not priced" stays distinct from "$0" in the cost columns), but a $0 model cannot
-    # defeat a budget. A variable price ("-1", `openrouter/auto`) has no such suffix.
+    # OpenRouter's free variants. A warm catalog prices them 0.0 (handled above); a cold one does
+    # not list them at all, but a $0 model cannot defeat a budget. A variable price ("-1",
+    # `openrouter/auto`) has no such suffix.
     if model.endswith(":free"):
         return ""
     return (

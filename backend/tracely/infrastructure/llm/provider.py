@@ -24,6 +24,7 @@ import atexit
 import contextlib
 import contextvars
 import json
+import math
 import time
 from typing import Any, AsyncIterator, Callable, Iterator, TypeVar
 
@@ -432,12 +433,15 @@ def default_column_model_id() -> str:
 def _per_mtok(raw: Any) -> float | None:
     """OpenRouter's `pricing.prompt`/`pricing.completion` are USD-per-token strings (e.g.
     "0.00000015" = $0.15/Mtok). Convert to USD-per-million-tokens (the unit our cost math uses).
-    None for free/missing fields so 'unknown price' stays distinct from '$0.00'."""
+
+    "0" is a free model and reads 0.0 — priced, at nothing. None only for a field that is missing,
+    unparseable, or negative (OpenRouter's "-1" = a variable price, e.g. `openrouter/auto`), so
+    "unknown price" stays distinct from "$0.00". Audits and the assistant budget refuse None."""
     try:
         v = float(raw)
-        return v * 1_000_000.0 if v > 0 else None
     except (TypeError, ValueError):
         return None
+    return v * 1_000_000.0 if math.isfinite(v) and v >= 0 else None
 
 
 def _openrouter_models() -> dict[str, dict]:
