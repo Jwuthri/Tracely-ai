@@ -971,14 +971,17 @@ def audit_rollout_checkpoint(
     return res.rowcount == 1
 
 
-def audit_run_touch(s: Session, run_id: str, *, now: float, spend_delta: float = 0.0) -> None:
-    """Heartbeat a run and add to its spend atomically (two ticks may be spending at once)."""
+def audit_run_touch(s: Session, run_id: str, *, now: float, spend_delta: float = 0.0) -> float:
+    """Heartbeat a run and add to its spend atomically (two ticks may be spending at once).
+    Returns the run's spend after the add — every chain's, so a caller's budget brake sees what
+    the others spent since it claimed its rollout."""
     s.execute(
         update(AuditRun).where(AuditRun.id == run_id)
         .values(spend_usd=AuditRun.spend_usd + spend_delta, heartbeat_at=now)
         .execution_options(synchronize_session=False)
     )
     s.commit()
+    return float(s.execute(select(AuditRun.spend_usd).where(AuditRun.id == run_id)).scalar_one_or_none() or 0.0)
 
 
 def audit_runs_stale(s: Session, *, now: float, stale_s: float) -> list[str]:

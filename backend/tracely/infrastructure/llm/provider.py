@@ -24,6 +24,7 @@ import atexit
 import contextlib
 import contextvars
 import json
+import random
 import time
 from typing import Any, AsyncIterator, Callable, Iterator, TypeVar
 
@@ -1129,6 +1130,34 @@ def _chat_endpoint(model: str | None) -> tuple[str, str, str, bool]:
     )
 
 
+# `run_chat`'s retries. The audit loop is its main caller, and an audit runs many conversations
+# at once on one key: a rate limit there is the normal state of a busy run, not a fault, and three
+# quick tries (`_DECISION_ATTEMPTS`) turned every burst longer than ~2 s into a failed rollout.
+# So: every 5xx and 429, exponential back-off with jitter (concurrent callers that were limited
+# together must not all retry together), `retry-after` honoured, and a bound on the time spent
+# retrying so a provider that stays down fails the call in about a minute rather than holding the
+# worker (no retry starts after `_CHAT_RETRY_BUDGET_S`; the last attempt still has its timeout).
+_CHAT_RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504, 529})
+_CHAT_BACKOFF_BASE_S = 1.0
+_CHAT_BACKOFF_CAP_S = 20.0
+_CHAT_RETRY_BUDGET_S = 60.0
+_CHAT_MAX_ATTEMPTS = 8  # also bounds a provider that keeps answering `retry-after: 0`
+
+
+def _chat_retry_delay(resp: Any, attempt: int) -> float:
+    """Seconds to wait before retry number `attempt + 1`: the provider's `retry-after` (seconds)
+    when it gives one, else exponential back-off capped at `_CHAT_BACKOFF_CAP_S`, with the upper
+    half jittered."""
+    try:
+        after = float(resp.headers.get("retry-after"))
+        if after >= 0:
+            return after
+    except (TypeError, ValueError):
+        pass  # absent, or an HTTP date: back off on our own schedule
+    step = min(_CHAT_BACKOFF_CAP_S, _CHAT_BACKOFF_BASE_S * (2**attempt))
+    return step / 2 + random.uniform(0, step / 2)
+
+
 def _wire_text(content: Any) -> str:
     """A chat message's content as plain text — a string, or the text parts of a block list."""
     if isinstance(content, str):
@@ -1170,7 +1199,8 @@ def run_chat(
     error}], finish_reason, usage, message}` — `message` is the assistant turn to append to the
     history verbatim (it keeps `reasoning_details`, which providers want echoed back).
 
-    Same key scoping as every other call here; 429/502/503/529 retry with backoff; a length
+    Same key scoping as every other call here; 429 and 5xx retry with back-off for up to
+    `_CHAT_RETRY_BUDGET_S` in all (see `_chat_retry_delay`); a length
     rejection raises `ContextOverflowError`; a body with no `choices` (OpenRouter reports credit
     exhaustion as HTTP 200 + `{error}`) raises with the provider's own message.
     """
@@ -1206,18 +1236,26 @@ def run_chat(
         if rec is not None:
             rec.target = record_as
     with _recorded(prompt_text, system_text, mid) as sink:
-        resp = None
-        for attempt in range(_DECISION_ATTEMPTS):
+        started, waited, attempt = time.monotonic(), 0.0, 0
+        while True:
             resp = httpx.post(
                 url,
                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
                 json=body,
                 timeout=timeout_s,
             )
-            if resp.status_code not in _DECISION_RETRY_STATUSES or attempt == _DECISION_ATTEMPTS - 1:
+            if resp.status_code not in _CHAT_RETRY_STATUSES or attempt == _CHAT_MAX_ATTEMPTS - 1:
                 break
-            time.sleep(_retry_delay(resp, attempt))
-        assert resp is not None
+            delay = _chat_retry_delay(resp, attempt)
+            # The budget counts the attempts too (a 504 can take a minute to arrive): no retry
+            # starts past it, so one call (about a minute plus the last attempt's timeout) stays
+            # inside the audit's lease — which the audit renews between any two `run_chat`
+            # calls, best-of drafts included.
+            if max(waited, time.monotonic() - started) + delay > _CHAT_RETRY_BUDGET_S:
+                break  # the provider asks for, or would need, more than the call may wait
+            log.info("chat_retry", model=mid, status=resp.status_code, attempt=attempt + 1, delay_s=round(delay, 2))
+            time.sleep(delay)
+            waited, attempt = waited + delay, attempt + 1
         if resp.status_code >= 400:
             detail = _error_message(resp)
             if resp.status_code == 413 or is_context_overflow(detail):

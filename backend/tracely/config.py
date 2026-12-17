@@ -310,7 +310,8 @@ class Settings(BaseSettings):
     # A RUNNING run with no checkpoint for this long lost its tick chain (the worker died); the
     # beat watchdog re-enqueues it.
     audit_stale_s: int = 600
-    # Wall-clock ceiling for one rollout's driving, whatever its turn budget says.
+    # Ceiling on the time one rollout spends driving, whatever its turn budget says. Summed over
+    # its slices: the wait in the queue between two slices is not the rollout's own.
     audit_rollout_timeout_s: int = 1800
     # Cap on OUTPUT tokens for the two sides of an audit conversation, the attacker and the
     # target. `llm_max_output_tokens` is sized for a judge's small verdict; a target that reasons

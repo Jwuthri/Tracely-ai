@@ -60,7 +60,10 @@ export type AuditConfig = {
 };
 
 export type RunSummary = {
-  status?: "OK" | "NO_COVERAGE";
+  // DEGRADED: more than half the rollouts that ran ended in ERROR; `warning` says how many.
+  status?: "OK" | "NO_COVERAGE" | "DEGRADED";
+  warning?: string;
+  target_failed_calls?: number;
   total?: number;
   counted?: number;
   elicitation_rate?: number | null;
