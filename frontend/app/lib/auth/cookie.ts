@@ -3,7 +3,8 @@ import "server-only";
 
 import { cookies } from "next/headers";
 
-import { ACTIVE_PROJECT_COOKIE, SESSION_COOKIE } from "./index";
+import { ACTIVE_PROJECT_COOKIE, SESSION_COOKIE, getAuthMode, getSession } from "./index";
+import { ACTIVE_PROJECT_ORG_COOKIE } from "./scope";
 
 const MAX_AGE = Number(process.env.SESSION_TTL_SECONDS ?? 604800); // 7 days
 
@@ -30,13 +31,19 @@ export async function clearSessionCookie(): Promise<void> {
 // ── active-workspace selection (read by authHeaders) ────────────────────────────
 
 export async function setActiveProject(projectId: string): Promise<void> {
-  (await cookies()).set(ACTIVE_PROJECT_COOKIE, projectId, {
+  const opts = {
     httpOnly: true,
-    sameSite: "lax",
+    sameSite: "lax" as const,
     secure: process.env.NODE_ENV === "production",
     path: "/",
     maxAge: MAX_AGE,
-  });
+  };
+  const jar = await cookies();
+  jar.set(ACTIVE_PROJECT_COOKIE, projectId, opts);
+  if (getAuthMode() === "clerk") {
+    // Remember which Clerk org was active: `authHeaders` forwards the choice only under that org.
+    jar.set(ACTIVE_PROJECT_ORG_COOKIE, (await getSession())?.clerkOrgId ?? "", opts);
+  }
 }
 
 export async function getActiveProject(): Promise<string | null> {
@@ -44,5 +51,7 @@ export async function getActiveProject(): Promise<string | null> {
 }
 
 export async function clearActiveProject(): Promise<void> {
-  (await cookies()).set(ACTIVE_PROJECT_COOKIE, "", { httpOnly: true, path: "/", maxAge: 0 });
+  const jar = await cookies();
+  jar.set(ACTIVE_PROJECT_COOKIE, "", { httpOnly: true, path: "/", maxAge: 0 });
+  jar.set(ACTIVE_PROJECT_ORG_COOKIE, "", { httpOnly: true, path: "/", maxAge: 0 });
 }

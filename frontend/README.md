@@ -35,6 +35,8 @@ There are **two** ways the UI talks to the backend, and which one you use depend
 | `components/Topbar.tsx` | Breadcrumbs + the ⌘K trigger + the onboarding-quest launcher + the theme toggle. |
 | `components/CommandPalette.tsx` | ⌘K/Ctrl-K global search → `/api/search`; result types trace / issue / case / gate with keyboard nav. |
 | `components/AccountMenu.tsx` | User avatar menu (top-right) — profile, sign out, links to settings. Renders only in `local`/`clerk` auth modes. |
+| `components/ClerkOrgSwitcher.tsx` | Clerk mode only (dynamic import): Clerk's `OrganizationSwitcher`. The backend opens a Clerk org's workspaces only to a token naming that org, so changing org goes through Clerk; a change reloads the page so every fetch carries the new token. |
+| `lib/auth/scope.ts` | Which saved workspace `authHeaders()` forwards as `X-Tracely-Project`. In Clerk mode only while the token names the org it was picked under (`tracely_project_org` cookie); otherwise the backend picks the token's own workspace instead of 403ing every request. |
 | `app/_providers/` | Auth context provider + Clerk dynamic-import wrapper (auth mode is resolved server-side and passed down as a prop). |
 | `app/globals.css` + `tailwind.config.ts` | Theme tokens — `ink` (surfaces), `line` (borders), `fg`/`fg-muted`/`fg-faint` (text), `signal` (cyan accent), `ok/fail/warn/info`, `hilite` (the white-on-dark / ink-on-light tint), span-type colors `t_agent/t_llm/t_tool/…` and `syn-*` (JSON highlighting). Every one is a CSS variable, so the palette has **two themes** (see below). Utilities: `.card`, `.hairline`, `.reveal` (staggered fade-up), `.bg-grid`. |
 

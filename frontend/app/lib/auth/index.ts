@@ -5,6 +5,7 @@ import "server-only";
 
 import { cookies } from "next/headers";
 
+import { ACTIVE_PROJECT_ORG_COOKIE, forwardedProject } from "./scope";
 import type { AuthMode, Me, Session } from "./types";
 
 export const SESSION_COOKIE = "tracely_session";
@@ -26,7 +27,7 @@ export async function getSession(): Promise<Session | null> {
     const a = await auth();
     if (!a.userId) return null;
     const token = await a.getToken();
-    return token ? { token } : null;
+    return token ? { token, clerkOrgId: a.orgId ?? "" } : null;
   }
   if (mode === "local") {
     const token = (await cookies()).get(SESSION_COOKIE)?.value;
@@ -42,7 +43,13 @@ export async function authHeaders(): Promise<Record<string, string>> {
   const s = await getSession();
   if (!s) return {};
   const headers: Record<string, string> = { Authorization: `Bearer ${s.token}` };
-  const project = (await cookies()).get(ACTIVE_PROJECT_COOKIE)?.value;
+  const jar = await cookies();
+  const project = forwardedProject(
+    getAuthMode(),
+    jar.get(ACTIVE_PROJECT_COOKIE)?.value,
+    jar.get(ACTIVE_PROJECT_ORG_COOKIE)?.value,
+    s.clerkOrgId,
+  );
   if (project) headers["X-Tracely-Project"] = project;
   return headers;
 }
