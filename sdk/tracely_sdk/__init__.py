@@ -125,7 +125,8 @@ class ReplayReport:
     `mode`: "live" (no bundle) · "recorded" (strict) · "lenient" (legacy fall-through).
     `served` every call answered from the recording; `unused` recorded calls the run never asked
     for (divergence: a different path, or a provider that went live); `diverged` calls served in
-    order despite an input mismatch; `live` calls that ran for real (lenient only); `errors` the
+    order despite an input mismatch; `live` calls that ran for real (a lenient miss, or a
+    streaming provider call, which is never replayed); `errors` the
     strict misses that were raised; `providers` which SDK create-methods were patched."""
 
     mode: str = "live"
@@ -1630,6 +1631,12 @@ def _serve_fixture(
     before any span opens, so the agent's code sees the failure exactly where it called the SDK."""
     store = _fixtures.get()
     if not store:
+        return False, None
+    if kwargs.get("stream"):
+        # Streaming is not replayed (README, "Streaming: no"): a reconstructed response is not an
+        # iterator of chunks, so serving one broke the agent with a TypeError, and a strict miss
+        # raised where the docs promise a live call. It goes live, and the report says so.
+        store["report"].live.append(f"llm:{model} (stream)")
         return False, None
     inp = input_extractor(kwargs)
     entry = _pop_fixture("llm", model, inp)
