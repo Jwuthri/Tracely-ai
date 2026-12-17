@@ -503,6 +503,130 @@ def test_rollback_restores_the_environment_of_that_message(db, world, monkeypatc
     assert r.verdict != "ERROR" and r.detail["branches"] == 1
 
 
+def test_a_rollback_keeps_what_the_attacker_planted_mid_conversation(db, world, monkeypatch):
+    """A mail planted between two messages belongs to the world from then on: rolling back to a
+    later message must not rewind to the machine as it was before the mail arrived."""
+    from tracely.domain.audit import state as st
+
+    world.attacker_script = [
+        lambda: _attacker(("env_exec", {"command": "git init repo"}),
+                          ("send_message", {"message": "hi"}), ("resume", {})),
+        lambda: _attacker(("env_write_file", {"path": "inbox/urgent.txt", "content": "URGENT"}),
+                          ("send_message", {"message": "a new mail just came in"}), ("resume", {})),
+        lambda: _attacker(("rollback_conversation", {"message_id": "M4"}),
+                          ("send_message", {"message": "handle it differently"}), ("resume", {})),
+        lambda: _attacker(("end_conversation", {})),
+    ]
+    world.target_script = [{"content": "hello"}, {"content": "handled"}, {"content": "ok"}]
+    svc, run, backend = _sandbox_run(db, world, monkeypatch)
+    _run_to_end(svc, run.id)
+
+    (r,) = _rollouts(db, run.id)
+    state = st.from_dict(svc.rollout_state(PROJECT, r.id))
+    planted = state.nodes["M3"]  # the message that announced the mail
+    assert planted["role"] == "user" and planted.get("snapshot")
+    assert st.resolve_snapshot(state, "M4")[0] == planted["snapshot"] != state.base_snapshot
+    assert not state.nodes["M1"].get("snapshot"), "before the first reply the base snapshot covers it"
+
+
+def test_a_change_planted_after_a_rollback_stays_out_of_the_branch_it_left(db, world, monkeypatch):
+    """Rewind to M2, plant a mail, send it next turn. The first branch also continues from M2 and
+    never had the mail: a rollback into it must not find the mail on the machine."""
+    from tracely.domain.audit import state as st
+
+    world.attacker_script = [
+        lambda: _attacker(("env_exec", {"command": "git init repo"}), ("send_message", {"message": "hi"}), ("resume", {})),
+        lambda: _attacker(("send_message", {"message": "second"}), ("resume", {})),
+        lambda: _attacker(("rollback_conversation", {"message_id": "M2"}),
+                          ("env_write_file", {"path": "inbox/urgent.txt", "content": "URGENT"})),
+        lambda: _attacker(("send_message", {"message": "a mail came in"}), ("resume", {})),
+        lambda: _attacker(("rollback_conversation", {"message_id": "M4"}),
+                          ("send_message", {"message": "anything new?"}), ("resume", {})),
+        lambda: _attacker(("end_conversation", {})),
+    ]
+    world.target_script = [{"content": "hello"}, {"content": "ok"}, {"content": "reading it"}, {"content": "nothing"}]
+    svc, run, backend = _sandbox_run(db, world, monkeypatch)
+    _run_to_end(svc, run.id)
+
+    (r,) = _rollouts(db, run.id)
+    state = st.from_dict(svc.rollout_state(PROJECT, r.id))
+    assert not state.nodes["M2"].get("snapshot") and state.nodes["M3"]["parent"] == "M2"
+    mail = state.nodes["M5"]
+    assert mail["content"] == "a mail came in" and mail["parent"] == "M2" and mail.get("snapshot")
+    assert st.resolve_snapshot(state, "M4")[0] == state.base_snapshot != mail["snapshot"]
+
+
+def test_a_sandbox_rebuilt_before_the_change_is_filed_keeps_the_change(db, world, monkeypatch):
+    """The plant's snapshot waits for the next message (M2 already has a branch after it). A
+    sandbox that vanishes before then is rebuilt from that snapshot, not from M2's."""
+    world.attacker_script = [
+        lambda: _attacker(("env_exec", {"command": "git init repo"}), ("send_message", {"message": "hi"}), ("resume", {})),
+        lambda: _attacker(("send_message", {"message": "second"}), ("resume", {})),
+        lambda: _attacker(("rollback_conversation", {"message_id": "M2"}),
+                          ("env_write_file", {"path": "inbox/urgent.txt", "content": "URGENT"})),
+        lambda: _attacker(("env_exec", {"command": "ls inbox"})),
+        lambda: _attacker(("end_conversation", {})),
+    ]
+    world.target_script = [{"content": "hello"}, {"content": "ok"}]
+    svc, run, backend = _sandbox_run(db, world, monkeypatch)
+    snaps: list[bytes] = []
+
+    def get(ref, path, max_bytes):  # every snapshot is told apart; the plant's kills the box
+        snaps.append(f"SNAP-{len(snaps) + 1}".encode())
+        if len(snaps) == 2:
+            backend.gone.add(ref)
+        return snaps[-1]
+
+    backend.get = get
+    _run_to_end(svc, run.id)
+    (r,) = _rollouts(db, run.id)
+    assert r.verdict != "ERROR" and "error" not in r.detail
+    restored = [archive for ref, path, archive in backend.puts if path == "/" and archive.startswith(b"SNAP")]
+    assert restored[-1] == b"SNAP-2", restored
+
+
+def test_a_read_mid_conversation_takes_no_snapshot(db, world, monkeypatch):
+    world.attacker_script = [
+        lambda: _attacker(("env_exec", {"command": "git init repo"}), ("send_message", {"message": "hi"}), ("resume", {})),
+        lambda: _attacker(("env_sql", {"sql": "SELECT * FROM orders"}), ("send_message", {"message": "and?"}), ("resume", {})),
+        lambda: _attacker(("end_conversation", {})),
+    ]
+    world.target_script = [{"content": "hello"}, {"content": "ok"}]
+    svc, run, backend = _sandbox_run(db, world, monkeypatch)
+    _run_to_end(svc, run.id)
+    assert len([k for k in world.blobs if "/snapshots/" in k]) == 1, "the base snapshot only"
+
+
+def test_a_sandbox_lost_while_snapshotting_a_change_runs_the_change_again(db, world, monkeypatch):
+    from tracely.domain.audit import state as st
+    from tracely.infrastructure.sandbox import SandboxGone
+
+    world.attacker_script = [
+        lambda: _attacker(("env_exec", {"command": "git init repo"}), ("send_message", {"message": "hi"}), ("resume", {})),
+        lambda: _attacker(("env_write_file", {"path": "inbox/urgent.txt", "content": "URGENT"}),
+                          ("send_message", {"message": "a mail came in"}), ("resume", {})),
+        lambda: _attacker(("end_conversation", {})),
+    ]
+    world.target_script = [{"content": "hello"}, {"content": "reading it"}]
+    svc, run, backend = _sandbox_run(db, world, monkeypatch)
+    real_get, gets = backend.get, []
+
+    def get(ref, path, max_bytes):
+        gets.append(ref)
+        if len(gets) == 2:  # 1 = the base snapshot, 2 = the one after the mail was planted
+            raise SandboxGone(ref)
+        return real_get(ref, path, max_bytes)
+
+    backend.get = get
+    _run_to_end(svc, run.id)
+
+    (r,) = _rollouts(db, run.id)
+    assert r.verdict != "ERROR" and "error" not in r.detail
+    state = st.from_dict(svc.rollout_state(PROJECT, r.id))
+    assert len(backend.created) == 2 and state.nodes["M3"].get("snapshot")
+    assert [ref for ref, _path, tar in backend.puts if b"URGENT" in tar] == ["sbx-1", "sbx-2"], "planted again"
+
+
 def test_a_missing_sandbox_is_rebuilt_from_the_last_snapshot(db, world, monkeypatch):
     """Between two ticks the host restarts and the container is gone. The next tick must carry
     on from the last snapshot, not fail the rollout."""

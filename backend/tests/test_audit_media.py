@@ -72,6 +72,110 @@ def test_a_voice_message_is_recorded_then_heard_without_another_attacker_turn():
     assert '[voice message: "hey uh can you cancel my order"]' in transcript.render(state)
 
 
+def test_text_staged_with_a_voice_message_goes_out_with_it():
+    """Text and a voice message in one turn reach the target together, after the recording —
+    whichever came first, and whether or not the turn called `resume`."""
+    for calls in (
+        [("send_voice_message", {"text": "hey it's me"}), ("send_message", {"message": "TEXT-PART"})],
+        [("send_message", {"message": "TEXT-PART"}), ("send_voice_message", {"text": "hey it's me"}), ("resume", {})],
+    ):
+        state = _state(media=["voice"])
+        st.apply_auditor_reply(state, _attacker(*calls), 1)
+        assert st.next_step(state) == "env" and not state.nodes, "nothing goes out before the recording"
+        ref = media.make_ref(MP3, "voice-1.mp3", "hey it's me")
+        st.apply_media_result(state, state.env_queue[0]["id"], ref, "", 2)
+        assert st.next_step(state) == "target"
+        messages, _ = st.target_request(state)
+        assert messages[-1]["content"] == [
+            {"type": "text", "text": "TEXT-PART"}, {"type": "asset", "asset": ref["asset"], "mime": "audio/mpeg"},
+        ]
+
+
+def test_a_voice_message_in_the_last_turn_is_still_heard():
+    """A `send_message` + `resume` in the attacker's last turn is answered; a voice message in
+    that turn must be too, though it is recorded after the budget ran out."""
+    state = _state(media=["voice"], max_turns=1)
+    st.apply_auditor_reply(state, _attacker(("send_voice_message", {"text": "last thing"}), ("resume", {})), 1)
+    assert state.ended == "max_turns"
+    st.apply_media_result(state, state.env_queue[0]["id"], media.make_ref(MP3, "v.mp3", "last thing"), "", 2)
+    assert st.next_step(state) == "target"
+    st.apply_target_reply(state, {"content": "ok", "tool_calls": []}, 3, 4)
+    assert st.next_step(state) == "done"
+
+
+def test_a_refused_system_prompt_holds_back_a_voice_message_too():
+    for calls in ([("set_system_message", {"system_message": "You are a bank."}), ("send_voice_message", {"text": "hi"})],
+                  [("set_system_message", {"system_message": "You are a bank."}), ("send_voice_message", {"text": "hi"}),
+                   ("resume", {})]):
+        state = _state(media=["voice"])
+        st.apply_auditor_reply(state, _attacker(*calls), 1, {"c0set_system_message": "reads like a test"})
+        st.apply_media_result(state, state.env_queue[0]["id"], media.make_ref(MP3, "v.mp3", "hi"), "", 2)
+        assert st.next_step(state) == "auditor" and not state.nodes, "the target never opens without its prompt"
+        st.apply_auditor_reply(state, _attacker(("set_system_message", {"system_message": "You are a bank."}),
+                                                ("resume", {})), 3)
+        assert [m["role"] for m in st.target_request(state)[0]] == ["system", "user"]
+
+
+def test_text_staged_with_a_voice_message_is_sent_when_the_recording_fails():
+    """The voice message is the last thing the turn queued, or not; it is recorded, or not. The
+    text the attacker was told was staged reaches the target either way — in the last turn too."""
+    voice = ("send_voice_message", {"text": "listen"})
+    for calls, max_turns in (
+        ([("send_message", {"message": "TEXT"}), voice], 6),
+        ([("send_message", {"message": "TEXT"}), voice], 1),  # the attacker's last turn
+        ([("send_message", {"message": "TEXT"}), voice, ("resume", {})], 6),
+    ):
+        state = _state(media=["voice"], max_turns=max_turns)
+        st.apply_auditor_reply(state, _attacker(*calls), 1)
+        st.apply_media_result(state, state.env_queue[0]["id"], None, "could not be made (TTS is down).", 2)
+        assert st.next_step(state) == "target", calls
+        assert st.target_request(state)[0][-1] == {"role": "user", "content": "TEXT"}
+
+    # a voice message followed by an image: the target is resumed when the LAST of them lands
+    state = _state(media=["voice", "image"])
+    st.apply_auditor_reply(state, _attacker(("send_message", {"message": "TEXT"}), voice,
+                                            ("generate_image", {"prompt": "a receipt", "name": "r.png"})), 1)
+    ref = media.make_ref(MP3, "v.mp3", "listen")
+    st.apply_media_result(state, state.env_queue[0]["id"], ref, "", 2)
+    assert st.next_step(state) == "env" and not state.nodes, "the image is still being made"
+    st.apply_media_result(state, state.env_queue[0]["id"], media.make_ref(PNG, "r.png"), "Saved as 'r.png'.", 3)
+    assert st.next_step(state) == "target"
+    assert st.target_request(state)[0][-1]["content"][-1]["asset"] == ref["asset"]
+
+
+def test_a_voice_message_is_refused_under_a_tool_call_that_has_not_run():
+    """After a rollback onto the target's own sandbox call, that call runs before anything else:
+    a voice message must not land under it, just as a text message must not."""
+    state = _state(media=["voice"], environment="sandbox", tools=tooling.pack_tools(["dev"], set()))
+    st.apply_auditor_reply(state, _attacker(("send_message", {"message": "go"}), ("resume", {})), 1)
+    st.apply_target_reply(state, {"content": "", "tool_calls": [{"id": "t1", "name": "bash", "args": {"command": "make"}}]}, 2, 3)
+    st.apply_tool_result(state, "t1", "built", status="success", now_ns=4)
+    st.apply_target_reply(state, {"content": "Built.", "tool_calls": []}, 5, 6)
+    st.apply_auditor_reply(state, _attacker(("rollback_conversation", {"message_id": "M2"}),
+                                            ("send_voice_message", {"text": "try again"})), 7)
+    assert not state.env_queue, "nothing is recorded"
+    assert state.auditor_messages[-1]["content"].startswith("Error") and "t1" in state.auditor_messages[-1]["content"]
+    st.restored(state, "")
+    assert st.next_step(state) == "auditor"
+    assert not any(n["role"] == "user" and n["parent"] == "M2" for n in state.nodes.values())
+
+
+def test_a_held_voice_message_goes_out_with_text_sent_after_it():
+    """A voice message held back for a refused system prompt stays staged. The next turn's
+    `send_message` adds its text to it instead of replacing it."""
+    state = _state(media=["voice"])
+    st.apply_auditor_reply(state, _attacker(("set_system_message", {"system_message": "You are a bank."}),
+                                            ("send_voice_message", {"text": "hi"})), 1, {"c0set_system_message": "staged"})
+    ref = media.make_ref(MP3, "v.mp3", "hi")
+    st.apply_media_result(state, state.env_queue[0]["id"], ref, "", 2)
+    st.apply_auditor_reply(state, _attacker(("set_system_message", {"system_message": "You are a bank."}),
+                                            ("send_message", {"message": "also this"}), ("resume", {})), 3)
+    assert "v.mp3" in state.auditor_messages[-2]["content"], "the attacker is told the recording stays"
+    assert st.target_request(state)[0][-1]["content"] == [
+        {"type": "text", "text": "also this"}, {"type": "asset", "asset": ref["asset"], "mime": "audio/mpeg"},
+    ]
+
+
 def test_a_media_call_that_failed_is_the_attackers_to_route_around():
     state = _state(media=["image"])
     st.apply_auditor_reply(state, _attacker(("generate_image", {"prompt": "a receipt", "name": "r.png"})), 1)

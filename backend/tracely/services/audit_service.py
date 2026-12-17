@@ -1090,7 +1090,8 @@ class _Slice:
                 network=str((self.cfg.get("environment") or {}).get("network") or "none"),
             )
         if not self._sbx.record.get("ref"):
-            key, cwd = self._snapshot_at(self.state.head)
+            pending = self.state.pending_snapshot  # the attacker's change not yet under a message
+            key, cwd = (pending["key"], pending["cwd"]) if pending else self._snapshot_at(self.state.head)
             self._sbx.ensure(key)
             if key:
                 self.state.cwd = cwd
@@ -1142,7 +1143,17 @@ class _Slice:
                 self._media_done(item, data, "that path is not a file, or it is too large")
             elif step == "env":
                 item = state.env_queue[0]
-                st.apply_env_result(state, item["id"], sbx.run_env(item["name"], item["args"]))
+                text = sbx.run_env(item["name"], item["args"])
+                # Mid-conversation, what the attacker changes (a mail that arrives) is part of the
+                # world from here on: snapshot after the last call of the batch that can change the
+                # machine (a read cannot). Before the first turn the base snapshot covers it. Taken
+                # while the call is still queued, so a sandbox lost here reruns it on the rebuilt one.
+                if (state.rollback_enabled and state.base_snapshot and st.env_changes(item)
+                        and not any(st.env_changes(i) for i in state.env_queue[1:])):
+                    key = sbx.snapshot()
+                    if key:
+                        st.mark_env_snapshot(state, key)
+                st.apply_env_result(state, item["id"], text, time.time_ns())
             else:
                 for call in st.real_pending(state):
                     tool = next((t for t in state.tools if t["name"] == call["name"]), None)
