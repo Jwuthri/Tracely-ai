@@ -18,29 +18,40 @@ from tracely.services.quota_service import quota_gate
 router = APIRouter()
 
 
+# Real exporters send one gzip member. A few are tolerated; thousands of empty ones are only a
+# way to make the inflate loop copy the remaining input once per member.
+_MAX_GZIP_MEMBERS = 16
+
+
 def _inflate(raw: bytes, content_encoding: str, limit: int) -> bytes:
     """Undo `Content-Encoding`. OTLP/HTTP exporters gzip by default (the Collector's `otlphttp`,
     any SDK with OTEL_EXPORTER_OTLP_COMPRESSION=gzip). The size limit applies to the inflated
-    bytes too, so a small compressed body cannot expand into an unbounded one."""
+    bytes too, so a small compressed body cannot expand into an unbounded one. CPU-bound: call
+    it off the event loop."""
     encoding = content_encoding.strip().lower()
     if encoding in ("", "identity"):
         return raw
     if encoding != "gzip":
         raise HTTPException(status_code=415, detail=f"unsupported Content-Encoding: {encoding}")
-    out = b""
+    parts: list[bytes] = []
+    size = 0
     rest = raw
-    while rest:  # a gzip stream may be several concatenated members
+    for _ in range(_MAX_GZIP_MEMBERS):  # a gzip stream may be several concatenated members
         inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)  # gzip framing
         try:
-            out += inflater.decompress(rest, limit + 1 - len(out))
+            part = inflater.decompress(rest, limit + 1 - size)
         except zlib.error:
             raise HTTPException(status_code=400, detail="body is not valid gzip") from None
-        if len(out) > limit:
+        size += len(part)
+        if size > limit:
             raise HTTPException(status_code=413, detail="trace payload too large")
         if not inflater.eof:
             raise HTTPException(status_code=400, detail="gzip body is truncated")
+        parts.append(part)
         rest = inflater.unused_data
-    return out
+        if not rest.strip(b"\x00"):  # end of input, or the zero padding gzip allows after it
+            return b"".join(parts)
+    raise HTTPException(status_code=400, detail="too many gzip members")
 
 
 @router.post("/v1/traces")
@@ -62,7 +73,9 @@ async def otlp_traces(
     raw = await request.body()
     if len(raw) > limit:
         raise HTTPException(status_code=413, detail="trace payload too large")
-    raw = _inflate(raw, request.headers.get("content-encoding", ""), limit)
+    raw = await run_in_threadpool(
+        _inflate, raw, request.headers.get("content-encoding", ""), limit
+    )
     content_type = request.headers.get("content-type", "application/x-protobuf")
     # A 200 tells the exporter the batch is safe and it never resends it, so only acknowledge a
     # body the worker will be able to decode. Malformed input is the client's to fix: 400.

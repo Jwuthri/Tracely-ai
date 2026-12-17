@@ -47,8 +47,9 @@ def decode_request(raw: bytes, content_type: str) -> ExportTraceServiceRequest:
 
     req = ExportTraceServiceRequest()
     try:
-        if "json" in (content_type or ""):
-            json_format.Parse(raw.decode("utf-8"), req)
+        if "json" in (content_type or "").lower():
+            # OTLP receivers must ignore fields they do not know (a newer exporter's additions).
+            json_format.Parse(raw.decode("utf-8"), req, ignore_unknown_fields=True)
         else:
             req.ParseFromString(raw)
     except (DecodeError, json_format.ParseError, UnicodeDecodeError) as e:
@@ -58,15 +59,9 @@ def decode_request(raw: bytes, content_type: str) -> ExportTraceServiceRequest:
 
 def parse_otlp_traces(raw: bytes, project_id: str) -> list[dict[str, Any]]:
     """Parse an OTLP/protobuf ExportTraceServiceRequest into Tracely event dicts."""
-    req = ExportTraceServiceRequest()
-    req.ParseFromString(raw)
-    return events_from_request(req, project_id)
+    return events_from_request(decode_request(raw, "application/x-protobuf"), project_id)
 
 
 def parse_otlp_traces_json(raw: bytes, project_id: str) -> list[dict[str, Any]]:
     """Parse OTLP/JSON into Tracely event dicts."""
-    from google.protobuf import json_format
-
-    req = ExportTraceServiceRequest()
-    json_format.Parse(raw.decode("utf-8"), req)
-    return events_from_request(req, project_id)
+    return events_from_request(decode_request(raw, "application/json"), project_id)

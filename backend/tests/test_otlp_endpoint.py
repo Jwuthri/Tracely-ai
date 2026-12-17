@@ -61,6 +61,34 @@ async def test_every_member_of_a_multi_member_gzip_body_is_kept(client, key, cap
     assert captured == [("application/x-protobuf", _req())]
 
 
+async def test_trailing_zero_padding_after_the_gzip_stream_is_accepted(client, key, captured):
+    body = gzip.compress(_req()) + b"\x00" * 64
+    r = await client.post("/v1/traces", content=body, headers=_h(key, **{"Content-Encoding": "gzip"}))
+    assert r.status_code == 200, r.text
+    assert captured == [("application/x-protobuf", _req())]
+
+
+async def test_a_flood_of_gzip_members_is_refused_quickly(client, key, captured):
+    """Each member makes the inflater copy the rest of the input, so a body of 100k empty
+    members (2 MB) used to cost seconds of CPU per request."""
+    import time
+
+    body = gzip.compress(b"") * 100_000
+    t0 = time.monotonic()
+    r = await client.post("/v1/traces", content=body, headers=_h(key, **{"Content-Encoding": "gzip"}))
+    assert r.status_code == 400 and "members" in r.json()["detail"]
+    assert time.monotonic() - t0 < 1.0
+    assert captured == []
+
+
+async def test_json_ignores_unknown_fields_and_content_type_case(client, key, captured):
+    """OTLP receivers ignore fields they do not know: a newer exporter must not get a 400."""
+    body = b'{"resourceSpans": [], "someFutureField": 1}'
+    r = await client.post("/v1/traces", content=body, headers=_h(key, "Application/JSON"))
+    assert r.status_code == 200, r.text
+    assert captured == [("Application/JSON", body)]
+
+
 async def test_gzip_json_body_is_inflated_too(client, key, captured):
     body = b'{"resourceSpans": []}'
     r = await client.post(
