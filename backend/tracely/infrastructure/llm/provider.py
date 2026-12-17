@@ -23,8 +23,10 @@ from __future__ import annotations
 import atexit
 import contextlib
 import contextvars
+import functools
 import json
 import random
+import re
 import time
 from typing import Any, AsyncIterator, Callable, Iterator, TypeVar
 
@@ -282,7 +284,11 @@ def _posthog_callbacks(session_id: str | None, distinct_id: str | None) -> list:
         properties: dict[str, Any] = {"$ai_provider": "openrouter"}
         if session_id:
             properties["$ai_session_id"] = session_id
-        return [CallbackHandler(client=client, distinct_id=distinct_id, properties=properties)]
+        # privacy_mode: usage, model and latency only, never `$ai_input` / `$ai_output_choices`.
+        # These calls carry whole audit transcripts, attacker and judge prompts, images and
+        # customers' production traces, none of which belongs in an analytics project.
+        return [CallbackHandler(client=client, distinct_id=distinct_id, properties=properties,
+                                privacy_mode=True)]
     except Exception as exc:  # observability must never take the model call down with it
         log.warning("posthog_ai_handler_unavailable", error=str(exc))
         return []
@@ -719,6 +725,108 @@ def _by_label(models: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(models, key=lambda m: m["label"].lower())
 
 
+# Request rules Anthropic documents for the current Claude models, matched on the OpenRouter id.
+# Both are 400s on the provider's side, so a request that breaks one fails before any output:
+# - These reject a forced `tool_choice` (`any` or a named tool). LangChain's structured output
+#   forces one, so without `_chat_openai_unforced` every judge call on them fails.
+_REJECTS_FORCED_TOOL_CHOICE = re.compile(
+    r"^anthropic/claude-(?:opus-5\.5|sonnet-5\.5|(?:fable|mythos)-5\.[12])(?:$|[:-])"
+)
+# - These reject `temperature` (Fable/Mythos 5.x, Opus 5.5/5/4.8/4.7, Sonnet 5), or any value but
+#   the default (Sonnet 5.5, Haiku 5.5). Their sampling is fixed, so the request leaves it out.
+_FIXED_SAMPLING = re.compile(
+    r"^anthropic/claude-(?:(?:fable|mythos)-5|opus-5|opus-4\.[78]|sonnet-5|haiku-5)(?:$|[.:-])"
+)
+# What asks for the structured answer where the tool cannot be forced.
+_ANSWER_WITH_THE_TOOL = (
+    "Give your answer by calling the one tool you have, exactly once, with your complete answer "
+    "as its arguments. Do not answer in plain text."
+)
+# Model calls one structured answer may take: the first, and the retries LangChain makes after a
+# tool call whose arguments do not fit the schema (it answers each such call with a ToolMessage
+# naming the error, so the retry is a valid request). See `_structured_answer_guard`.
+_STRUCTURED_ATTEMPTS = 3
+
+
+class NoStructuredAnswer(RuntimeError):
+    """A structured call ended without an answer that fits its schema."""
+
+
+@functools.cache
+def _structured_answer_guard():
+    """`AgentMiddleware` for one structured call: it stops the call as soon as a retry would be
+    wrong, and keeps what this call alone spent and added.
+
+    With `tools=[]` LangChain asks the model again whenever a reply carries no structured answer,
+    with nothing to stop it short of LangGraph's recursion limit (10,007 steps, each a paid call).
+    Only one kind of retry is a valid request: after a tool call whose arguments failed the
+    schema, LangChain appends a ToolMessage with the error. The others resend the failed reply
+    as it is: a text reply makes the request end on an assistant turn (a prefill, a 400 on most
+    current Claude models), and a tool call cut off at the output cap goes out as a tool call with
+    no result (a 400 on OpenAI and Anthropic). So those stop at once, with the reason, and schema
+    retries stop at `_STRUCTURED_ATTEMPTS`. Raising inside the model call also means the failed
+    reply is never written to a checkpointed thread."""
+    from langchain.agents.middleware import AgentMiddleware
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    class StructuredAnswerGuard(AgentMiddleware):
+        def __init__(self, label: str) -> None:
+            super().__init__()
+            self.label = label
+            self.replies: list[AIMessage] = []  # this call's model replies, for its usage
+            self.run_start: int | None = None  # index of this call's first message on the thread
+            self.committed: list[Any] = []  # this call's messages already on the thread
+
+        def wrap_model_call(self, request, handler):
+            if self.run_start is None:
+                self.run_start = len(request.messages) - 1
+            self.committed = list(request.messages[self.run_start:])
+            response = handler(request)
+            reply = next((m for m in response.result if isinstance(m, AIMessage)), None)
+            if reply is not None:
+                self.replies.append(reply)
+            if response.structured_response is not None:
+                return response
+            schema_retry = any(isinstance(m, ToolMessage) for m in response.result)
+            if schema_retry and len(self.replies) < _STRUCTURED_ATTEMPTS:
+                return response
+            raise NoStructuredAnswer(self._why(reply, schema_retry))
+
+        def _why(self, reply: AIMessage | None, schema_retry: bool) -> str:
+            n = len(self.replies)
+            if schema_retry:
+                return (f"{self.label} gave no structured answer that fits the schema in {n} "
+                        "attempts")
+            reason = ((getattr(reply, "response_metadata", None) or {}).get("finish_reason")
+                      or "unknown")
+            if reason == "length":
+                what = "its answer was cut off at LLM_MAX_OUTPUT_TOKENS"
+            elif reply is not None and getattr(reply, "invalid_tool_calls", None):
+                what = "its tool call could not be parsed"
+            else:
+                what = "it answered without calling the tool"
+            return (f"{self.label} gave no structured answer: {what} "
+                    f"(finish_reason={reason}, attempt {n})")
+
+    return StructuredAnswerGuard
+
+
+@functools.cache
+def _chat_openai_unforced():
+    """`ChatOpenAI` that turns any forced `tool_choice` into "auto", for the models above that
+    reject forcing. LangChain's structured output binds its tool with `tool_choice="any"` and
+    offers no way to change it."""
+    from langchain_openai import ChatOpenAI
+
+    class ChatOpenAIUnforced(ChatOpenAI):
+        def bind_tools(self, tools, *, tool_choice=None, **kwargs):
+            if tool_choice not in (None, "auto", "none"):
+                tool_choice = "auto"
+            return super().bind_tools(tools, tool_choice=tool_choice, **kwargs)
+
+    return ChatOpenAIUnforced
+
+
 def get_chat_model(
     model: str | None = None, temperature: float = 0.0, reasoning_effort: str | None = None
 ):
@@ -746,11 +854,13 @@ def get_chat_model(
             "run LLM evaluations, clustering and scenario gates."
         )
     if key:
-        return ChatOpenAI(
-            model=_normalize_model(name),
+        mid = _normalize_model(name)
+        client = _chat_openai_unforced() if _REJECTS_FORCED_TOOL_CHOICE.match(mid) else ChatOpenAI
+        return client(
+            model=mid,
             api_key=key,
             base_url=settings.openrouter_base_url,
-            temperature=temperature,
+            **({} if _FIXED_SAMPLING.match(mid) else {"temperature": temperature}),
             # Always bounded — see `Settings.llm_max_output_tokens`. Without it OpenRouter reserves
             # credit for the provider's default 64k and rejects the call outright.
             max_tokens=settings.llm_max_output_tokens,
@@ -930,26 +1040,60 @@ def run_structured_agent(
     look instrumented and group nothing."""
     from langchain.agents import create_agent
 
+    if _REJECTS_FORCED_TOOL_CHOICE.match(_normalize_model((model or settings.llm_judge_model).strip())):
+        system_prompt = f"{system_prompt}\n\n{_ANSWER_WITH_THE_TOOL}" if system_prompt else _ANSWER_WITH_THE_TOOL
     checkpointer = _checkpointer_for(chat_id)
+    guard = _structured_answer_guard()(model or settings.llm_judge_model)
     agent = create_agent(
         get_chat_model(model, temperature),
         tools=[],
         system_prompt=system_prompt,
         response_format=response_format,
+        middleware=[guard],
         **({"checkpointer": checkpointer} if checkpointer else {}),
     )
-    with _recorded(_blocks_text(prompt), system_prompt, model) as sink:
-        result = _invoke(
-            agent, prompt, chat_id if checkpointer else None,
-            posthog_session_id=chat_id if checkpointer else None,
-            posthog_distinct_id=posthog_distinct_id,
-        )
-        usage = _extract_usage(result, model)
-        structured = result["structured_response"]
-        sink.append((_dump(structured), usage))
+    thread_id = chat_id if checkpointer else None
+    # Only this call's replies: with a checkpointer `result["messages"]` is the whole thread, and
+    # summing it billed every earlier item of a chained column again on each new one.
+    def usage() -> dict:
+        return _extract_usage({"messages": guard.replies}, model)
+
+    try:
+        with _recorded(_blocks_text(prompt), system_prompt, model) as sink:
+            result = _invoke(
+                agent, prompt, thread_id,
+                posthog_session_id=thread_id,
+                posthog_distinct_id=posthog_distinct_id,
+            )
+            structured = result["structured_response"]
+            sink.append((_dump(structured), usage()))
+    except Exception:
+        if thread_id:
+            _forget_failed_call(agent, thread_id, guard.committed)
+        if on_usage is not None and guard.replies:
+            on_usage(usage())  # the attempts that ran were paid for
+        raise
     if on_usage is not None:
-        on_usage(usage)
+        on_usage(usage())
     return structured
+
+
+def _forget_failed_call(agent: Any, thread_id: str, messages: list) -> None:
+    """Remove a failed call's messages (its item, and any schema retries) from the judge thread,
+    so the next item continues from the last answered one. Left there, they would be resent with
+    every later item: an unanswered item, and assistant tool calls whose results never came."""
+    from langchain_core.messages import RemoveMessage
+
+    ids = [m.id for m in messages if getattr(m, "id", None)]
+    if not ids:
+        return
+    try:
+        agent.update_state(
+            {"configurable": {"thread_id": thread_id}},
+            {"messages": [RemoveMessage(id=i) for i in ids]},
+        )
+    except Exception as exc:  # the grade already failed; a dirtier thread must not hide why
+        log.warning("judge_thread_cleanup_failed", thread_id=thread_id, error=str(exc))
 
 
 def _checkpointer_for(chat_id: str | None):
@@ -1210,10 +1354,14 @@ def run_chat(
     body: dict[str, Any] = {
         "model": mid,
         "messages": messages,
-        "temperature": temperature,
         # Always bounded — see `Settings.llm_max_output_tokens`.
         "max_tokens": max_output_tokens or settings.llm_max_output_tokens,
     }
+    if not _FIXED_SAMPLING.match(mid):  # see `_FIXED_SAMPLING`: a 400 there
+        body["temperature"] = temperature
+    elif temperature != 1.0:  # 1.0 is their fixed default: anything else is a setting ignored
+        log.info("temperature_not_sent", model=mid, temperature=temperature,
+                 reason="the model's sampling is fixed")
     if tools:  # an empty list is a 400 on several providers
         body["tools"] = tools
     if reasoning_effort:

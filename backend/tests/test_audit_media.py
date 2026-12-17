@@ -32,6 +32,14 @@ def test_the_type_comes_from_the_bytes_not_the_name():
     assert (ref["kind"], ref["mime"], len(ref["asset"])) == ("image", "image/png", 64)
 
 
+def test_an_accepted_image_fits_claudes_per_image_limit():
+    """Claude takes at most 10 MB of base64 per image. An image accepted at upload and refused by
+    every Claude target and judge later costs a rollout; it must be refused at upload."""
+    largest = PNG + b"\x00" * (media.MAX_BYTES - len(PNG))
+    ref = media.make_ref(largest, "photo.png")
+    assert len(base64.b64encode(largest)) <= 10_000_000 and ref["size"] == media.MAX_BYTES
+
+
 def test_bytes_exist_only_on_the_wire():
     ref = media.make_ref(MP3, "hello.mp3", "hi, it's me")
     message = {"role": "user", "content": media.blocks("", [ref])}
