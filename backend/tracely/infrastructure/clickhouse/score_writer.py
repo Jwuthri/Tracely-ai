@@ -23,6 +23,9 @@ from tracely.infrastructure.clickhouse.client import get_client, insert_rows
 _ONLINE_EVAL_NS = uuid.UUID("c0ffee00-0000-0000-0000-000000000001")
 
 _CONVERSATION = "CONVERSATION"
+# `domain.evaluation.verdict.ERROR`: a grade that was attempted and failed. Repeated rather than
+# imported, as `_CONVERSATION` is, to keep this adapter free of domain imports.
+_ERROR = "ERROR"
 
 _ONLINE_EVAL_COLS = [
     "project_id", "id", "trace_id", "observation_id", "session_id", "agent_run_id", "name",
@@ -84,11 +87,16 @@ class ScoreWriter:
         if not results:
             return
         now = datetime.now(timezone.utc)
+        ids = [self.eval_score_id(trace_id, thread_id, r.name, r.level, r.target_span_id) for r in results]
+        # A failed re-grade must not erase the grade it was retrying: the row id is deterministic,
+        # so writing the ERROR would replace an earlier FAIL and turn the trace green.
+        keep = self._graded_ids(project_id, [sid for sid, r in zip(ids, results) if r.verdict == _ERROR])
         rows = []
-        for r in results:
+        for sid, r in zip(ids, results):
+            if sid in keep:
+                continue
             # Thread-scoped CONVERSATION rows are keyed by the thread (no trace_id — readers find
             # them via session_id); everything else by (trace, evaluator, span).
-            sid = self.eval_score_id(trace_id, thread_id, r.name, r.level, r.target_span_id)
             if r.level == _CONVERSATION:
                 row_trace, row_session = None, thread_id
             else:
@@ -98,7 +106,19 @@ class ScoreWriter:
                 r.name, "EVAL", r.data_type, r.value, r.string_value or "", r.verdict, r.level,
                 r.comment, _usage_metadata(getattr(r, "usage", None)), now, now,
             ])
-        insert_rows(self.client, "scores", _ONLINE_EVAL_COLS, rows)
+        if rows:
+            insert_rows(self.client, "scores", _ONLINE_EVAL_COLS, rows)
+
+    def _graded_ids(self, project_id: str, ids: list[str]) -> set[str]:
+        """Which of `ids` already hold a PASS or FAIL."""
+        if not ids:
+            return set()
+        res = self.client.query(
+            "SELECT id FROM scores FINAL WHERE project_id = {p:String} AND id IN {ids:Array(String)} "
+            "AND is_deleted = 0 AND verdict IN ('PASS', 'FAIL')",
+            parameters={"p": project_id, "ids": ids},
+        )
+        return {r[0] for r in res.result_rows}
 
     @staticmethod
     def eval_score_id(trace_id: str, thread_id: str, name: str, level: str, span_id: str) -> str:

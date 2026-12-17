@@ -110,7 +110,8 @@ async def traces_overview(project_id: str, limit: int, advisory: Sequence[str] =
     if rows:
         ev = await aquery_rows(
             "SELECT trace_id, bool_or(verdict = 'FAIL' AND name <> ALL(:adv)) FROM scores "
-            f"WHERE project_id = :p AND {_ONLINE} AND trace_id = ANY(:ids) GROUP BY trace_id",
+            f"WHERE project_id = :p AND {_ONLINE} AND verdict <> 'ERROR' AND trace_id = ANY(:ids) "
+            "GROUP BY trace_id",
             {"p": project_id, "adv": list(advisory), "ids": [r["trace_id"] for r in rows]},
         )
         verdict = {tid: ("FAIL" if fail else "PASS") for tid, fail in ev}
@@ -247,7 +248,8 @@ async def evaluator_catalog(project_id: str) -> list[dict]:
     rows = await aquery_rows(
         "SELECT name, (array_agg(evaluation_level ORDER BY created_at DESC))[1], count(*), "
         "count(*) FILTER (WHERE verdict = 'FAIL') "
-        f"FROM scores WHERE project_id = :p AND {_ONLINE} AND verdict <> '' AND {_REVIEWABLE} "
+        f"FROM scores WHERE project_id = :p AND {_ONLINE} AND verdict NOT IN ('', 'ERROR') "
+        f"AND {_REVIEWABLE} "
         "GROUP BY name ORDER BY count(*) DESC",
         {"p": project_id},
     )
@@ -263,7 +265,8 @@ async def evaluator_score_queue(
     rows = await aquery_rows(
         "SELECT trace_id, observation_id, session_id, evaluation_level, verdict, value, comment, "
         "to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') "
-        f"FROM scores WHERE project_id = :p AND {_ONLINE} AND name = :n AND verdict <> '' "
+        f"FROM scores WHERE project_id = :p AND {_ONLINE} AND name = :n "
+        "AND verdict NOT IN ('', 'ERROR') "
         f"AND {_REVIEWABLE} AND (:v = '' OR verdict = :v) "
         "ORDER BY md5(id) LIMIT :lim OFFSET :off",
         {

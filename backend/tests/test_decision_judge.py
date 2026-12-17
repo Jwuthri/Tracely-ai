@@ -241,7 +241,7 @@ def test_multilabel_nothing_fired_and_no_fail_labels(monkeypatch):
 def test_multilabel_unanswered_label_is_a_visible_error(monkeypatch):
     _install(monkeypatch, _Decisions(_ok({}, answers={"l0": {"type": "noul", "noul": 1}})))
     [r] = _judge().run(_ctx([_span()]), dict(MULTILABEL))
-    assert (r.string_value, r.verdict, r.graded) == ("Error", "", False) and "unanswered" in r.comment
+    assert (r.string_value, r.verdict, r.graded) == ("Error", "ERROR", False) and "unanswered" in r.comment
 
 
 def test_multilabel_fallback_selects_labels(monkeypatch):
@@ -291,7 +291,7 @@ def test_other_errors_are_a_visible_neutral_error(monkeypatch):
     """A failed call writes a neutral "Error" result (replacing the last grade) instead of nothing."""
     _install(monkeypatch, _Decisions(httpx.Response(401, json={"error": {"message": "bad key"}})))
     [r] = _judge().run(_ctx([_span()]), dict(NOUL))
-    assert (r.string_value, r.verdict, r.graded) == ("Error", "", False) and "bad key" in r.comment
+    assert (r.string_value, r.verdict, r.graded) == ("Error", "ERROR", False) and "bad key" in r.comment
 
 
 def test_no_openrouter_key_makes_no_call(monkeypatch):

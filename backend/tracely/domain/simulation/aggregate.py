@@ -125,6 +125,8 @@ def conversation_verdict(scores: Sequence[dict], advisory: Sequence[str]) -> str
       (no LLM key, or tool checks blind because the agent's spans never arrived) would come back
       PASS having checked nothing. Dropping them first makes that case UNGRADED, which counts
       against the pass rate instead of quietly clearing the gate.
+    - `ERROR` scores (a judge call that failed) are dropped by `rollup_verdict` itself, so a
+      conversation whose only grader errored is UNGRADED too.
     """
     graded = [s for s in scores if s.get("verdict") != "SKIP"]
     return rollup_verdict(graded, advisory) or "UNGRADED"

@@ -76,6 +76,7 @@ from tracely.domain.evaluation.template_resolver import (
 )
 from tracely.domain import introspection
 from tracely.domain.evaluation.text import user_message
+from tracely.domain.evaluation.verdict import ERROR as VERDICT_ERROR
 from tracely.domain.traces.spans import root_span
 from tracely.infrastructure.llm import provider
 
@@ -670,9 +671,13 @@ class LLMJudgeEvaluator(Evaluator):
     def _error(self, model: str, exc: Exception) -> EvalResult:
         """A neutral, visible result for a grade the model call failed to produce (a provider
         error, a 429, a reply that didn't fit the schema). It used to write nothing — the cell kept
-        whatever the last successful run said, and the failure lived only in a log line."""
+        whatever the last successful run said, and the failure lived only in a log line.
+
+        Its verdict is `ERROR`, not "": the roll-ups read a "" score as graded, so a provider
+        outage used to turn a judge-only conversation PASS. `ERROR` is dropped before every
+        roll-up, and the score writers never let it replace an earlier PASS/FAIL."""
         return EvalResult(
-            "", self.level, "", data_type="TEXT", string_value="Error",
+            "", self.level, VERDICT_ERROR, data_type="TEXT", string_value="Error",
             comment=f"Not graded: {model} failed — {str(exc)[:400]}", graded=False, error=True,
         )
 
