@@ -118,7 +118,10 @@ type Role = "user" | "assistant";
 type Call = { id: string; name: string; args: string | null };
 type Side = { content: unknown; calls: Call[] };
 
-const PROMPTISH = ["prompt", "input", "question", "query", "user_input", "msg", "message", "text"];
+// @observe and the agent frameworks record a run's arguments and return value as {name: value}.
+// Under one of these names the value IS the message (or holds it).
+const PROMPT_KEYS = ["prompt", "input", "question", "query", "user_input", "msg", "message", "text", "content"];
+const REPLY_KEYS = ["output", "answer", "response", "result", "reply", "final_output", "text", "content", "message"];
 
 function payload(v: unknown): string | null {
   if (v == null || v === "") return null;
@@ -154,21 +157,30 @@ function fromMessage(m: Obj): Side {
  *  every message so far — so this is that side's LAST message. `null` = this side said nothing. */
 export function readSide(raw: string | null, role: Role): Side | null {
   if (raw == null || raw.trim() === "") return null;
-  const parsed = parseMaybe(raw);
-  if (typeof parsed === "string") return { content: parsed, calls: [] };
-  const list = messageList(parsed);
+  return sideOf(parseMaybe(raw), role, 0);
+}
+
+function sideOf(value: unknown, role: Role, depth: number): Side | null {
+  if (typeof value === "string") return { content: value, calls: [] };
+  const list = messageList(value);
   if (list) {
     let found: Obj | undefined;
     for (const m of list) if (msgRole(m) === role) found = m;
     return found ? fromMessage(found) : null;
   }
-  if (looksLikeMessage(parsed)) return fromMessage(parsed);
-  const o = obj(parsed);
+  if (looksLikeMessage(value)) return fromMessage(value);
+  const o = obj(value);
   if (Array.isArray(o.content)) return { content: o.content, calls: [] }; // {content: [blocks]}
-  // @observe records arguments as {name: value}: a prompt-shaped key is the message itself.
-  const key = PROMPTISH.find((k) => typeof o[k] === "string");
-  if (key) return { content: o[key], calls: [] };
-  return { content: parsed, calls: [] }; // content blocks, or data
+  for (const key of role === "user" ? PROMPT_KEYS : REPLY_KEYS) {
+    const inner = o[key];
+    if (typeof inner === "string" && inner.trim()) return { content: inner, calls: [] };
+    // {output: {role, content}} or {output: [messages]} — but {input: {order_id: …}} is data.
+    if (inner && typeof inner === "object" && depth < 2) {
+      const side = sideOf(inner, role, depth + 1);
+      if (side && (side.calls.length > 0 || typeof side.content === "string" || Array.isArray(side.content))) return side;
+    }
+  }
+  return { content: value, calls: [] }; // content blocks, or data
 }
 
 // ── items ────────────────────────────────────────────────────────────────────────
@@ -214,14 +226,18 @@ function toolFromSpan(s: SpanOut): ToolItem {
 }
 
 /** Tool calls for a turn that recorded no TOOL span: the calls its model asked for, paired with
- *  the `tool` messages a later model call was sent back. */
+ *  the results a later model call was sent back. */
 function toolsFromMessages(turn: FullTurn, generations: SpanOut[]): ToolItem[] {
   const results = new Map<string, string>();
   for (const raw of [...generations.map((s) => s.input), turn.output]) {
     for (const m of messageList(parseMaybe(raw)) ?? []) {
+      // OpenAI: a `tool` message per result. Anthropic: `tool_result` blocks in a user message.
       const id = str(m.tool_call_id);
-      if (msgRole(m) !== "tool" || !id) continue;
-      results.set(id, payload(m.content) ?? "");
+      if (msgRole(m) === "tool" && id) results.set(id, payload(m.content) ?? "");
+      for (const block of Array.isArray(m.content) ? m.content : []) {
+        const b = obj(block);
+        if (b.type === "tool_result" && str(b.tool_use_id)) results.set(str(b.tool_use_id), payload(b.content) ?? "");
+      }
     }
   }
   const items: ToolItem[] = [];
@@ -255,13 +271,14 @@ function toolsFromMessages(turn: FullTurn, generations: SpanOut[]): ToolItem[] {
 export type Check = { name: string; why: string; value: string };
 
 export type Verdict = {
-  /** `error`: a step reported an error and no check failed. `none`: nothing graded it. */
-  tone: "pass" | "fail" | "error" | "none";
+  /** `none`: nothing graded it. */
+  tone: "pass" | "fail" | "none";
   headline: string;
   failed: Check[];
   passed: Check[];
   /** Checks that said FAIL on a turn the verdict policy did not fail — advisory evaluators. */
   advisory: Check[];
+  /** A step that reported an error. Not a verdict: a turn can recover from one and pass. */
   error: string;
 };
 
@@ -278,7 +295,9 @@ function split(scores: EvalScore[]): { failed: Check[]; passed: Check[] } {
 /**
  * A turn's verdict in plain words. Pass or fail is the backend's (`turn.verdict` follows the one
  * verdict policy — a FAIL on a non-advisory evaluator); this only words it and attaches the
- * scores that explain it. Conversation-level scores are left to `conversationVerdict`.
+ * scores that explain it. A step that errored is reported beside the verdict, never as one: the
+ * policy does not fail a turn for it, and the page's verdict pill would disagree.
+ * Conversation-level scores are left to `conversationVerdict`.
  */
 export function turnVerdict(turn: FullTurn): Verdict {
   const { failed, passed } = split(turn.scores.filter((s) => s.evaluation_level !== "CONVERSATION"));
@@ -286,22 +305,14 @@ export function turnVerdict(turn: FullTurn): Verdict {
   const errored = turn.spans.find((s) => s.level === "ERROR");
   const error = errored ? errored.status_message || `The step "${errored.name}" reported an error.` : "";
 
-  if (turn.verdict === "FAIL") {
+  // `failing` is the same policy as a flag on a conversation's turns; on a single trace it is
+  // also set by an errored step, which is not a failed check.
+  if (turn.verdict === "FAIL" || (turn.failing === 1 && !errored)) {
     const headline =
       failed.length === 0 ? "Failed its checks"
       : graded === 1 ? "Failed its check"
       : `Failed ${failed.length} of ${plural(graded, "check")}`;
     return { tone: "fail", headline, failed, passed, advisory: [], error };
-  }
-  if (errored || turn.failing === 1) {
-    return {
-      tone: "error",
-      headline: "Something went wrong in this turn",
-      failed: [],
-      passed,
-      advisory: failed,
-      error: error || "A step in this turn reported an error.",
-    };
   }
   if (passed.length > 0 || turn.verdict === "PASS") {
     const headline =
@@ -309,9 +320,9 @@ export function turnVerdict(turn: FullTurn): Verdict {
       : failed.length > 0 ? `Passed ${plural(passed.length, "check")}`
       : passed.length === 1 ? "Passed its check"
       : `Passed all ${passed.length} checks`;
-    return { tone: "pass", headline, failed: [], passed, advisory: failed, error: "" };
+    return { tone: "pass", headline, failed: [], passed, advisory: failed, error };
   }
-  return { tone: "none", headline: "No checks ran on this turn", failed: [], passed: [], advisory: failed, error: "" };
+  return { tone: "none", headline: "No checks ran on this turn", failed: [], passed: [], advisory: failed, error };
 }
 
 /** The checks that grade the conversation as a whole. Any FAIL fails it — the same reading the
@@ -425,15 +436,17 @@ export function toChat(turns: FullTurn[]): ChatTurn[] {
 
 /** "3 turns · 1 failed · 2 passed" — the conversation at a glance. */
 export function chatSummary(turns: ChatTurn[]): string {
-  const count = (...tones: Verdict["tone"][]) => turns.filter((t) => tones.includes(t.verdict.tone)).length;
-  const failed = count("fail", "error");
+  const count = (tone: Verdict["tone"]) => turns.filter((t) => t.verdict.tone === tone).length;
+  const failed = count("fail");
   const passed = count("pass");
   const unchecked = count("none");
+  const errors = turns.filter((t) => t.verdict.error).length;
   return [
     plural(turns.length, "turn"),
     failed > 0 ? `${failed} failed` : "",
     passed > 0 ? `${passed} passed` : "",
     unchecked > 0 && unchecked < turns.length ? `${unchecked} not checked` : "",
+    errors > 0 ? `${errors} with an error` : "",
   ].filter(Boolean).join(" · ");
 }
 

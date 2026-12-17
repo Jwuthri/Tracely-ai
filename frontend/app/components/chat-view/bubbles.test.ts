@@ -139,6 +139,20 @@ describe("a turn → bubbles", () => {
     expect(parts[0].kind).toBe("data");
   });
 
+  it("reads a reply recorded under a name, the way the table does", () => {
+    // a framework's root span returns {output: "…"}; that is the reply, not a JSON document
+    const said = (raw: unknown) => toParts(readSide(JSON.stringify(raw), "assistant")?.content);
+    expect(said({ output: "It shipped yesterday." })).toEqual([{ kind: "text", text: "It shipped yesterday." }]);
+    expect(said({ response: "Yes." })).toEqual([{ kind: "text", text: "Yes." }]);
+    expect(said({ content: "Plain content." })).toEqual([{ kind: "text", text: "Plain content." }]);
+    expect(said({ output: { role: "assistant", content: "Nested message." } })).toEqual([{ kind: "text", text: "Nested message." }]);
+    expect(said({ output: [{ role: "user", content: "q" }, { role: "assistant", content: "Nested list." }] })).toEqual([
+      { kind: "text", text: "Nested list." },
+    ]);
+    // …but a nested object that is not a message stays data, whole
+    expect(said({ output: { status: "ok", items: 3 } })[0].kind).toBe("data");
+  });
+
   it("shows a JSON reply as data, not as a bubble of braces", () => {
     const t = toChatTurn(turn({ output: '{"verdict":"PASS","reason":"grounded"}' }), 1);
     const reply = t.items[t.items.length - 1];
@@ -183,6 +197,27 @@ describe("odd turns explain themselves", () => {
     // no TOOL span was recorded: the call comes from the message, once, with its result paired
     expect(t.items[1]).toMatchObject({ name: "lookup_order", args: '{"id":"4471"}', result: '{"status":"shipped"}' });
     expect(t.items[2].kind === "note" && t.items[2].text).toMatch(/called tools/);
+  });
+
+  it("pairs an Anthropic tool_use with the tool_result sent back in a user message", () => {
+    const t = toChatTurn(
+      turn({
+        output: "Refunded.",
+        spans: [
+          span({ type: "GENERATION", output: JSON.stringify({ role: "assistant", content: [{ type: "tool_use", id: "tu1", name: "get_refund", input: { order: "A1" } }] }) }),
+          span({
+            type: "GENERATION",
+            input: JSON.stringify([
+              { role: "user", content: "refund A1" },
+              { role: "user", content: [{ type: "tool_result", tool_use_id: "tu1", content: "refunded 20.00" }] },
+            ]),
+            output: "Refunded.",
+          }),
+        ],
+      }),
+      1,
+    );
+    expect(t.items[1]).toMatchObject({ kind: "tool", name: "get_refund", result: "refunded 20.00" });
   });
 
   it("a user message with no reply recorded says so", () => {
@@ -307,12 +342,21 @@ describe("the verdict, in plain words", () => {
     expect(v.advisory.map((c) => c.name)).toEqual(["Brand voice"]);
   });
 
-  it("reports an error when a step failed and no check did", () => {
-    const v = turnVerdict(turn({ failing: 1, spans: [span({ name: "charge_card", level: "ERROR", status_message: "card declined" })] }));
-    expect(v.tone).toBe("error");
-    expect(v.error).toBe("card declined");
+  it("reports an errored step beside the verdict, never as the verdict", () => {
+    const boom = span({ name: "charge_card", level: "ERROR", status_message: "card declined" });
+    // a single trace sets `failing` for an errored step; no check failed, so nothing is "failed"
+    const ungraded = turnVerdict(turn({ failing: 1, spans: [boom] }));
+    expect(ungraded).toMatchObject({ tone: "none", error: "card declined" });
+    // the tool failed, the agent recovered, the checks passed: that is a pass
+    const recovered = turnVerdict(turn({ failing: 1, verdict: "PASS", scores: [score()], spans: [boom] }));
+    expect(recovered).toMatchObject({ tone: "pass", headline: "Passed its check", error: "card declined" });
     const unnamed = turnVerdict(turn({ failing: 1, spans: [span({ name: "charge_card", level: "ERROR" })] }));
     expect(unnamed.error).toContain("charge_card");
+  });
+
+  it("reads a conversation turn's `failing` flag as a failed check", () => {
+    // /api/sessions sets it from the same non-advisory policy, with no ERROR span involved
+    expect(turnVerdict(turn({ failing: 1 }))).toMatchObject({ tone: "fail", headline: "Failed its checks" });
   });
 
   it("is silent when nothing graded the turn", () => {
@@ -338,6 +382,14 @@ describe("a conversation", () => {
     expect(chat.map((t) => t.n)).toEqual([1, 2, 3]);
     expect(chatSummary(chat)).toBe("3 turns · 1 failed · 1 passed · 1 not checked");
     expect(chatSummary(toChat([turn()]))).toBe("1 turn");
+  });
+
+  it("counts an errored turn as an error, not as a failure", () => {
+    const chat = toChat([
+      turn({ trace_id: "a", verdict: "PASS", scores: [score()], failing: 1, spans: [span({ level: "ERROR", status_message: "timeout" })] }),
+      turn({ trace_id: "b", verdict: "PASS", scores: [score()] }),
+    ]);
+    expect(chatSummary(chat)).toBe("2 turns · 2 passed · 1 with an error");
   });
 });
 
