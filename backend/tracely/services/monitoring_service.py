@@ -179,7 +179,14 @@ class MonitoringService:
                 # replace its `last_fired_summary` with "unknown condition type" every 5 minutes.
                 if is_event_condition(m.condition or {}):
                     continue
-                results.append(await _evaluate_monitor(m, s))
+                # One workspace's broken monitor must not stop the loop: every monitor after it,
+                # in every project, would go unevaluated on every tick.
+                try:
+                    results.append(await _evaluate_monitor(m, s))
+                except Exception as exc:  # noqa: BLE001
+                    s.rollback()
+                    log.warning("monitor_evaluate_failed", monitor_id=m.id, error=str(exc))
+                    results.append({"id": m.id, "status": "error"})
         fired = sum(1 for r in results if r.get("fired"))
         return {"monitors": len(results), "fired": fired, "results": results}
 
