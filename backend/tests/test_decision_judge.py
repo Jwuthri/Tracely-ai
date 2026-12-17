@@ -538,7 +538,11 @@ def test_recording_carries_request_and_answer(monkeypatch):
 def test_built_in_decision_models_and_the_retired_jev(monkeypatch):
     monkeypatch.setattr(provider, "_openrouter_model_names", lambda: {})
     decision = {m["id"] for m in provider.list_models() if m["kind"] == "decision"}
-    assert decision == {"typesafe/jev-1.14", "google/gemini-decision-2"}
+    assert decision == {
+        "typesafe/jev-1.14",
+        "google/gemini-decision-2",
+        "openai/gpt-6-luna-decisions",
+    }
     assert provider.model_info("google/gemini-decision-2")["context_tokens"] == 262_144
     assert provider.model_pricing("google/gemini-decision-2") == (0.10, 0.0)
     # a column saved on the retired Jev keeps running and priced on the Decisions API, unchanged,
@@ -547,3 +551,14 @@ def test_built_in_decision_models_and_the_retired_jev(monkeypatch):
     assert provider.is_decision_model(old)
     assert provider.model_pricing(old) == (0.042, 0.0)
     assert not provider.is_built_in(old) and provider.is_built_in("typesafe/jev-1.14")
+
+
+def test_openai_decisions_has_its_own_id_and_sends_the_real_one(monkeypatch):
+    """OpenAI's decision model shares `gpt-6-luna` with the chat model: the chat id must stay a
+    chat model, and only the request on the wire carries the real id."""
+    assert not provider.is_decision_model("openai/gpt-6-luna")
+    assert provider.model_pricing("openai/gpt-6-luna-decisions") == (0.10, 0.0)
+    fake = _install(monkeypatch, _Decisions(_ok({"type": "noul", "noul": 0.9})))
+    [r] = _judge().run(_ctx([_span()]), dict(NOUL, model="openai/gpt-6-luna-decisions"))
+    assert fake.requests[0]["json"]["model"] == "openai/gpt-6-luna"
+    assert r.usage["model"] == "openai/gpt-6-luna-decisions"  # priced at the Decisions rate

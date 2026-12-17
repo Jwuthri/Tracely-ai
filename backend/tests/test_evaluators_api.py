@@ -453,7 +453,11 @@ async def test_models_endpoint_lists_jev_as_decision(client, sync_db, monkeypatc
     tok = await _owner_token(client)
     models = (await client.get("/api/evaluators/models", headers=_bearer(tok))).json()["models"]
     decision = {m["id"]: m["context_tokens"] for m in models if m["kind"] == "decision"}
-    assert decision == {"typesafe/jev-1.14": 32000, "google/gemini-decision-2": 262_144}
+    assert decision == {
+        "typesafe/jev-1.14": 32000,
+        "google/gemini-decision-2": 262_144,
+        "openai/gpt-6-luna-decisions": 272_000,
+    }
 
 
 async def test_decision_column_without_a_model_uses_the_column_default(client, sync_db):

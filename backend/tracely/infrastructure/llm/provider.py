@@ -179,6 +179,9 @@ _FALLBACK_PRICING_USD_PER_MTOK: dict[str, tuple[float, float]] = {
     "typesafe/jev-1.14":               (0.042, 0.00),
     "typesafe/jev-1.13":               (0.042, 0.00),
     "google/gemini-decision-2":        (0.10,  0.00),
+    # https://developers.openai.com/api/docs/guides/decisions: uncached input $0.10/Mtok, output
+    # not charged.
+    "openai/gpt-6-luna-decisions":     (0.10,  0.00),
 }
 # Decision models — classifiers, not chat LLMs. OpenRouter serves them on its Decisions API
 # (`settings.openrouter_decisions_url`), NOT `/chat/completions`: they read a `state` plus typed
@@ -190,12 +193,23 @@ _FALLBACK_PRICING_USD_PER_MTOK: dict[str, tuple[float, float]] = {
 # (32k; 64k per request) and Gemini Decision's input limit (262,144), from the pages above.
 # `listed: False` keeps a retired id routed and priced for the columns that saved it, but out of
 # the built-in list, so pickers show it as "not in the model list" — never rewritten.
+# `wire_id` is what the Decisions API is sent when it differs from our id: OpenAI's only decision
+# model is `gpt-6-luna`, the same id as the chat model every text default runs on, so it gets a
+# Tracely-only id here. Marking `openai/gpt-6-luna` itself as a decision model would send every
+# judge, summary and failure-intelligence call down the Decisions path. Its context is the
+# short-context price tier (272k); OpenAI states no separate Decisions limit.
 _DECISION_MODELS: dict[str, dict[str, Any]] = {
     "typesafe/jev-1.14": {"label": "TypeSafe Jev 1.14", "context_tokens": 32_000, "listed": True},
     "google/gemini-decision-2": {
         "label": "Gemini Decision 2",
         "context_tokens": 262_144,
         "listed": True,
+    },
+    "openai/gpt-6-luna-decisions": {
+        "label": "GPT-6 Luna (Decisions)",
+        "context_tokens": 272_000,
+        "listed": True,
+        "wire_id": "openai/gpt-6-luna",
     },
     "typesafe/jev-1.13": {"label": "TypeSafe Jev 1.13", "context_tokens": 32_000, "listed": False},
 }
@@ -1139,7 +1153,8 @@ def run_decision(
             "Add one in Settings -> OpenRouter key."
         )
     mid = _normalize_model(model.strip())
-    body = {"model": mid, "state": state, "questions": questions}
+    wire = (_DECISION_MODELS.get(mid) or {}).get("wire_id", mid)
+    body = {"model": wire, "state": state, "questions": questions}
     request_text = json.dumps(body, indent=2, ensure_ascii=False)
     with _recorded(request_text, None, mid) as sink:
         resp = None
