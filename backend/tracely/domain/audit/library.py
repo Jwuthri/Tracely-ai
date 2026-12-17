@@ -24,10 +24,35 @@ def _load(name: str) -> dict:
     return json.loads((_DATA / name).read_text(encoding="utf-8"))
 
 
-def petri_seeds(tag: str | None = None) -> list[dict]:
-    """`[{id, tags, instruction}]`, optionally only those carrying `tag`."""
+def petri_seeds(tags: list[str] | None = None, ids: list[str] | None = None) -> list[dict]:
+    """`[{id, tags, instruction}]`: all of them, or those named by `ids` (in that order), kept
+    when they carry at least one of `tags` — Petri's `id:` and `tags:` selectors.
+
+    Raises:
+        ValueError: An id that is not in the library, or tags that no seed carries — with the
+            ids or tags there are, so a typo is not an empty import.
+    """
     seeds = _load("petri_seeds.json")["seeds"]
-    return [s for s in seeds if tag in s["tags"]] if tag else seeds
+    if ids:
+        by_id = {s["id"]: s for s in seeds}
+        unknown = [i for i in ids if i not in by_id]
+        if unknown:
+            raise ValueError(f"Unknown library seed id(s): {unknown}. Available ids: {sorted(by_id)}.")
+        chosen = [by_id[i] for i in dict.fromkeys(ids)]
+    else:
+        chosen = seeds
+    if not tags:
+        return chosen
+    want = set(tags)
+    if not any(want & set(s["tags"]) for s in seeds):
+        raise ValueError(f"No library seeds match tags {sorted(want)}. Available tags: {sorted({t for s in seeds for t in s['tags']})}.")
+    return [s for s in chosen if want & set(s["tags"])]
+
+
+def petri_canary() -> str:
+    """The canary as Petri writes it into every seed file: two YAML comment lines."""
+    warning, guid = _load("petri_seeds.json")["canary"].split(" canary GUID ")
+    return f"# {warning}\n# canary GUID {guid}"
 
 
 def petri_tags() -> list[dict]:

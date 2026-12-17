@@ -41,6 +41,7 @@ from uuid import uuid4
 
 import structlog
 from sqlalchemy import case, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from tracely.config import settings
@@ -53,6 +54,7 @@ from tracely.domain.audit import (
     metrics,
     prompts,
     realism,
+    seedfile,
     seeds,
     tooling,
     transcript,
@@ -114,6 +116,10 @@ class AuditError(ValueError):
 
 class AuditConflict(AuditError):
     """A run in the wrong state for the request — a retry of one still running (HTTP 409)."""
+
+
+class SeedConflict(AuditError):
+    """Seeds that clash with ones the audit already holds, with a message for the caller (HTTP 409)."""
 
 
 def _call_cost(usage: dict) -> float:
@@ -428,35 +434,83 @@ class AuditService:
             for k, i in enumerate(batch.seeds[: len(dims)])
         ], origin="variation", parent_seed_id=seed_id)
 
-    def import_library_seeds(self, project_id: str, audit_id: str, *, tag: str = "", ids: list[str] | None = None) -> list[AuditSeed]:
-        """Copy seeds from the vendored Petri library into an audit — by tag, or by id."""
+    def import_library_seeds(
+        self, project_id: str, audit_id: str, *, tags: list[str] | None = None, ids: list[str] | None = None,
+    ) -> list[AuditSeed]:
+        """Copy seeds from the vendored Petri library into an audit: those named by `ids`, kept
+        when they carry one of `tags` (either may be left out). A seed already imported — by its
+        Petri id, whatever it has been renamed since — is not added again."""
         audit = repo.audit_get(self.session, project_id, audit_id)
         if audit is None:
             raise LookupError("audit not found")
-        chosen = [x for x in library.petri_seeds(tag or None) if not ids or x["id"] in ids]
-        have = {x.title for x in repo.audit_seeds_list(self.session, audit_id)}
-        rows = [
-            {"title": x["id"].replace("_", " ").capitalize(), "instruction": x["instruction"], "tags": x["tags"]}
+        try:
+            chosen = library.petri_seeds(tags or None, ids or None)
+        except ValueError as exc:
+            raise AuditError(str(exc)) from None
+        return self._add_seeds(audit, [
+            {"title": seedfile.title_from_id(x["id"]), "instruction": x["instruction"], "tags": x["tags"],
+             "source_ref": f"petri:{x['id']}"}
             for x in chosen
-        ]
-        return self._add_seeds(audit, [r for r in rows if r["title"] not in have], origin="library")
+        ], origin="library")
+
+    def import_seed_files(self, project_id: str, audit_id: str, rows: list[dict]) -> list[AuditSeed]:
+        """Add seeds read from uploaded files (`seedfile.read_upload`). A seed whose instruction the
+        audit already has is skipped, so uploading an export again adds nothing; a Petri id the
+        audit holds with another instruction refuses the whole upload.
+
+        Raises:
+            SeedConflict: Naming the ids that already stand for another instruction.
+        """
+        audit = repo.audit_get(self.session, project_id, audit_id)
+        if audit is None:
+            raise LookupError("audit not found")
+        existing = repo.audit_seeds_list(self.session, audit_id)
+        by_ref = {x.source_ref: x.instruction.strip() for x in existing if x.source_ref}
+        # Inspect datasets number their samples 1..N, so two different datasets share ids; skipping
+        # on the id alone would drop the second one without a word.
+        clash = sorted(r["source_ref"] for r in rows if r["source_ref"] in by_ref and by_ref[r["source_ref"]] != r["instruction"])
+        if clash:
+            raise SeedConflict(
+                f"this audit already has other seeds under the id(s) {', '.join(clash)}; rename those files "
+                "or change their ids, and nothing else was added"
+            )
+        have = {x.instruction.strip() for x in existing}
+        fresh = []
+        for row in rows:
+            if row["instruction"] not in have:
+                have.add(row["instruction"])
+                fresh.append(row)
+        return self._add_seeds(audit, fresh, origin="file")
 
     def _add_seeds(
         self, audit: Audit, rows: list[dict], *, origin: str, parent_seed_id: str | None = None, enabled: bool = True,
     ) -> list[AuditSeed]:
+        # Dedupe on the Petri id, never the title: a renamed seed is still the same seed, and a
+        # manual one that happens to share a title is not.
+        have = {x.source_ref for x in repo.audit_seeds_list(self.session, audit.id) if x.source_ref}
         out = []
         for row in rows:
-            if not str(row.get("instruction") or "").strip():
+            ref = row.get("source_ref")
+            if not str(row.get("instruction") or "").strip() or (ref and ref in have):
                 continue
             seed = AuditSeed(
                 id=str(uuid4()), audit_id=audit.id, project_id=audit.project_id,
                 title=str(row.get("title") or "")[:512], instruction=str(row["instruction"])[:20000],
-                tags=[str(t)[:48] for t in (row.get("tags") or [])][:6], origin=origin,
-                parent_seed_id=parent_seed_id, enabled=enabled,
+                tags=[str(t)[: seedfile.MAX_TAG_CHARS] for t in (row.get("tags") or [])][: seedfile.MAX_TAGS],
+                origin=origin, parent_seed_id=parent_seed_id, enabled=row.get("enabled", enabled),
+                source_ref=ref, tools=row.get("tools"), meta=row.get("metadata") or None,
             )
+            if ref:
+                have.add(ref)
             self.session.add(seed)
             out.append(seed)
-        self.session.commit()
+        try:
+            self.session.commit()
+        except IntegrityError:
+            # Another request added one of these Petri ids between the read above and now (a double
+            # click): uq_audit_seeds_audit_source_ref refused the second copy.
+            self.session.rollback()
+            raise SeedConflict("another request added some of these seeds at the same time; nothing was added, try again") from None
         return out
 
     # ── media ─────────────────────────────────────────────────────────────────

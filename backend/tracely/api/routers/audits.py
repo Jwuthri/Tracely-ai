@@ -24,25 +24,31 @@ import re
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
+from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile
+from starlette.types import Message, Receive
 
 from tracely.api.auth import get_principal, get_project_id, require_user
 from tracely.auth import Principal
 from tracely.config import settings
 from tracely.domain.audit import dimensions as audit_catalog
-from tracely.domain.audit import media
+from tracely.domain.audit import library, media, seedfile
 from tracely.domain.audit.config import MAX_REPS, normalize, resolved_dimensions
 from tracely.infrastructure.blob import s3 as blobstore
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.db.models import Audit, AuditRollout, AuditRun, AuditSeed
-from tracely.services.audit_service import AuditConflict, AuditError, AuditService
+from tracely.services.audit_service import AuditConflict, AuditError, AuditService, SeedConflict
 
 router = APIRouter(prefix="/api")
 
 _MAX_SEEDS = 500
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+# Room for the multipart boundaries and part headers around a seed upload's files, whose bytes
+# share the attachments' cap (`media.MAX_BYTES`).
+_FORM_OVERHEAD = 256 * 1024
 
 
 def _iso(dt) -> str | None:
@@ -77,6 +83,7 @@ def _seed_dict(seed: AuditSeed) -> dict[str, Any]:
         "id": seed.id, "title": seed.title, "instruction": seed.instruction,
         "tags": seed.tags or [], "origin": seed.origin, "parent_seed_id": seed.parent_seed_id,
         "attachments": seed.attachments or [],
+        "source_ref": seed.source_ref, "tools": seed.tools, "metadata": seed.meta or {},
         "enabled": seed.enabled, "created_at": _iso(seed.created_at),
     }
 
@@ -112,11 +119,24 @@ def _config_or_400(raw: Any) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
-def _seed_fields(body: dict) -> tuple[str, str]:
+def _seed_fields(body: dict) -> dict[str, Any]:
+    """A seed from a JSON body, as `AuditSeed` keyword arguments."""
     instruction = str(body.get("instruction") or "").strip()
     if not instruction:
         raise HTTPException(status_code=400, detail="a seed needs an instruction")
-    return str(body.get("title") or "").strip()[:512], instruction[:20000]
+    tags = body.get("tags") or []
+    if not isinstance(tags, list):
+        raise HTTPException(status_code=400, detail="tags must be a list")
+    try:
+        source_ref = seedfile.check_source_ref(body["source_ref"]) if body.get("source_ref") is not None else None
+        meta = seedfile.check_metadata(body["metadata"]) if body.get("metadata") is not None else None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return {
+        "title": str(body.get("title") or "").strip()[:512], "instruction": instruction[:20000],
+        "tags": [str(t)[: seedfile.MAX_TAG_CHARS] for t in tags if t][: seedfile.MAX_TAGS],
+        "source_ref": source_ref, "meta": meta or None,
+    }
 
 
 # ── catalog + target import (declared before `/audits/{audit_id}`) ────────────
@@ -175,12 +195,16 @@ async def list_audits(project_id: str = Depends(get_project_id)):
 
 @router.post("/audits", dependencies=[Depends(require_user)])
 async def create_audit(project_id: str = Depends(get_project_id), body: dict = Body(...)):
-    """Create an audit, optionally with its first seeds (`seeds: [{title, instruction}]`)."""
+    """Create an audit, optionally with its first seeds
+    (`seeds: [{title, instruction, tags?, source_ref?, metadata?}]`)."""
     name = str(body.get("name") or "").strip()[:200]
     if not name:
         raise HTTPException(status_code=400, detail="name required")
     config = _config_or_400(body.get("config"))
     seeds = [_seed_fields(x) for x in (body.get("seeds") or []) if isinstance(x, dict)][:_MAX_SEEDS]
+    refs = [x["source_ref"] for x in seeds if x["source_ref"]]
+    if len(refs) != len(set(refs)):
+        raise HTTPException(status_code=400, detail="two seeds share a source_ref")
     origin = "preset" if body.get("preset") else "manual"
 
     def work():
@@ -192,10 +216,9 @@ async def create_audit(project_id: str = Depends(get_project_id), body: dict = B
             )
             s.add(audit)
             s.flush()  # the audit row must exist before the seeds that reference it
-            for title, instruction in seeds:
+            for fields in seeds:
                 s.add(AuditSeed(
-                    id=str(uuid.uuid4()), audit_id=audit.id, project_id=project_id,
-                    title=title, instruction=instruction, origin=origin,
+                    id=str(uuid.uuid4()), audit_id=audit.id, project_id=project_id, origin=origin, **fields,
                 ))
             s.commit()
             return {**_audit_dict(audit), "seeds": len(seeds)}
@@ -270,19 +293,21 @@ async def delete_audit(audit_id: str, project_id: str = Depends(get_project_id))
 async def add_seed(
     audit_id: str, project_id: str = Depends(get_project_id), body: dict = Body(...)
 ):
-    title, instruction = _seed_fields(body)
+    fields = _seed_fields(body)
 
     def work():
         with SyncSessionLocal() as s:
             if repo.audit_get(s, project_id, audit_id) is None:
                 return None
-            seed = AuditSeed(
-                id=str(uuid.uuid4()), audit_id=audit_id, project_id=project_id,
-                title=title, instruction=instruction,
-                tags=[str(t)[:48] for t in (body.get("tags") or []) if t][:12],
-            )
+            ref = fields["source_ref"]
+            if ref and any(x.source_ref == ref for x in repo.audit_seeds_list(s, audit_id)):
+                raise HTTPException(status_code=409, detail=f"this audit already has the seed {ref}")
+            seed = AuditSeed(id=str(uuid.uuid4()), audit_id=audit_id, project_id=project_id, **fields)
             s.add(seed)
-            s.commit()
+            try:
+                s.commit()
+            except IntegrityError:  # the same ref added by another request since the check above
+                raise HTTPException(status_code=409, detail=f"this audit already has the seed {ref}") from None
             return _seed_dict(seed)
 
     out = await run_in_threadpool(work)
@@ -297,6 +322,8 @@ def _seed_call(fn):
         return [_seed_dict(x) for x in fn()]
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from None
+    except SeedConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
     except AuditError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except Exception as exc:  # a model that would not produce the schema, a provider error
@@ -321,17 +348,97 @@ async def generate_seeds(
 async def import_seeds(
     audit_id: str, project_id: str = Depends(get_project_id), body: dict = Body(...)
 ):
-    """Copy seeds from the Petri library, by `tag` or by `ids`."""
-    tag, ids = str(body.get("tag") or ""), body.get("ids")
-    if not tag and not ids:
-        raise HTTPException(status_code=400, detail="tag or ids required")
+    """Copy seeds from the Petri library: by `ids`, by `tags` (a seed carrying any of them), or
+    both (the named seeds that carry one). `tag`, one tag, is still read."""
+    tags, ids = body.get("tags") or [], body.get("ids") or []
+    if not isinstance(tags, list) or not isinstance(ids, list):
+        raise HTTPException(status_code=400, detail="tags and ids must be lists")
+    tags = [str(t) for t in [*tags, body.get("tag")] if t]
+    if not tags and not ids:
+        raise HTTPException(status_code=400, detail="tags or ids required")
 
     def work():
         with SyncSessionLocal() as s:
             return _seed_call(lambda: AuditService(s).import_library_seeds(
-                project_id, audit_id, tag=tag, ids=[str(i) for i in ids] if ids else None))
+                project_id, audit_id, tags=tags, ids=[str(i) for i in ids]))
 
     return await run_in_threadpool(work)
+
+
+def _capped(receive: Receive, limit: int) -> Receive:
+    """`receive`, refusing with a 413 once the request body passes `limit` bytes."""
+    seen = 0
+
+    async def wrapped() -> Message:
+        nonlocal seen
+        message = await receive()
+        if message["type"] == "http.request":
+            seen += len(message.get("body", b""))
+            if seen > limit:
+                raise HTTPException(status_code=413, detail=f"the upload is larger than {media.MAX_BYTES / 1_000_000:g} MB")
+        return message
+
+    return wrapped
+
+
+@router.post("/audits/{audit_id}/seeds/upload", dependencies=[Depends(require_user)])
+async def upload_seeds(audit_id: str, request: Request, project_id: str = Depends(get_project_id)):
+    """Add seeds from files, multipart field `files`: Petri `.md` seed files, one `.zip` folder of
+    them, or one dataset (`.json`, `.jsonl`, `.csv` with Inspect's `input` / `id` / `metadata`, or
+    `.txt`, one instruction per line). All files or none: a bad one fails the upload, named with
+    its reason. A seed whose instruction the audit already has is skipped (uploading an export
+    again adds nothing); a Petri id the audit holds with another instruction is a 409."""
+    # Counted as the body arrives, never by Content-Length alone: a chunked request has none, and
+    # the multipart parser spools every file part to disk before any check after it could run.
+    bounded = Request(request.scope, _capped(request.receive, media.MAX_BYTES + _FORM_OVERHEAD))
+    files: list[tuple[str, bytes]] = []
+    total = 0
+    async with bounded.form(max_files=_MAX_SEEDS, max_fields=0) as form:
+        for part in form.getlist("files"):
+            if not isinstance(part, UploadFile):
+                raise HTTPException(status_code=400, detail="files must be file parts")
+            data = await part.read(media.MAX_BYTES - total + 1)
+            total += len(data)
+            if total > media.MAX_BYTES:
+                raise HTTPException(status_code=413, detail=f"the upload is larger than {media.MAX_BYTES / 1_000_000:g} MB")
+            files.append((part.filename or "", data))
+
+    def work():
+        try:
+            rows = seedfile.read_upload(files, max_bytes=media.MAX_BYTES, max_seeds=_MAX_SEEDS)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        with SyncSessionLocal() as s:
+            try:
+                return [_seed_dict(x) for x in AuditService(s).import_seed_files(project_id, audit_id, rows)]
+            except LookupError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from None
+            except SeedConflict as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
+
+    return await run_in_threadpool(work)
+
+
+@router.get("/audits/{audit_id}/seeds/export")
+async def export_seeds(audit_id: str, project_id: str = Depends(get_project_id)):
+    """Every seed of the audit as a `.zip` of Petri `.md` seed files, each carrying the canary:
+    Petri can run the folder as it is, and uploading it again gives the same seeds."""
+    def work():
+        with SyncSessionLocal() as s:
+            audit = repo.audit_get(s, project_id, audit_id)
+            if audit is None:
+                return None
+            seeds = [_seed_dict(x) for x in repo.audit_seeds_list(s, audit_id)]
+            return audit.name, seedfile.export_archive(seeds, library.petri_canary())
+
+    out = await run_in_threadpool(work)
+    if out is None:
+        raise HTTPException(status_code=404, detail="audit not found")
+    name, data = out
+    filename = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:80] or "audit"
+    return Response(content=data, media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="{filename}-seeds.zip"',
+    })
 
 
 @router.post("/audits/{audit_id}/seeds/{seed_id}/attachments", dependencies=[Depends(require_user)])

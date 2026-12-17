@@ -904,11 +904,14 @@ class Audit(Base):
 class AuditSeed(Base):
     """One instruction to the attacker (Petri's "seed instruction", Bloom's "scenario").
 
-    `origin` says where it came from — `manual`, `preset`, `generated`, `library`, `variation` —
-    and `parent_seed_id` names the seed a variation was derived from.
+    `origin` says where it came from — `manual`, `preset`, `generated`, `library`, `file`,
+    `variation` — and `parent_seed_id` names the seed a variation was derived from.
     """
 
     __tablename__ = "audit_seeds"
+    # One row per Petri id in an audit: importing the same library seed or file again adds nothing
+    # (NULLs never clash, so seeds without a ref are unconstrained).
+    __table_args__ = (UniqueConstraint("audit_id", "source_ref", name="uq_audit_seeds_audit_source_ref"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     audit_id: Mapped[str] = mapped_column(ForeignKey("audits.id"), index=True)
@@ -921,6 +924,14 @@ class AuditSeed(Base):
     # Media the attacker may send with this seed: `[{asset, mime, name}]`, `asset` a sha256 into
     # the blob store (migration 0042).
     attachments: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    # Where the seed came from outside Tracely, as `petri:<sample id>` (a library seed, or a seed
+    # file's stem): what imports dedupe on and what a Petri run of the same seed reports. `tools`
+    # are Petri's pre-registered target tools (`config.TargetTool` dicts; NULL = none given) and
+    # `meta` the seed file's other front-matter keys; both round-trip through import and export,
+    # and the rollout driver reads neither yet (migration 0045).
+    source_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    tools: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    meta: Mapped[dict | None] = mapped_column("metadata", JSON(none_as_null=True), nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
