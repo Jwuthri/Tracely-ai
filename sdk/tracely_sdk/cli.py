@@ -1041,7 +1041,9 @@ def _add_common_gate_flags(sp: argparse.ArgumentParser) -> None:
     sp.add_argument(
         "--status-context",
         type=status_context,
-        default=status_context(os.environ.get("TRACELY_STATUS_CONTEXT") or STATUS_CONTEXT),
+        # A string default: argparse runs it through `type`, so a bad env value is a clean usage
+        # error naming the flag, not a traceback.
+        default=os.environ.get("TRACELY_STATUS_CONTEXT") or STATUS_CONTEXT,
         help=f"commit status name, and the PR comment it keeps (TRACELY_STATUS_CONTEXT; default "
         f"{STATUS_CONTEXT}). Give each job of a CI matrix its own, or the last job to finish "
         "replaces the others' result",

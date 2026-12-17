@@ -88,7 +88,7 @@ runs:
         TRACELY_KEY: ${{ inputs.key }}
         TRACELY_WEB_URL: ${{ inputs.web-url }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
-        TRACELY_STATUS_CONTEXT: ${{ inputs.status-context }}
+        STATUS_CONTEXT: ${{ inputs.status-context }}
         MODE: ${{ inputs.mode }}
         AGENT: ${{ inputs.agent }}
         GATE_ENV: ${{ inputs.env }}
@@ -109,6 +109,12 @@ runs:
           echo "::notice title=Tracely gate skipped::No TRACELY_API/TRACELY_KEY available. GitHub withholds secrets from fork and Dependabot pull requests; the gate will run on branches in the base repository."
           exit 0
         fi
+        # Passed as a flag, not an env var: a CLI too old to know it then fails loudly instead of
+        # silently posting the shared default context.
+        context_args=()
+        if [ -n "$STATUS_CONTEXT" ]; then
+          context_args=(--status-context "$STATUS_CONTEXT")
+        fi
         if [ "$MODE" = "simulate" ]; then
           # `simulate` returns as soon as the run is queued and then polls, because driving real
           # conversations against your agent takes minutes. A timeout exits non-zero.
@@ -124,13 +130,13 @@ runs:
           if [ -n "$MAX_SCORE_DROP" ]; then
             args+=(--max-score-drop "$MAX_SCORE_DROP")
           fi
-          tracely simulate "${args[@]}"
+          tracely simulate "${args[@]}" ${context_args[@]+"${context_args[@]}"}
         elif [ "$MODE" = "gate" ]; then
           if [ -z "$AGENT" ]; then
             echo "::error::mode=gate needs 'agent' — it grades one agent's promoted suite. Use mode=simulate to gate every agent."
             exit 2
           fi
-          tracely gate --agent "$AGENT" --env "$GATE_ENV"
+          tracely gate --agent "$AGENT" --env "$GATE_ENV" ${context_args[@]+"${context_args[@]}"}
         else
           echo "::error::mode must be 'simulate' or 'gate' (got '$MODE')"
           exit 2

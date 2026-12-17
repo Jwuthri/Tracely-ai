@@ -419,3 +419,14 @@ def test_status_context_flag_parses_and_refuses_a_comment_breaker(monkeypatch):
     assert seen["ctx"] == "tracely/simulate/planner"
     with pytest.raises(SystemExit):
         cli.main(["simulate", "planner", "--status-context", "x -->"])
+
+
+def test_a_bad_status_context_from_the_env_is_a_usage_error(monkeypatch, capsys):
+    import pytest
+
+    from tracely_sdk import cli
+
+    monkeypatch.setenv("TRACELY_STATUS_CONTEXT", "x -->")
+    with pytest.raises(SystemExit) as e:
+        cli.main(["simulate", "planner"])
+    assert e.value.code == 2 and "--status-context" in capsys.readouterr().err
