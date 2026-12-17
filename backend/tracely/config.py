@@ -162,6 +162,42 @@ class Settings(BaseSettings):
     column_default_model: str = "typesafe/jev-1.13"
     llm_judge_api_key: str = ""
     llm_judge_base_url: str = "https://api.openai.com/v1"
+    # A bound on in-flight calls per (API key, model), shared by every worker through Redis, whose
+    # limit adapts to the provider's 429s (infrastructure/llm/limiter.py). Off until the call
+    # sites in provider.py are wired to it; nothing reads `enabled` before then.
+    llm_concurrency_enabled: bool = False
+    # Where a (key, model) pair starts, and the range rate-limit cuts and clean rounds move it in.
+    llm_concurrency_initial: int = 20
+    llm_concurrency_min: int = 10
+    llm_concurrency_max: int = 100
+    # How long a held slot survives a worker that died holding it. Must outlast one model call
+    # with its retries (`provider._CHAT_RETRY_BUDGET_S` plus the last attempt's timeout).
+    llm_concurrency_lease_ttl_s: int = 300
+
+    @model_validator(mode="after")
+    def _llm_concurrency_bounds(self) -> Settings:
+        """As Inspect's `AdaptiveConcurrency` does, a minimum or initial limit left at its default
+        follows an explicit maximum below it, so `LLM_CONCURRENCY_MAX=8` alone means 8/8/8. Bounds
+        that still contradict each other refuse to boot, rather than fail every model call."""
+        given = self.model_fields_set
+        if "llm_concurrency_min" not in given:
+            self.llm_concurrency_min = min(self.llm_concurrency_min, self.llm_concurrency_max)
+        if "llm_concurrency_initial" not in given:
+            self.llm_concurrency_initial = max(
+                self.llm_concurrency_min, min(self.llm_concurrency_initial, self.llm_concurrency_max)
+            )
+        low, start, high = (
+            self.llm_concurrency_min,
+            self.llm_concurrency_initial,
+            self.llm_concurrency_max,
+        )
+        if not 1 <= low <= start <= high:
+            raise ValueError(
+                f"LLM_CONCURRENCY_* needs 1 <= MIN <= INITIAL <= MAX, got {low}, {start}, {high}"
+            )
+        if self.llm_concurrency_lease_ttl_s <= 0:
+            raise ValueError("LLM_CONCURRENCY_LEASE_TTL_S must be > 0")
+        return self
 
     # AI Observability (PostHog). Every LLM call funnels through infrastructure/llm/provider.py,
     # so that is the one place a `posthog.ai.langchain.CallbackHandler` is attached — sessions,
