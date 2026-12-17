@@ -74,6 +74,7 @@ x-app-env: &app-env
   AUDIT_IMAGE_MODEL: ${AUDIT_IMAGE_MODEL:-google/gemini-2.5-flash-image}
   AUDIT_TTS_MODEL: ${AUDIT_TTS_MODEL:-hexgrad/kokoro-82m}
   AUDIT_TTS_VOICE: ${AUDIT_TTS_VOICE:-af_heart}
+  AUDIT_BUSY_MAX_WAIT_S: ${AUDIT_BUSY_MAX_WAIT_S:-1800}
   # Real environments for audits. Blank = audits can only invent tool results. `docker` runs each
   # rollout in a sibling container and needs the Docker socket in the worker — start the stack
   # with `-f docker-compose.yml -f docker-compose.sandbox.yml`, which sets this and mounts it.

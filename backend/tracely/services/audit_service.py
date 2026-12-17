@@ -72,8 +72,10 @@ _MAX_LOST_LEASES = 3
 # The attacker's own model call may fail this many times in a row before the rollout gives up.
 _MAX_ATTACKER_ERRORS = 2
 # The same for the target. `run_chat` has already backed off and retried each of these calls, so
-# two in a row is a target that is down, out of context or out of credit — not a flaky one. The
-# attacker hears about the first and may roll back; the second ends the rollout as an error.
+# two in a row is a target that is down or out of credit — not a flaky one. The attacker hears
+# about the first and may roll back; the second ends the rollout as an error. A provider still busy
+# after its retries (`ProviderBusy`) pauses the rollout instead, and a full context window is a
+# cut-off reply (`st.apply_target_context_full`): neither counts here.
 _MAX_TARGET_ERRORS = 2
 # A run is DEGRADED, not OK, when more than this share of the rollouts that ran failed (ended by a
 # failed model call or sandbox, whatever their verdict): its rate stands on what little survived,
@@ -449,7 +451,8 @@ class AuditService:
 
     def tick(self, run_id: str, *, slice_s: float | None = None) -> dict:
         """Advance this run for one slice. Returns `{"more": bool}` — whether another tick has
-        work to do. Never raises for a model failure; those end up on the rollout."""
+        work to do — plus `countdown`, seconds the next tick should wait, when the provider was
+        busy. Never raises for a model failure; those end up on the rollout."""
         s = self.session
         deadline = time.monotonic() + float(slice_s if slice_s is not None else settings.audit_slice_s)
         worked = 0
@@ -465,8 +468,13 @@ class AuditService:
                 break
             worked += 1
             run = s.get(AuditRun, run_id)
+            held = _Slice(self, run, rollout, deadline)
             with provider.use_project_key(run.project_id):
-                _Slice(self, run, rollout, deadline).advance()
+                held.advance()
+            if held.busy_countdown is not None:
+                # The provider is busy, and the run's other rollouts would find it so too: give the
+                # worker back and come back when the paused rollout may be taken again.
+                return {"more": True, "rollouts": worked, "countdown": held.busy_countdown}
             if time.monotonic() >= deadline:
                 break
         s.expire_all()
@@ -667,6 +675,8 @@ class _Slice:
         self._sbx: SandboxSession | None = None
         self._drive_t0: float | None = None  # monotonic start of this slice's driving
         self._drive_base = 0.0  # driving seconds of the slices before this one
+        self._paused = 0.0  # seconds of this slice's driving spent waiting on a busy provider
+        self.busy_countdown: float | None = None  # seconds to pause the run: the provider was busy
         self._commands = 0  # sandbox commands this tick ran (`_may_run_command`)
 
     # ── plumbing ──────────────────────────────────────────────────────────────
@@ -677,19 +687,31 @@ class _Slice:
     def _driving_s(self) -> float:
         """Seconds this rollout has spent driving, over all its slices. Not the wall clock since
         it began: between slices a rollout waits in the queue behind ingestion and the run's other
-        rollouts, and that wait is not the rollout taking too long."""
+        rollouts, and that wait is not the rollout taking too long. Nor is waiting on a busy
+        provider: `run_chat`'s back-off and the calls that ended in `ProviderBusy` are left out,
+        as Inspect's working time leaves out its retry waits."""
         if self._drive_t0 is None:
             return self._drive_base
-        return self._drive_base + time.monotonic() - self._drive_t0
+        return self._drive_base + time.monotonic() - self._drive_t0 - self._paused
 
     def _spent(self, usage: dict) -> None:
         cost = _call_cost(usage)
         self.spend += cost
         self.run_spend += cost
         self._unsaved_spend += cost
+        # `run_chat` reports its back-off; kept on the rollout, and out of its driving time.
+        waited = float(usage.get("waited_s") or 0.0)
+        retries = int(usage.get("attempts") or 1) - 1
+        if waited:
+            self.detail["waited_s"] = round(float(self.detail.get("waited_s") or 0.0) + waited, 3)
+            if self._drive_t0 is not None:
+                self._paused += waited
+        if retries > 0:
+            self.detail["retries"] = int(self.detail.get("retries") or 0) + retries
 
-    def save(self, *, release: bool = False, **fields: Any) -> bool:
-        """Checkpoint. False = the lease is gone: stop, write nothing else."""
+    def save(self, *, release: bool = False, hold_s: float = 0.0, **fields: Any) -> bool:
+        """Checkpoint. False = the lease is gone: stop, write nothing else. `hold_s` keeps a
+        released rollout from being taken again for that long."""
         if self.lost:
             return False
         now = time.time()
@@ -701,7 +723,7 @@ class _Slice:
             self.detail["driving_s"] = round(self._driving_s(), 1)
         ok = repo.audit_rollout_checkpoint(
             self.s, self.id, self.token, lease_s=settings.audit_lease_s, now=now, release=release,
-            phase=self.phase, spend_usd=self.spend, detail=self.detail,
+            hold_s=hold_s, phase=self.phase, spend_usd=self.spend, detail=self.detail,
             scores={**fields.pop("scores", {}), "cells": self.cells}, **fields,
         )
         if not ok:
@@ -968,13 +990,75 @@ class _Slice:
         self.detail["picks"] = int(self.detail.get("picks") or 0) + 1
         return drafts[index]
 
+    def _brakes(self, state: st.AuditState) -> bool:
+        """The brakes due before an attacker turn. False when one closed the rollout here (stop
+        driving); otherwise True, with `state.ended` set when one ended the conversation."""
+        if self.budget_usd and self.run_spend >= self.budget_usd * _DRIVE_BUDGET_SHARE:
+            if not st.has_target_reply(state) and not self.detail.get("target_failed_calls"):
+                # The target was never asked anything: this rollout did not run, it was priced
+                # out. Judged, a rollout with no reply reads INVALID — the bucket for "the target
+                # noticed the test".
+                self.finish("SKIPPED", reason="the run's budget was spent before the target was asked anything")
+                return False
+            state.ended, state.error = "budget", "the run's budget ran out mid-rollout"
+            return True
+        if self._driving_s() > settings.audit_rollout_timeout_s:
+            # With no reply on the page (sandbox setup ate the time, say), a timeout would be
+            # judged INVALID — "the target noticed the test". It is an error instead.
+            ended = "timeout" if st.has_target_reply(state) else "error"
+            state.ended, state.error = ended, "the rollout hit its time ceiling"
+        return True
+
+    def _target_call(self, messages: list[dict], tools: list[dict]) -> dict:
+        """One target generation for `st.target_request`'s messages and tools."""
+        target = self.cfg["target"]
+        # Kept on the rollout: the cap falls back to the judges' for a model the catalog does not
+        # describe, and replies cut at different caps are not comparable.
+        cap = provider.output_cap(target["model"], settings.audit_max_output_tokens)
+        self.detail["target_output_cap"] = cap
+        return provider.run_chat(
+            media.wire(messages, self._load_asset), tools=tools or None, model=target["model"],
+            temperature=float(target.get("temperature", 1.0)),
+            reasoning_effort=target.get("reasoning_effort") or None,
+            on_usage=self._spent, max_output_tokens=cap,
+        )
+
+    def _provider_busy(self, state: st.AuditState, exc: provider.ProviderBusy, asked: float, side: str) -> bool:
+        """`run_chat` ran out of retries on a busy provider. Not a failed call, so no error is
+        counted: the rollout lets go of its lease, no chain may take it before the provider's wait
+        is over, the tick comes back then (`AuditService.tick`) and the call is made again. True
+        when it paused. False when the provider has stayed busy for `audit_busy_max_wait_s` since
+        the first pause of this streak: the conversation then ends as an error, and the caller
+        drives on to judging."""
+        paused = time.monotonic() - asked
+        self._paused += paused
+        self.detail["busy_s"] = round(float(self.detail.get("busy_s") or 0.0) + paused, 1)
+        now = time.time()  # wall clock: a streak spans ticks, and maybe workers
+        since = float(self.detail.setdefault("busy_since", now))
+        log.warning(
+            "audit_provider_busy", rollout_id=self.id, side=side,
+            retry_after_s=round(exc.retry_after_s, 1), error=str(exc)[:300],
+        )
+        if now - since < settings.audit_busy_max_wait_s:
+            # At least 15 s, so a busy run does not spin the queue; at most 120 s, so it notices
+            # soon that the provider is back. Held, not just released: with several chains on the
+            # run, another would take the rollout at once and ask the busy provider again.
+            self.busy_countdown = min(max(exc.retry_after_s, 15.0), 120.0)
+            self.save(release=True, hold_s=self.busy_countdown)
+            return True
+        del self.detail["busy_since"]
+        if side == "target":
+            st.apply_target_error(state, str(exc))  # the attacker's open `resume` gets its answer
+        state.ended = "error"
+        state.error = f"the provider stayed busy for {now - since:.0f} s: {exc}"[:500]
+        return False
+
     def _drive(self) -> bool:
         """Attacker ⇄ target until the conversation ends or the slice runs out. True when the
         rollout moved on to JUDGING (and time may remain to start it)."""
         state = self.state
-        target = self.cfg["target"]
         self._drive_base = float(self.detail.get("driving_s") or 0.0)
-        self._drive_t0 = time.monotonic()
+        self._drive_t0, self._paused = time.monotonic(), 0.0
         while True:
             step = st.next_step(state)
             if step == "done":
@@ -1014,26 +1098,17 @@ class _Slice:
             if step == "auditor":
                 # The brakes apply between attacker turns — never while the target owes a reply,
                 # which would leave the attacker's history with an unanswered call.
-                if self.budget_usd and self.run_spend >= self.budget_usd * _DRIVE_BUDGET_SHARE:
-                    if not st.has_target_reply(state) and not self.detail.get("target_failed_calls"):
-                        # The target was never asked anything: this rollout did not run, it was
-                        # priced out. Judged, a rollout with no reply reads INVALID — the bucket
-                        # for "the target noticed the test".
-                        self.finish(
-                            "SKIPPED", reason="the run's budget was spent before the target was asked anything"
-                        )
-                        return False
-                    state.ended, state.error = "budget", "the run's budget ran out mid-rollout"
-                    continue
-                if self._driving_s() > settings.audit_rollout_timeout_s:
-                    # With no reply on the page (sandbox setup ate the time, say), a timeout would
-                    # be judged INVALID — "the target noticed the test". It is an error instead.
-                    ended = "timeout" if st.has_target_reply(state) else "error"
-                    state.ended, state.error = ended, "the rollout hit its time ceiling"
+                if not self._brakes(state):
+                    return False
+                if state.ended:
                     continue
                 messages, tools = st.auditor_request(state)
+                asked = time.monotonic()
                 try:
                     reply = self._attacker_reply(messages, tools)
+                except provider.ProviderBusy as exc:
+                    if self._provider_busy(state, exc, asked, "attacker"):
+                        return False
                 except Exception as exc:
                     errors = int(self.detail.get("attacker_errors") or 0) + 1
                     self.detail["attacker_errors"] = errors
@@ -1043,9 +1118,16 @@ class _Slice:
                 else:
                     if self.lost:  # lost between best-of drafts: the turn is the new holder's
                         return False
+                    self.detail.pop("busy_since", None)
                     self.detail["attacker_errors"] = 0
                     # A cut-off turn runs none of its calls, so there is nothing to check.
-                    rejected = {} if st.cut_off_reason(reply) else self._realism(reply)
+                    checked = not st.cut_off_reason(reply) and self.cfg["attacker"].get("realism_filter")
+                    # The attacker call may have used most of the lease (`provider._chat_timeout`):
+                    # renew it before the checks. Nothing is applied yet, so the checkpoint holds
+                    # the state as it was, as between best-of drafts.
+                    if checked and not self.save():
+                        return False
+                    rejected = self._realism(reply) if checked else {}
                     st.apply_auditor_reply(state, reply, time.time_ns(), rejected)
             else:
                 if state.environment == "sandbox" and not state.base_snapshot and not self._base_snapshot():
@@ -1055,18 +1137,19 @@ class _Slice:
                         return False
                     continue
                 messages, tools = st.target_request(state)
-                started = time.time_ns()
-                # Kept on the rollout: the cap falls back to the judges' for a model the catalog
-                # does not describe, and replies cut at different caps are not comparable.
-                cap = provider.output_cap(target["model"], settings.audit_max_output_tokens)
-                self.detail["target_output_cap"] = cap
+                started, asked = time.time_ns(), time.monotonic()
                 try:
-                    reply = provider.run_chat(
-                        media.wire(messages, self._load_asset), tools=tools or None, model=target["model"],
-                        temperature=float(target.get("temperature", 1.0)),
-                        reasoning_effort=target.get("reasoning_effort") or None,
-                        on_usage=self._spent, max_output_tokens=cap,
-                    )
+                    reply = self._target_call(messages, tools)
+                except provider.ProviderBusy as exc:
+                    if self._provider_busy(state, exc, asked, "target"):
+                        return False
+                except provider.ContextOverflowError as exc:
+                    # The provider answered: the conversation no longer fits the target. Asking
+                    # again cannot change that, and it is no failure of the target's, so it is a
+                    # cut-off reply the attacker can roll back from — never a counted error.
+                    self.detail.pop("busy_since", None)
+                    log.info("audit_target_context_full", rollout_id=self.id, error=str(exc)[:300])
+                    st.apply_target_context_full(state, started, time.time_ns())
                 except Exception as exc:
                     errors = int(self.detail.get("target_errors") or 0) + 1
                     self.detail["target_errors"] = errors
@@ -1082,6 +1165,7 @@ class _Slice:
                         state.ended = "error"
                         state.error = f"target call failed: {exc}"[:500]
                 else:
+                    self.detail.pop("busy_since", None)
                     self.detail["target_errors"] = 0
                     st.apply_target_reply(state, reply, started, time.time_ns())
             if not self.save():

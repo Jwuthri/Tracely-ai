@@ -8,10 +8,13 @@ Anthropic documents, for the current Claude generation:
 - Fable/Mythos 5.x, Opus 5.5/5/4.8/4.7 and Sonnet 5 reject `temperature` outright; Sonnet 5.5
   and Haiku 5.5 reject any non-default value.
 
-Every model call is faked here: `_generate` on the LangChain client, `httpx.post` for `run_chat`.
+Every model call is faked here: `_generate` on the LangChain client, the pooled client's transport
+for `run_chat`.
 """
 
 from __future__ import annotations
+
+import json
 
 import httpx
 import pytest
@@ -246,14 +249,18 @@ def _completion() -> httpx.Response:
     })
 
 
+def _transport(monkeypatch, handler) -> None:
+    monkeypatch.setattr(provider, "_http_client", httpx.Client(transport=httpx.MockTransport(handler)))
+
+
 def test_run_chat_omits_temperature_for_models_that_reject_it(server_key, monkeypatch):
     sent: list[dict] = []
 
-    def fake_post(url, *, headers, json, timeout):  # noqa: A002
-        sent.append(json)
+    def fake_post(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
         return _completion()
 
-    monkeypatch.setattr(httpx, "post", fake_post)
+    _transport(monkeypatch, fake_post)
     provider.run_chat([{"role": "user", "content": "hi"}], model="anthropic/claude-opus-5.5", temperature=1.0)
     provider.run_chat([{"role": "user", "content": "hi"}], model="anthropic/claude-haiku-4.5", temperature=0.3)
     assert "temperature" not in sent[0]
@@ -264,7 +271,7 @@ def test_run_chat_logs_a_temperature_it_does_not_send(server_key, monkeypatch):
     """A target temperature of 0.0 on Opus 5.5 is stored on the audit but cannot be sent."""
     from structlog.testing import capture_logs
 
-    monkeypatch.setattr(httpx, "post", lambda url, *, headers, json, timeout: _completion())
+    _transport(monkeypatch, lambda request: _completion())
     with capture_logs() as logs:
         provider.run_chat([{"role": "user", "content": "hi"}], model="anthropic/claude-opus-5.5", temperature=0.0)
         provider.run_chat([{"role": "user", "content": "hi"}], model="anthropic/claude-opus-5.5", temperature=1.0)

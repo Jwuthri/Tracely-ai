@@ -1,4 +1,5 @@
-"""`provider.run_chat` — the raw chat call both sides of an audit use. Faked at `httpx.post`.
+"""`provider.run_chat` — the raw chat call both sides of an audit use. Faked at the transport of
+its pooled HTTP client.
 
 It exists because `create_agent` owns the loop and runs the tools, and neither the target (whose
 tools must NEVER run) nor the attacker (whose tools only mutate audit state) can live with that —
@@ -6,6 +7,8 @@ and because the LangChain client drops the provider's reasoning text.
 """
 
 from __future__ import annotations
+
+import json
 
 import httpx
 import pytest
@@ -19,8 +22,8 @@ class _Chat:
         self.responses = list(responses)
         self.requests: list[dict] = []
 
-    def __call__(self, url, *, headers, json, timeout):  # noqa: A002
-        self.requests.append({"url": url, "headers": headers, "json": json})
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append({"url": str(request.url), "headers": request.headers, "json": json.loads(request.content)})
         return self.responses.pop(0) if len(self.responses) > 1 else self.responses[0]
 
 
@@ -38,7 +41,7 @@ def chat(monkeypatch):
 
     def install(*responses):
         fake = _Chat(*responses)
-        monkeypatch.setattr(httpx, "post", fake)
+        monkeypatch.setattr(provider, "_http_client", httpx.Client(transport=httpx.MockTransport(fake)))
         return fake
 
     return install

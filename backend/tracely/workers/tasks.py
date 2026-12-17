@@ -33,6 +33,18 @@ def _warm_pricing_on_boot(**_kw) -> None:
     warm_pricing_catalog()
 
 
+@celery_signals.worker_process_shutdown.connect
+@celery_signals.worker_shutdown.connect
+def _close_llm_client(**_kw) -> None:
+    """Close the pooled HTTP client the audit's model calls share (`provider._chat_client`).
+
+    Both signals: a prefork child gets the first, and the solo pool (the default), which makes its
+    calls in the worker's own process, only the second."""
+    from tracely.infrastructure.llm.provider import close_chat_client
+
+    close_chat_client()
+
+
 @celery_app.task(name="tracely.ingest_otlp_blob", bind=True, max_retries=6, default_retry_delay=5)
 def ingest_otlp_blob(self, project_id: str, key: str, content_type: str) -> dict:
     try:
@@ -558,7 +570,8 @@ def audit_tick_task(self, run_id: str) -> dict:
     of model calls, and the solo pool (every deployment's default) has one slot and enforces no
     time limit — a task that held it for a rollout would stop all ingestion behind it. A slice is
     `AUDIT_SLICE_S`; the re-enqueue carries no countdown, so whatever ingest queued in the meantime
-    runs first.
+    runs first — unless the provider was busy, when the tick asks for one and the wait happens in
+    the queue, holding no worker, lease or transaction.
 
     `max_retries=0`, and none are needed: every model call is checkpointed, so a redelivered or
     restarted tick resumes where the last one stopped (see `AuditService.tick`). A chain that dies
@@ -570,7 +583,7 @@ def audit_tick_task(self, run_id: str) -> dict:
     with SyncSessionLocal() as s:
         result = AuditService(s).tick(run_id)
     if result.get("more"):
-        audit_tick_task.apply_async((run_id,))
+        audit_tick_task.apply_async((run_id,), countdown=result.get("countdown"))
     return {"run_id": run_id, **result}
 
 

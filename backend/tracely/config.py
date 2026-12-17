@@ -303,7 +303,8 @@ class Settings(BaseSettings):
     # and re-enqueues itself, so ingestion on a solo worker waits one slice — not one rollout.
     audit_slice_s: int = 45
     # How long a tick holds a rollout without checkpointing before another tick may take it. Must
-    # outlast the slowest single model call (a 120 s timeout, retried) and the slowest single
+    # outlast the slowest single model call (`run_chat` sizes its timeout to fit: this minus its
+    # 60 s retry budget and a 30 s margin, so 330 s at 420) and the slowest single
     # sandbox command (`sandbox_session._MAX_TIMEOUT_S` + its kill grace): the exec step renews
     # the lease before every command, so no command can be re-run by a tick that took over.
     audit_lease_s: int = 420
@@ -329,6 +330,12 @@ class Settings(BaseSettings):
     # Voices are per provider (there is no common list): change both together.
     audit_tts_model: str = "hexgrad/kokoro-82m"
     audit_tts_voice: str = "af_heart"
+    # ── Audit provider resilience (infrastructure/llm/provider.run_chat) ─────────
+    # A provider that is still rate-limited or failing after `run_chat`'s retries pauses the
+    # rollout rather than failing it: the tick lets go and asks again later. A provider that has
+    # stayed busy this long, counted from the first pause of the streak, ends the rollout as an
+    # error — congestion that long is an outage, not a burst.
+    audit_busy_max_wait_s: int = 1800
     # Real environments for audits (infrastructure/sandbox). "" = none: audits can only invent
     # tool results. "docker" = sibling containers on this host's daemon — needs the Docker socket
     # mounted into the worker, which makes the worker root on the host, so it is for local and

@@ -949,16 +949,18 @@ def audit_rollout_claim(
 
 def audit_rollout_checkpoint(
     s: Session, rollout_id: str, lease_token: str, *, lease_s: float, now: float,
-    release: bool = False, **fields,
+    release: bool = False, hold_s: float = 0.0, **fields,
 ) -> bool:
     """Write a rollout's progress — only while the caller still holds its lease. False means the
     lease was lost (it expired and another tick took the rollout): the caller must stop and write
     nothing more, because its view of the rollout is now a fork of the real one.
 
     Each checkpoint renews the lease; `release=True` hands the rollout back at the end of a slice
-    so the next tick can take it immediately instead of waiting for the lease to run out."""
+    so the next tick can take it immediately instead of waiting for the lease to run out — or,
+    with `hold_s`, only that many seconds from now (a pause: no tick holds it meanwhile, so it
+    counts against neither the parallel cap nor `attempts`)."""
     lease = (
-        {"lease_token": "", "lease_expires_at": 0.0} if release
+        {"lease_token": "", "lease_expires_at": now + hold_s if hold_s else 0.0} if release
         else {"lease_expires_at": now + lease_s}
     )
     res = s.execute(
@@ -980,8 +982,11 @@ def audit_run_touch(s: Session, run_id: str, *, now: float, spend_delta: float =
         .values(spend_usd=AuditRun.spend_usd + spend_delta, heartbeat_at=now)
         .execution_options(synchronize_session=False)
     )
+    # Read before the commit, in the same transaction: a read after it would open a new one and
+    # leave it open through whatever the caller does next (a model call, a sandbox command).
+    spend = float(s.execute(select(AuditRun.spend_usd).where(AuditRun.id == run_id)).scalar_one_or_none() or 0.0)
     s.commit()
-    return float(s.execute(select(AuditRun.spend_usd).where(AuditRun.id == run_id)).scalar_one_or_none() or 0.0)
+    return spend
 
 
 def audit_runs_stale(s: Session, *, now: float, stale_s: float) -> list[str]:

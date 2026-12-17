@@ -1209,7 +1209,9 @@ def wire(monkeypatch):
 
     def install(*answers):
         queue = list(answers)
-        monkeypatch.setattr(httpx, "post", lambda url, **kw: queue.pop(0) if len(queue) > 1 else queue[0])
+        monkeypatch.setattr(real, "_http_client", httpx.Client(transport=httpx.MockTransport(
+            lambda request: queue.pop(0) if len(queue) > 1 else queue[0]
+        )))
         return slept
 
     return real, install
