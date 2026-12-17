@@ -308,7 +308,10 @@ def _assistant_model(s, project_id: str) -> dict:
         models = [m for m in provider.list_models() if m["kind"] == "llm"]
     ids = {m["id"] for m in models}
     for mid in {settings.assistant_model, own} - ids - {None}:
-        models.insert(0, {"id": mid, "label": mid, "kind": "llm", "context_tokens": None})
+        # Saved, still what the assistant runs on — never swapped for a listed model.
+        models.insert(
+            0, {"id": mid, "label": f"{mid} (not in the model list)", "kind": "llm", "context_tokens": None}
+        )
     return {
         "model": own or settings.assistant_model,
         "default": settings.assistant_model,

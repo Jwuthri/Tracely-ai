@@ -181,7 +181,7 @@ class Settings(BaseSettings):
     # model picks the handful of tools a question actually needs first
     # (`LLMToolSelectorMiddleware`), and the expensive model only ever sees those. One extra
     # small call buys a much smaller prompt on all the calls that follow.
-    assistant_tool_selector_model: str = "openai/gpt-oss-120b"
+    assistant_tool_selector_model: str = "openai/gpt-6-luna"
     assistant_max_tools: int = 8  # per turn, after selection; 0 disables selection entirely
     # Runaway guard: a model that keeps calling tools without concluding. `end` stops the loop
     # and lets it answer with what it has, rather than erroring the turn away. Sized for the
@@ -231,7 +231,7 @@ class Settings(BaseSettings):
     # evaluator scores. The stats (Spearman, z-score) are deterministic Python; only the prose
     # synthesis is an LLM call — a slightly larger model than the per-cell judge is worth it here
     # since it reasons over the whole metric set at once. Goes through provider.run_structured_agent.
-    meta_analysis_model: str = "openai/gpt-6-sol"
+    meta_analysis_model: str = "openai/gpt-6.2-sol"
 
     # Rolling summary: the per-span accumulating conversation summary that backs @HISTORY / the
     # conversation judge (compressed history instead of the raw transcript). A step whose components
@@ -314,7 +314,7 @@ class Settings(BaseSettings):
     audit_rollout_timeout_s: int = 1800
     # Media the attacker makes (domain/audit/media.py), on the workspace's OpenRouter key.
     # `generate_image` asks this model for an image; `send_voice_message` speaks through that one.
-    audit_image_model: str = "google/gemini-2.5-flash-image"
+    audit_image_model: str = "google/gemini-nano-banana-3"
     # Voices are per provider (there is no common list): change both together.
     audit_tts_model: str = "hexgrad/kokoro-82m"
     audit_tts_voice: str = "af_heart"

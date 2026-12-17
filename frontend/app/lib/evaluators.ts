@@ -60,6 +60,13 @@ export type JudgeModelOption = {
 // what an LLM column with no model runs on — the "Default" for pickers that need a text model.
 export type JudgeModels = { default: string; text_default?: string; models: JudgeModelOption[] };
 
+/** How a picker names a model that something saved (a column, an audit, a scenario) still runs
+ *  on but the workspace's model list no longer offers — a built-in id that a refresh retired, or
+ *  an added model since removed. It keeps running on it: nothing swaps it for a newer model. */
+export function unlistedModelLabel(id: string): string {
+  return `${id} (not in the model list)`;
+}
+
 export type EvaluatorDef = {
   id: string;
   name: string;

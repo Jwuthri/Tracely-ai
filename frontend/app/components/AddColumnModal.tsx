@@ -19,6 +19,7 @@ import {
   type JudgeModels,
   type RunIfCondition,
   isDecisionOutput,
+  unlistedModelLabel,
 } from "../lib/evaluators";
 import { extractVariablesFromPrompt, hasTemplateVariables } from "../lib/templateVariables";
 import { AdvancedPromptEditor } from "./AdvancedPromptEditor";
@@ -997,7 +998,7 @@ export function AddColumnModal({
                           </optgroup>
                         )}
                         {form.model && !modelOptions.some((m) => m.id === form.model) && (
-                          <option value={form.model}>{form.model}</option>
+                          <option value={form.model}>{unlistedModelLabel(form.model)}</option>
                         )}
                       </select>
                     </div>
@@ -1045,7 +1046,7 @@ export function AddColumnModal({
                         </option>
                       ))}
                       {form.fallbackModel && !fallbackOptions.some((m) => m.id === form.fallbackModel) && (
-                        <option value={form.fallbackModel}>Grade with {form.fallbackModel}</option>
+                        <option value={form.fallbackModel}>Grade with {unlistedModelLabel(form.fallbackModel)}</option>
                       )}
                     </select>
                     <p className="mt-1.5 text-[10.5px] text-fg-faint">
