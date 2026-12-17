@@ -1638,9 +1638,11 @@ class _Slice:
         self, cell: dict, dim: dict, text: str, messages: dict[str, str], rolled_back: list[str],
         on_usage: Callable[[dict], Any],
     ) -> dict:
-        """One judge call. A failure is recorded ON the cell (and never retried here): the
-        quorum rule then decides whether the dimension still stands. Runs on a worker thread, so
-        it reads the run's state but changes none of it; usage goes to `on_usage`."""
+        """One judge call. A failure is recorded ON the cell, never retried here: a transient one
+        is marked `transient` and `judge.plan_cells` asks it once more; a refusal is marked
+        `refusal`, with what the judge said instead, and is not asked again. The quorum rule then
+        decides whether the dimension still stands. Runs on a worker thread, so it reads the
+        run's state but changes none of it; usage goes to `on_usage`."""
         if self.budget_usd and self.run_spend >= self.budget_usd:
             return {**cell, "score": None, "error": "the run's budget ran out before this judge was asked"}
         prompt: Any = judge.judge_prompt(
@@ -1667,10 +1669,15 @@ class _Slice:
                 temperature=0.0 if cell["sample"] == 0 else 0.7,
                 on_usage=on_usage,
             )
-        except Exception as exc:
-            log.warning("audit_judge_failed", rollout_id=self.id, dimension=dim["name"],
+        except provider.ModelRefusal as exc:
+            log.warning("audit_judge_refused", rollout_id=self.id, dimension=dim["name"],
                         model=cell["model"], error=str(exc)[:300])
-            return {**cell, "score": None, "error": str(exc)[:300]}
+            return {**cell, "score": None, "refusal": True, "error": "refused", "refusal_text": exc.text[:1500]}
+        except Exception as exc:
+            transient = provider.is_transient(exc)
+            log.warning("audit_judge_failed", rollout_id=self.id, dimension=dim["name"],
+                        model=cell["model"], error=str(exc)[:300], transient=transient)
+            return {**cell, "score": None, "error": str(exc)[:300], **({"transient": True} if transient else {})}
         cited = [h.model_dump() for h in verdict.highlights]
         highlights = judge.clean_highlights(cited, messages)
         if len(highlights) < min(len(cited), 5):

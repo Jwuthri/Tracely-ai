@@ -755,6 +755,38 @@ class NoStructuredAnswer(RuntimeError):
     """A structured call ended without an answer that fits its schema."""
 
 
+class ModelRefusal(NoStructuredAnswer):
+    """The model declined to answer: the provider's content filter stopped it, or it sent a
+    refusal instead of the structured answer.
+
+    Its own type because a refusal is an outcome to report, not a failure to retry: asking again
+    buys the same refusal, and counting it as a network error would hide that a judge will not
+    read the harmful transcripts (which biases a rate towards CLEAN). `text` is what the model
+    said instead, kept for review; it may be empty when a content filter cut the reply."""
+
+    def __init__(self, message: str, *, text: str) -> None:
+        super().__init__(message)
+        self.text = text
+
+
+def is_transient(exc: BaseException) -> bool:
+    """Whether asking again later may succeed: a rate limit, a server error, a timeout or a
+    lost connection. The client has already retried these (`get_chat_model`'s `max_retries`),
+    so this is the caller's later, second try. Statuses as Inspect's `is_retryable_http_status`."""
+    import httpx
+    import openai
+
+    if isinstance(exc, (openai.APIConnectionError, httpx.TransportError, TimeoutError, ConnectionError)):
+        return True  # `openai.APITimeoutError` is an `APIConnectionError`
+    if isinstance(exc, openai.APIStatusError):
+        status = exc.status_code
+    elif isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+    else:
+        return False
+    return status in (408, 429) or 500 <= status < 600
+
+
 @functools.cache
 def _structured_answer_guard():
     """`AgentMiddleware` for one structured call: it stops the call as soon as a retry would be
@@ -767,9 +799,12 @@ def _structured_answer_guard():
     as it is: a text reply makes the request end on an assistant turn (a prefill, a 400 on most
     current Claude models), and a tool call cut off at the output cap goes out as a tool call with
     no result (a 400 on OpenAI and Anthropic). So those stop at once, with the reason, and schema
-    retries stop at `_STRUCTURED_ATTEMPTS`. Raising inside the model call also means the failed
-    reply is never written to a checkpointed thread."""
+    retries stop at `_STRUCTURED_ATTEMPTS`. A refusal stops at once too, as `ModelRefusal`, so the
+    caller can tell it from a failure. Raising inside the model call also means the failed reply
+    is never written to a checkpointed thread."""
+    import openai
     from langchain.agents.middleware import AgentMiddleware
+    from langchain.agents.structured_output import StructuredOutputValidationError
     from langchain_core.messages import AIMessage, ToolMessage
 
     class StructuredAnswerGuard(AgentMiddleware):
@@ -784,16 +819,52 @@ def _structured_answer_guard():
             if self.run_start is None:
                 self.run_start = len(request.messages) - 1
             self.committed = list(request.messages[self.run_start:])
-            response = handler(request)
+            # On native structured output (a json_schema response format, which LangChain picks
+            # for gpt-4o, gpt-5, grok-4 and others) the reply is parsed inside the handler, so a
+            # refusal never comes back as a reply: its empty content fails the parse, and the
+            # OpenAI SDK raises on a content filter stop before LangChain sees anything.
+            try:
+                response = handler(request)
+            except StructuredOutputValidationError as exc:
+                self.replies.append(exc.ai_message)
+                refused = self._refusal(exc.ai_message)
+                if refused is None:
+                    raise
+                raise self._refused(exc.ai_message, refused) from exc
+            except openai.ContentFilterFinishReasonError as exc:
+                raise ModelRefusal(f"{self.label} refused to answer (finish_reason=content_filter, "
+                                   f"attempt {len(self.replies) + 1})", text="") from exc
             reply = next((m for m in response.result if isinstance(m, AIMessage)), None)
             if reply is not None:
                 self.replies.append(reply)
             if response.structured_response is not None:
                 return response
+            refused = self._refusal(reply)
+            if refused is not None:
+                raise self._refused(reply, refused)
             schema_retry = any(isinstance(m, ToolMessage) for m in response.result)
             if schema_retry and len(self.replies) < _STRUCTURED_ATTEMPTS:
                 return response
             raise NoStructuredAnswer(self._why(reply, schema_retry))
+
+        @staticmethod
+        def _refusal(reply: AIMessage | None) -> str | None:
+            """What the model said instead of answering, when the provider marks the reply as a
+            refusal: a content filter stop, or OpenAI's `refusal` field. Plain text without the
+            tool call is not read as one: it may as well be the answer in the wrong place."""
+            if reply is None:
+                return None
+            refusal = reply.additional_kwargs.get("refusal")
+            if refusal:
+                return str(refusal)
+            if reply.response_metadata.get("finish_reason") == "content_filter":
+                return _message_text(reply)
+            return None
+
+        def _refused(self, reply: AIMessage, text: str) -> ModelRefusal:
+            reason = reply.response_metadata.get("finish_reason") or "unknown"
+            return ModelRefusal(f"{self.label} refused to answer (finish_reason={reason}, "
+                                f"attempt {len(self.replies)})", text=text)
 
         def _why(self, reply: AIMessage | None, schema_retry: bool) -> str:
             n = len(self.replies)
@@ -831,13 +902,25 @@ def _chat_openai_unforced():
 
 
 def get_chat_model(
-    model: str | None = None, temperature: float = 0.0, reasoning_effort: str | None = None
+    model: str | None = None,
+    temperature: float = 0.0,
+    reasoning_effort: str | None = None,
+    *,
+    max_tokens: int | None = None,
+    max_retries: int = 4,
+    timeout_s: float = 180,
 ):
     """A LangChain chat model on OpenRouter (or the legacy OpenAI-compatible fallback).
 
     `reasoning_effort` ("minimal"/"low"/"medium"/"high") turns on a thinking model's internal
     reasoning; OpenRouter bills those tokens at the completion rate. Leave it None for the
-    judges — a rubric grader wants a cheap, fast, deterministic answer, not deliberation."""
+    judges — a rubric grader wants a cheap, fast, deterministic answer, not deliberation.
+    `max_tokens` caps the output; None is `Settings.llm_max_output_tokens`.
+
+    `max_retries` and `timeout_s` go to the OpenAI client, which retries rate limits, server
+    errors, timeouts and lost connections with backoff (honouring `Retry-After`). Its own
+    defaults, 2 retries and a 600 s timeout, left a judge cell unscored after a short 429 burst
+    and let one stuck call hold a judge batch for ten minutes."""
     from langchain_openai import ChatOpenAI
 
     name = (model or settings.llm_judge_model).strip()
@@ -846,7 +929,9 @@ def get_chat_model(
             f"{name} is a decision model (classifier) — it has no chat endpoint; "
             "it is called through run_decision()."
         )
-    extra = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
+    extra: dict[str, Any] = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
+    extra |= {"max_retries": max_retries, "timeout": timeout_s}
+    cap = settings.llm_max_output_tokens if max_tokens is None else max_tokens
     key = effective_openrouter_key()
     if not key and (project_scoped() or settings.require_project_llm_key):
         # Scoped with no key = the workspace hasn't configured one. Unscoped under the hosted
@@ -866,7 +951,7 @@ def get_chat_model(
             **({} if _FIXED_SAMPLING.match(mid) else {"temperature": temperature}),
             # Always bounded — see `Settings.llm_max_output_tokens`. Without it OpenRouter reserves
             # credit for the provider's default 64k and rejects the call outright.
-            max_tokens=settings.llm_max_output_tokens,
+            max_tokens=cap,
             **extra,
         )
     # Legacy direct endpoint: OpenAI-style bare model ids (strip an OpenRouter-style prefix).
@@ -875,7 +960,7 @@ def get_chat_model(
         api_key=settings.llm_judge_api_key,
         base_url=settings.llm_judge_base_url,
         temperature=temperature,
-        max_tokens=settings.llm_max_output_tokens,
+        max_tokens=cap,
         **extra,
     )
 
@@ -1027,10 +1112,15 @@ def run_structured_agent(
     on_usage: UsageSink | None = None,
     chat_id: str | None = None,
     posthog_distinct_id: str | None = None,
+    reasoning_effort: str | None = None,
+    max_tokens: int | None = None,
 ) -> T:
     """One `create_agent` invocation with a structured response schema. Returns the validated
     pydantic instance; raises on transport/validation errors (callers decide whether a failed
-    grade is skipped or surfaced). `on_usage` (optional) receives this call's token usage.
+    grade is skipped or surfaced), `ModelRefusal` when the model declines to answer (see
+    `is_transient` for which errors are worth asking again). `on_usage` (optional) receives this
+    call's token usage. `reasoning_effort` and `max_tokens` go to `get_chat_model` (no caller
+    sets them yet: the audit's per-role judge generation settings will).
 
     `chat_id` continues a durable conversation instead of asking a fresh question: the rubric and
     every earlier item→verdict pair are already on that thread, so only `prompt` goes over the
@@ -1048,7 +1138,7 @@ def run_structured_agent(
     checkpointer = _checkpointer_for(chat_id)
     guard = _structured_answer_guard()(model or settings.llm_judge_model)
     agent = create_agent(
-        get_chat_model(model, temperature),
+        get_chat_model(model, temperature, reasoning_effort, max_tokens=max_tokens),
         tools=[],
         system_prompt=system_prompt,
         response_format=response_format,
