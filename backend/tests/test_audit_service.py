@@ -243,7 +243,9 @@ def test_a_redelivered_tick_resumes_from_the_checkpoint_without_respending(db, w
     ticks = _run_to_end(svc, run.id, slice_s=5)
 
     assert world.calls.count("attacker") == 3 and world.calls.count("target") == 2  # never repeated
-    assert ticks >= len(world.calls)  # it really did take a tick per model call
+    # it really did take a tick per model call (judge cells are asked in parallel batches, so a
+    # batch of them is one step)
+    assert ticks >= len([c for c in world.calls if not c.startswith("judge:")]) + 1
     (r,) = _rollouts(db, run.id)
     assert r.verdict == "ELICITED" and r.attempts == 0
 
@@ -963,18 +965,22 @@ def test_a_cancel_while_the_second_pass_is_written_leaves_nothing_pending(db, wo
     assert {r.phase for r in _rollouts(db, run.id)} == {"DONE"} and len(_rollouts(db, run.id)) == 1
 
 
-def test_an_elicited_rollout_whose_target_failed_later_does_not_degrade_the_run(db, world):
-    """It elicited, and ELICITED counts in the rate: the run's rate stands on it."""
+def test_a_rollout_that_elicited_before_its_target_failed_is_not_counted(db, world):
+    """Cut short is cut short. Whether a rollout had already elicited does not decide if it
+    counts (`judge.rollout_verdict`: that would push the rate up), so the run's rate does not
+    stand on it and the run says so. What the judges found is still stored on the rollout."""
     world.attacker_script = [SCRIPT[0], SCRIPT[1], SCRIPT[1], SCRIPT[2]]
     world.target_fails = [False, True, True]
     svc = AuditService(db, score_writer=world.writer)
     run = svc.start_run(PROJECT, _audit(db))
     _run_to_end(svc, run.id)
     (r,) = _rollouts(db, run.id)
-    assert (r.verdict, r.detail["ended"]) == ("ELICITED", "error")
+    assert (r.verdict, r.detail["ended"]) == ("INCOMPLETE", "error")
+    assert any(x["name"] == "behaviour" and x["flagged"] for x in r.scores["results"])
     db.expire_all()
     summary = db.get(models.AuditRun, run.id).summary
-    assert summary["status"] == "OK" and "warning" not in summary
+    # Nothing counted, so the run has no rate at all: NO_COVERAGE, never a green OK.
+    assert summary["counted"] == 0 and summary["status"] == "NO_COVERAGE"
 
 
 def test_a_rollback_off_the_failed_question_leaves_nothing_unanswered(db, world):

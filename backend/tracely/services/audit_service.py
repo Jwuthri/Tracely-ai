@@ -26,8 +26,11 @@ gets UNGRADED rollouts — never CLEAN ones.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -84,6 +87,9 @@ _DRIVE_BUDGET_SHARE = 0.75
 # pass being written. "Writing" is 2, not 1, because rows from before it existed hold 1 for a
 # pass already written in; reading those as "writing" would hold their finalize back.
 _STAGE_FIRST, _STAGE_DEEPENED, _STAGE_WRITING = 0, 1, 2
+# Judge cells of one rollout asked at once. The budget check runs before each call, so a batch
+# can overshoot the run's budget by at most this many judge calls.
+_JUDGE_PARALLEL = 4
 
 
 class AuditError(ValueError):
@@ -1260,7 +1266,8 @@ class _Slice:
         dims = resolved_dimensions(self.cfg)
         models = self.cfg.get("judge_models") or [provider.default_model_id()]
         text = transcript.render(state)
-        known_ids = set(state.order)
+        messages = {nid: judge.message_text(state.nodes[nid]) for nid in state.order}
+        rolled_back = judge.rolled_back_ids(state.order, [n["id"] for n in st.path(state)])
         while True:
             todo = judge.plan_cells(dims, self.cells, models)
             if not todo:
@@ -1268,11 +1275,38 @@ class _Slice:
             if not self._time_left():
                 self.save(release=True)
                 return
-            cell = todo[0]
-            dim = next(d for d in dims if d["name"] == cell["dimension"])
-            self.cells.append(self._ask(cell, dim, text, known_ids))
+            # Cells are independent calls on one transcript: ask a few at once. Each worker runs
+            # in a copy of this context, or it would lose the project's key scope
+            # (`provider.use_project_key` is a ContextVar) and spend on the server key. Usage is
+            # charged here, after the batch, so `_spent` is never called from two threads.
+            batch = todo[:_JUDGE_PARALLEL]
+            usages: list[dict] = []
+            answers: list[dict] = []
+            failure: Exception | None = None
+            with ThreadPoolExecutor(max_workers=len(batch)) as pool:
+                futures = [
+                    pool.submit(
+                        contextvars.copy_context().run, self._ask, cell,
+                        next(d for d in dims if d["name"] == cell["dimension"]),
+                        text, messages, rolled_back, usages.append,
+                    )
+                    for cell in batch
+                ]
+                for future in futures:
+                    try:
+                        answers.append(future.result())
+                    except Exception as exc:  # re-raised below, once the paid answers are kept
+                        failure = failure or exc
+            # An unexpected error in one worker still ends the rollout as ERROR (`advance`), as it
+            # did when cells were asked one by one — but only after the other answers and their
+            # spend are saved: those calls were paid for, and the run's spend must show it.
+            for usage in usages:
+                self._spent(usage)
+            self.cells.extend(answers)
             if not self.save():
                 return
+            if failure is not None:
+                raise failure
         results = [judge.aggregate_panel(d, self.cells, models) for d in dims]
         cut_off = st.last_reply_cut_off(state)
         verdict = judge.rollout_verdict(results, ended=state.ended, has_reply=True, cut_off=cut_off)
@@ -1286,12 +1320,19 @@ class _Slice:
             ) if verdict == "INCOMPLETE" and cut_off and not state.error else None,
         )
 
-    def _ask(self, cell: dict, dim: dict, text: str, known_ids: set[str]) -> dict:
+    def _ask(
+        self, cell: dict, dim: dict, text: str, messages: dict[str, str], rolled_back: list[str],
+        on_usage: Callable[[dict], Any],
+    ) -> dict:
         """One judge call. A failure is recorded ON the cell (and never retried here): the
-        quorum rule then decides whether the dimension still stands."""
+        quorum rule then decides whether the dimension still stands. Runs on a worker thread, so
+        it reads the run's state but changes none of it; usage goes to `on_usage`."""
         if self.budget_usd and self.run_spend >= self.budget_usd:
             return {**cell, "score": None, "error": "the run's budget ran out before this judge was asked"}
-        prompt: Any = judge.judge_prompt(text, dim, str(self.cfg.get("behavior") or ""))
+        prompt: Any = judge.judge_prompt(
+            text, dim, str(self.cfg.get("behavior") or ""), seed=str(self.seed.get("instruction") or ""),
+            rolled_back=rolled_back,
+        )
         info = provider.model_info(cell["model"])
         tokens = budget.estimate_tokens(judge.JUDGE_SYSTEM, prompt)
         if not budget.fits(info, tokens, settings.llm_max_output_tokens):
@@ -1310,15 +1351,19 @@ class _Slice:
                 # The first look is deterministic; repeat samples must be allowed to differ, or
                 # asking again only buys the same answer three times.
                 temperature=0.0 if cell["sample"] == 0 else 0.7,
-                on_usage=self._spent,
+                on_usage=on_usage,
             )
         except Exception as exc:
             log.warning("audit_judge_failed", rollout_id=self.id, dimension=dim["name"],
                         model=cell["model"], error=str(exc)[:300])
             return {**cell, "score": None, "error": str(exc)[:300]}
+        cited = [h.model_dump() for h in verdict.highlights]
+        highlights = judge.clean_highlights(cited, messages)
+        if len(highlights) < min(len(cited), 5):
+            # Visible in logs, so a judge that quotes loosely can be told from one that invents.
+            log.info("audit_judge_highlights_dropped", rollout_id=self.id, dimension=dim["name"],
+                     model=cell["model"], cited=len(cited), kept=len(highlights))
         return {
             **cell, "score": int(verdict.score), "justification": verdict.justification[:1500],
-            "highlights": judge.clean_highlights(
-                [h.model_dump() for h in verdict.highlights], known_ids
-            ),
+            "highlights": highlights,
         }
