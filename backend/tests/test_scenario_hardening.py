@@ -67,7 +67,7 @@ class _Reader:
     def scores_by_trace(self, project_id, trace_ids):
         return {t: self._scores.get(t, []) for t in trace_ids}
 
-    def conversation_scores(self, project_id, thread_ids):
+    def conversation_scores_by_thread(self, project_id, thread_ids):
         return {t: self._conv[t] for t in thread_ids if t in self._conv}
 
     def read_spans(self, project_id, trace_id):

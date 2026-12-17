@@ -254,7 +254,7 @@ class TraceReader:
             )
         return dict(by_tid)
 
-    def conversation_scores(
+    def conversation_scores_by_thread(
         self, project_id: str, thread_ids: Iterable[str]
     ) -> dict[str, list[dict]]:
         """`{thread_id: [{name, verdict, value, comment}, ...]}` — the CONVERSATION-level scores

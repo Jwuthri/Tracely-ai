@@ -159,9 +159,10 @@ class TraceReader:
             )
         return dict(by_tid)
 
-    def conversation_scores(
+    def conversation_scores_by_thread(
         self, project_id: str, thread_ids: Iterable[str]
     ) -> dict[str, list[dict]]:
+        """CONVERSATION-level scores per thread (stored on `session_id`, no trace id)."""
         uniq = _uniq(thread_ids)
         if not uniq:
             return {}

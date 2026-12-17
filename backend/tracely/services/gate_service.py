@@ -486,7 +486,7 @@ class GateService:
             gate.project_id, [t for tids in (*current.values(), *previous.values()) for t in tids]
         )
         # CONVERSATION-level scores are stored on the thread, not on a turn's trace.
-        thread_scores = self.trace_reader.conversation_scores(
+        thread_scores = self.trace_reader.conversation_scores_by_thread(
             gate.project_id, [*current_threads.values(), *previous_threads.values()]
         )
 
@@ -756,7 +756,7 @@ class GateService:
                     self._grade_attack(project_id, o, goal)
         scores_by_trace = self.trace_reader.scores_by_trace(project_id, all_traces)
         # CONVERSATION-level scores live on the thread, not on any turn's trace.
-        scores_by_thread = self.trace_reader.conversation_scores(
+        scores_by_thread = self.trace_reader.conversation_scores_by_thread(
             project_id, [o.conversation_id for o in outcomes if o.trace_ids]
         )
         advisory = repositories.advisory_score_names(self.session, project_id)
