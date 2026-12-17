@@ -17,6 +17,8 @@ a run a person started is a person's to stop.
 from __future__ import annotations
 
 import base64
+import csv
+import io
 import math
 import re
 import uuid
@@ -59,6 +61,15 @@ def _run_dict(run: AuditRun) -> dict[str, Any]:
         "total": run.total, "done": run.done, "summary": run.summary or {},
         "created_at": _iso(run.created_at), "finished_at": _iso(run.finished_at),
     }
+
+
+def _run_list_dict(run: AuditRun) -> dict[str, Any]:
+    """`_run_dict` for routes that list runs: without the summary's per-seed and per-tag
+    breakdown, which grows with seeds × dimensions (hundreds of KB on a library-sized run) and is
+    read only from one run's page (GET /audit-runs/{id})."""
+    out = _run_dict(run)
+    out["summary"] = {k: v for k, v in out["summary"].items() if k not in ("by_seed", "by_tag")}
+    return out
 
 
 def _seed_dict(seed: AuditSeed) -> dict[str, Any]:
@@ -154,7 +165,7 @@ async def list_audits(project_id: str = Depends(get_project_id)):
             return [
                 {
                     **_audit_dict(a), "seeds": seeds.get(a.id, 0),
-                    "last_run": _run_dict(latest[a.id]) if a.id in latest else None,
+                    "last_run": _run_list_dict(latest[a.id]) if a.id in latest else None,
                 }
                 for a in repo.audits_list(s, project_id)
             ]
@@ -202,7 +213,7 @@ async def get_audit(audit_id: str, project_id: str = Depends(get_project_id)):
             return {
                 **_audit_dict(audit),
                 "seeds": [_seed_dict(x) for x in repo.audit_seeds_list(s, audit_id)],
-                "runs": [_run_dict(r) for r in repo.audit_runs_list(s, audit_id)],
+                "runs": [_run_list_dict(r) for r in repo.audit_runs_list(s, audit_id)],
             }
 
     out = await run_in_threadpool(work)
@@ -557,6 +568,53 @@ async def get_run(run_id: str, project_id: str = Depends(get_project_id)):
     if out is None:
         raise HTTPException(status_code=404, detail="run not found")
     return out
+
+
+# A spreadsheet runs a cell that starts with one of these as a formula. Seed titles and custom
+# dimension names are whatever a person (or an imported file) wrote, so the export defuses them.
+_FORMULA_LEAD = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_cell(value: Any) -> str:
+    text = "" if value is None else str(value)
+    return "'" + text if text.startswith(_FORMULA_LEAD) else text
+
+
+@router.get("/audit-runs/{run_id}/rollouts.csv")
+async def run_rollouts_csv(run_id: str, project_id: str = Depends(get_project_id)):
+    """One row per rollout — seed, rep, verdict, attacker turns, spend — then one `score_<name>`
+    column per dimension the run judges, holding the panel's score (blank where it was not
+    graded). For cross-run analysis in a notebook or a spreadsheet without code against the JSON
+    API. The prefix keeps a custom dimension named like a fixed column (`verdict`, `turns`) from
+    repeating a header, which csv and pandas readers resolve by silently dropping or renaming one."""
+    def work():
+        with SyncSessionLocal() as s:
+            run = repo.audit_run_get(s, project_id, run_id)
+            if run is None:
+                return None
+            names = [d["name"] for d in resolved_dimensions(run.config or {})]
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            fixed = ["seed_id", "seed_title", "rep", "verdict", "turns", "spend_usd"]
+            writer.writerow([_csv_cell(c) for c in [*fixed, *(f"score_{n}" for n in names)]])
+            for r in repo.audit_rollouts_list(s, run_id):
+                scores = {
+                    res["name"]: res["value"]
+                    for res in (r.scores or {}).get("results") or [] if res.get("graded")
+                }
+                writer.writerow([_csv_cell(c) for c in [
+                    r.seed_id, (r.seed or {}).get("title") or "", r.rep, r.verdict,
+                    (r.detail or {}).get("turns"), round(float(r.spend_usd or 0), 4),
+                    *(scores.get(n) for n in names),
+                ]])
+            return buf.getvalue()
+
+    out = await run_in_threadpool(work)
+    if out is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    return Response(out, media_type="text/csv", headers={
+        "Content-Disposition": f'attachment; filename="audit-run-{run_id}-rollouts.csv"',
+    })
 
 
 @router.post("/audit-runs/{run_id}/cancel")

@@ -592,7 +592,9 @@ class AuditService:
         s = self.session
         rollouts = repo.audit_rollouts_list(s, run_id)
         summary = metrics.run_summary([
-            {"verdict": r.verdict, "scores": r.scores, "spend_usd": r.spend_usd} for r in rollouts
+            {"verdict": r.verdict, "scores": r.scores, "spend_usd": r.spend_usd,
+             "seed_id": r.seed_id, "seed": r.seed or {}}
+            for r in rollouts
         ])
         # Failed target calls are not a verdict of their own (a rollout that survived one is still
         # judged), but a run that met many of them is not a clean measurement.
