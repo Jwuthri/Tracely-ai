@@ -80,6 +80,13 @@ class AuditState:
     prefill_enabled: bool = False
     rollback_enabled: bool = True
     auditor_messages: list[dict] = field(default_factory=list)
+    # What compaction (domain/audit/compaction.py) took out of `auditor_messages`, one record per
+    # compaction, oldest first:
+    # `{start, end, after, messages}` — `messages` were `auditor_messages[start:end]` when it
+    # ran, `after` is the list's length once the summary replaced them. Only the attacker's own
+    # history shrinks; the target's tree, which the judges read, is never compacted.
+    auditor_archive: list[dict] = field(default_factory=list)
+    compactions: int = 0
     auditor_turns: int = 0
     setup_turns: int = 0  # sandbox: turns spent before the target got its first message
     idle_turns: int = 0
