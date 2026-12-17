@@ -42,7 +42,7 @@ x-app-env: &app-env
   OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
   # Decision models (TypeSafe Jev) are served on OpenRouter's Decisions API, not chat completions.
   # New evaluation columns start on this decision model; text work defaults to LLM_JUDGE_MODEL.
-  COLUMN_DEFAULT_MODEL: ${COLUMN_DEFAULT_MODEL:-typesafe/jev-1.13}
+  COLUMN_DEFAULT_MODEL: ${COLUMN_DEFAULT_MODEL:-typesafe/jev-1.14}
   LLM_JUDGE_MODEL: ${LLM_JUDGE_MODEL:-openai/gpt-6-luna}
   OPENROUTER_DECISIONS_URL: ${OPENROUTER_DECISIONS_URL:-https://openrouter.ai/api/alpha/decisions}
   OPENAI_API_KEY: ${OPENAI_API_KEY:-}

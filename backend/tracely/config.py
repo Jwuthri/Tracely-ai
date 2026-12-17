@@ -154,7 +154,7 @@ class Settings(BaseSettings):
     llm_judge_model: str = "openai/gpt-6-luna"
     # The model a new evaluation column starts on, and what a decision column (`decision_*`
     # output) with no `model` runs on. A classifier: see `provider._DECISION_MODELS`.
-    column_default_model: str = "typesafe/jev-1.13"
+    column_default_model: str = "typesafe/jev-1.14"
     llm_judge_api_key: str = ""
     llm_judge_base_url: str = "https://api.openai.com/v1"
 

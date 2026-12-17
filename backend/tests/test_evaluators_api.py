@@ -211,7 +211,7 @@ async def test_models_endpoint_static_fallback(client, sync_db, monkeypatch):
     assert r.status_code == 200, r.text
     body = r.json()
     # a new column starts on the decision model; text work keeps a chat model
-    assert body["default"] == "typesafe/jev-1.13"
+    assert body["default"] == "typesafe/jev-1.14"
     assert body["text_default"] == "openai/gpt-6-luna"
     ids = [m["id"] for m in body["models"]]
     assert "openai/gpt-6-luna" in ids and "openai/gpt-5.4-nano" not in ids
@@ -409,7 +409,7 @@ async def test_chain_progress_reports_sequential_columns(client, sync_db, monkey
 # ── decision models (TypeSafe Jev) ───────────────────────────────────────────
 
 _JEV_NOUL = {
-    "model": "typesafe/jev-1.13", "output_type": "decision_binary",
+    "model": "typesafe/jev-1.14", "output_type": "decision_binary",
     "question": "Did the agent complete the task?",
     "criteria": {"true": "Done", "false": "Not done"},
 }
@@ -428,14 +428,14 @@ async def test_decision_column_roundtrips(client, sync_db):
 
 @pytest.mark.parametrize("config, needle", [
     # a decision model can't grade a rubric
-    ({"model": "typesafe/jev-1.13", "output_type": "score", "prompt": "Grade."}, "decision model"),
+    ({"model": "typesafe/jev-1.14", "output_type": "score", "prompt": "Grade."}, "decision model"),
     # a decision output type needs a decision model
     ({**_JEV_NOUL, "model": "openai/gpt-5.4-nano"}, "needs a decision model"),
     # Jev's own limits, surfaced before any spend
     ({**_JEV_NOUL, "criteria": {"true": "Done"}}, '"false"'),
     ({**_JEV_NOUL, "output_type": "decision_multiclass", "criteria": {"a": None}}, "between 2 and 255"),
     # a fallback has to be able to read more — an LLM, not another classifier
-    ({**_JEV_NOUL, "fallback_model": "typesafe/jev-1.13"}, "fallback_model must be an LLM"),
+    ({**_JEV_NOUL, "fallback_model": "typesafe/jev-1.14"}, "fallback_model must be an LLM"),
 ])
 async def test_decision_column_validation(client, sync_db, config, needle):
     tok = await _owner_token(client)
@@ -452,8 +452,8 @@ async def test_models_endpoint_lists_jev_as_decision(client, sync_db, monkeypatc
     monkeypatch.setattr(provider, "_openrouter_model_names", lambda: {})
     tok = await _owner_token(client)
     models = (await client.get("/api/evaluators/models", headers=_bearer(tok))).json()["models"]
-    jev = [m for m in models if m["kind"] == "decision"]
-    assert [m["id"] for m in jev] == ["typesafe/jev-1.13"] and jev[0]["context_tokens"] == 32000
+    decision = {m["id"]: m["context_tokens"] for m in models if m["kind"] == "decision"}
+    assert decision == {"typesafe/jev-1.14": 32000, "google/gemini-decision-2": 262_144}
 
 
 async def test_decision_column_without_a_model_uses_the_column_default(client, sync_db):
@@ -497,7 +497,7 @@ def test_generate_prefers_a_decision_column(monkeypatch):
     ))
     assert 'Set engine="decision" unless' in system
     cfg = out["config"]
-    assert cfg["model"] == "typesafe/jev-1.13" and cfg["output_type"] == "decision_binary"
+    assert cfg["model"] == "typesafe/jev-1.14" and cfg["output_type"] == "decision_binary"
     assert cfg["pass_when"] == "no" and cfg["criteria"]["false"] == "Every fact is supported"
 
 

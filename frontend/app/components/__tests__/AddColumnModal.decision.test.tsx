@@ -9,12 +9,12 @@ vi.mock("@/app/lib/evaluators", async (orig) => ({
   listTemplates: vi.fn(async () => []),
   createEvaluator: (body: unknown) => createEvaluator(body),
   listJudgeModels: vi.fn(async () => ({
-    default: "typesafe/jev-1.13",
+    default: "typesafe/jev-1.14",
     text_default: "openai/gpt-6-luna",
     models: [
       { id: "openai/gpt-6-luna", label: "GPT-6 Luna", kind: "llm", context_tokens: 1050000 },
       { id: "google/gemini-3.6-flash", label: "Gemini 3.6 Flash", kind: "llm", context_tokens: 1000000 },
-      { id: "typesafe/jev-1.13", label: "TypeSafe Jev 1.13", kind: "decision", context_tokens: 32000 },
+      { id: "typesafe/jev-1.14", label: "TypeSafe Jev 1.14", kind: "decision", context_tokens: 32000 },
     ],
   })),
 }));
@@ -36,10 +36,10 @@ describe("decision-model columns", () => {
 
     const modelSelect = await waitFor(() => {
       const el = screen.getAllByRole("combobox")[0] as HTMLSelectElement;
-      expect(el.querySelector('option[value="typesafe/jev-1.13"]')).not.toBeNull();
+      expect(el.querySelector('option[value="typesafe/jev-1.14"]')).not.toBeNull();
       return el;
     });
-    fireEvent.change(modelSelect, { target: { value: "typesafe/jev-1.13" } });
+    fireEvent.change(modelSelect, { target: { value: "typesafe/jev-1.14" } });
 
     expect(screen.getByText("Question Type")).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText(/fully resolve/), { target: { value: "Did the agent finish the task?" } });
@@ -54,7 +54,7 @@ describe("decision-model columns", () => {
     await waitFor(() => expect(createEvaluator).toHaveBeenCalled());
     const cfg = (createEvaluator.mock.calls[0][0] as { config: EvaluatorConfig }).config;
     expect(cfg).toMatchObject({
-      model: "typesafe/jev-1.13",
+      model: "typesafe/jev-1.14",
       output_type: "decision_binary",
       question: "Did the agent finish the task?",
       criteria: { true: "Finished", false: "Not finished" },
@@ -107,7 +107,7 @@ describe("decision-model columns", () => {
     render(<AddColumnModal open onClose={vi.fn()} onSaved={vi.fn()} />);
     fireEvent.click(screen.getByText("Manual"));
     await screen.findByText("Question Type");
-    expect(screen.getByDisplayValue("Default — typesafe/jev-1.13")).toBeTruthy();
+    expect(screen.getByDisplayValue("Default — typesafe/jev-1.14")).toBeTruthy();
     expect(screen.getByDisplayValue("Binary (yes / no)")).toBeTruthy();
   });
 
@@ -116,10 +116,10 @@ describe("decision-model columns", () => {
     fireEvent.click(screen.getByText("Manual"));
     const modelSelect = await waitFor(() => {
       const el = screen.getAllByRole("combobox")[0] as HTMLSelectElement;
-      expect(el.querySelector('option[value="typesafe/jev-1.13"]')).not.toBeNull();
+      expect(el.querySelector('option[value="typesafe/jev-1.14"]')).not.toBeNull();
       return el;
     });
-    fireEvent.change(modelSelect, { target: { value: "typesafe/jev-1.13" } });
+    fireEvent.change(modelSelect, { target: { value: "typesafe/jev-1.14" } });
     const typeSelect = screen.getByDisplayValue("Binary (yes / no)") as HTMLSelectElement;
     expect([...typeSelect.options].map((o) => o.text)).toEqual([
       "Binary (yes / no)", "Multi-class (pick one)", "Multi-label (pick any)",

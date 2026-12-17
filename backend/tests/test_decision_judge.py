@@ -21,7 +21,7 @@ from tracely.domain.evaluation.results import RunContext
 from tracely.domain.traces.spans import root_span
 from tracely.infrastructure.llm import provider
 
-JEV = "typesafe/jev-1.13"
+JEV = "typesafe/jev-1.14"
 
 
 def _span(**kw) -> dict:
@@ -83,7 +83,7 @@ def _ok(answer: dict, input_tokens: int = 300, *, answers: dict | None = None) -
         200,
         json={
             "id": "gen-dec-1",
-            "model": "typesafe/jev-1.13-20260917",
+            "model": "typesafe/jev-1.14-20261014",
             "provider": "TypeSafe",
             "answers": answers if answers is not None else {"q": answer},
             "usage": {"input_tokens": input_tokens, "output_tokens": 20, "cost": 0.0000126},
@@ -453,7 +453,7 @@ def test_jev_is_listed_as_a_decision_model_despite_missing_from_models(monkeypat
     jev = next(m for m in models if m["id"] == JEV)
     assert jev == {
         "id": JEV,
-        "label": "TypeSafe Jev 1.13",
+        "label": "TypeSafe Jev 1.14",
         "kind": "decision",
         "context_tokens": 32000,
     }
@@ -533,3 +533,17 @@ def test_recording_carries_request_and_answer(monkeypatch):
     assert json.loads(kw["input"])["questions"]["q"]["type"] == "noul"
     assert json.loads(kw["output"]) == {"q": {"type": "noul", "noul": 0.6}}
     assert kw["tokens"]["input_tokens"] == 300
+
+
+def test_built_in_decision_models_and_the_retired_jev(monkeypatch):
+    monkeypatch.setattr(provider, "_openrouter_model_names", lambda: {})
+    decision = {m["id"] for m in provider.list_models() if m["kind"] == "decision"}
+    assert decision == {"typesafe/jev-1.14", "google/gemini-decision-2"}
+    assert provider.model_info("google/gemini-decision-2")["context_tokens"] == 262_144
+    assert provider.model_pricing("google/gemini-decision-2") == (0.10, 0.0)
+    # a column saved on the retired Jev keeps running and priced on the Decisions API, unchanged,
+    # but the pickers no longer offer it as built in
+    old = "typesafe/jev-1.13"
+    assert provider.is_decision_model(old)
+    assert provider.model_pricing(old) == (0.042, 0.0)
+    assert not provider.is_built_in(old) and provider.is_built_in("typesafe/jev-1.14")

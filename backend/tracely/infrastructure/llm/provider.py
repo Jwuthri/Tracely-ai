@@ -173,8 +173,12 @@ _FALLBACK_PRICING_USD_PER_MTOK: dict[str, tuple[float, float]] = {
     "x-ai/grok-4.5":                   (2.00,  6.00),
     "qwen/qwen3.7-flash":              (0.03,  0.13),
     "meta/muse-spark-1.1":             (1.25,  4.25),
-    # Decision model (see `_DECISION_MODELS`): billed per input token only, output is free.
+    # Decision models (see `_DECISION_MODELS`): billed per input token only, output is free.
+    # https://docs.typesafe.ai/models and https://aistudio.google.com/docs/models/gemini-decision-2
+    # (read 2026-12-16).
+    "typesafe/jev-1.14":               (0.042, 0.00),
     "typesafe/jev-1.13":               (0.042, 0.00),
+    "google/gemini-decision-2":        (0.10,  0.00),
 }
 # Decision models — classifiers, not chat LLMs. OpenRouter serves them on its Decisions API
 # (`settings.openrouter_decisions_url`), NOT `/chat/completions`: they read a `state` plus typed
@@ -182,9 +186,18 @@ _FALLBACK_PRICING_USD_PER_MTOK: dict[str, tuple[float, float]] = {
 # can't drive them, so `run_decision` is their only entry point. Static on purpose: OpenRouter's
 # public `/models` omits decision-output models entirely (verified 2026-09-27 — only
 # `/models/typesafe/jev-1.13/endpoints` knows it), so the catalog can't be the source of truth.
-# `context_tokens` is TypeSafe's budget for `state` + the (single) question.
+# `context_tokens` is the provider's budget for `state` + one question: Jev's per-question limit
+# (32k; 64k per request) and Gemini Decision's input limit (262,144), from the pages above.
+# `listed: False` keeps a retired id routed and priced for the columns that saved it, but out of
+# the built-in list, so pickers show it as "not in the model list" — never rewritten.
 _DECISION_MODELS: dict[str, dict[str, Any]] = {
-    "typesafe/jev-1.13": {"label": "TypeSafe Jev 1.13", "context_tokens": 32_000},
+    "typesafe/jev-1.14": {"label": "TypeSafe Jev 1.14", "context_tokens": 32_000, "listed": True},
+    "google/gemini-decision-2": {
+        "label": "Gemini Decision 2",
+        "context_tokens": 262_144,
+        "listed": True,
+    },
+    "typesafe/jev-1.13": {"label": "TypeSafe Jev 1.13", "context_tokens": 32_000, "listed": False},
 }
 _MODELS_TTL_S = 3600
 # `by_id`: {model_id: {"name": str, "prompt_per_mtok": float|None, "completion_per_mtok": float|None}}.
@@ -704,6 +717,7 @@ def list_models() -> list[dict[str, Any]]:
         out += [
             {"id": mid, "label": d["label"], "kind": "decision", "context_tokens": d["context_tokens"]}
             for mid, d in _DECISION_MODELS.items()
+            if d["listed"]
         ]
     return _by_label(out)
 
@@ -763,7 +777,8 @@ def outputs_text(entry: dict[str, Any]) -> bool:
 
 
 def is_built_in(model_id: str) -> bool:
-    return any(mid == model_id for mid, _ in _CURATED_MODELS) or model_id in _DECISION_MODELS
+    decision = _DECISION_MODELS.get(model_id)
+    return any(mid == model_id for mid, _ in _CURATED_MODELS) or bool(decision and decision["listed"])
 
 
 def picker_models(added: list[str]) -> list[dict[str, Any]]:

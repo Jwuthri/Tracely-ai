@@ -140,7 +140,7 @@ def _validate_models(output_type: str, config: dict[str, Any]) -> None:
             raise HTTPException(
                 status_code=400,
                 detail=(
-                    f"output_type {output_type} needs a decision model (e.g. typesafe/jev-1.13); "
+                    f"output_type {output_type} needs a decision model (e.g. typesafe/jev-1.14); "
                     f"{model} is an LLM — use score/number/boolean/text/json with it"
                 ),
             )

@@ -100,7 +100,7 @@ async def test_assistant_model_api_roundtrip(client, sync_db, monkeypatch):
 
     monkeypatch.setattr(provider, "list_models", lambda: [
         {"id": "anthropic/claude-opus-5.5", "label": "Opus", "kind": "llm", "context_tokens": None},
-        {"id": "typesafe/jev-1.13", "label": "Jev", "kind": "decision", "context_tokens": None},
+        {"id": "typesafe/jev-1.14", "label": "Jev", "kind": "decision", "context_tokens": None},
     ])
     monkeypatch.setattr(provider, "is_decision_model", lambda m: m.startswith("typesafe/"))
     tok = await _owner_token(client)
@@ -112,13 +112,13 @@ async def test_assistant_model_api_roundtrip(client, sync_db, monkeypatch):
     assert body["custom"] is False and body["model"] == body["default"] == "anthropic/claude-sonnet-5.5"
     ids = [m["id"] for m in body["models"]]
     assert "anthropic/claude-sonnet-5.5" in ids  # the default is always choosable
-    assert "typesafe/jev-1.13" not in ids  # classifiers can't hold a conversation
+    assert "typesafe/jev-1.14" not in ids  # classifiers can't hold a conversation
 
     r = await client.put("/api/project/assistant-model", headers=h, json={"model": "anthropic/claude-opus-5.5"})
     assert r.status_code == 200, r.text
     assert r.json()["model"] == "anthropic/claude-opus-5.5" and r.json()["custom"]
 
-    for bad in ("claude", "typesafe/jev-1.13"):
+    for bad in ("claude", "typesafe/jev-1.14"):
         r = await client.put("/api/project/assistant-model", headers=h, json={"model": bad})
         assert r.status_code == 400, bad
 
