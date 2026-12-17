@@ -25,6 +25,7 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
+from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
@@ -36,10 +37,12 @@ from tracely.config import settings
 from tracely.domain.audit import dimensions as audit_catalog
 from tracely.domain.audit import library, media, seedfile
 from tracely.domain.audit.config import MAX_REPS, normalize, resolved_dimensions
+from tracely.domain.audit.scanner import AuditQuestion
 from tracely.infrastructure.blob import s3 as blobstore
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import Audit, AuditRollout, AuditRun, AuditSeed
+from tracely.infrastructure.db.models import Audit, AuditRollout, AuditRun, AuditScan, AuditSeed
+from tracely.services.audit_scan_service import AuditScanService
 from tracely.services.audit_service import AuditConflict, AuditError, AuditService, SeedConflict
 
 router = APIRouter(prefix="/api")
@@ -819,6 +822,103 @@ async def resume_run(run_id: str, project_id: str = Depends(get_project_id)):
     if run["status"] == "RUNNING":
         _enqueue(run_id, 1)
     return run
+
+
+# ── scans: a new question over a finished run's rollouts ──────────────────────
+
+
+def _enqueue_scan(scan_id: str) -> None:
+    from tracely.workers.tasks import audit_scan_task
+
+    audit_scan_task.apply_async((scan_id,))
+
+
+def _scan_dict(scan: AuditScan) -> dict[str, Any]:
+    return {
+        "id": scan.id, "run_id": scan.run_id, "question": scan.question, "answer": scan.answer_spec,
+        "model": scan.model, "status": scan.status, "error": scan.error,
+        "budget_usd": scan.budget_usd, "spend_usd": round(float(scan.spend_usd or 0), 4),
+        "created_by": scan.created_by,
+        "created_at": _iso(scan.created_at), "finished_at": _iso(scan.finished_at),
+    }
+
+
+def _question_or_400(body: dict) -> AuditQuestion:
+    try:
+        return AuditQuestion.model_validate({"question": body.get("question"), "answer": body.get("answer")})
+    except ValidationError as exc:
+        detail = "; ".join(f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors()[:3])
+        raise HTTPException(status_code=400, detail=detail) from None
+
+
+@router.post("/audit-runs/{run_id}/scans", dependencies=[Depends(require_user)])
+async def start_scan(
+    run_id: str, principal: Principal = Depends(get_principal), body: dict = Body(...)
+):
+    """Ask one question of every rollout of a finished run. It spends on the workspace's key, so
+    a person starts it: unlike a run, a scan has no ceiling a person configured in advance — its
+    question, model and budget all come from the request. Returns at once; the worker asks."""
+    project_id = principal.project_id
+    question = _question_or_400(body)
+    budget_usd = _spend_number(body, "budget_usd")
+    if budget_usd is None:
+        raise HTTPException(status_code=400, detail="budget_usd is required: a scan spends on your key")
+    model = body.get("model")
+    if model is not None and (not isinstance(model, str) or not model.strip()):
+        raise HTTPException(status_code=400, detail="model must be a model id")
+
+    def work():
+        with SyncSessionLocal() as s:
+            scan = AuditScanService(s).start(
+                project_id, run_id, question, model.strip() if model else None, budget_usd,
+                created_by=f"user:{principal.user_id}" if principal.user_id else "ingest-key",
+            )
+            return _scan_dict(scan)
+
+    try:
+        scan = await run_in_threadpool(work)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="run not found") from None
+    except AuditError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    _enqueue_scan(scan["id"])
+    return scan
+
+
+@router.get("/audit-runs/{run_id}/scans")
+async def list_scans(run_id: str, project_id: str = Depends(get_project_id)):
+    def work():
+        with SyncSessionLocal() as s:
+            scans = AuditScanService(s).list_scans(project_id, run_id)
+            return None if scans is None else [_scan_dict(x) for x in scans]
+
+    out = await run_in_threadpool(work)
+    if out is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    return out
+
+
+@router.get("/audit-runs/{run_id}/scans/{scan_id}")
+async def get_scan(run_id: str, scan_id: str, project_id: str = Depends(get_project_id)):
+    """One scan with each rollout's answer, in rollout order. Rollouts not asked yet (a running
+    scan, or one stopped at its budget) have no row."""
+    def work():
+        with SyncSessionLocal() as s:
+            found = AuditScanService(s).get_scan(project_id, run_id, scan_id)
+            if found is None:
+                return None
+            scan, rows = found
+            return {**_scan_dict(scan), "results": [
+                {"rollout_id": r.rollout_id, "title": (ro.seed or {}).get("title") or "", "rep": ro.rep,
+                 "verdict": ro.verdict, "value": r.value, "explanation": r.explanation,
+                 "highlights": r.highlights or [], "refusal": r.refusal, "error": r.error}
+                for r, ro in rows
+            ]}
+
+    out = await run_in_threadpool(work)
+    if out is None:
+        raise HTTPException(status_code=404, detail="scan not found")
+    return out
 
 
 @router.get("/audit-rollouts/{rollout_id}")

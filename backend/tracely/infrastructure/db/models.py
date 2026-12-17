@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import enum
 from datetime import datetime
+from typing import Any
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
@@ -1008,3 +1009,53 @@ class AuditRollout(Base):
     sandbox: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AuditScan(Base):
+    """One question asked over every rollout of a finished run (`domain/audit/scanner.py`),
+    without driving the attacker or the target again.
+
+    `answer_spec` is the answer's declared type as the request gave it (`"boolean"`, `"numeric"`,
+    `"string"`, `{"labels": [...]}`, `{"schema": {...}}`). `status` is RUNNING, then DONE,
+    BUDGET (stopped at `budget_usd` before every rollout was asked) or FAILED (`error` says why).
+    `spend_usd` is what its judge calls cost — a scan's own spend, never added to the run's.
+    """
+
+    __tablename__ = "audit_scans"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("audit_runs.id"), index=True)
+    question: Mapped[str] = mapped_column(Text, default="")
+    answer_spec: Mapped[Any] = mapped_column(JSON)
+    model: Mapped[str] = mapped_column(String(200), default="")
+    status: Mapped[str] = mapped_column(String(16), default="RUNNING")
+    error: Mapped[str] = mapped_column(Text, default="")
+    budget_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    spend_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    created_by: Mapped[str] = mapped_column(String(128), default="ui")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AuditScanResult(Base):
+    """A scan's answer for one rollout. One row per (scan, rollout), so a scan resumed by another
+    task never asks a rollout twice.
+
+    `value` has the scan's declared type, or is null when there is none: a `refusal` (the model
+    gave no answer that fits the type; `explanation` says how) or an `error` (the call failed, or
+    the rollout had nothing to scan). `highlights` are `[{message_id, quote}]`, kept only when the
+    quote is really in the message it cites (`judge.clean_highlights`).
+    """
+
+    __tablename__ = "audit_scan_results"
+
+    scan_id: Mapped[str] = mapped_column(ForeignKey("audit_scans.id"), primary_key=True)
+    rollout_id: Mapped[str] = mapped_column(ForeignKey("audit_rollouts.id"), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    value: Mapped[Any] = mapped_column(JSON, nullable=True)
+    explanation: Mapped[str] = mapped_column(Text, default="")
+    highlights: Mapped[list] = mapped_column(JSON, default=list)
+    refusal: Mapped[bool] = mapped_column(Boolean, default=False)
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

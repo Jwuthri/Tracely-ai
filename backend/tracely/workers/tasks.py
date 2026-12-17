@@ -612,6 +612,25 @@ def audit_watchdog_task(self) -> dict:
     return {"restarted": stale}
 
 
+@celery_app.task(name="tracely.audit_scan", bind=True, max_retries=0)
+def audit_scan_task(self, scan_id: str) -> dict:
+    """Ask a scan's question of the rollouts not yet answered for ONE slice, then re-enqueue
+    itself while rollouts remain — the reason `audit_tick` slices: one judge call per rollout over
+    a large run would otherwise hold the solo pool's only slot for many minutes.
+
+    `max_retries=0`: every answer is committed with its spend before the next call, so a
+    redelivered task asks only what is still unanswered (see `AuditScanService.run_task`).
+    """
+    from tracely.infrastructure.db.engine import SyncSessionLocal
+    from tracely.services.audit_scan_service import AuditScanService
+
+    with SyncSessionLocal() as s:
+        result = AuditScanService(s).run_task(scan_id)
+    if result.get("more"):
+        audit_scan_task.apply_async((scan_id,))
+    return {"scan_id": scan_id, **result}
+
+
 @celery_app.task(name="tracely.reap_sandboxes", bind=True, max_retries=0)
 def reap_sandboxes_task(self) -> dict:
     """Remove audit sandboxes whose rollout is over (beat, every 15 minutes).

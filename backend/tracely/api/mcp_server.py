@@ -377,6 +377,34 @@ async def get_audit_rollout(ctx: Context, rollout_id: str) -> dict:
     return brief.rollout_brief(await _call(ctx, "GET", f"/api/audit-rollouts/{rollout_id}"))
 
 
+# Spends on the model key like `run_audit`: the same ask-first hints.
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                      idempotentHint=False, openWorldHint=True))
+async def scan_audit_run(
+    ctx: Context, run_id: str, question: str, answer: str | dict[str, Any], budget_usd: float,
+    model: str = "",
+) -> dict:
+    """Ask one new question of every rollout of a FINISHED audit run, without re-running the
+    attacker or the target: one judge call per rollout reads the stored transcript.
+    It SPENDS MONEY on the workspace's model key, up to `budget_usd` (at most the run's own
+    budget) — confirm with the user first. `answer` is the answer's type: "boolean", "numeric", "string",
+    {"labels": ["a", "b"]} (add "multiple": true for several) or {"schema": {JSON Schema object}}.
+    `model` defaults to the run's judge. Needs a signed-in user's token. Returns at once; poll
+    `get_audit_scan`."""
+    body: dict[str, Any] = {"question": question, "answer": answer, "budget_usd": budget_usd}
+    if model:
+        body["model"] = model
+    return await _call(ctx, "POST", f"/api/audit-runs/{run_id}/scans", json=body)
+
+
+@mcp.tool()
+async def get_audit_scan(ctx: Context, run_id: str, scan_id: str) -> dict:
+    """A scan's status and spend, and each rollout's answer with its explanation and quotes. A
+    `refusal` means the model gave no answer of the asked type; an `error`, that the rollout
+    could not be asked. Rollouts with no row were not asked (still running, or out of budget)."""
+    return await _call(ctx, "GET", f"/api/audit-runs/{run_id}/scans/{scan_id}")
+
+
 class _ASGIHandler:
     """Adapter so Starlette treats the MCP endpoint as a raw ASGI app: a bare function or bound
     method in a `Route` is taken to be `func(request) -> response`, and only a non-function

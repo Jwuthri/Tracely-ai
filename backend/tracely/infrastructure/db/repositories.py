@@ -27,6 +27,8 @@ from tracely.infrastructure.db.models import (
     Audit,
     AuditRollout,
     AuditRun,
+    AuditScan,
+    AuditScanResult,
     AuditSeed,
     CaseReplay,
     ClusterMember,
@@ -821,12 +823,15 @@ def audit_get(s: Session, project_id: str, audit_id: str) -> Audit | None:
 
 
 def audit_delete(s: Session, project_id: str, audit_id: str) -> bool:
-    """Delete an audit with its seeds, runs and rollouts (children first — plain FKs)."""
+    """Delete an audit with its seeds, runs, rollouts and their scans (children first — plain FKs)."""
     a = audit_get(s, project_id, audit_id)
     if a is None:
         return False
     run_ids = list(s.execute(select(AuditRun.id).where(AuditRun.audit_id == audit_id)).scalars())
     if run_ids:
+        scan_ids = select(AuditScan.id).where(AuditScan.run_id.in_(run_ids))
+        s.execute(delete(AuditScanResult).where(AuditScanResult.scan_id.in_(scan_ids)))
+        s.execute(delete(AuditScan).where(AuditScan.run_id.in_(run_ids)))
         s.execute(delete(AuditRollout).where(AuditRollout.run_id.in_(run_ids)))
         s.execute(delete(AuditRun).where(AuditRun.id.in_(run_ids)))
     s.execute(delete(AuditSeed).where(AuditSeed.audit_id == audit_id))
@@ -1789,7 +1794,11 @@ def project_data_delete(s: Session, project_id: str) -> dict[str, int]:
     # "delete all project data" that leaves them behind is not a delete.
     wipe("assistant_chats", delete(AssistantChat).where(AssistantChat.project_id == project_id))
     # Audit RUNS are derived (transcripts, verdicts, spend) and go; the audits and seeds that
-    # produced them are configuration and stay. Rollouts first: they FK the run.
+    # produced them are configuration and stay. Scans first (they FK the rollouts and the run),
+    # then rollouts: they FK the run.
+    wipe("audit_scan_results",
+         delete(AuditScanResult).where(AuditScanResult.project_id == project_id))
+    wipe("audit_scans", delete(AuditScan).where(AuditScan.project_id == project_id))
     wipe("audit_rollouts", delete(AuditRollout).where(AuditRollout.project_id == project_id))
     wipe("audit_runs", delete(AuditRun).where(AuditRun.project_id == project_id))
     # Everything that FKs to `agents` must go before it. Miss one and the whole wipe raises a
