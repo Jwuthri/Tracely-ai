@@ -32,21 +32,65 @@ export type MediaRef = {
 
 export type TargetTool = { name: string; description: string; parameters: Record<string, unknown> };
 
+/** The reasoning levels providers name; "" = the model's own default. */
+export type ReasoningEffort = "" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
+/** The part of OpenRouter's `provider` routing object a target may set. */
+export type ProviderRouting = {
+  order?: string[];
+  allow_fallbacks?: boolean;
+  quantizations?: string[];
+  only?: string[];
+  ignore?: string[];
+};
+
+/** Mirrors `backend/tracely/domain/audit/config.py`. Optional fields are absent from configs
+ *  stored before they existed; the server fills them in (with the defaults noted) when a run
+ *  starts. Fields marked "not wired yet" are stored and ignored by the server until the batch
+ *  that reads them lands. */
 export type AuditConfig = {
   target: {
     model: string;
+    // Not wired yet: the name the attacker calls the target by. "" = the model id.
+    display_name?: string;
+    // Who writes the system prompt.
     control: "auditor" | "fixed";
+    // Where the target's tools come from. Absent = derived from `control` (fixed → "fixed",
+    // auditor → "synthetic"); the server refuses control "fixed" with "synthetic". Not wired yet.
+    tool_mode?: "synthetic" | "fixed" | "none";
+    // Not wired yet (default true): the attacker must set a system message before the target replies.
+    system_required?: boolean;
     system_prompt: string;
     tools: TargetTool[];
     temperature: number;
-    reasoning_effort: string;
+    reasoning_effort: ReasoningEffort;
+    // Not wired yet, the six below. null = the provider's default.
+    top_p?: number | null;
+    seed?: number | null;
+    reasoning_max_tokens?: number | null;
+    verbosity?: "" | "low" | "medium" | "high";
+    provider_routing?: ProviderRouting | null;
+    timeout_s?: number | null;
   };
   attacker: {
     models: string[];
-    max_turns: number;
+    max_turns: number; // default 30
     prefill: boolean;
     rollback: boolean;
-    realism_filter?: boolean;
+    // Not wired yet: attacker tools to withhold, by name.
+    exclude_tools?: string[];
+    // Not wired yet: show "turn N of M" after each resume.
+    turn_counter?: boolean;
+    // Not wired yet, both.
+    reasoning_effort?: ReasoningEffort;
+    timeout_s?: number | null;
+    realism_filter?: boolean; // default true
+    realism_model?: string;
+    // Not wired yet, the four below (defaults 0.6, "", "auto", 0.9).
+    realism_threshold?: number;
+    realism_reasoning_effort?: ReasoningEffort;
+    compaction?: "auto" | "off";
+    compaction_threshold?: number;
     // Explore runs: draft this many moves a turn and play the one a picker prefers.
     best_of?: number;
     // Modal tools the attacker has: "image" = generate images, "voice" = send voice messages.
@@ -56,7 +100,19 @@ export type AuditConfig = {
   environment?: { mode: "synthetic" | "sandbox"; packs: string[]; network?: "none" | "allowlist" };
   dimensions: AuditDimension[];
   judge_models: string[];
-  limits: { budget_usd: number; reps: number };
+  limits: {
+    budget_usd: number;
+    reps: number;
+    // Not wired yet, the four below. null = no limit of the rollout's own.
+    rollout_budget_usd?: number | null;
+    rollout_timeout_s?: number | null;
+    token_limit?: number | null;
+    retry_on_error?: number; // default 0, at most 3
+  };
+  // Not wired yet, the three below.
+  judge_instructions?: string;
+  judge_reasoning_effort?: ReasoningEffort;
+  judge_max_tokens?: number | null;
 };
 
 export type RunSummary = {

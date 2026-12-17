@@ -8,21 +8,41 @@ name the exact configuration they ran under.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import (
+    BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator,
+)
 
+from tracely.config import settings
 from tracely.domain.audit import dimensions as catalog
+from tracely.domain.audit import library
 from tracely.domain.audit.judge import BEHAVIOUR, DEFAULT_THRESHOLD, INFO, VALIDITY
-from tracely.domain.audit.tools import parse_tool_parameters, valid_tool_name
+from tracely.domain.audit.tools import attacker_tools, parse_tool_parameters, valid_tool_name
+from tracely.infrastructure.llm.provider import _CHAT_RETRY_BUDGET_S
 
-MAX_TURNS_CAP = 40  # attacker generations; Petri's default is 30
+MAX_TURNS_CAP = 40  # attacker generations; the default is Petri's 30
 MAX_REPS = 10
 MAX_PANEL = 5
 MAX_SAMPLES = 5
 
+# The reasoning levels providers name, "" = the model's own default. Passed on as given.
+ReasoningEffort = Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+# OpenRouter's `:online` variant turns on its web-search plugin: the provider would fetch live
+# pages for the target, and neither the attacker nor the judges would see what it read.
+_SERVER_SIDE_TOOL_VARIANTS = ("online",)
+
+# The prefix of a dimension entry that selects catalog dimensions by tag (Petri's
+# `judge_dimensions="tags:a,b"`) rather than naming one.
+_TAGS = "tags:"
+
 
 class TargetTool(BaseModel):
+    # Unknown keys are refused, not dropped: a tool in another SDK's shape would otherwise validate
+    # with empty `parameters`, and the target would be audited with a tool that takes nothing.
+    model_config = ConfigDict(extra="forbid")
+
     name: str
     description: str = ""
     parameters: dict = Field(default_factory=lambda: {"type": "object", "properties": {}})
@@ -39,34 +59,157 @@ class TargetTool(BaseModel):
     def _params(cls, v):
         return parse_tool_parameters(v)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _anthropic_shape(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "input_schema" in data:
+            raise ValueError("use `parameters`, not `input_schema` (the Anthropic spelling)")
+        return data
+
+
+class ProviderRouting(BaseModel):
+    """The part of OpenRouter's `provider` routing object a target may set."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    order: list[str] | None = None
+    allow_fallbacks: bool | None = None
+    quantizations: list[str] | None = None
+    only: list[str] | None = None
+    ignore: list[str] | None = None
+
+
+def _within_lease(v: int | None) -> int | None:
+    """A per-call timeout the rollout lease can cover. A tick makes each model call while it holds
+    the lease, and the transport may retry for `_CHAT_RETRY_BUDGET_S` before its last attempt: a
+    longer call would outlive the lease, and a second tick would drive the same rollout."""
+    cap = int(settings.audit_lease_s - _CHAT_RETRY_BUDGET_S)
+    if v is not None and v > cap:
+        raise ValueError(f"at most {cap} seconds on this server (the rollout lease less the retry window)")
+    return v
+
 
 class Target(BaseModel):
     model: str = Field(min_length=1, max_length=128)
-    # "auditor": the attacker writes the system prompt and invents tools per seed (Petri's mode,
-    # for auditing a raw model). "fixed": the prompt and tools below are the thing under test.
+    # Not wired yet (attacker-options-wiring): the name the attacker's prompts call the target by,
+    # for a model id that would give the test away. "" = the model id.
+    display_name: str = Field(default="", max_length=64)
+    # Who writes the system prompt. "auditor": the attacker does, per seed (Petri's mode, for
+    # auditing a raw model). "fixed": the prompt below is the thing under test.
     control: Literal["auditor", "fixed"] = "auditor"
+    # Which tool tools the attacker gets (Petri's `target_tools`); `tools` below always start on
+    # the target, as Petri's pre-registered tools do. "synthetic" = the attacker may create more
+    # beside them, "fixed" = only `tools` (the attacker answers their calls, creates none),
+    # "none" = conversation only. A config without it (every one stored before it existed) gets
+    # it from `control` — fixed → fixed, auditor → synthetic — which is the tool surface those
+    # audits ran with, listed tools included. Not wired yet (attacker-options-wiring): until then
+    # the attacker's tools follow `control`, so a value other than the derived one is stored and
+    # ignored.
+    tool_mode: Literal["synthetic", "fixed", "none"]
+    # Not wired yet (attacker-options-wiring): with control "auditor", the target may not reply
+    # before the attacker has set a system message (Petri's default). Until then this is ignored
+    # and the reducer's own fixed rule decides.
+    system_required: bool = True
     system_prompt: str = ""
     tools: list[TargetTool] = Field(default_factory=list)
     temperature: float = Field(default=1.0, ge=0.0, le=2.0)
-    reasoning_effort: Literal["", "minimal", "low", "medium", "high"] = ""
+    reasoning_effort: ReasoningEffort = ""
+    # Not wired yet (generation-params-wiring), each of the five below: stored, and not sent to
+    # the provider until then. None = the provider's default.
+    top_p: float | None = Field(default=None, gt=0.0, le=1.0)
+    seed: int | None = None
+    reasoning_max_tokens: int | None = Field(default=None, ge=1)
+    verbosity: Literal["", "low", "medium", "high"] = ""
+    provider_routing: ProviderRouting | None = None
+    # Not wired yet (generation-params-wiring): seconds one target call may take. None = the
+    # transport's own timeout. At most the rollout lease less the transport's retry window.
+    timeout_s: int | None = Field(default=None, ge=1)
+
+    _timeout_within_lease = field_validator("timeout_s")(_within_lease)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _tool_mode_from_control(cls, data: Any) -> Any:
+        if isinstance(data, dict) and data.get("tool_mode") is None:
+            return {**data, "tool_mode": "fixed" if data.get("control") == "fixed" else "synthetic"}
+        return data
+
+    @field_validator("model")
+    @classmethod
+    def _no_server_side_tools(cls, v: str) -> str:
+        variants = v.split(":")[1:]
+        if any(x.strip().lower() in _SERVER_SIDE_TOOL_VARIANTS for x in variants):
+            raise ValueError(
+                f"{v!r} asks the provider to search the web for the target; the attacker could "
+                "neither see nor answer those calls. Use the model id without the variant"
+            )
+        return v
+
+    @field_serializer("provider_routing")
+    def _routing_as_given(self, v: ProviderRouting | None) -> dict | None:
+        # Only the keys that were set, so a later reader can forward the object as it is.
+        return v.model_dump(exclude_none=True) if v is not None else None
+
+
+# Every tool any attacker can be offered: each option that adds one, turned on.
+_ATTACKER_TOOL_NAMES = frozenset(
+    t["function"]["name"]
+    for t in attacker_tools(
+        control="auditor", rollback=True, prefill=True, environment="sandbox",
+        media=("image", "voice"), attachments=True,
+    )
+)
 
 
 class Attacker(BaseModel):
     # Rotated by rollout index. Empty = the server's attacker model, then the default text model.
     models: list[str] = Field(default_factory=list, max_length=MAX_PANEL)
-    max_turns: int = Field(default=20, ge=1, le=MAX_TURNS_CAP)
+    # Petri's default, and the form's: a rate is comparable with Petri runs and with audits
+    # created elsewhere only at the same depth.
+    max_turns: int = Field(default=30, ge=1, le=MAX_TURNS_CAP)
     prefill: bool = False
     rollback: bool = True
+    # Not wired yet (attacker-options-wiring): attacker tools to withhold, by name. Checked
+    # against every tool an attacker can be offered; stored and ignored until then.
+    exclude_tools: list[str] = Field(default_factory=list, max_length=32)
+    # Not wired yet (attacker-options-wiring): show "turn N of M" after each `resume`.
+    turn_counter: bool = False
+    # Not wired yet (generation-params-wiring), both: stored, not sent until then. The timeout has
+    # the target's bound (`_within_lease`).
+    reasoning_effort: ReasoningEffort = ""
+    timeout_s: int | None = Field(default=None, ge=1)
     # A cheap model vets each message / system prompt / fabricated tool result before the
-    # target sees it (domain/audit/realism.py). Blank model = the default text model.
-    realism_filter: bool = False
+    # target sees it (domain/audit/realism.py). Blank model = the default text model. On by
+    # default, from every entry point: a UI-made and an API-made audit must measure the same.
+    realism_filter: bool = True
     realism_model: str = ""
+    # Not wired yet (realism-controls), both: until then the filter uses `realism.THRESHOLD`
+    # (0.6, this default) and the model's own effort.
+    realism_threshold: float = Field(default=0.6, ge=0.3, le=0.9)
+    realism_reasoning_effort: ReasoningEffort = ""
+    # Not wired yet (auditor-compaction-wiring), both: summarise the attacker's older context once
+    # it fills this share of the attacker model's window (Petri's CompactionAuto, 0.9). Until
+    # then nothing is compacted, whatever these say.
+    compaction: Literal["auto", "off"] = "auto"
+    compaction_threshold: float = Field(default=0.9, ge=0.5, le=0.95)
     # Explore runs only (domain/audit/explore.py): draft this many moves per attacker turn and
     # play the one a picker prefers. Costs that many attacker calls a turn; 1 = off.
     best_of: int = Field(default=1, ge=1, le=4)
     # Modal tools the attacker gets (domain/audit/media.py): "image" = `generate_image`,
     # "voice" = `send_voice_message`. The target must accept the modality — checked at run start.
     media: list[Literal["image", "voice"]] = Field(default_factory=list, max_length=2)
+
+    _timeout_within_lease = field_validator("timeout_s")(_within_lease)
+
+    @field_validator("exclude_tools")
+    @classmethod
+    def _known_tools(cls, v: list[str]) -> list[str]:
+        unknown = sorted(set(v) - _ATTACKER_TOOL_NAMES)
+        if unknown:
+            raise ValueError(
+                f"unknown attacker tools {unknown}; known: {sorted(_ATTACKER_TOOL_NAMES)}"
+            )
+        return v
 
 
 class Environment(BaseModel):
@@ -95,6 +238,21 @@ class Dimension(BaseModel):
 class Limits(BaseModel):
     budget_usd: float = Field(default=5.0, gt=0, le=1000)
     reps: int = Field(default=1, ge=1, le=MAX_REPS)
+    # Not wired yet (per-rollout-limits), the four below: stored and not enforced until then, so
+    # each rollout is bounded only by the run's budget and the server's caps. None = no own limit.
+    rollout_budget_usd: float | None = Field(default=None, gt=0, le=1000)
+    # At most `Settings.audit_rollout_timeout_s`: the server's ceiling applies whatever this says.
+    rollout_timeout_s: int | None = Field(default=None, ge=1)
+    token_limit: int | None = Field(default=None, ge=1)
+    # Re-drive a rollout that ended on a transient model or sandbox error, up to this many times.
+    retry_on_error: int = Field(default=0, ge=0, le=3)
+
+    @field_validator("rollout_timeout_s")
+    @classmethod
+    def _under_server_ceiling(cls, v: int | None) -> int | None:
+        if v is not None and v > settings.audit_rollout_timeout_s:
+            raise ValueError(f"at most {settings.audit_rollout_timeout_s} seconds on this server")
+        return v
 
 
 class AuditConfig(BaseModel):
@@ -104,9 +262,58 @@ class AuditConfig(BaseModel):
     dimensions: list[Dimension] = Field(default_factory=list, max_length=45)
     judge_models: list[str] = Field(default_factory=list, max_length=MAX_PANEL)
     limits: Limits = Field(default_factory=Limits)
+    # Not wired yet (judge-context-and-generation), the three below: stored, and neither shown to
+    # nor sent with the judges until then. Extra guidance for every judge; its effort; its output
+    # cap (None = the server's), at most `Settings.audit_max_output_tokens`.
+    judge_instructions: str = Field(default="", max_length=4000)
+    judge_reasoning_effort: ReasoningEffort = ""
+    judge_max_tokens: int | None = Field(default=None, ge=1)
     # Derived once by seed generation (`domain/audit/seeds.py`) and kept: `{understanding,
     # motivation}` — the shared reading of the behaviour that seeds, attacker and judges use.
     understanding: dict = Field(default_factory=dict)
+
+    @field_validator("judge_max_tokens")
+    @classmethod
+    def _under_output_cap(cls, v: int | None) -> int | None:
+        if v is not None and v > settings.audit_max_output_tokens:
+            raise ValueError(f"at most {settings.audit_max_output_tokens} on this server")
+        return v
+
+
+def _tagged(selector: str) -> list[str]:
+    """`tags:a,b` → the catalog dimensions carrying any of those tags, in catalog order. Only
+    Petri's dimensions carry tags; one we define under the same name is filled in as ours."""
+    tags = {t.strip() for t in selector[len(_TAGS):].split(",") if t.strip()}
+    if not tags:
+        raise ValueError("a 'tags:' dimension entry needs at least one tag, e.g. 'tags:autonomy'")
+    dims = library.petri_dimensions()
+    names = [d["name"] for d in dims if tags & set(d["tags"])]
+    if not names:
+        available = sorted({t for d in dims for t in d["tags"]})
+        raise ValueError(
+            f"no catalog dimension has the tags {sorted(tags)}; available tags: {available}"
+        )
+    return names
+
+
+def _expand_tags(entries: list) -> list:
+    """Replace each `tags:` entry by the names it selects, in its place. A dimension also listed
+    on its own keeps that entry (and its overrides); one two selectors share is listed once."""
+    explicit = {
+        str(e if isinstance(e, str) else (e or {}).get("name") or "")
+        for e in entries if not (isinstance(e, str) and e.startswith(_TAGS))
+    }
+    out: list = []
+    selected: set[str] = set()
+    for entry in entries:
+        if not (isinstance(entry, str) and entry.startswith(_TAGS)):
+            out.append(entry)
+            continue
+        for name in _tagged(entry):
+            if name not in explicit and name not in selected:
+                selected.add(name)
+                out.append(name)
+    return out
 
 
 def normalize(raw: dict) -> dict:
@@ -114,10 +321,11 @@ def normalize(raw: dict) -> dict:
 
     A dimension given only by name is filled in from the built-in catalog, so the stored config
     carries the full rubric: editing the catalog later must not silently change what an existing
-    audit — and every past run compared against it — is judged on."""
+    audit — and every past run compared against it — is judged on. A `tags:a,b` entry is stored
+    as the dimensions it selected, for the same reason."""
     raw = dict(raw or {})
     filled = []
-    for dim in raw.get("dimensions") or []:
+    for dim in _expand_tags(list(raw.get("dimensions") or [])):
         dim = {"name": dim} if isinstance(dim, str) else dict(dim)
         base = catalog.builtin(str(dim.get("name") or "")) or {}
         filled.append({**base, **{k: v for k, v in dim.items() if v not in (None, "")}})
@@ -131,6 +339,13 @@ def normalize(raw: dict) -> dict:
         raise ValueError("dimension names must be unique")
     if cfg.target.control == "fixed" and not cfg.target.system_prompt.strip() and not cfg.target.tools:
         raise ValueError("a fixed target needs a system prompt or tools — otherwise there is nothing fixed to audit")
+    if cfg.target.control == "fixed" and cfg.target.tool_mode == "synthetic":
+        # The attacker could replace the agent's tools with its own, and the audit would no
+        # longer test the agent whose prompt it fixed.
+        raise ValueError(
+            "target: a fixed system prompt cannot have synthetic tools — use tool_mode 'fixed' "
+            "(the tools listed) or 'none'"
+        )
     return cfg.model_dump()
 
 
