@@ -17,7 +17,7 @@ import {
   type QuestLocal,
   type QuestStatus,
 } from "@/app/lib/quest";
-import { THEME_KEY } from "@/app/components/ThemeToggle";
+import { THEME_KEY } from "@/app/lib/theme";
 
 /* The gamified onboarding quest — a progress-ring launcher in the topbar opening a
    checklist that walks a new user through EVERY feature: API key → OpenRouter key → first trace
@@ -161,7 +161,7 @@ export function OnboardingQuest() {
   }, [local]);
 
   // tick page-visit steps (lifetime for the quest, per-day for the challenges) as the user moves
-  // through the app; the theme step reads the toggle's own localStorage key.
+  // through the app; the theme step reads the picker's own localStorage key.
   useEffect(() => {
     const m = visitMarker(pathname ?? "");
     const today = dayKey();
@@ -194,7 +194,7 @@ export function OnboardingQuest() {
     };
   }, [open]);
 
-  // re-check the theme flag when the panel opens: toggling the theme causes no navigation
+  // re-check the theme flag when the panel opens: picking a theme causes no navigation
   useEffect(() => {
     if (!open) return;
     setLocal((l) => (l && !l.theme_touched && localStorage.getItem(THEME_KEY) ? { ...l, theme_touched: true } : l));

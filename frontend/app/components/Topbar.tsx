@@ -4,7 +4,7 @@ import { Fragment } from "react";
 import { usePathname } from "next/navigation";
 import { IconChevron, IconSearch } from "./icons";
 import { OnboardingQuest } from "./OnboardingQuest";
-import { ThemeToggle } from "./ThemeToggle";
+import { ThemePicker } from "./ThemePicker";
 
 const LABELS: Record<string, string> = {
   "": "Dashboard",
@@ -64,7 +64,7 @@ export function Topbar() {
           </kbd>
         </button>
         <OnboardingQuest />
-        <ThemeToggle />
+        <ThemePicker />
       </div>
     </header>
   );
