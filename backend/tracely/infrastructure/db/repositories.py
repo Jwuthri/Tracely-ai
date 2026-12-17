@@ -758,6 +758,19 @@ def cluster_get(s: Session, project_id: str, cluster_id: str) -> FailureCluster 
     return cl if cl and cl.project_id == project_id else None
 
 
+def case_linked_by_other_cluster(
+    s: Session, project_id: str, case_id: str, cluster_id: str
+) -> bool:
+    """Whether a cluster other than `cluster_id` names `case_id` as its promoted case."""
+    return s.execute(
+        select(FailureCluster.id).where(
+            FailureCluster.project_id == project_id,
+            FailureCluster.candidate_case_id == case_id,
+            FailureCluster.id != cluster_id,
+        ).limit(1)
+    ).first() is not None
+
+
 def cluster_members(
     s: Session, cluster_id: str, limit: int | None = None
 ) -> list[ClusterMember]:

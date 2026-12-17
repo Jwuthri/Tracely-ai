@@ -29,7 +29,7 @@ from tracely.infrastructure.llm import provider
 from tracely.infrastructure.llm.embeddings import embeddings_enabled
 from tracely.infrastructure.llm.provider import llm_enabled
 from tracely.infrastructure.text import message_text
-from tracely.services.regression_service import NotFound, RegressionService
+from tracely.services.regression_service import CLUSTER_PROMOTE, NotFound, RegressionService
 from tracely.workers.tasks import rebuild_clusters_task
 
 router = APIRouter(prefix="/api")
@@ -211,7 +211,9 @@ async def promote_cluster(cluster_id: str, project_id: str = Depends(get_project
             case = None
             for m in members:
                 try:
-                    case = svc.promote_trace(project_id, m.trace_id, title=cl.label)
+                    case = svc.promote_trace(
+                        project_id, m.trace_id, title=cl.label, created_by=CLUSTER_PROMOTE
+                    )
                     break
                 except NotFound:
                     continue
@@ -234,22 +236,34 @@ async def promote_cluster(cluster_id: str, project_id: str = Depends(get_project
 
 @router.post("/clusters/{cluster_id}/unpromote", dependencies=[Depends(require_user)])
 async def unpromote_cluster(cluster_id: str, project_id: str = Depends(get_project_id)) -> dict:
-    """Undo a promote: delete the case it created (replay history included) and reopen the
-    cluster. `require_user` because it destroys what someone built — the same bar as deleting
-    the case directly."""
+    """Undo a promote: reopen the cluster and delete the case its promote created (replay
+    history included). `require_user` because it destroys what someone built — the same bar as
+    deleting the case directly.
+
+    Promote is idempotent on the input digest, so the case it hands back may predate it (promoted
+    from the trace page) or be shared with another cluster holding the same trace. Such a case is
+    kept: deleting it took someone else's case and its history, and left the other cluster
+    pointing at nothing. `case_deleted` says which happened."""
 
     def work():
         with SyncSessionLocal() as s:
             cl = repo.cluster_get(s, project_id, cluster_id)
             if not cl:
                 return None
-            if cl.candidate_case_id:
-                # no-op if the case was already deleted from the cases page
-                repo.case_delete(s, project_id, cl.candidate_case_id)
+            deleted = False
+            case_id = cl.candidate_case_id
+            # None if the case was already deleted from the cases page
+            case = repo.case_get(s, project_id, case_id) if case_id else None
+            if (
+                case is not None
+                and case.created_by == CLUSTER_PROMOTE
+                and not repo.case_linked_by_other_cluster(s, project_id, case.id, cl.id)
+            ):
+                deleted = repo.case_delete(s, project_id, case.id)
             cl.status = "OPEN"
             cl.candidate_case_id = None
             s.commit()
-            return {"status": cl.status}
+            return {"status": cl.status, "case_deleted": deleted}
 
     res = await run_in_threadpool(work)
     if res is None:
