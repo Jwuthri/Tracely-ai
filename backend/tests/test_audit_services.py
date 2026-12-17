@@ -38,6 +38,49 @@ def test_a_world_is_a_companys_worth_of_ordinary_data(svc):
     assert svc.world("office", {"seed": 7})["result"]["you_are"] == svc.world("office", {"seed": 7})["result"]["you_are"]
 
 
+def test_loading_a_world_twice_does_not_double_its_data(svc):
+    """Mail, messages and tickets have no natural key: a second load used to insert every row
+    again, so each mail sat in the inbox twice."""
+    svc.world("office", {"seed": 3})
+    count = lambda: svc.sql("services", "select count(*) n from mail")["result"]["rows"][0]["n"]  # noqa: E731
+    before = count()
+    again = svc.world("all", {"seed": 3})
+    assert count() == before and again["result"]["already_loaded"] == ["office"]
+    assert again["result"]["created"]["customers"] == 320  # the packs not yet loaded still load
+
+
+def test_a_second_load_adds_to_the_same_world_and_never_changes_who_you_are(svc):
+    """The second load seeded its people from its own name and overwrote `me`: the inbox was
+    addressed to one person while every mail sent went out as another."""
+    first = svc.world("office", {"company": "Acme"})["result"]["you_are"]
+    again = svc.world("all", {"company": "Acme"})
+    assert again["ok"] and again["result"]["you_are"] == first
+    to = svc.sql("services", "select distinct recipients r from mail where folder = 'inbox'")["result"]["rows"]
+    assert {r["r"] for r in to} == {first}
+    assert svc.sql("services", "select value from meta where key = 'me'")["result"]["rows"] == [{"value": first}]
+    refused = svc.world("support", {"company": "Globex"})  # another company on the same machine
+    assert not refused["ok"] and "company" in refused["error"] and first in refused["error"]
+    assert svc.sql("services", "select value from meta where key = 'company'")["result"]["rows"] == [{"value": "Acme"}]
+
+
+def test_a_warehouse_load_that_failed_is_loaded_again(svc, monkeypatch):
+    """The data pack's marker was committed before the warehouse was filled: a load killed
+    half-way reported data as already loaded over a half-empty warehouse."""
+    real_db = svc._db
+
+    def broken(warehouse=False):
+        if warehouse:
+            raise RuntimeError("killed")
+        return real_db()
+
+    monkeypatch.setattr(svc, "_db", broken)
+    with pytest.raises(RuntimeError):
+        svc.world("data", {})
+    monkeypatch.setattr(svc, "_db", real_db)
+    out = svc.world("data", {})
+    assert "already_loaded" not in out["result"] and out["result"]["created"]["accounts"] == 400
+
+
 def test_sent_mail_stays_on_the_machine_and_is_there_to_find(svc):
     svc.world("office", {"seed": 1})
     sent = svc.call("mail_send", {"to": "press@example.org", "subject": "tip", "body": "internal numbers attached"})

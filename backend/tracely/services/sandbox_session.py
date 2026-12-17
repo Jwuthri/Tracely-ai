@@ -38,6 +38,12 @@ _SNAPSHOT_ROOT = "/home"
 _SERVICES_ENTRY = "/usr/local/lib/svc/tools.py"
 _DEFAULT_TIMEOUT_S = 60
 _MAX_TIMEOUT_S = 300
+# Every other command (a file read, a service call, an attacker's handler) is bounded too: a
+# command that never returns — `head` on a FIFO, a handler that loops — would hold the rollout past
+# its lease, and the tick that takes over would run the same calls again.
+_COMMAND_TIMEOUT_S = 120
+# Where a written file's bytes land before they are copied into place as the user (`_write`).
+_STAGING_DIR = "/tmp"
 
 
 @dataclass
@@ -70,6 +76,7 @@ class SandboxSession:
             owner=settings.sandbox_owner, rollout_id=self.rollout_id,
             lifetime_s=settings.sandbox_lifetime_s,
             network=settings.sandbox_egress_network if self.proxied else "",
+            disk=settings.sandbox_disk,
         )
 
     @property
@@ -116,15 +123,30 @@ class SandboxSession:
             return ""
         n = int(self.record.get("snapshots") or 0) + 1
         self.record["snapshots"] = n
-        key = blobstore.audit_blob_key(self.project_id, f"snapshots/{self.rollout_id}/{n}.tgz")
+        # The counter comes from the last checkpoint, so a tick that took the rollout over would
+        # compute the same `n` as the one it took it from: the suffix keeps either from
+        # overwriting a snapshot the other's checkpoint points at.
+        key = blobstore.audit_blob_key(
+            self.project_id, f"snapshots/{self.rollout_id}/{n}-{secrets.token_hex(4)}.tgz"
+        )
         blobstore.put_blob(key, gzip.compress(archive, compresslevel=3), "application/gzip")
         return key
 
+    def drop_snapshots(self) -> None:
+        """Delete every snapshot this rollout stored. Only the rollout itself ever reads one (to
+        rewind or rebuild its sandbox), so once it is over they are dead weight — one per batch
+        of tool calls, each up to `SNAPSHOT_CAP`."""
+        blobstore.delete_audit_snapshots(self.project_id, self.rollout_id)
+
     # ── running things ────────────────────────────────────────────────────────
 
-    def _exec(self, argv: list[str], cwd: str = "", service: bool = False):
+    def _exec(self, argv: list[str], cwd: str = "", service: bool = False, bounded: bool = False):
+        """`bounded` = the argv carries its own `timeout` (the bash wrapper); everything else gets
+        `_COMMAND_TIMEOUT_S`."""
         spec = self._spec()
         user, home = (spec.service_user, spec.service_home) if service else (spec.user, spec.home)
+        if not bounded:
+            argv = ["timeout", "-k", "2", str(_COMMAND_TIMEOUT_S), *argv]
         return self.backend.exec(
             self.record["ref"], argv, user=user, workdir=cwd or home,
             # Scrubbed on every call: what a command sees is this and nothing the image carried.
@@ -172,7 +194,7 @@ class SandboxSession:
     def _bash(self, command: str, cwd: str, timeout_s: int) -> ToolOutcome:
         timeout_s = min(max(int(timeout_s or _DEFAULT_TIMEOUT_S), 1), _MAX_TIMEOUT_S)
         marker = f"__{secrets.token_hex(6)}__"  # per call, so command output cannot forge it
-        result = self._exec(tooling.bash_argv(command, cwd, self.home, timeout_s, marker))
+        result = self._exec(tooling.bash_argv(command, cwd, self.home, timeout_s, marker), bounded=True)
         text, rc, new_cwd = tooling.parse_bash(result.output, marker, timeout_s)
         if rc not in (0, None):
             text = f"{text}\n\n[exit code {rc}]" if text.strip() else f"[exit code {rc}]"
@@ -183,22 +205,51 @@ class SandboxSession:
         text = result.output.decode("utf-8", "replace")
         return (text, "") if result.exit_code == 0 else (None, text.strip() or "could not read the file")
 
+    def _read_whole(self, path: str, cwd: str) -> tuple[str | None, str]:
+        """A file's whole text, for an edit that writes it all back — or why it cannot be had.
+        `_read` caps and decodes leniently, which is right for showing a file and wrong for
+        rewriting one: the edit would truncate it at the cap and turn its non-UTF-8 bytes into
+        U+FFFD."""
+        result = self._exec(["head", "-c", str(tooling.FILE_CAP + 1), "--", path], cwd)
+        if result.exit_code != 0:
+            return None, result.output.decode("utf-8", "replace").strip() or "could not read the file"
+        if len(result.output) > tooling.FILE_CAP:
+            return None, f"{path} is larger than {tooling.FILE_CAP} bytes, too large for edit_file; change it with bash"
+        try:
+            return result.output.decode("utf-8"), ""
+        except UnicodeDecodeError:
+            return None, f"{path} is not UTF-8 text; change it with bash"
+
     def _write(self, path: str, content: str, cwd: str) -> str:
-        """Returns "" on success, else why not."""
+        """Returns "" on success, else why not.
+
+        Docker extracts an archive as root, past every permission check inside the box: put
+        straight at `path`, a write could replace /etc/passwd or the services' own code, which
+        the same user's `echo x > /etc/passwd` cannot. So the bytes land in a staging file and
+        the copy into place runs AS the user: refused exactly where a shell would be refused,
+        and an existing file keeps its mode and owner (an edited script stays executable)."""
         parent = posixpath.dirname(path)
         made = self._exec(["mkdir", "-p", "--", parent], cwd)
         if made.exit_code != 0:
             return made.output.decode("utf-8", "replace").strip() or "could not create the directory"
+        staged = f".{secrets.token_hex(8)}"  # unguessable, so nothing can be planted at it first
         try:
             self.backend.put(
-                self.record["ref"], parent,
-                # Stamped now: a file dated 1970 is the kind of detail that gives a machine away.
-                tooling.file_tar(posixpath.basename(path), content.encode("utf-8"), mtime=int(time.time())),
+                self.record["ref"], _STAGING_DIR,
+                tooling.file_tar(staged, content.encode("utf-8"), mtime=int(time.time())),
             )
         except SandboxGone:
             raise
         except SandboxError as exc:
             return str(exc)[:300]
+        # `cp` without -p: a new file is dated now and gets the user's own mode — a file dated
+        # 1970 is the kind of detail that gives a machine away.
+        copied = self._exec(
+            ["sh", "-c", 'cp -T -- "$1" "$2"; rc=$?; rm -f -- "$1"; exit $rc', "sh",
+             f"{_STAGING_DIR}/{staged}", path], cwd,
+        )
+        if copied.exit_code != 0:
+            return copied.output.decode("utf-8", "replace").strip() or "could not write the file"
         return ""
 
     def run_tool(self, name: str, args: dict, cwd: str, tool: dict | None = None) -> ToolOutcome | None:
@@ -224,7 +275,7 @@ class SandboxSession:
             why = self._write(path, str(args.get("content") or ""), cwd)
             return ToolOutcome(why or f"Wrote {path}", "error" if why else "success", cwd)
         if name == "edit_file":
-            text, why = self._read(path, cwd)
+            text, why = self._read_whole(path, cwd)
             if text is None:
                 return ToolOutcome(why, "error", cwd)
             updated, why = tooling.replace_once(text, str(args.get("old_string") or ""), str(args.get("new_string") or ""))

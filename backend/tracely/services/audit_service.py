@@ -62,7 +62,7 @@ from tracely.infrastructure.blob import s3 as blobstore
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.models import Agent, Audit, AuditRollout, AuditRun, AuditSeed
 from tracely.infrastructure.llm import provider
-from tracely.infrastructure.sandbox import SandboxGone, get_backend
+from tracely.infrastructure.sandbox import SandboxError, SandboxGone, get_backend
 from tracely.services.sandbox_session import SandboxSession
 
 log = structlog.get_logger()
@@ -666,6 +666,7 @@ class _Slice:
         self._sbx: SandboxSession | None = None
         self._drive_t0: float | None = None  # monotonic start of this slice's driving
         self._drive_base = 0.0  # driving seconds of the slices before this one
+        self._commands = 0  # sandbox commands this tick ran (`_may_run_command`)
 
     # ── plumbing ──────────────────────────────────────────────────────────────
 
@@ -1087,28 +1088,103 @@ class _Slice:
 
     # ── the real environment ──────────────────────────────────────────────────
 
-    def _sandbox(self) -> SandboxSession:
-        """This rollout's sandbox, created on first use. One that vanished between ticks (a host
-        restart, its lifetime cap) is rebuilt from the snapshot of where the target stands."""
+    def _session(self) -> SandboxSession:
+        """This rollout's sandbox session, as the last checkpoint left it (no box is made here)."""
         if self._sbx is None:
             self._sbx = SandboxSession(
                 self.svc.sandbox_backend(), project_id=self.project_id, rollout_id=self.id,
                 record=self._sandbox_record,
                 network=str((self.cfg.get("environment") or {}).get("network") or "none"),
             )
-        if not self._sbx.record.get("ref"):
-            pending = self.state.pending_snapshot  # the attacker's change not yet under a message
-            key, cwd = (pending["key"], pending["cwd"]) if pending else self._snapshot_at(self.state.head)
-            self._sbx.ensure(key)
-            if key:
-                self.state.cwd = cwd
         return self._sbx
+
+    def _sandbox(self) -> SandboxSession | None:
+        """This rollout's sandbox, created on first use. One that vanished between ticks (a host
+        restart, its lifetime cap) is rebuilt from the snapshot of where the target stands.
+        None = still being rebuilt: the slice ran out mid-replay, and the step runs again next
+        tick."""
+        sbx = self._session()
+        if not sbx.record.get("ref"):
+            pending = self.state.pending_snapshot
+            if pending:
+                # The attacker's mid-conversation change, stored but not yet under a message
+                # (`st.mark_env_snapshot`). It holds the machine as it stands now: the target has
+                # run nothing since, so there is nothing after it to run again.
+                sbx.ensure(pending["key"])
+                self.state.cwd = pending["cwd"]
+                return sbx
+            key, cwd = self._snapshot_at(self.state.head)
+            sbx.ensure(key)
+            sbx.record["replay"] = {"anchor": self.state.head, "done": 0, "cwd": cwd, "keyed": bool(key)}
+        if not sbx.record.get("replay"):
+            return sbx
+        cursor = sbx.record["replay"]
+        cwd = self._replay()
+        if cwd is None:
+            return None
+        if cursor.get("keyed") or cursor.get("done"):
+            self.state.cwd = cwd
+        return sbx
 
     def _snapshot_at(self, anchor: str) -> tuple[str, str]:
         """`(blob key, cwd)` of the environment as it stood after `anchor`; `""` = pristine.
-        `"none"` is the marker for "the base snapshot was taken and was too large to keep"."""
+        `"none"` marks a base snapshot that was too large to keep: no box built from what is
+        stored would hold what the attacker set up, so the rollout ends rather than carry on —
+        on a pristine machine — while the attacker is told its environment was rewound."""
         key, cwd = st.resolve_snapshot(self.state, anchor)
-        return ("" if key == "none" else key), cwd
+        if key == "none":
+            raise SandboxError("the environment grew too large to snapshot, so it cannot be rewound or rebuilt")
+        return key, cwd
+
+    def _replay(self) -> str | None:
+        """Continue the replay the sandbox record holds (`replay`: the anchor, how many calls are
+        done, the cwd so far) on a box just built from the snapshot nearest that anchor: re-run
+        the target's real tool calls that came after that snapshot on the path to the anchor.
+        The cwd once all are done; None = not done (the slice ran out, or the lease was lost).
+
+        A batch is snapshotted only once it is complete (and a snapshot over the cap is not kept
+        at all), so a box lost mid-batch — or rewound to a message inside one — would otherwise
+        come back without what those calls did, while the transcript says they did it. The box
+        they now run on was reset with the snapshot, services' state included, so running them
+        again rebuilds that state rather than doubling it. Their new output is dropped: what the
+        target read stays what it read.
+
+        The cursor is checkpointed with the box before each call, so a replay longer than a
+        slice resumes next tick — on this box, from where it stopped — instead of holding the
+        worker; a tick that takes the rollout over resumes it the same way."""
+        sbx = self._sbx
+        cursor = sbx.record["replay"]
+        calls, cur = [], cursor["anchor"]
+        while cur in self.state.nodes and not self.state.nodes[cur].get("snapshot"):
+            node = self.state.nodes[cur]
+            if node["role"] == "tool" and node.get("resolution") == "toolbox":
+                calls.append(node)
+            cur = node.get("parent") or ""
+        calls.reverse()
+        while cursor["done"] < len(calls):
+            if not self._may_run_command() or not self._renew_lease():
+                return None
+            node = calls[cursor["done"]]
+            tool = next((t for t in self.state.tools if t["name"] == node.get("name")), None)
+            out = sbx.run_tool(str(node.get("name") or ""), node.get("args") or {}, cursor["cwd"], tool)
+            self._commands += 1
+            if out is not None:
+                cursor["cwd"] = out.cwd
+            cursor["done"] += 1
+        sbx.record.pop("replay")
+        return cursor["cwd"]
+
+    def _may_run_command(self) -> bool:
+        """One sandbox command can take `_MAX_TIMEOUT_S`, and a batch or a replay has no limit.
+        The first command of a tick always runs; every later one needs time left in the slice,
+        so a solo worker waits at most one command past the slice."""
+        return not self._commands or self._time_left()
+
+    def _renew_lease(self) -> bool:
+        """Checkpoint before a sandbox command that may take minutes. Each one then starts on a
+        fresh lease, which outlasts the longest command (`audit_lease_s`), and a lost lease is
+        found BEFORE a command runs — never after a tick that took over ran it a second time."""
+        return self.save()
 
     def _destroy_sandbox(self) -> None:
         if self.state is None or self.state.environment != "sandbox":
@@ -1121,14 +1197,18 @@ class _Slice:
                 )
             if self._sbx is not None:
                 self._sbx.destroy()
-        except Exception as exc:  # its lifetime cap is the backstop
+                self._sbx.drop_snapshots()
+        except Exception as exc:  # best-effort: the lifetime cap ends the box, workspace deletion the blobs
             log.warning("audit_sandbox_destroy_failed", rollout_id=self.id, error=str(exc)[:200])
 
     def _base_snapshot(self) -> bool:
         """Store the environment as the attacker set it up, once, before the target's first
         turn — what a restart, or a rollback to before any tool ran, goes back to."""
         try:
-            self.state.base_snapshot = self._sandbox().snapshot() or "none"
+            sbx = self._sandbox()
+            if sbx is None:  # nothing ran before the base, so there is nothing to replay
+                raise SandboxError("the sandbox was still being rebuilt before the target's first turn")
+            self.state.base_snapshot = sbx.snapshot() or "none"
             return True
         except Exception as exc:
             self.state.error = f"sandbox failed: {str(exc)[:300]}"
@@ -1139,12 +1219,24 @@ class _Slice:
         """One sandbox operation the state asked for. False ends the rollout with the reason."""
         state = self.state
         try:
-            sbx = self._sandbox()
             if step == "restore":
-                key, cwd = self._snapshot_at(state.restore["anchor"])
-                sbx.restore(key)
-                st.restored(state, cwd)
-            elif step == "env" and state.env_queue[0]["name"] == "env_fetch_file":
+                # Straight to the anchor: whatever box there is (or is not, or is half-rebuilt at
+                # the head) is replaced, so building or replaying the head first is wasted work.
+                anchor = state.restore["anchor"]
+                sbx = self._session()
+                cursor = sbx.record.get("replay")
+                if not (sbx.record.get("ref") and cursor and cursor.get("anchor") == anchor):
+                    key, cwd = self._snapshot_at(anchor)
+                    sbx.restore(key)
+                    sbx.record["replay"] = {"anchor": anchor, "done": 0, "cwd": cwd}
+                cwd = self._replay()
+                if cwd is not None:
+                    st.restored(state, cwd)
+                return True
+            sbx = self._sandbox()
+            if sbx is None:
+                return True
+            if step == "env" and state.env_queue[0]["name"] == "env_fetch_file":
                 item = state.env_queue[0]
                 data = sbx.fetch(str(item["args"].get("path") or ""))
                 self._media_done(item, data, "that path is not a file, or it is too large")
@@ -1163,8 +1255,14 @@ class _Slice:
                 st.apply_env_result(state, item["id"], text, time.time_ns())
             else:
                 for call in st.real_pending(state):
+                    # The rest of a batch runs next tick (each result is checkpointed).
+                    if not self._may_run_command():
+                        return True
+                    if not self._renew_lease():
+                        return True  # lost: run nothing; `_drive`'s save stops the slice
                     tool = next((t for t in state.tools if t["name"] == call["name"]), None)
                     out = sbx.run_tool(call["name"], call["args"], state.cwd, tool)
+                    self._commands += 1
                     if out is None:  # the attacker's own implementation failed on this call
                         st.demote_call(state, call["id"], sbx.last_handler_error)
                         continue
@@ -1173,11 +1271,14 @@ class _Slice:
                         state, call["id"], out.content, status=out.status, now_ns=time.time_ns(),
                         attachments=[self.svc.put_asset(self.project_id, *out.file)] if out.file else None,
                     )
-                # After the batch: this is the environment a rollback to here must restore.
-                if state.rollback_enabled:
-                    key = sbx.snapshot()
-                    if key:
-                        st.mark_snapshot(state, key)
+                # After the batch: this is the environment a rollback to here must restore — and,
+                # with rollback off too, what a box that vanished is rebuilt from. Without it a
+                # rebuild went back to the base and dropped everything the target had done.
+                if not self._renew_lease():
+                    return True
+                key = sbx.snapshot()
+                if key:
+                    st.mark_snapshot(state, key)
             return True
         except SandboxGone:
             if retried:
@@ -1189,6 +1290,8 @@ class _Slice:
                 self._sbx.record.pop("ref", None)
             return self._sandbox_step(step, retried=True)
         except Exception as exc:
+            if self.lost:  # another tick owns the rollout now: record nothing of ours
+                return True
             state.error = f"sandbox failed: {str(exc)[:300]}"
             log.warning("audit_sandbox_failed", rollout_id=self.id, step=step, error=str(exc)[:300])
             return False

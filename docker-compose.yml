@@ -79,6 +79,12 @@ x-app-env: &app-env
   SANDBOX_BACKEND: ${SANDBOX_BACKEND:-}
   SANDBOX_IMAGE: ${SANDBOX_IMAGE:-tracely-sandbox:latest}
   SANDBOX_EGRESS_NETWORK: ${SANDBOX_EGRESS_NETWORK:-}
+  # Disk cap per sandbox (e.g. 4G). Only on storage drivers that support it (overlay2 on xfs
+  # with pquota); elsewhere every sandbox create fails. Blank = uncapped.
+  SANDBOX_DISK: ${SANDBOX_DISK:-}
+  # Label on this stack's sandboxes. Blank = derived from DATABASE_URL, plus the compose project
+  # (two stacks on one Docker daemon never reap each other's sandboxes).
+  SANDBOX_OWNER: ${SANDBOX_OWNER:-}
   # Assistant speech mode: realtime voice, browser-direct via ephemeral tokens the backend
   # mints. OpenAI rides OPENAI_API_KEY above; Grok needs its own. Blank = provider hidden.
   XAI_API_KEY: ${XAI_API_KEY:-}

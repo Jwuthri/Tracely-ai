@@ -6,7 +6,8 @@
 # Read before enabling. The worker gets the Docker socket, which is root on this host: anything
 # that takes over the worker takes over the machine. That is acceptable on your own laptop or a
 # single-tenant box you operate; it is not acceptable on a deployment strangers can sign up to
-# (the backend refuses to boot with SANDBOX_BACKEND=docker + ALLOW_PUBLIC_SIGNUP in prod).
+# (the backend refuses to boot with SANDBOX_BACKEND=docker unless AUTH_MODE is dev, or local with
+# ALLOW_PUBLIC_SIGNUP off).
 # The sandboxes themselves get no capabilities and no access to this socket.
 #
 # Network. By default a sandbox has none. An audit set to "allowlisted web access" is attached to

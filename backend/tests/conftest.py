@@ -200,3 +200,15 @@ def purges(monkeypatch):
     calls: list[tuple] = []
     monkeypatch.setattr(purge_service, "schedule_purge", lambda pid, before=None: calls.append((pid, before)))
     return calls
+
+
+@pytest.fixture(autouse=True)
+def dropped_snapshots(monkeypatch):
+    """A finished audit rollout deletes its sandbox snapshots (`s3.delete_audit_snapshots`).
+    Unstubbed, every sandbox test would reach for a real S3 endpoint. The list records
+    `(project_id, rollout_id)` so tests can assert the cleanup itself."""
+    from tracely.infrastructure.blob import s3
+
+    calls: list[tuple] = []
+    monkeypatch.setattr(s3, "delete_audit_snapshots", lambda pid, rid: calls.append((pid, rid)) or 0)
+    return calls
