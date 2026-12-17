@@ -6,6 +6,7 @@ behind every test: the machine always matches the transcript, and no command run
 
 from __future__ import annotations
 
+import test_audit_service as base
 from test_audit_service import (
     PROJECT,
     SANDBOX_SCRIPT,
@@ -13,14 +14,14 @@ from test_audit_service import (
     _rollouts,
     _run_to_end,
     _sandbox_run,
-    db,  # noqa: F401 — fixtures
-    world,  # noqa: F401
 )
 
 from tracely.domain.audit import state as st
 from tracely.infrastructure.db import models
 from tracely.infrastructure.db import repositories as repo
 from tracely.services import audit_service
+
+db, world = base.db, base.world  # the service tests' fixtures, shared
 
 
 def _calls(*commands: str, write: str = "") -> dict:
