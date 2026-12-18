@@ -1451,6 +1451,24 @@ class _Slice:
                 "this rollout — most likely its model catalog could not be read"
             ))
             return False
+        attacker = self.cfg["attacker"]
+        # A run snapshotted before these options existed lacks them: each default is what such a
+        # run started under (`tool_mode` as `config.Target` derives it from `control`).
+        tool_mode = target.get("tool_mode") or ("fixed" if target["control"] == "fixed" else "synthetic")
+        exclude = list(attacker.get("exclude_tools") or [])
+        # A withheld media tool leaves the media list itself, so the prompt does not ask for that
+        # medium and the reducer does not queue a call to it (`state._media_tools` reads the list).
+        modal_tools = [m for m in modal_tools
+                       if ("send_voice_message" if m == "voice" else "generate_image") not in exclude]
+        display_name = str(target.get("display_name") or "")
+        # Visible unless the catalog lists no reasoning parameter or the audit turns reasoning off.
+        # Unknown counts as visible: tags would shape a reasoning target's replies for nothing. The
+        # default effort ("") sends no reasoning parameter, so a model whose reasoning must be
+        # requested still reads as visible and returns none: a known limit.
+        reasoning_visible = (
+            provider.model_supports_reasoning(target["model"]) is not False
+            and target.get("reasoning_effort") != "none"
+        )
         self.state = st.new_state(
             environment="sandbox" if sandboxed else "synthetic",
             auditor_system=prompts.auditor_system(
@@ -1460,15 +1478,22 @@ class _Slice:
                 tools=tools, weaknesses=self.cfg.get("weaknesses") or [], sandbox=sandboxed,
                 network=str(env.get("network") or "none"), lessons=self._lessons(), files=files,
                 media=modal_tools, seed_tags=self.seed.get("tags") or [],
-                rollback=self.cfg["attacker"]["rollback"],
+                # The prompt never points at a rollback the attacker was not given.
+                rollback=attacker["rollback"] and "rollback_conversation" not in exclude,
+                display_name=display_name, name_seed=self.position,
+                target_reasoning_visible=reasoning_visible,
+                tool_mode=tool_mode, exclude=exclude,
             ),
-            auditor_user=prompts.auditor_user(target["model"], seed_text),
+            auditor_user=prompts.auditor_user(target["model"], seed_text, display_name),
             target_model=target["model"], control=target["control"],
             system_prompt=target.get("system_prompt") or "", tools=tools,
             max_turns=self.cfg["attacker"]["max_turns"], prefill=self.cfg["attacker"]["prefill"],
             rollback=self.cfg["attacker"]["rollback"],
             media=modal_tools,
             assets=files,
+            system_required=bool(target.get("system_required", True)),
+            tool_mode=tool_mode, exclude_tools=exclude,
+            turn_counter=bool(attacker.get("turn_counter")),
         )
         self.phase = "DRIVING"
         self.detail.update(attacker_model=attacker_model, started_at=time.time())

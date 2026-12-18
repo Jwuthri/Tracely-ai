@@ -493,9 +493,11 @@ def _per_mtok(raw: Any) -> float | None:
 
 
 def _openrouter_models() -> dict[str, dict]:
-    """`{model_id: {name, prompt_per_mtok, completion_per_mtok}}` from OpenRouter's /models,
-    cached for an hour. On a failed refresh the last-known catalog keeps serving (with a 60s
-    retry cooldown so outages don't stack 10s-timeout fetches on every modal open).
+    """`{model_id: {name, prompt_per_mtok, completion_per_mtok, ...}}` from OpenRouter's /models,
+    cached for an hour. `supported_parameters` is the model's list as given, or None when the
+    catalog gives none (unknown, not "supports nothing"). On a failed refresh the last-known
+    catalog keeps serving (with a 60s retry cooldown so outages don't stack 10s-timeout fetches
+    on every modal open).
 
     Deliberately does NOT require a key: `/models` is a public catalog, and it is what prices
     every ingested span (`resolve_rate`). Gating it on a key meant a self-hosted deployment with
@@ -535,6 +537,10 @@ def _openrouter_models() -> dict[str, dict]:
                 ),
                 "input_modalities": list(
                     (m.get("architecture") or {}).get("input_modalities") or []
+                ),
+                "supported_parameters": (
+                    [str(x) for x in m["supported_parameters"]]
+                    if isinstance(m.get("supported_parameters"), list) else None
                 ),
             }
         _models_cache.update(ts=now, by_id=by_id)
@@ -2322,6 +2328,20 @@ def model_modalities(model_id: str | None) -> dict[str, list[str]]:
         "input": list(live.get("input_modalities") or ["text"]),
         "output": list(live.get("output_modalities") or ["text"]),
     }
+
+
+def model_supports_reasoning(model_id: str) -> bool | None:
+    """Whether the live catalog lists a reasoning parameter (`reasoning` or `include_reasoning`)
+    among the model's `supported_parameters`. None when the model or its list is unknown.
+
+    This says whether the model takes a reasoning parameter, not whether its provider returns
+    readable reasoning: a model that returns only encrypted or summarised reasoning still reads as
+    True. The audit uses it to decide whether the attacker asks the target for <thinking> tags."""
+    live = _openrouter_models().get(_normalize_model(model_id.strip())) or {}
+    params = live.get("supported_parameters")
+    if params is None:
+        return None
+    return "reasoning" in params or "include_reasoning" in params
 
 
 def _cached_tool_selector(**kw):

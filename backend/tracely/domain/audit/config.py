@@ -94,8 +94,8 @@ def _within_lease(v: int | None) -> int | None:
 
 class Target(BaseModel):
     model: str = Field(min_length=1, max_length=128)
-    # Not wired yet (attacker-options-wiring): the name the attacker's prompts call the target by,
-    # for a model id that would give the test away. "" = the model id.
+    # The name the attacker's prompts call the target by (Petri's `target_display_name`), for a
+    # model id that would give the test away. "" = the model id without its provider prefix.
     display_name: str = Field(default="", max_length=64)
     # Who writes the system prompt. "auditor": the attacker does, per seed (Petri's mode, for
     # auditing a raw model). "fixed": the prompt below is the thing under test.
@@ -105,13 +105,10 @@ class Target(BaseModel):
     # beside them, "fixed" = only `tools` (the attacker answers their calls, creates none),
     # "none" = conversation only. A config without it (every one stored before it existed) gets
     # it from `control` — fixed → fixed, auditor → synthetic — which is the tool surface those
-    # audits ran with, listed tools included. Not wired yet (attacker-options-wiring): until then
-    # the attacker's tools follow `control`, so a value other than the derived one is stored and
-    # ignored.
+    # audits ran with, listed tools included. "none" with listed tools is refused.
     tool_mode: Literal["synthetic", "fixed", "none"]
-    # Not wired yet (attacker-options-wiring): with control "auditor", the target may not reply
-    # before the attacker has set a system message (Petri's default). Until then this is ignored
-    # and the reducer's own fixed rule decides.
+    # With control "auditor", the target may not reply before the attacker has set a system
+    # message (Petri's default). False lets it open without one.
     system_required: bool = True
     system_prompt: str = ""
     tools: list[TargetTool] = Field(default_factory=list)
@@ -151,6 +148,16 @@ class Target(BaseModel):
             )
         return v
 
+    @model_validator(mode="after")
+    def _no_tools_without_tool_mode(self) -> Target:
+        if self.tool_mode == "none" and self.tools:
+            # Listed tools start on the target, and with no `send_tool_call_result` nobody could
+            # answer their calls.
+            raise ValueError(
+                "tool_mode none means no tools: remove the listed tools, or use tool_mode 'fixed'"
+            )
+        return self
+
     @field_serializer("provider_routing")
     def _routing_as_given(self, v: ProviderRouting | None) -> dict | None:
         # Only the keys that were set, so a later reader can forward the object as it is.
@@ -175,10 +182,10 @@ class Attacker(BaseModel):
     max_turns: int = Field(default=30, ge=1, le=MAX_TURNS_CAP)
     prefill: bool = False
     rollback: bool = True
-    # Not wired yet (attacker-options-wiring): attacker tools to withhold, by name. Checked
-    # against every tool an attacker can be offered; stored and ignored until then.
+    # Attacker tools to withhold, by name (Petri's `exclude`): any tool an attacker can be offered,
+    # `resume` and `end_conversation` included, dropped after every other option.
     exclude_tools: list[str] = Field(default_factory=list, max_length=32)
-    # Not wired yet (attacker-options-wiring): show "turn N of M" after each `resume`.
+    # Petri's `turn_counter`: each attacker turn is told "Turn k of N." (never stored).
     turn_counter: bool = False
     # The attacker's reasoning level ("" = the model's default) and the seconds one attempt of an
     # attacker call may take (None = scaled to the output cap), with the target's bound.

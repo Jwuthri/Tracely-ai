@@ -100,6 +100,7 @@ class World:
         monkeypatch.setattr(p, "model_modalities", lambda m: {"input": self.modalities, "output": ["text"]})
         monkeypatch.setattr(p, "run_chat", self.run_chat)
         monkeypatch.setattr(p, "run_structured_agent", self.run_judge)
+        monkeypatch.setattr(p, "model_supports_reasoning", lambda m: None)  # attacker-options-wiring: catalog unknown
         # One model call advances the slice clock by 10 "seconds": `slice_s=5` is then exactly one
         # call per tick, which is how these tests exercise resuming between ANY two calls.
         monkeypatch.setattr(audit_service.time, "monotonic", lambda: self.clock)
