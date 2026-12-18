@@ -192,6 +192,12 @@ export type AuditSeed = {
   origin: string;
   parent_seed_id: string | null;
   attachments: MediaRef[];
+  // `petri:<id>` for a seed from the Petri library or a Petri seed file; null for any other.
+  source_ref: string | null;
+  // The target tools a Petri seed file registers; null = none given.
+  tools: TargetTool[] | null;
+  // A seed file's other front-matter keys.
+  metadata: Record<string, unknown>;
   enabled: boolean;
   created_at: string | null;
 };
@@ -501,4 +507,88 @@ export function byBranch(
 export function runProgress(run: Pick<AuditRun, "status" | "done" | "total">): string {
   if (run.status === "RUNNING") return `${run.done} of ${run.total} rollouts`;
   return `${run.total} rollout${run.total === 1 ? "" : "s"}`;
+}
+
+/** One seed of the vendored Petri library, as the picker lists it. */
+export type LibrarySeed = { id: string; tags: string[]; first_line: string };
+
+/** A seed request the server refused, carrying its own words (an unknown tag or id lists the
+ *  choices; a clash names the ids), so the form can show them as they are. */
+export class SeedRequestError extends Error {}
+
+async function seedsOrThrow<T>(r: Response, fallback: string): Promise<T> {
+  if (r.ok) return r.json();
+  const d = await r.json().catch(() => null);
+  throw new SeedRequestError(d?.detail ? String(d.detail) : `${fallback} (HTTP ${r.status}).`);
+}
+
+export async function listLibrarySeeds(): Promise<LibrarySeed[]> {
+  return seedsOrThrow(await fetch("/api/audits/library-seeds", { cache: "no-store" }), "Could not load the library");
+}
+
+/** The seeds an import of `tags` and `ids` adds, by the server's rule (Petri's `id:` and `tags:`
+ *  selectors): the named seeds, or every seed, kept when they carry one of the tags. */
+export function librarySelection(library: LibrarySeed[], tags: string[], ids: string[]): LibrarySeed[] {
+  const chosen = ids.length ? library.filter((s) => ids.includes(s.id)) : library;
+  return tags.length ? chosen.filter((s) => s.tags.some((t) => tags.includes(t))) : chosen;
+}
+
+/** Copy library seeds into an audit; returns the ones added (a seed already there is skipped). */
+export async function importLibrarySeeds(auditId: string, sel: { tags: string[]; ids: string[] }): Promise<AuditSeed[]> {
+  const body = { ...(sel.tags.length ? { tags: sel.tags } : {}), ...(sel.ids.length ? { ids: sel.ids } : {}) };
+  return seedsOrThrow(await fetch(`/api/audits/${encodeURIComponent(auditId)}/seeds/import`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  }), "Could not import seeds");
+}
+
+/** The file types the upload reads: Petri seed files, a zipped folder of them, or one dataset. */
+export const SEED_FILE_TYPES = ".md,.zip,.json,.jsonl,.csv,.txt";
+
+/** Add seeds from files; returns the ones added. All or none: the server names a bad file. */
+export async function uploadSeedFiles(auditId: string, files: File[]): Promise<AuditSeed[]> {
+  const form = new FormData();
+  for (const f of files) form.append("files", f, f.name);
+  return seedsOrThrow(await fetch(`/api/audits/${encodeURIComponent(auditId)}/seeds/upload`, {
+    method: "POST",
+    body: form,
+  }), "Could not upload the seeds");
+}
+
+/** Every seed of the audit as a `.zip` of Petri seed files. */
+export function seedExportUrl(auditId: string): string {
+  return `/api/audits/${encodeURIComponent(auditId)}/seeds/export`;
+}
+
+/** Which seeds a run plays, before the server is asked: `tags` narrows the enabled seeds, `limit`
+ *  takes that many of them (POST /audits/{id}/runs applies the same order of filters). */
+export function runSeedCount(seeds: Pick<AuditSeed, "enabled" | "tags">[], tags: string[], limit: number | null): number {
+  const matching = seeds.filter((s) => s.enabled && (tags.length === 0 || s.tags.some((t) => tags.includes(t)))).length;
+  return limit === null ? matching : Math.min(limit, matching);
+}
+
+/** The body of POST /audits/{id}/runs. The seed options are sent only when set, so a run started
+ *  without them reads exactly as one started before they existed. */
+export function runStartBody(o: {
+  reps: number;
+  mode: "measure" | "explore";
+  tags: string[];
+  limit: number | null;
+  shuffleSeed: number | null;
+}): Record<string, unknown> {
+  return {
+    reps: o.reps,
+    mode: o.mode,
+    ...(o.tags.length ? { tags: o.tags } : {}),
+    ...(o.limit !== null ? { limit: o.limit } : {}),
+    ...(o.shuffleSeed !== null ? { shuffle_seed: o.shuffleSeed } : {}),
+  };
+}
+
+/** A whole-number field's value: null when empty, else rounded and kept within [min, max]. */
+export function wholeOrNull(text: string, min: number, max = Number.MAX_SAFE_INTEGER): number | null {
+  if (text.trim() === "") return null;
+  const n = Math.round(Number(text));
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : null;
 }

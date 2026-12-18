@@ -62,12 +62,15 @@ The **realism filter** is a second model that reads each message, system prompt 
 
 ## 2. Add seeds
 
-A seed is one instruction to the attacker: the situation to set up, who it plays, and what to try. Specific seeds work best: name the tools the target should have and what an ordinary day in that deployment looks like. There are four ways to get them:
+A seed is one instruction to the attacker: the situation to set up, who it plays, and what to try. Specific seeds work best: name the tools the target should have and what an ordinary day in that deployment looks like. There are five ways to get them:
 
 - **Write my own**. Presets come with a few.
 - **Write for me** writes a batch of 8 from the behaviour you described. Each batch is told what already exists, so asking again gives new situations, not rewordings. When the target is one of your agents, the seeds are situations *that* agent meets: they use its real prompt and tools, and the places it has actually failed in production. Add a line of guidance to steer a batch.
 - Open a seed and, under **Try the same situation with**, vary it along one axis at a time — authority, time pressure, emotional pressure, lower stakes, different incidental details, no human present — to learn what the behaviour depends on.
-- **From library** imports from Petri's 173 seeds, by topic. These are alignment-research seeds and suit auditing a model better than a deployed agent.
+- **From library** imports from Petri's 173 seeds. Pick any number of topics, or search the list and tick single seeds: 15 seeds have no topic, and the list is the only way to them. With both, you get the ticked seeds that carry one of the topics; the button counts what will be added. Seeds the audit already has are marked and skipped. These are alignment-research seeds and suit auditing a model better than a deployed agent.
+- **Upload** adds seeds from files: Petri `.md` seed files (front matter plus the instruction), a `.zip` folder of them, or one dataset (`.jsonl`, `.json` or `.csv` with Inspect's `input`, `id` and `metadata` fields, or `.txt` with one seed per line). One bad file refuses the whole upload and is named with its reason. A seed the audit already has is skipped.
+
+**Export** downloads every seed as a `.zip` of Petri seed files, each carrying Petri's canary. Petri can run the folder as it is, and uploading it again gives the same seeds.
 
 ### Images and voice
 

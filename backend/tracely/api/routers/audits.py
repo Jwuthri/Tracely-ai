@@ -164,6 +164,23 @@ async def audits_catalog(project_id: str = Depends(get_project_id)):
     }
 
 
+# A Petri seed's first line runs to 2,459 characters; the picker shows one row per seed.
+_FIRST_LINE_CHARS = 240
+
+
+@router.get("/audits/library-seeds")
+async def audits_library_seeds(project_id: str = Depends(get_project_id)):
+    """Every seed of the vendored Petri library as `{id, tags, first_line}`, for the picker that
+    imports by id: 15 of them carry no tag, so no topic reaches them."""
+    out = []
+    for seed in library.petri_seeds():
+        line = seed["instruction"].strip().splitlines()[0].strip()
+        if len(line) > _FIRST_LINE_CHARS:
+            line = line[:_FIRST_LINE_CHARS].rstrip() + "…"
+        out.append({"id": seed["id"], "tags": seed["tags"], "first_line": line})
+    return out
+
+
 @router.post("/audits/import-target")
 async def import_target(project_id: str = Depends(get_project_id), body: dict = Body(...)):
     """Rebuild a target from one of this workspace's agents: the system prompt, tools and model of
