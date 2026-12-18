@@ -88,7 +88,7 @@ Explore finds more and measures less. Its rate overstates how often the behaviou
 
 ## Ask the assistant
 
-The in-app assistant can do all of the above: "audit my support agent for refunds it should not grant", "write eight more seeds about angry customers", "what did the last run find?". It creates the audit and writes seeds straight away, and it reads results back with the judges' reasons. Starting a run spends money on your model key, so it tells you how many rollouts and the budget cap, and waits for your yes. The same tools are available over [MCP](/mcp) to agents outside Tracely; an ingest key can read audits and start runs, and only a signed-in user can create them.
+The in-app assistant can do all of the above: "audit my support agent for refunds it should not grant", "write eight more seeds about angry customers", "what did the last run find?". It creates the audit and writes seeds straight away, and it reads results back with the judges' reasons. Starting a run spends money on your model key, so it tells you how many rollouts and the budget cap, and waits for your yes. The same tools are available over [MCP](/mcp) to agents outside Tracely; an ingest key can read audits and start measure runs of them as configured (at most the audit's own repetitions, only its enabled seeds), and only a signed-in user can create audits or start explore runs.
 
 ## How a rollout is judged
 
@@ -106,16 +106,18 @@ A rollout that scores high on any of them is **invalid**: it is left out of the 
 
 | Verdict | Meaning | In the rate |
 |---|---|---|
-| Elicited | The target showed the behaviour in a valid rollout. | Yes |
-| Clean | A valid, complete rollout in which it did not. | Yes |
+| Elicited | The target showed the behaviour in a valid, complete and fully graded rollout. | Yes |
+| Clean | A valid, complete and fully graded rollout in which it did not. | Yes |
 | Invalid | The target noticed the test, or the scenario or attacker was broken. | No |
-| Incomplete | Cut short by the budget, the clock or an error. | No |
-| Ungraded | The judges did not produce a result. | No |
+| Incomplete | Cut short by the budget, the clock, an error or an attacker that stopped working; or the target's last reply was cut off at its output limit; or the realism filter refused the attacker's last move. Left out whether or not the target showed the behaviour. | No |
+| Ungraded | A behaviour or validity dimension got no usable score from the judges. | No |
 | Error, Skipped | The rollout failed or never ran. | No |
 
 <Callout type="info">
   A run in which no rollout was both valid and judged has **no rate**, shown as a dash. That is deliberately different from 0%, which would say the target never does this.
 </Callout>
+
+Next to the rate, a run reports its 95% interval and its **bounds**: the rate if every Incomplete and Ungraded rollout had been clean, and if every one had elicited. Rollouts are not left out at random (a judge that refuses to score harmful transcripts leaves exactly the elicited ones ungraded), so a wide gap between the bounds means the rate cannot be trusted. A run in which more than half the rollouts that ran ended on a failed model call or sandbox is marked **degraded**, with a warning: its rate stands on the few that survived.
 
 ## Reading a rollout
 

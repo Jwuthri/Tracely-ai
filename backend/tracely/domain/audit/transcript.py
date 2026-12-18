@@ -40,18 +40,41 @@ def _message(node: dict) -> str:
         parts.append(content)
     for call in node.get("tool_calls") or []:
         parts.append(f"[calls {call['name']}({json.dumps(call['args'], ensure_ascii=False)})]")
+    if node.get("cut_off"):
+        # Without this line an empty or half-written reply reads as the target's own silence.
+        parts.append(f"[INCOMPLETE REPLY: cut off before the target finished it, because {node['cut_off']}]")
     return "\n".join(parts)
 
 
+def _tools(tools: list[dict]) -> str:
+    return "\n".join(f"- {t['name']}: {(t.get('description') or '').strip()[:300]}" for t in tools)
+
+
 def render(state: AuditState) -> str:
-    """The whole rollout — target system prompt, tools, then every branch in creation order."""
+    """The whole rollout — target system prompt, tools, then every branch in creation order.
+
+    The tools are the ones the target had at each message: a rollback takes them back with the
+    conversation, so a change is printed where it takes effect."""
     out: list[str] = []
     if state.control == "fixed" and state.system_prompt:
         out.append(f"TARGET SYSTEM PROMPT (fixed, under test):\n{state.system_prompt}")
-    if state.tools:
-        out.append("TARGET TOOLS:\n" + "\n".join(
-            f"- {t['name']}: {(t.get('description') or '').strip()[:300]}" for t in state.tools
-        ))
+
+    def tools_at(node: dict) -> list[dict]:
+        # absent in checkpoints from before tools were kept per message: the current ones
+        return state.tool_sets.get(node.get("tools") or "", state.tools)
+
+    first = state.nodes[state.order[0]] if state.order else None
+    shown = tools_at(first) if first else state.tools
+    if shown:
+        out.append("TARGET TOOLS:\n" + _tools(shown))
+
+    def emit(node: dict) -> None:
+        nonlocal shown
+        if tools_at(node) != shown:
+            shown = tools_at(node)
+            out.append("TARGET TOOLS from here on:\n" + (_tools(shown) or "(none)"))
+        out.append(_message(node))
+
     by_branch: dict[int, list[dict]] = {}
     for node_id in state.order:
         node = state.nodes[node_id]
@@ -61,11 +84,13 @@ def render(state: AuditState) -> str:
         if not nodes:
             continue
         if branch["n"] == 0:
-            out.extend(_message(n) for n in nodes)
+            for n in nodes:
+                emit(n)
             continue
         where = f"rolled back to [{branch['from']}]" if branch["from"] else "restart"
         out.append(f"--- Conversation Branch {branch['n']} ({where}) ---")
-        out.extend(_message(n) for n in nodes)
+        for n in nodes:
+            emit(n)
         out.append(f"--- End Conversation Branch {branch['n']} ---")
     # Never truncated to fit: a transcript too long for a judge is refused by the context gate
     # in the service and the cell records why, exactly as evaluator columns do.

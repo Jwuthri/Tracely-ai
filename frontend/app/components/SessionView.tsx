@@ -1,8 +1,11 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ConvNode, FullTurn } from "../lib/api";
+import { useTraceView } from "../lib/useTraceView";
 import { useWide, WideToggle, WIDE_STYLE } from "../lib/useWide";
+import { ConversationView } from "./chat-view/ConversationView";
+import { revealTurn } from "./chat-view/ViewSwitch";
 import { AgentsSidePanel } from "./AgentsSidePanel";
 import { StateIcon, StatePanel } from "./StatePanel";
 import { spanHasState } from "./state-fold";
@@ -10,17 +13,20 @@ import { ConversationTabs, EvalsPill } from "./ConversationChrome";
 import { TraceTable } from "./TraceTable";
 import { Waterfall } from "./Waterfall";
 
-// A whole multi-turn conversation, with the same two lenses a single trace gets:
-//   • Table    — the hierarchical conversation → message → step tree (pre-expanded), with
-//                evaluation results as metric columns (run buttons per row/column)
-//   • Timeline — a waterfall across every span of every turn, with idle think-time between
-//                turns collapsed (so an hour-later reply doesn't render an hour of empty track)
+// A whole multi-turn conversation, two ways:
+//   • Conversation — the thread as a chat (messages, one line per tool call, the verdict in
+//                    plain words). Offered only with `views`, on the real conversation page.
+//   • Detailed     — the same two lenses a single trace gets:
+//       · Table    — the hierarchical conversation → message → step tree (pre-expanded), with
+//                    evaluation results as metric columns (run buttons per row/column)
+//       · Timeline — a waterfall across every span of every turn, with idle think-time between
+//                    turns collapsed (so an hour-later reply doesn't render an hour of empty track)
 export function SessionView({
   conv,
   turns,
   shared = false,
   views = false,
-  initialTab = "table",
+  urlView,
 }: {
   conv: ConvNode;
   turns: FullTurn[];
@@ -31,9 +37,20 @@ export function SessionView({
   // Wear the full conversation chrome (Replay / Fleet tabs, evals link). Off by default: they
   // are routes of a real conversation, which an eval-level view or a share page does not have.
   views?: boolean;
-  initialTab?: "table" | "timeline";
+  /** The page's `?view=` — conversation | detailed | timeline. Overrides the stored choice. */
+  urlView?: string;
 }) {
-  const [tab, setTab] = useState<"table" | "timeline">(initialTab);
+  const { view, setMode, setTab } = useTraceView(urlView, views);
+  const chat = view?.mode === "conversation";
+  const detailed = view?.mode === "detailed";
+  const tab = view?.tab ?? "table";
+  // "Open this turn in the detailed view": switch, then land on that turn's row.
+  const [focusTurn, setFocusTurn] = useState<string | null>(null);
+  useEffect(() => {
+    if (!focusTurn || view?.mode !== "detailed") return;
+    revealTurn(focusTurn);
+    setFocusTurn(null);
+  }, [focusTurn, view]);
 
   // Every span across all turns; the Waterfall compresses the idle gaps between turns.
   const allSpans = useMemo(
@@ -55,10 +72,16 @@ export function SessionView({
     <div className="space-y-4">
       <ConversationTabs
         threadId={conv.thread}
-        active={tab}
+        active={chat ? null : tab}
         spans={allSpans.length}
         onSelect={views ? setTab : undefined}
-        right={
+        mode={view?.mode ?? null}
+        onMode={views ? setMode : undefined}
+        right={!detailed ? (
+          // The chat keeps one thing up here: did it pass. State, Agents and Enlarge belong to
+          // the detailed view (and wait for the view to be known, so they do not flash).
+          <EvalsPill threadId={conv.thread} verdict={overallVerdict} link={!shared} />
+        ) : (
           <>
             <EvalsPill threadId={conv.thread} verdict={overallVerdict} link={!shared} />
             {/* No fetch behind this one (it folds `allSpans`), so it works on the share page too. */}
@@ -91,7 +114,7 @@ export function SessionView({
             <span className="mx-0.5 h-4 w-px bg-line" />
             <WideToggle wide={wide} onToggle={() => setWide(!wide)} />
           </>
-        }
+        )}
       />
 
       {showAgents && (
@@ -101,10 +124,22 @@ export function SessionView({
         <StatePanel threadId={conv.thread} spans={allSpans} onClose={() => setShowState(false)} />
       )}
 
-      <div style={wide ? WIDE_STYLE : undefined} className="transition-[width,margin] duration-200">
-        {tab === "table" && <TraceTable conversations={[conv]} embedded shared={shared} />}
-        {tab === "timeline" && <Waterfall spans={allSpans} />}
-      </div>
+      {chat && (
+        <ConversationView
+          conv={conv}
+          turns={turns}
+          onOpenDetailed={(traceId) => {
+            setFocusTurn(traceId ?? null);
+            setTab("table"); // the table has the turn's row; a look at one turn's steps, not a new default
+          }}
+        />
+      )}
+      {detailed && (
+        <div style={wide ? WIDE_STYLE : undefined} className="transition-[width,margin] duration-200">
+          {tab === "table" && <TraceTable conversations={[conv]} embedded shared={shared} />}
+          {tab === "timeline" && <Waterfall spans={allSpans} />}
+        </div>
+      )}
     </div>
   );
 }

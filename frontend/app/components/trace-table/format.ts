@@ -411,3 +411,36 @@ export function imageSrc(b: unknown): string | null {
   }
   return null;
 }
+
+// ── content blocks ───────────────────────────────────────────────────────────────
+// One block of a message's content, whichever provider spelled it. Pure, so the table's cells and
+// the conversation view's bubbles classify a block the same way.
+export type Part =
+  | { kind: "text"; text: string }
+  | { kind: "image"; url?: string; label: string }
+  | { kind: "file"; url?: string; label: string }
+  | { kind: "json"; data: unknown };
+
+export function classifyBlock(b: unknown): Part {
+  if (typeof b === "string") return { kind: "text", text: b };
+  if (b && typeof b === "object") {
+    const o = b as Record<string, unknown>;
+    const type = String(o.type ?? "").toLowerCase();
+    const src = (o.source ?? {}) as Record<string, unknown>;
+    if (type.includes("image") || o.image_url || o.image || src.media_type || (src.type === "base64")) {
+      const url = imageSrc(b);
+      // No src we can render (unknown provider shape, non-http scheme) — show the raw block rather
+      // than a mute "image" chip that hides what actually arrived.
+      if (!url) return { kind: "json", data: b };
+      return { kind: "image", url, label: (src.media_type as string) ?? (o.mime_type as string) ?? "image" };
+    }
+    if (type.includes("file") || type.includes("document") || o.file || o.filename || o.file_id) {
+      const file = (o.file ?? {}) as Record<string, unknown>;
+      const name = (o.filename as string) ?? (file.filename as string) ?? (o.name as string) ?? (o.file_id as string) ?? "file";
+      const furl = (o.url as string) ?? (o.file_url as string) ?? (file.url as string) ?? (src.url as string);
+      return { kind: "file", url: typeof furl === "string" ? furl : undefined, label: String(name) };
+    }
+    if (type.includes("text") || typeof o.text === "string") return { kind: "text", text: String(o.text ?? o.content ?? "") };
+  }
+  return { kind: "json", data: b };
+}
