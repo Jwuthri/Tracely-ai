@@ -443,6 +443,11 @@ class GitHub:
         except urllib.error.HTTPError as e:
             print(f"github {method} {path} -> {e.code}: {e.read().decode()[:300]}")
             return None
+        except OSError as e:  # URLError, a refused connection, a read timeout
+            # Reporting to GitHub is a side channel: it must never turn the gate's own verdict
+            # into a crash (an unreachable GitHub used to make a PASS exit 1 with a traceback).
+            print(f"warning: github {method} {path} failed: {getattr(e, 'reason', e)}")
+            return None
 
     def commit_status(
         self, repo: str, sha: str, state: str, description: str, target_url: str,
@@ -897,6 +902,9 @@ def cmd_replay(args: argparse.Namespace) -> int:
         detail = e.read().decode()[:200]
         print(f"replay error: {e.code} {detail}{_auth_hint(api, key) if e.code == 401 else ''}")
         return 2
+    except OSError as e:
+        print(f"replay error: cannot reach Tracely at {api}: {getattr(e, 'reason', e)}")
+        return 2
     cases = suite.get("cases", [])
     only = getattr(args, "case", None)
     if only:
@@ -988,11 +996,19 @@ def cmd_replay(args: argparse.Namespace) -> int:
     if args.pr is not None:
         pr = args.pr
     # explicit pairing for the entrypoint path; digest matching WITHIN this run for --cmd
-    data = trigger_gate(
-        api, key, agent, args.env, sha or "", pr, candidates=pairings or None,
-        run_id=run_id, failed=failed or None, execution_mode=execution_mode,
-        case_ids=[c["id"] for c in cases] if only else None,
-    )
+    try:
+        data = trigger_gate(
+            api, key, agent, args.env, sha or "", pr, candidates=pairings or None,
+            run_id=run_id, failed=failed or None, execution_mode=execution_mode,
+            case_ids=[c["id"] for c in cases] if only else None,
+        )
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode()[:300]
+        print(f"replay error: {e.code} {detail}{_auth_hint(api, key) if e.code == 401 else ''}")
+        return 2
+    except OSError as e:
+        print(f"replay error: cannot reach Tracely at {api}: {getattr(e, 'reason', e)}")
+        return 2
 
     render_console(data, sha)
     write_step_summary(render_markdown(data, web_url, sha, args.status_context))
