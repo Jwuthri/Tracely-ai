@@ -661,7 +661,10 @@ class LLMJudgeEvaluator(Evaluator):
                 continue
             except Exception as exc:
                 log.warning("llm_judge_failed", evaluator=self.score_name, level=self.level, error=str(exc))
-                return self._error(info["id"], exc)
+                error = self._error(info["id"], exc)
+                if isinstance(exc, provider.DecisionIncompleteError):
+                    return self._attach_usage(error, exc.usage)
+                return error
             if result is not None and i > 0:
                 note = f"[graded by fallback {info['id']}: input exceeded {attempts[0] or 'the default model'}'s context]"
                 result.comment = f"{note} {result.comment}".strip()[:500]

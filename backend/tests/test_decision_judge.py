@@ -244,6 +244,217 @@ def test_multilabel_unanswered_label_is_a_visible_error(monkeypatch):
     assert (r.string_value, r.verdict, r.graded) == ("Error", "ERROR", False) and "unanswered" in r.comment
 
 
+@pytest.mark.parametrize(
+    "receipt, status, counts, cost_status, cost",
+    [
+        pytest.param(
+            {"input_tokens": 300, "output_tokens": 20, "cost": 0.0000126},
+            "reported",
+            (300, 20),
+            "reported",
+            0.0000126,
+            id="reported",
+        ),
+        pytest.param(
+            {"input_tokens": 0, "output_tokens": 0, "cost": 0},
+            "reported",
+            (0, 0),
+            "reported",
+            0.0,
+            id="zero",
+        ),
+        pytest.param(None, "unknown", None, "unknown", None, id="absent"),
+        pytest.param(
+            {"input_tokens": -1, "output_tokens": 2},
+            "invalid",
+            None,
+            "unknown",
+            None,
+            id="negative",
+        ),
+        pytest.param(
+            {"input_tokens": 2.9, "output_tokens": 0},
+            "invalid",
+            None,
+            "unknown",
+            None,
+            id="fractional",
+        ),
+        pytest.param(
+            {"input_tokens": True, "output_tokens": False},
+            "invalid",
+            None,
+            "unknown",
+            None,
+            id="boolean",
+        ),
+        pytest.param({"unexpected": 123}, "unknown", None, "unknown", None, id="unrelated"),
+        pytest.param({"cost": 0.0000126}, "unknown", None, "reported", 0.0000126, id="cost-only"),
+        pytest.param({"input_tokens": 300}, "unknown", None, "unknown", None, id="missing-output"),
+        pytest.param(
+            {"input_tokens": 2**63, "output_tokens": 1},
+            "invalid",
+            None,
+            "unknown",
+            None,
+            id="int64-overflow",
+        ),
+        pytest.param(
+            {"input_tokens": 2**63 - 1, "output_tokens": 1},
+            "invalid",
+            None,
+            "unknown",
+            None,
+            id="sum-overflow",
+        ),
+        pytest.param(
+            {"input_tokens": 300, "output_tokens": 20, "cost": -0.01},
+            "reported",
+            (300, 20),
+            "invalid",
+            None,
+            id="negative-cost",
+        ),
+        pytest.param({"input_tokens": "bad"}, "invalid", None, "unknown", None, id="invalid-count"),
+        pytest.param(
+            {"input_tokens": 2**63 - 1, "output_tokens": 0},
+            "reported",
+            (2**63 - 1, 0),
+            "unknown",
+            None,
+            id="int64-max",
+        ),
+        pytest.param(
+            {"input_tokens": "300", "output_tokens": 20},
+            "invalid",
+            None,
+            "unknown",
+            None,
+            id="numeric-string",
+        ),
+        pytest.param(
+            {"input_tokens": 1, "output_tokens": 2, "cost": True},
+            "reported",
+            (1, 2),
+            "invalid",
+            None,
+            id="boolean-cost",
+        ),
+        pytest.param(
+            {"input_tokens": -1, "output_tokens": 2, "cost": 0.01},
+            "invalid",
+            None,
+            "reported",
+            0.01,
+            id="invalid-count-valid-cost",
+        ),
+        pytest.param([], "invalid", None, "invalid", None, id="non-object"),
+        pytest.param(
+            {"input_tokens": 1, "output_tokens": 2, "cost": float("nan")},
+            "reported",
+            (1, 2),
+            "invalid",
+            None,
+            id="nan-cost",
+        ),
+        pytest.param(
+            {"input_tokens": 1, "output_tokens": 2, "cost": float("inf")},
+            "reported",
+            (1, 2),
+            "invalid",
+            None,
+            id="infinite-cost",
+        ),
+        pytest.param(
+            {"input_tokens": 1, "output_tokens": 2, "cost": 10**400},
+            "reported",
+            (1, 2),
+            "invalid",
+            None,
+            id="overflow-cost",
+        ),
+    ],
+)
+def test_incomplete_decision_keeps_reported_usage_without_a_verdict(
+    monkeypatch,
+    receipt,
+    status,
+    counts,
+    cost_status,
+    cost,
+):
+    from tracely.domain import introspection
+    from tracely.infrastructure.clickhouse import score_writer as ch
+    from tracely.infrastructure.spans import score_writer as pg
+    from tracely.otel import parse_otlp_traces_json
+
+    data = {"answers": {"l0": {"type": "noul", "noul": 0.9}}}
+    if receipt is not None:
+        data["usage"] = receipt
+    # Raw bytes let the fake provider return even non-finite, malformed JSON numbers.
+    fake = _install(monkeypatch, _Decisions(httpx.Response(200, content=json.dumps(data).encode())))
+    rec = introspection.Recording(kind=introspection.EVAL, subject_id="t1", name="test")
+    monkeypatch.setattr(introspection, "active", lambda: rec)
+
+    [r] = _judge().run(_ctx([_span()]), dict(MULTILABEL))
+
+    assert (r.string_value, r.verdict, r.graded, r.error) == ("Error", "", False, True)
+    assert len(fake.requests) == 1
+    [step] = rec.steps
+    assert "unanswered" in step.error
+    output = json.loads(step.output)
+    assert output["usage_status"] == status and output["cost_status"] == cost_status
+    expected = {}
+    if counts is not None:
+        inp, out = counts
+        expected = {
+            "input_tokens": inp,
+            "output_tokens": out,
+            "total_tokens": inp + out,
+            "model": JEV,
+        }
+        if cost is not None:
+            expected["cost_usd"] = cost
+        assert r.usage == step.tokens == output["usage"] == expected
+    else:
+        assert not r.usage and not step.tokens and "usage" not in output
+        assert output.get("reported_cost_usd") == cost
+
+    # Execute both real score writers, intercepting only their final database writes.
+    ch_rows, pg_rows = [], []
+    monkeypatch.setattr(
+        ch,
+        "insert_rows",
+        lambda client, table, cols, rows: ch_rows.extend(dict(zip(cols, row)) for row in rows),
+    )
+    monkeypatch.setattr(pg.ScoreWriter, "_write", lambda self, rows: pg_rows.extend(rows))
+    ch.ScoreWriter(client=object()).write_eval_scores("p", "t1", "run-1", [r])
+    pg.ScoreWriter().write_eval_scores("p", "t1", "run-1", [r])
+    metadata = (
+        {
+            "eval.input_tokens": str(counts[0]),
+            "eval.output_tokens": str(counts[1]),
+            "eval.total_tokens": str(sum(counts)),
+            "eval.model": JEV,
+        }
+        if counts
+        else {}
+    )
+    assert ch_rows[0]["metadata"] == json.loads(pg_rows[0]["metadata"]) == metadata
+    assert ch_rows[0]["id"] == pg_rows[0]["id"]
+    assert ch_rows[0]["verdict"] == pg_rows[0]["verdict"] == ""
+
+    events = [
+        event
+        for body in introspection.payload(rec).values()
+        for event in parse_otlp_traces_json(json.dumps(body).encode(), "p")
+    ]
+    [generation] = [event for event in events if event["type"] == "GENERATION"]
+    assert generation["usage_details"] == (
+        {k: v for k, v in zip(("input", "output"), counts) if v} if counts else {}
+    )
+
+
 def test_multilabel_fallback_selects_labels(monkeypatch):
     _install(
         monkeypatch,
