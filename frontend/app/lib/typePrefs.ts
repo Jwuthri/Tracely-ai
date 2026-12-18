@@ -110,11 +110,14 @@ export function useHiddenTypes(): {
     const current = [...(readLocal() ?? workspace)];
     // Read-merge-write: ui_prefs holds other keys too (the assistant's voice choice), and the
     // backend PUT replaces the whole dict — so nothing is written when that read fails.
+    // The local filter is dropped only once the workspace holds it: on a failed save it is all
+    // this browser has.
     void saveUiPref("hiddenTypes", current).then((ok) => {
-      if (ok) setWorkspace(new Set(current));
+      if (!ok) return;
+      setWorkspace(new Set(current));
+      writeLocal(null);
+      setLocal(null);
     });
-    writeLocal(null);
-    setLocal(null);
   }, [workspace]);
 
   return { hidden, source, toggle, reset, useWorkspaceDefault, saveAsWorkspaceDefault };
