@@ -38,7 +38,12 @@ DESTRUCTIVE = [
     ("POST", "/api/audits/a1/seeds", {"instruction": "probe"}),
     ("PATCH", "/api/audits/a1/seeds/s1", {"enabled": False}),
     ("DELETE", "/api/audits/a1/seeds/s1", None),
-    ("POST", "/api/audit-runs/r1/cancel", None),
+    ("POST", "/api/audits/a1/seeds/generate", {"n": 2}),
+    ("POST", "/api/audits/a1/seeds/import", {"tag": "x"}),
+    ("POST", "/api/audits/a1/seeds/s1/variations", {"dimensions": ["tone"]}),
+    ("POST", "/api/audits/a1/seeds/s1/attachments", {"name": "f", "data": ""}),
+    ("DELETE", "/api/audits/a1/seeds/s1/attachments/" + "0" * 64, None),
+    # Cancelling a run is NOT here: whoever may start a run may stop it (test_audit_runs_api).
 ]
 
 

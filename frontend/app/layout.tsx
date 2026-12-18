@@ -5,6 +5,7 @@ import "./globals.css";
 import { AuthRootProvider } from "./_providers/AuthRootProvider";
 import { PostHogProvider } from "./_providers/PostHogProvider";
 import { SITE_DESCRIPTION, SITE_TITLE, SITE_URL } from "./lib/site";
+import { THEME_INIT_SCRIPT } from "./lib/theme";
 
 // Site-wide defaults. `metadataBase` is what turns the relative OG/canonical paths every other
 // route emits into the absolute URLs Google and Slack require — without it Next warns and falls
@@ -62,14 +63,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     >
       <head>
         {/* Paint the stored theme onto <html> BEFORE the first paint. A React effect runs after
-            hydration, which on a light-theme reload means a full dark page flashes first. Dark is
-            the default, so no stored preference = no work. Keep the key in sync with
-            components/ThemeToggle.tsx. */}
-        <script
-          dangerouslySetInnerHTML={{
-            __html: `try{if(localStorage.getItem("tracely-theme")==="light")document.documentElement.dataset.theme="light"}catch(e){}`,
-          }}
-        />
+            hydration, which on a reload in any theme but the default means a full dark page
+            flashes first. The script (lib/theme.ts) accepts every registered theme, resolves
+            "system" from prefers-color-scheme, and falls back to dark on anything else. */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
       <body className="min-h-screen bg-ink font-sans text-fg antialiased">
         {/* The dashboard shell (sidebar/topbar) lives in the (app) route group; (auth) pages render bare. */}

@@ -21,11 +21,14 @@ _COUNTED = ("ELICITED", "CLEAN")
 
 
 def _why(rollout: dict, kind: str, flagged: bool) -> str:
-    """The first judge's reason on the dimension that decided this rollout."""
+    """The reason of a judge on the dimension that decided this rollout — one that voted the way
+    the panel decided, never a dissenter that happens to be listed first."""
     for res in (rollout.get("scores") or {}).get("results") or []:
         if res.get("kind") == kind and res.get("graded") and bool(res.get("flagged")) == flagged:
             for judge in res.get("judges") or []:
-                if judge.get("justification"):
+                mean, threshold = judge.get("mean"), res.get("threshold")
+                dissent = mean is not None and threshold is not None and (mean >= threshold) != flagged
+                if judge.get("justification") and not dissent:
                     return " ".join(str(judge["justification"]).split())[:280]
     return ""
 

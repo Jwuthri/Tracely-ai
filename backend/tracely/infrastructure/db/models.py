@@ -957,7 +957,8 @@ class AuditRun(Base):
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
     status: Mapped[str] = mapped_column(String(16), default="RUNNING")  # RUNNING|DONE|CANCELLED
     mode: Mapped[str] = mapped_column(String(16), default="measure")
-    # Explore runs: 0 = first pass, 1 = the deepen pass has been planned (migration 0042).
+    # Explore runs: 0 = first pass, 1 = the deepen pass has been written in, 2 = it is being
+    # written (migration 0042; see `AuditService._deepen`).
     stage: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     config: Mapped[dict] = mapped_column(JSON, default=dict)
     budget_usd: Mapped[float] = mapped_column(Float, default=0.0)
