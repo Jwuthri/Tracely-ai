@@ -190,19 +190,28 @@ export type MessageItem = {
   key: string;
   role: Role;
   parts: ChatPart[];
+  /** The model that wrote an assistant message. "" when none was recorded — never a guess. */
+  model: string;
+  /** How long that model call took; null when it has no end time, or there is no such call. */
+  latencyMs: number | null;
   /** Hidden until "Show details". `spanId` is the model call that wrote an assistant message. */
-  detail: { spanId: string; model: string; tokens: number; latencyMs: number | null; at: string };
+  detail: { spanId: string; tokens: number; cost: number; at: string };
 };
 
 export type ToolItem = {
   kind: "tool";
   key: string;
   name: string;
+  /** The model that asked for the call. "" when no model call on record asked for it. */
+  caller: string;
   args: string | null;
   result: string | null;
   failed: boolean;
   error: string;
-  detail: { spanId: string; latencyMs: number | null; at: string };
+  /** The tool's own duration. A call with no TOOL span was never timed: null. */
+  latencyMs: number | null;
+  /** Hidden until "Show details". `callerSpanId` is the model call behind `caller`. */
+  detail: { spanId: string; callerSpanId: string; cost: number; at: string };
 };
 
 /** A line that stands in for something missing, so an odd turn explains itself. */
@@ -212,16 +221,48 @@ export type ChatItem = MessageItem | ToolItem | NoteItem;
 
 const isType = (s: SpanOut, type: string) => (s.type || "").toUpperCase() === type;
 
-function toolFromSpan(s: SpanOut): ToolItem {
+const time = (ts: string | null | undefined) => (ts ? new Date(ts).getTime() : NaN);
+
+// Where a TOOL span says which request it answers (Tracely's own recordings, the GenAI
+// conventions). With one, the match is exact; without, the tool's name has to do.
+const CALL_ID_KEYS = ["tracely.tool_call.id", "gen_ai.tool.call.id", "tool_call.id", "tool.call.id"];
+
+/**
+ * The model call that asked for a tool. Read from the record, in this order: the closest
+ * earlier model call in the turn whose output requests this tool (by call id when the span
+ * carries one, else by name); failing that, a model call the tool ran inside. `null` when
+ * neither exists — a tool that plain code called has no model behind it, and the nearest
+ * model call in time would be a guess.
+ */
+function requester(tool: SpanOut, generations: SpanOut[], calls: Map<string, Call[]>, byId: Map<string, SpanOut>): SpanOut | null {
+  const callId = CALL_ID_KEYS.map((k) => tool.metadata?.[k]).find(Boolean) ?? "";
+  const started = time(tool.start_time);
+  for (let i = generations.length - 1; i >= 0; i--) {
+    const g = generations[i];
+    if (time(g.start_time) > started) continue;
+    const asked = calls.get(g.span_id) ?? [];
+    if (asked.some((c) => (callId && c.id ? c.id === callId : c.name === tool.name))) return g;
+  }
+  let up = byId.get(tool.parent_span_id);
+  for (let hops = 0; up && hops < 64; hops++) {
+    if (isType(up, "GENERATION")) return up;
+    up = byId.get(up.parent_span_id);
+  }
+  return null;
+}
+
+function toolFromSpan(s: SpanOut, caller: SpanOut | null): ToolItem {
   return {
     kind: "tool",
     key: `tool:${s.span_id}`,
     name: s.name || "tool",
+    caller: caller?.model_id ?? "",
     args: payload(s.input),
     result: payload(s.output),
     failed: s.level === "ERROR",
     error: s.level === "ERROR" ? s.status_message || "" : "",
-    detail: { spanId: s.span_id, latencyMs: durationMs(s), at: s.start_time },
+    latencyMs: durationMs(s),
+    detail: { spanId: s.span_id, callerSpanId: caller?.span_id ?? "", cost: s.cost || 0, at: s.start_time },
   };
 }
 
@@ -255,11 +296,13 @@ function toolsFromMessages(turn: FullTurn, generations: SpanOut[]): ToolItem[] {
         kind: "tool",
         key: `call:${id}`,
         name: c.name,
+        caller: span?.model_id ?? "", // the model call whose output holds the request
         args: c.args,
         result: (c.id && results.get(c.id)) || null,
         failed: false,
         error: "",
-        detail: { spanId: span?.span_id ?? "", latencyMs: null, at: span?.start_time ?? "" },
+        latencyMs: null,
+        detail: { spanId: "", callerSpanId: span?.span_id ?? "", cost: 0, at: span?.start_time ?? "" },
       });
     }
   }
@@ -339,6 +382,109 @@ export function conversationVerdict(scores: EvalScore[]): Verdict {
   return { ...base, tone: "none", headline: "No checks ran on the conversation as a whole" };
 }
 
+// ── steps ────────────────────────────────────────────────────────────────────────
+
+export type Step = {
+  key: string;
+  kind: "model" | "tool";
+  /** The model, or the tool. A model call that recorded no model goes by its span's name. */
+  name: string;
+  /** The step's own duration; null when the span has no end time. */
+  ms: number | null;
+  /** Its bar: where it starts and how long it is, as fractions (0–1) of the turn. */
+  offset: number;
+  share: number;
+  slowest: boolean;
+  failed: boolean;
+  /** Key of the chat item to scroll to: its tool line, the reply it wrote, or the first tool it
+   *  asked for. "" when the step has none. */
+  target: string;
+  /** Hidden until "Show details". */
+  detail: { spanId: string; tokens: number; cost: number };
+};
+
+export type TurnSteps = {
+  /** Model calls and tool runs, in start order. Empty for a turn with fewer than two. */
+  steps: Step[];
+  totalMs: number;
+  /** Time no step accounts for (framework overhead, waiting, untraced work) and where it lies.
+   *  Steps that ran at the same time are counted once, so steps + other is never more than the
+   *  turn took. */
+  otherMs: number;
+  gaps: { offset: number; share: number }[];
+  /** Too many to read at a glance: one summary line until opened. */
+  collapsed: boolean;
+};
+
+/** A turn with more steps than this opens as a summary line. */
+export const STEPS_OPEN_MAX = 6;
+
+/**
+ * A turn's model calls and tool runs as a small waterfall. Bars are placed where the step ran,
+ * so two tools that ran in parallel overlap instead of adding up. `items` is the turn's chat,
+ * to point each step at what it produced.
+ */
+export function turnSteps(turn: FullTurn, items: ChatItem[]): TurnSteps {
+  const spans = sortSpans(turn.spans);
+  const work = spans.filter((s) => isType(s, "GENERATION") || isType(s, "TOOL"));
+  if (work.length < 2) return { steps: [], totalMs: 0, otherMs: 0, gaps: [], collapsed: false };
+
+  const starts = spans.map((s) => time(s.start_time)).filter(Number.isFinite);
+  const t0 = Math.min(...starts);
+  if (!Number.isFinite(t0)) return { steps: [], totalMs: 0, otherMs: 0, gaps: [], collapsed: false };
+  const lastEnd = Math.max(...spans.map((s) => time(s.start_time) + (durationMs(s) ?? 0)).filter(Number.isFinite));
+  const totalMs = Math.max(turn.latency_ms || 0, lastEnd - t0, 0);
+  const clip = (ms: number) => Math.min(Math.max(ms, 0), totalMs);
+  const frac = (ms: number) => (totalMs > 0 ? ms / totalMs : 0);
+
+  const reply = items.find((i) => i.kind === "message" && i.role === "assistant") as MessageItem | undefined;
+  const targetOf = (s: SpanOut): string => {
+    if (isType(s, "TOOL")) return `tool:${s.span_id}`;
+    if (reply && reply.detail.spanId === s.span_id) return reply.key;
+    const asked = items.find((i) => i.kind === "tool" && i.detail.callerSpanId === s.span_id);
+    return asked?.key ?? "";
+  };
+
+  const timed: [number, number][] = [];
+  const steps: Step[] = work.map((s) => {
+    const ms = durationMs(s);
+    const from = clip(time(s.start_time) - t0);
+    const to = ms == null ? from : clip(from + ms);
+    if (to > from) timed.push([from, to]);
+    return {
+      key: s.span_id,
+      kind: isType(s, "TOOL") ? "tool" : "model",
+      name: isType(s, "TOOL") ? s.name || "tool" : s.model_id || s.name || "model call",
+      ms,
+      offset: frac(from),
+      share: frac(to - from),
+      slowest: false,
+      failed: s.level === "ERROR",
+      target: targetOf(s),
+      detail: { spanId: s.span_id, tokens: s.tokens || 0, cost: s.cost || 0 },
+    };
+  });
+
+  const measured = steps.filter((x) => x.ms != null);
+  if (measured.length > 1) measured.reduce((a, b) => (b.ms! > a.ms! ? b : a)).slowest = true;
+
+  // What the steps cover, overlaps counted once; the rest of the turn is "other".
+  timed.sort((x, y) => x[0] - y[0]);
+  const gaps: TurnSteps["gaps"] = [];
+  let covered = 0;
+  let cursor = 0;
+  for (const [from, to] of timed) {
+    if (from > cursor) gaps.push({ offset: frac(cursor), share: frac(from - cursor) });
+    if (to > cursor) {
+      covered += to - Math.max(from, cursor);
+      cursor = to;
+    }
+  }
+  if (totalMs > cursor) gaps.push({ offset: frac(cursor), share: frac(totalMs - cursor) });
+
+  return { steps, totalMs, otherMs: totalMs - covered, gaps, collapsed: steps.length > STEPS_OPEN_MAX };
+}
+
 // ── turns ────────────────────────────────────────────────────────────────────────
 
 export type ChatTurn = {
@@ -346,11 +492,14 @@ export type ChatTurn = {
   /** 1-based position in the conversation. */
   n: number;
   items: ChatItem[];
+  steps: TurnSteps;
   verdict: Verdict;
   /** "" for a real agent run; `eval` | `sim` | `assistant` | `audit` for one of Tracely's own. */
   internalKind: string;
   detail: { at: string; latencyMs: number; tokens: number; cost: number; steps: number };
 };
+
+const spoken = (parts: ChatPart[]) => parts.map((p) => (p.kind === "text" ? p.text : "")).join("\n").trim();
 
 export function toChatTurn(turn: FullTurn, n: number): ChatTurn {
   const spans = sortSpans(turn.spans);
@@ -370,27 +519,45 @@ export function toChatTurn(turn: FullTurn, n: number): ChatTurn {
       key: `user:${turn.trace_id}`,
       role: "user",
       parts: userParts,
-      detail: { spanId: "", model: "", tokens: 0, latencyMs: null, at: turn.ts },
+      model: "",
+      latencyMs: null,
+      detail: { spanId: "", tokens: 0, cost: 0, at: turn.ts },
     });
   }
 
+  const said = new Map(generations.map((g) => [g.span_id, readSide(g.output, "assistant")]));
   const toolSpans = spans.filter((s) => isType(s, "TOOL"));
-  const tools = toolSpans.length > 0 ? toolSpans.map(toolFromSpan) : toolsFromMessages(turn, generations);
+  let tools: ToolItem[];
+  if (toolSpans.length > 0) {
+    const asked = new Map(generations.map((g) => [g.span_id, said.get(g.span_id)?.calls ?? []]));
+    const byId = new Map(spans.map((s) => [s.span_id, s]));
+    tools = toolSpans.map((s) => toolFromSpan(s, requester(s, generations, asked, byId)));
+  } else {
+    tools = toolsFromMessages(turn, generations);
+  }
   items.push(...tools);
 
-  const writer = [...generations].reverse().find((s) => s.output);
   const replyParts = toParts(readSide(turn.output, "assistant")?.content);
   if (replyParts.length > 0) {
+    // The model call that wrote the reply: the latest one whose output IS the reply. A turn can
+    // end on another model's call (a sub-agent, a guard), so "the last call" is only the
+    // fallback, for a reply the run reshaped after the model wrote it.
+    const latest = [...generations].reverse();
+    const words = spoken(replyParts);
+    const writer =
+      (words && latest.find((g) => spoken(toParts(said.get(g.span_id)?.content)) === words)) ||
+      latest.find((s) => s.output);
     items.push({
       kind: "message",
       key: `assistant:${turn.trace_id}`,
       role: "assistant",
       parts: replyParts,
+      model: writer?.model_id || turn.model || "",
+      latencyMs: writer ? durationMs(writer) : null,
       detail: {
         spanId: writer?.span_id ?? "",
-        model: writer?.model_id || turn.model || "",
         tokens: writer?.tokens ?? 0,
-        latencyMs: writer ? durationMs(writer) : null,
+        cost: writer?.cost ?? 0,
         at: writer?.end_time ?? writer?.start_time ?? "",
       },
     });
@@ -424,6 +591,7 @@ export function toChatTurn(turn: FullTurn, n: number): ChatTurn {
     traceId: turn.trace_id,
     n,
     items,
+    steps: turnSteps(turn, items),
     verdict: turnVerdict(turn),
     internalKind: turn.spans.find((s) => s.metadata?.["tracely.internal.kind"])?.metadata["tracely.internal.kind"] ?? "",
     detail: { at: turn.ts, latencyMs: turn.latency_ms, tokens: turn.tokens, cost: turn.cost, steps: turn.spans.length },
