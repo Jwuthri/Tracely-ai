@@ -272,9 +272,10 @@ async def test_a_monitor_counts_a_trace_by_its_last_activity(store):
         # started before the window, ended inside it
         _span("A", "a", input="long", start_time=NOW - timedelta(minutes=90),
               end_time=NOW - timedelta(minutes=5)),
-        # started inside, still running past the window's end (now)
+        # started inside and still running: its latest span is the one that just ended
         _span("B", "b", input="running", start_time=NOW - timedelta(minutes=30),
-              end_time=NOW + timedelta(minutes=30)),
+              end_time=NOW - timedelta(minutes=20)),
+        _span("B", "b2", parent_span_id="b", start_time=NOW - timedelta(minutes=1), end_time=NOW),
         # ended before the window
         _span("C", "c", input="old", start_time=NOW - timedelta(minutes=200),
               end_time=NOW - timedelta(minutes=120)),

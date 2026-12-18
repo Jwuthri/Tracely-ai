@@ -95,12 +95,20 @@ async def test_ch_monitor_failure_samples_count_by_last_activity(ch_sql):
     assert "internal_kind = ''" in sql  # `_REAL` untouched
 
 
-async def test_ch_score_monitor_agent_filter_by_last_activity(ch_sql):
+async def test_ch_score_monitor_agent_filter_only_attributes(ch_sql):
+    """Graded in the window is the rule; the agent filter must not also ask when the agent was
+    active, or a sub-agent that finished before the trace was graded loses its score."""
     await ch.score_samples_in_window("p", "quality", 15, "bot")
     sql = ch_sql[0]
     assert _CH_SCAN in sql
-    assert "coalesce(end_time, start_time) >= now() - toIntervalMinute({w:UInt32})" in sql
+    assert "coalesce(end_time, start_time)" not in sql
+    assert "start_time >= now() - toIntervalMinute({w:UInt32})" not in sql
     assert "s.created_at >= now() - toIntervalMinute({w:UInt32})" in sql  # graded in the window
+
+
+async def test_ch_monitor_reads_only_the_sampled_traces_scores(ch_sql):
+    await ch.trace_failure_samples_in_window("p", 15, [])
+    assert "AND trace_id IN (SELECT trace_id FROM trace_meta)" in ch_sql[0]
 
 
 async def test_ch_daily_chart_dates_a_trace_once(ch_sql):
@@ -198,11 +206,12 @@ async def test_pg_daily_and_totals_were_already_on_ts_min(pg_sql):
     assert all("ts_min >= now() - make_interval(days => :d)" in sql for sql in pg_sql)
 
 
-async def test_pg_score_monitor_agent_filter_by_last_activity(pg_sql):
+async def test_pg_score_monitor_agent_filter_only_attributes(pg_sql):
     await pg.score_samples_in_window("p", "quality", 15, "bot")
     sql = pg_sql[0]
     assert "start_time >= now() - make_interval(mins => 2 * :w)" in sql
-    assert "coalesce(end_time, start_time) >= now() - make_interval(mins => :w)" in sql
+    assert "coalesce(end_time, start_time)" not in sql
+    assert "created_at >= now() - make_interval(mins => :w)" in sql
 
 
 def test_both_stores_scan_the_same_number_of_monitor_windows():

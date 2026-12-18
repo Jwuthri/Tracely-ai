@@ -215,16 +215,15 @@ async def traces_in_window(project_id: str, days: int) -> int:
 async def score_samples_in_window(
     project_id: str, score_name: str, window_minutes: int, target_agent: str = ""
 ) -> list[dict]:
-    """See the ClickHouse twin. `target_agent` keeps traces where a span carrying that agent was
-    active in the window (span-level, through the `events_agent` index), over the same bounded
-    scan as the ClickHouse twin, so the two stores agree."""
+    """See the ClickHouse twin. `target_agent` attributes a score to the traces with a span of
+    that agent (span-level, through the `events_agent` index), over the same bounded scan as the
+    ClickHouse twin, so the two stores agree."""
     params = {"p": project_id, "n": score_name, "w": window_minutes}
     agent = ""
     if target_agent:
         agent = (
             "AND trace_id IN (SELECT DISTINCT trace_id FROM events WHERE project_id = :p "
-            f"AND agent_id = :ag AND env <> 'ci' AND {_REAL} AND start_time >= {_MONITOR_SCAN} "
-            f"AND coalesce(end_time, start_time) >= {_mins_ago()}) "
+            f"AND agent_id = :ag AND env <> 'ci' AND {_REAL} AND start_time >= {_MONITOR_SCAN}) "
         )
         params["ag"] = target_agent
     rows = await aquery_rows(
