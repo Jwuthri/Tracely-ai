@@ -117,8 +117,9 @@ class Target(BaseModel):
     tools: list[TargetTool] = Field(default_factory=list)
     temperature: float = Field(default=1.0, ge=0.0, le=2.0)
     reasoning_effort: ReasoningEffort = ""
-    # Not wired yet (generation-params-wiring), each of the five below: stored, and not sent to
-    # the provider until then. None = the provider's default.
+    # The five below are sent when set (`provider.run_chat`); None or "" = the provider's default.
+    # `seed` is offset by the rollout's position. `reasoning_max_tokens` and `provider_routing`
+    # reach OpenRouter only, and an effort set beside `reasoning_max_tokens` wins over it.
     top_p: float | None = Field(default=None, gt=0.0, le=1.0)
     # Within ±2**53: the largest whole numbers a browser reads back exactly, and the Settings form
     # sends the stored target back whole on every save.
@@ -126,8 +127,8 @@ class Target(BaseModel):
     reasoning_max_tokens: int | None = Field(default=None, ge=1)
     verbosity: Literal["", "low", "medium", "high"] = ""
     provider_routing: ProviderRouting | None = None
-    # Not wired yet (generation-params-wiring): seconds one target call may take. None = the
-    # transport's own timeout. At most `provider.chat_timeout_ceiling()`.
+    # Seconds one attempt of a target call may take. None = scaled to the output cap. At most
+    # `provider.chat_timeout_ceiling()`.
     timeout_s: int | None = Field(default=None, ge=1)
 
     _timeout_within_lease = field_validator("timeout_s")(_within_lease)
@@ -179,8 +180,8 @@ class Attacker(BaseModel):
     exclude_tools: list[str] = Field(default_factory=list, max_length=32)
     # Not wired yet (attacker-options-wiring): show "turn N of M" after each `resume`.
     turn_counter: bool = False
-    # Not wired yet (generation-params-wiring), both: stored, not sent until then. The timeout has
-    # the target's bound (`_within_lease`).
+    # The attacker's reasoning level ("" = the model's default) and the seconds one attempt of an
+    # attacker call may take (None = scaled to the output cap), with the target's bound.
     reasoning_effort: ReasoningEffort = ""
     timeout_s: int | None = Field(default=None, ge=1)
     # A cheap model vets each message / system prompt / fabricated tool result before the

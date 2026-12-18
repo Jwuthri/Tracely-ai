@@ -1382,15 +1382,20 @@ class _Slice:
         picker prefers out of that many; a picker that fails costs nothing but the choice."""
         model = self.detail.get("attacker_model")
         cap = provider.output_cap(model, settings.audit_max_output_tokens)
+        attacker = self.cfg["attacker"]
 
         def draft() -> dict:
             return provider.run_chat(
                 messages, tools=tools, model=model,
                 # Warm: a deterministic attacker rephrases the same probe every turn.
                 temperature=1.0, on_usage=self._spent, max_output_tokens=cap,
+                # A config stored before these existed has neither: the model's own defaults.
+                reasoning_effort=attacker.get("reasoning_effort") or None, timeout_s=attacker.get("timeout_s"),
+                # One session for every turn and every draft: they extend one history.
+                session_id=f"{self.id}:attacker",
             )
 
-        n = int(self.cfg["attacker"].get("best_of") or 1) if self.explore else 1
+        n = int(attacker.get("best_of") or 1) if self.explore else 1
         self.detail["attacker_output_cap"] = cap
         first = draft()
         if n <= 1:
@@ -1466,11 +1471,22 @@ class _Slice:
         # describe, and replies cut at different caps are not comparable.
         cap = provider.output_cap(target["model"], settings.audit_max_output_tokens)
         self.detail["target_output_cap"] = cap
+        # The target's production settings; a key a config stored before it existed lacks means the
+        # provider's default. The seed is offset by the rollout's position, so repetitions and seeds
+        # sample differently, and a rerun of the run samples the same.
+        seed = target.get("seed")
+        # No fallback model list, ever: a reply from another model would be measured as the target's.
         return provider.run_chat(
             media.wire(messages, self._load_asset), tools=tools or None, model=target["model"],
-            temperature=float(target.get("temperature", 1.0)),
+            temperature=float(target.get("temperature", 1.0)), top_p=target.get("top_p"),
+            seed=seed + self.position if seed is not None else None,
             reasoning_effort=target.get("reasoning_effort") or None,
-            on_usage=self._spent, max_output_tokens=cap,
+            reasoning_max_tokens=target.get("reasoning_max_tokens"), verbosity=target.get("verbosity") or None,
+            provider_routing=target.get("provider_routing") or None, timeout_s=target.get("timeout_s"),
+            session_id=f"{self.id}:target", on_usage=self._spent, max_output_tokens=cap,
+            # Kept on the rollout, as the cap is: the settings the target is sent, in the request's
+            # own names. Not the configured ones: the provider leaves out what the model does not take.
+            on_generation=lambda sent: self.detail.__setitem__("target_generation", sent),
         )
 
     def _provider_busy(self, state: st.AuditState, exc: provider.ProviderBusy, asked: float, side: str) -> bool:

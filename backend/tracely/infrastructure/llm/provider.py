@@ -1901,38 +1901,82 @@ def _chat_body(
     openrouter: bool,
     tools: list[dict] | None,
     temperature: float,
+    top_p: float | None,
+    seed: int | None,
     reasoning_effort: str | None,
+    reasoning_max_tokens: int | None,
+    verbosity: str | None,
+    provider_routing: dict[str, Any] | None,
     max_output_tokens: int | None,
 ) -> dict[str, Any]:
-    """The chat-completions request body `run_chat` sends."""
+    """The chat-completions request body `run_chat` sends. A setting left at None (or "") is not
+    sent, so the provider's own default applies. A setting the model or the endpoint does not take
+    is left out and logged, never sent changed: `temperature` and `top_p` on a model with fixed
+    sampling, one of the two on a Claude 4 model given both, `reasoning_max_tokens` beside an
+    effort, and the OpenRouter-only fields on the direct endpoint."""
     body: dict[str, Any] = {
         "model": mid,
         "messages": messages,
         # Always bounded — see `Settings.llm_max_output_tokens`.
         "max_tokens": max_output_tokens or settings.llm_max_output_tokens,
     }
-    if not _FIXED_SAMPLING.match(mid):  # see `_FIXED_SAMPLING`: a 400 there
+    if _FIXED_SAMPLING.match(mid):  # see `_FIXED_SAMPLING`: a 400 there
+        if temperature != 1.0:  # 1.0 is their fixed default: anything else is a setting ignored
+            log.info("temperature_not_sent", model=mid, temperature=temperature,
+                     reason="the model's sampling is fixed")
+        if top_p is not None:  # Anthropic documents the same 400 for `top_p` on these models
+            log.info("top_p_not_sent", model=mid, top_p=top_p, reason="the model's sampling is fixed")
+    elif top_p is not None and re.match(r"^anthropic/claude-(?:opus|sonnet|haiku)-4(?:$|[.:-])", mid):
+        # Claude 4 models take `temperature` or `top_p`, never both: Anthropic documents a 400 for
+        # the pair. 1.0 is Anthropic's default temperature, so at 1.0 it is left out and `top_p`
+        # goes alone; a temperature moved off 1.0 is the setting kept, and `top_p` is left out.
+        if temperature == 1.0:
+            body["top_p"] = top_p
+        else:
+            body["temperature"] = temperature
+            log.info("top_p_not_sent", model=mid, top_p=top_p,
+                     reason="Claude 4 models take temperature or top_p, not both, and temperature is set")
+    else:
         body["temperature"] = temperature
-    elif temperature != 1.0:  # 1.0 is their fixed default: anything else is a setting ignored
-        log.info("temperature_not_sent", model=mid, temperature=temperature,
-                 reason="the model's sampling is fixed")
+        if top_p is not None:
+            body["top_p"] = top_p
+    if seed is not None:
+        body["seed"] = seed
+    if verbosity:
+        body["verbosity"] = verbosity
     if tools:  # an empty list is a 400 on several providers
         body["tools"] = tools
-    if reasoning_effort:
-        if openrouter:
-            body["reasoning"] = {"effort": reasoning_effort}
-        else:
-            body["reasoning_effort"] = reasoning_effort
     if openrouter:
+        # OpenRouter's `reasoning` takes `effort` (`none` turns reasoning off) or `max_tokens`,
+        # never both. The effort wins, as in Inspect.
+        if reasoning_effort:
+            body["reasoning"] = {"effort": reasoning_effort}
+            if reasoning_max_tokens is not None:
+                log.info("reasoning_max_tokens_not_sent", model=mid, reasoning_max_tokens=reasoning_max_tokens,
+                         reason="reasoning_effort is set, and OpenRouter takes one of the two")
+        elif reasoning_max_tokens is not None:
+            body["reasoning"] = {"max_tokens": reasoning_max_tokens}
+        if provider_routing:
+            body["provider"] = provider_routing
         body["usage"] = {"include": True}  # puts the billed cost on `usage`
+    else:
+        if reasoning_effort:
+            body["reasoning_effort"] = reasoning_effort
+        for name, value in (("reasoning_max_tokens", reasoning_max_tokens), ("provider_routing", provider_routing)):
+            if value:
+                log.info("generation_setting_not_sent", model=mid, setting=name,
+                         reason="OpenRouter only, and this call goes to the direct endpoint")
     return body
 
 
-def _post_once(url: str, key: str, body: dict[str, Any], timeout_s: float) -> Any:
-    """One HTTP attempt of a chat-completions call, on the pooled client."""
+def _post_once(
+    url: str, key: str, body: dict[str, Any], timeout_s: float, headers: dict[str, str] | None = None
+) -> Any:
+    """One HTTP attempt of a chat-completions call, on the pooled client. `headers` are sent
+    beside the auth ones."""
     return _chat_client().post(
         url,
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json", **(headers or {})},
         json=body,
         timeout=timeout_s,
     )
@@ -1960,13 +2004,21 @@ def _transient_cause(resp: Any, data: dict[str, Any]) -> str:
 
 
 def _chat_send(
-    url: str, key: str, body: dict[str, Any], timeout_s: float
+    url: str,
+    key: str,
+    body: dict[str, Any],
+    timeout_s: float,
+    headers: dict[str, str] | None = None,
+    *,
+    retry_read_timeouts: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """POST `body` with `run_chat`'s retries and return `(completion, {attempts, waited_s})`.
+    """POST `body` (with `headers` beside the auth ones, on every attempt) with `run_chat`'s
+    retries and return `(completion, {attempts, waited_s})`.
 
     A transient failure that outlasts the retry budget raises `ProviderBusy`. A length rejection
     raises `ContextOverflowError`; any other refusal, or an error body with no `choices`, raises
-    RuntimeError with the provider's own message."""
+    RuntimeError with the provider's own message. Without `retry_read_timeouts`, an attempt that
+    got no answer within `timeout_s` raises RuntimeError at once instead of being retried."""
     import httpx
 
     mid = body["model"]
@@ -1974,8 +2026,17 @@ def _chat_send(
     while True:
         resp: Any = None
         try:
-            resp = _post_once(url, key, body, timeout_s)
+            resp = _post_once(url, key, body, timeout_s, headers)
             data = resp.json() if resp.status_code < 400 else {}
+        except httpx.ReadTimeout as exc:
+            if not retry_read_timeouts:
+                # The request was sent, and the provider may finish and bill it after we stop
+                # waiting, with no usage coming back to count. Under a deadline the caller set,
+                # each retry would likely time out the same way, so it fails once.
+                raise RuntimeError(
+                    f"{mid} gave no answer within the configured {timeout_s:.0f} s per attempt; not retried"
+                ) from exc
+            data, cause = {}, f"{type(exc).__name__}: {str(exc)[:200]}"
         except (httpx.TransportError, json.JSONDecodeError) as exc:
             data, cause = {}, f"{type(exc).__name__}: {str(exc)[:200]}"
         else:
@@ -2072,6 +2133,14 @@ def run_chat(
     timeout_s: float | None = None,
     on_usage: UsageSink | None = None,
     record_as: str | None = None,
+    top_p: float | None = None,
+    seed: int | None = None,
+    reasoning_max_tokens: int | None = None,
+    verbosity: str | None = None,
+    provider_routing: dict[str, Any] | None = None,
+    session_id: str | None = None,
+    cache_prompt: bool = True,
+    on_generation: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """One raw chat-completions call: a full message history in, ONE assistant message out, with
     its tool calls returned UN-executed. The audit loop's primitive — both sides of it:
@@ -2096,13 +2165,35 @@ def run_chat(
     `_CHAT_RETRY_BUDGET_S` in all (see `_chat_send`), then raise `ProviderBusy`; a length
     rejection raises `ContextOverflowError`; a body with no `choices` (OpenRouter reports credit
     exhaustion as HTTP 200 + `{error}`) raises with the provider's own message. `timeout_s` is per
-    attempt; None scales it to the output cap (`_chat_timeout`).
+    attempt; None scales it to the output cap (`_chat_timeout`). An attempt that outruns a
+    `timeout_s` the caller named is not retried: it raises RuntimeError (see `_chat_send`).
+
+    The generation settings (`top_p`, `seed`, `reasoning_*`, `verbosity`, `provider_routing`)
+    are sent only when set, under the rules of `_chat_body`; `on_generation` is handed the ones
+    that go out, under their wire names, before the call. On OpenRouter, `session_id` goes out
+    as the `x-session-id` header, which keeps every call of one conversation on the upstream
+    whose cache is warm, and `cache_prompt` adds Anthropic's cache breakpoints to an
+    `anthropic/*` request (`prompt_cache.add_cache_markers`); other vendors cache by themselves.
     """
+    from tracely.infrastructure.llm import prompt_cache
+
     url, key, mid, openrouter = _chat_endpoint(model)
     body = _chat_body(
-        messages, mid=mid, openrouter=openrouter, tools=tools, temperature=temperature,
-        reasoning_effort=reasoning_effort, max_output_tokens=max_output_tokens,
+        messages, mid=mid, openrouter=openrouter, tools=tools, temperature=temperature, top_p=top_p,
+        seed=seed, reasoning_effort=reasoning_effort, reasoning_max_tokens=reasoning_max_tokens,
+        verbosity=verbosity, provider_routing=provider_routing, max_output_tokens=max_output_tokens,
     )
+    headers: dict[str, str] = {}
+    if openrouter:  # both are OpenRouter's: the direct endpoint gets neither
+        if cache_prompt:
+            body = prompt_cache.add_cache_markers(body)
+        if session_id:
+            headers[prompt_cache.SESSION_HEADER] = session_id
+    if on_generation is not None:
+        # What the model is asked to sample with, after `_chat_body`'s rules: a caller that records
+        # the settings records these, not the ones it passed in.
+        fields = ("temperature", "top_p", "seed", "verbosity", "reasoning", "reasoning_effort", "provider")
+        on_generation({k: body[k] for k in fields if k in body})
     prompt_text = _wire_text(messages[-1].get("content")) if messages else ""
     system_text = next(
         (_wire_text(m.get("content")) for m in messages if m.get("role") == "system"), None
@@ -2115,7 +2206,10 @@ def run_chat(
         if rec is not None:
             rec.target = record_as
     with _recorded(prompt_text, system_text, mid) as sink:
-        data, attempts = _chat_send(url, key, body, _chat_timeout(body["max_tokens"], timeout_s))
+        data, attempts = _chat_send(
+            url, key, body, _chat_timeout(body["max_tokens"], timeout_s), headers,
+            retry_read_timeouts=timeout_s is None,
+        )
         out = _parse_completion(data, mid, openrouter)
         out["usage"].update(attempts)  # the audit keeps waits out of its driving time
         tool_calls, invalid = _parse_tool_calls(data["choices"][0].get("message") or {})
