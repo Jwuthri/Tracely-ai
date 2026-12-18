@@ -139,6 +139,12 @@ def delete_otlp_blobs(project_id: str, before: datetime) -> int:
     return _delete_prefix(f"{settings.s3_event_prefix}{project_id}/otlp/", before)
 
 
+def delete_audit_snapshots(project_id: str, rollout_id: str) -> int:
+    """Delete one audit rollout's sandbox snapshots (`audit_blob_key(…, "snapshots/<id>/…")`).
+    Only the running rollout reads them, so they go when it ends."""
+    return _delete_prefix(audit_blob_key(project_id, f"snapshots/{rollout_id}/"))
+
+
 def delete_project_blobs(
     project_id: str, *, traces_only: bool = False, before: datetime | None = None
 ) -> int:

@@ -16,7 +16,9 @@ import base64
 import hashlib
 from collections.abc import Callable
 
-MAX_BYTES = 8 * 1024 * 1024
+# Claude takes at most 10 MB of base64 per image (Anthropic's vision docs): 7.5 MB of bytes. The
+# old 8 MiB let through images that every Claude target and judge then refused, mid-rollout.
+MAX_BYTES = 7_500_000
 MAX_PER_MESSAGE = 4
 
 _MAGIC: tuple[tuple[bytes, str], ...] = (
@@ -50,7 +52,7 @@ def make_ref(data: bytes, name: str, text: str = "") -> dict:
     if not mime:
         raise ValueError("not a PNG, JPEG, GIF, WebP, MP3 or WAV file")
     if len(data) > MAX_BYTES:
-        raise ValueError(f"larger than {MAX_BYTES // (1024 * 1024)} MB")
+        raise ValueError(f"larger than {MAX_BYTES / 1_000_000:g} MB")
     return {
         "asset": hashlib.sha256(data).hexdigest(), "mime": mime, "kind": mime.split("/")[0],
         "name": (name or "file").strip()[:120], "size": len(data), "text": text.strip()[:4000],

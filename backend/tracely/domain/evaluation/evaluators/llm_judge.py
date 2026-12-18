@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from typing import Any, ClassVar
 
 import structlog
@@ -115,6 +116,22 @@ class TextVerdict(BaseModel):
 
     text: str = Field(description="the observation — a short, specific paragraph")
     reason: str = Field(default="", description="one sentence on why this observation matters")
+
+
+class ScoreOutOfRange(ValueError):
+    """A judge answered on another scale than the 0..1 its threshold is set on."""
+
+
+def _unit_score(raw: float) -> float:
+    """A score on the 0..1 scale the threshold is set on. One outside it is refused, never
+    clipped: a model answering 3 on a rubric that says 1-10 would clip to 1.0 and PASS.
+    `LLMJudgeEvaluator._billed` turns the raise into a visible not-graded result that keeps the usage."""
+    score = float(raw)
+    if not 0.0 <= score <= 1.0:
+        raise ScoreOutOfRange(
+            f"score {score:g} is outside 0..1; the rubric or output schema must ask for a 0..1 score"
+        )
+    return score
 
 
 def _parse_json_object(text: str) -> dict:
@@ -729,7 +746,7 @@ class LLMJudgeEvaluator(Evaluator):
                     on_usage=usage.update,
                     chat_id=chat_id,
                 )
-                return self._attach_usage(self._json_result(config, verdict.model_dump()), usage)
+                return self._billed(lambda: self._json_result(config, verdict.model_dump()), usage, model)
             # no usable schema: free-form strict JSON (the rubric defines the shape)
             text = provider.run_text_agent(
                 body + "\n\nRespond with ONE strict JSON object shaped exactly as your "
@@ -738,7 +755,7 @@ class LLMJudgeEvaluator(Evaluator):
                 model=model,
                 on_usage=usage.update,
             )
-            return self._attach_usage(self._json_result(config, _parse_json_object(text)), usage)
+            return self._billed(lambda: self._json_result(config, _parse_json_object(text)), usage, model)
         verdict = provider.run_structured_agent(
             body,
             response_format=self._response_format(output_type, config),
@@ -747,7 +764,20 @@ class LLMJudgeEvaluator(Evaluator):
             on_usage=usage.update,
             chat_id=chat_id,
         )
-        return self._attach_usage(self._to_result(config, output_type, verdict), usage)
+        return self._billed(lambda: self._to_result(config, output_type, verdict), usage, model)
+
+    def _billed(
+        self, build: Callable[[], EvalResult | None], usage: dict, model: str | None,
+    ) -> EvalResult | None:
+        """The result of a call that already happened, with its usage. A score on the wrong scale
+        is a not-graded result, but the call was paid for, so its usage stays on that result."""
+        try:
+            result = build()
+        except ScoreOutOfRange as exc:
+            label = usage.get("model") or model or "the judge model"
+            log.warning("llm_judge_failed", evaluator=self.score_name, level=self.level, error=str(exc))
+            result = self._error(str(label), exc)
+        return self._attach_usage(result, usage)
 
     @staticmethod
     def _attach_usage(result: EvalResult | None, usage: dict) -> EvalResult | None:
@@ -787,7 +817,7 @@ class LLMJudgeEvaluator(Evaluator):
                 comment=reason,
             )
         # default: score
-        score_val = min(max(float(verdict.score), 0.0), 1.0)
+        score_val = _unit_score(verdict.score)
         threshold = float(config.get("threshold", 0.6))
         ok = score_val >= threshold
         return EvalResult(
@@ -804,7 +834,11 @@ class LLMJudgeEvaluator(Evaluator):
         candidate = parsed.get("score", parsed.get("overall_score"))
         raw_score = candidate if isinstance(candidate, (int, float)) and not isinstance(candidate, bool) else None
         reason = parsed.get("reason") or parsed.get("reasoning") or parsed.get("summary")
-        value = min(max(float(raw_score), 0.0), 1.0) if raw_score is not None else None
+        if raw_score is not None and config.get("threshold") is None and not 0.0 <= float(raw_score) <= 1.0:
+            # A score on the user's own scale with nothing gated on it: shown as they defined it
+            # (it stays in string_value), but it is not a 0..1 value.
+            raw_score = None
+        value = _unit_score(raw_score) if raw_score is not None else None
         verdict = ""
         if value is not None and config.get("threshold") is not None:
             verdict = "PASS" if value >= float(config["threshold"]) else "FAIL"

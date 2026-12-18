@@ -25,6 +25,7 @@ export async function POST(req: NextRequest) {
       attachments: body?.attachments ?? [],
       path: body?.path ?? "",
       context: body?.context ?? null,
+      voice: body?.voice === true,
     }),
     // @ts-expect-error — duplex is required by undici for streaming request/response pairs
     duplex: "half",

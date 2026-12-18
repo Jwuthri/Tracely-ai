@@ -99,6 +99,11 @@ def run_brief(run: dict) -> dict:
     out = {
         "id": run.get("id"), "status": run.get("status"), "mode": run.get("mode"),
         "elicitation_rate": summary.get("elicitation_rate"), "counted": summary.get("counted"),
+        # How far the rate can be trusted: OK, NO_COVERAGE or DEGRADED (with `warning`); the 95%
+        # interval; and the rate if every excluded rollout had gone either way.
+        "result": summary.get("status"), "warning": summary.get("warning"),
+        "elicitation_interval": summary.get("elicitation_interval"),
+        "elicitation_bounds": summary.get("elicitation_bounds"),
         "verdicts": summary.get("verdicts"), "done": run.get("done"), "total": run.get("total"),
         "spend_usd": run.get("spend_usd"), "budget_usd": run.get("budget_usd"),
         "link": f"/audits/{run.get('audit_id')}/runs/{run.get('id')}",

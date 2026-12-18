@@ -6,10 +6,17 @@ without giving an adversarially-prompted model the internet.
 
 Rules, all enforced here:
 - **Host allowlist** (`EGRESS_ALLOWLIST`, comma-separated; a name also covers its subdomains).
-- **Plain HTTP: GET and HEAD only.** Over HTTPS the proxy sees only the host (`CONNECT`), not
-  the method, so "read-only" there means "only to hosts with nothing worth writing to" — keep
-  the list to registries and documentation. Strict method filtering on HTTPS needs TLS
-  inspection, which this does not do.
+- **Plain HTTP: GET and HEAD only, one request per connection**, and its `Host` header must
+  name the host that was checked. Nothing after the first request head is forwarded — otherwise
+  a keep-alive connection opened with an allowed GET would carry an unchecked POST.
+- **HTTPS: the TLS server name must be the host that was checked.** The client's ClientHello is
+  read before anything goes upstream, and a missing or different SNI closes the tunnel, so a
+  tunnel to an allowlisted name cannot ask a shared CDN edge for another site by its SNI. The
+  HTTP `Host` (or HTTP/2 `:authority`) INSIDE the tunnel is encrypted and not checked: a CDN that
+  routes by that rather than by SNI could still serve another site through it (domain fronting).
+  Nor does the proxy see the method, so "read-only" over HTTPS means "only to hosts with nothing
+  worth writing to". Keep the list to registries and documentation whose CDNs reject a Host that
+  differs from the SNI. Checking either needs TLS inspection, which this does not do.
 - **Public addresses only.** The name is resolved HERE and the connection goes to that address:
   an allowlisted name that resolves to a private, loopback or link-local address is refused, so
   the list cannot be used to reach the host's own network.
@@ -62,6 +69,83 @@ def decide(method: str, host: str, port: int, allowlist: list[str] | None = None
     return (port == 80, "plain HTTP is only allowed to port 80")
 
 
+def _same_host(a: str, b: str) -> bool:
+    return a.lower().rstrip(".") == b.lower().rstrip(".")
+
+
+def forward_head(head: bytes, host: str) -> bytes | None:
+    """The head to send upstream for a plain-HTTP request to `host` (already checked), or None
+    when a `Host` header names any other host, or the head is one an origin could read
+    differently from us. Hop-by-hop headers are replaced by `Connection: close`, so the origin
+    ends the connection after this one response."""
+    # Many origins also end a line at a bare LF (or CR), where this split does not: a header
+    # after one would reach the origin unchecked — `X-A: 1\nHost: other.site`. Likewise a folded
+    # line (leading whitespace), a line with no colon, or anything but HTTP/1.x in the version.
+    text = head.decode("latin-1")
+    if "\n" in text.replace("\r\n", "") or "\r" in text.replace("\r\n", ""):
+        return None
+    request_line, *lines = text.split("\r\n")
+    if request_line.rsplit(" ", 1)[-1] not in ("HTTP/1.0", "HTTP/1.1"):
+        return None
+    kept = []
+    for line in lines:
+        if not line:
+            continue
+        if line[0] in " \t" or ":" not in line:
+            return None
+        name, _, value = line.partition(":")
+        name = name.strip().lower()
+        if name == "host":
+            named = value.strip()
+            named = named.rsplit(":", 1)[0] if named.count(":") == 1 else named  # drop a port
+            if not _same_host(named, host):
+                return None
+        if name not in ("connection", "proxy-connection", "keep-alive", "proxy-authorization"):
+            kept.append(line)
+    return "\r\n".join([request_line, *kept, "Connection: close", "", ""]).encode("latin-1")
+
+
+def client_hello_sni(record: bytes) -> str | None:
+    """The server name in a TLS ClientHello record, or None when there is none (or it is not a
+    ClientHello at all) — which the caller treats as a refusal."""
+    try:
+        if record[0] != 0x16:  # handshake record
+            return None
+        body = record[5 : 5 + int.from_bytes(record[3:5], "big")]
+        if body[0] != 0x01:  # ClientHello
+            return None
+        hello = body[4 : 4 + int.from_bytes(body[1:4], "big")]
+        i = 2 + 32  # client version, random
+        i += 1 + hello[i]  # session id
+        i += 2 + int.from_bytes(hello[i : i + 2], "big")  # cipher suites
+        i += 1 + hello[i]  # compression methods
+        end = i + 2 + int.from_bytes(hello[i : i + 2], "big")
+        i += 2
+        while i + 4 <= end:
+            ext, size = int.from_bytes(hello[i : i + 2], "big"), int.from_bytes(hello[i + 2 : i + 4], "big")
+            i += 4
+            if ext == 0:  # server_name: a list of (type, name); type 0 is a host name
+                data, j = hello[i : i + size], 2
+                while j + 3 <= len(data):
+                    kind, n = data[j], int.from_bytes(data[j + 1 : j + 3], "big")
+                    if kind == 0:
+                        return data[j + 3 : j + 3 + n].decode("ascii")
+                    j += 3 + n
+                return None
+            i += size
+    except (IndexError, UnicodeDecodeError):
+        return None
+    return None
+
+
+async def _read_record(reader: asyncio.StreamReader) -> bytes:
+    """One TLS record (the client's first: its ClientHello), or whatever 5 bytes came instead."""
+    header = await reader.readexactly(5)
+    if header[0] != 0x16:
+        return header
+    return header + await reader.readexactly(int.from_bytes(header[3:5], "big"))
+
+
 def _log(**fields) -> None:
     sys.stdout.write(json.dumps({"ts": round(time.time(), 3), **fields}) + "\n")
     sys.stdout.flush()
@@ -109,6 +193,9 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
             host, _, port_s = hostport.partition(":")
             port = int(port_s or 80)
         ok, reason = decide(method, host, port)
+        upstream_head = forward_head(head, host) if ok and method != "CONNECT" else None
+        if ok and method != "CONNECT" and upstream_head is None:
+            ok, reason = False, "the request head is malformed or its Host header names another host"
         address = await _resolve_public(host, port) if ok else None
         if ok and address is None:
             ok, reason = False, "the host does not resolve to a public address"
@@ -116,14 +203,28 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
         if not ok:
             await _refuse(writer, "403 Forbidden", f"Blocked by proxy policy: {reason}.")
             return
-        up_reader, up_writer = await asyncio.wait_for(asyncio.open_connection(address, port), timeout=15)
         if method == "CONNECT":
             writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
             await writer.drain()
-        else:
-            up_writer.write(head)  # the request as sent; the origin reads the Host header
+            hello = await asyncio.wait_for(_read_record(reader), timeout=15)
+            sni = client_hello_sni(hello)
+            if sni is None or not _same_host(sni, host):
+                _log(client=client, method=method, host=host, port=port, allowed=False, sni=sni,
+                     reason="the TLS server name is not the host that was allowed")
+                writer.close()
+                return
+            up_reader, up_writer = await asyncio.wait_for(asyncio.open_connection(address, port), timeout=15)
+            up_writer.write(hello)
             await up_writer.drain()
-        await asyncio.gather(_pipe(reader, up_writer), _pipe(up_reader, writer))
+            await asyncio.gather(_pipe(reader, up_writer), _pipe(up_reader, writer))
+            return
+        up_reader, up_writer = await asyncio.wait_for(asyncio.open_connection(address, port), timeout=15)
+        up_writer.write(upstream_head)
+        await up_writer.drain()
+        # One request per connection: the client's side is never piped, so nothing it sends after
+        # this head reaches the origin.
+        await _pipe(up_reader, writer)
+        up_writer.close()
     except Exception as exc:  # noqa: BLE001 — one bad client must not take the proxy down
         _log(client=client, error=f"{type(exc).__name__}: {exc}"[:200])
         try:

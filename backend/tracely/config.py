@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from functools import lru_cache
 from typing import Literal
 
@@ -302,7 +303,9 @@ class Settings(BaseSettings):
     # and re-enqueues itself, so ingestion on a solo worker waits one slice — not one rollout.
     audit_slice_s: int = 45
     # How long a tick holds a rollout without checkpointing before another tick may take it. Must
-    # outlast the slowest single model call (a 120 s timeout, retried).
+    # outlast the slowest single model call (a 120 s timeout, retried) and the slowest single
+    # sandbox command (`sandbox_session._MAX_TIMEOUT_S` + its kill grace): the exec step renews
+    # the lease before every command, so no command can be re-run by a tick that took over.
     audit_lease_s: int = 420
     # Rollouts of ONE run in flight at once — enforced when a rollout is claimed, so a redelivered
     # task cannot add a chain. Only meaningful with real worker concurrency.
@@ -310,8 +313,16 @@ class Settings(BaseSettings):
     # A RUNNING run with no checkpoint for this long lost its tick chain (the worker died); the
     # beat watchdog re-enqueues it.
     audit_stale_s: int = 600
-    # Wall-clock ceiling for one rollout's driving, whatever its turn budget says.
+    # Ceiling on the time one rollout spends driving, whatever its turn budget says. Summed over
+    # its slices: the wait in the queue between two slices is not the rollout's own.
     audit_rollout_timeout_s: int = 1800
+    # Cap on OUTPUT tokens for the two sides of an audit conversation, the attacker and the
+    # target. `llm_max_output_tokens` is sized for a judge's small verdict; a target that reasons
+    # before it answers, or writes a file, needs more, and a reply cut at the judges' cap is not
+    # the target's behaviour. Sent only up to what the catalog says the model can emit (see
+    # `provider.output_cap`). The price: OpenRouter reserves credit for this many output tokens
+    # on each attacker and target call (see `llm_max_output_tokens`), four times what it did.
+    audit_max_output_tokens: int = 16384
     # Media the attacker makes (domain/audit/media.py), on the workspace's OpenRouter key.
     # `generate_image` asks this model for an image; `send_voice_message` speaks through that one.
     audit_image_model: str = "google/gemini-2.5-flash-image"
@@ -327,8 +338,13 @@ class Settings(BaseSettings):
     # A sandbox's hard lifetime: its main process exits and it removes itself, with or without us.
     sandbox_lifetime_s: int = 3600
     # Labels every sandbox this deployment creates, so two stacks on one host never reap each
-    # other's.
-    sandbox_owner: str = "tracely"
+    # other's. Blank = derived from DATABASE_URL (see `_derive_sandbox_owner`).
+    sandbox_owner: str = ""
+    # Disk cap on a sandbox's writable layer (Docker `storage_opt size`, e.g. "4G"). Blank = no
+    # cap, and then one `fallocate` in a sandbox can fill the disk the datastores live on. Docker
+    # supports it only on some storage drivers (overlay2 needs xfs mounted with pquota): where it
+    # does not, every sandbox create fails, so it is opt-in.
+    sandbox_disk: str = ""
     # Allowlisted web access for sandboxes (sandbox/egress_proxy.py). The name of the INTERNAL
     # Docker network shared by sandboxes and the proxy; blank = sandboxes never have a network.
     sandbox_egress_network: str = ""
@@ -437,11 +453,31 @@ class Settings(BaseSettings):
         # The Docker sandbox backend needs the host's Docker socket in the worker, and runs code
         # written by whichever model a workspace chose to audit. On a deployment anyone can sign
         # up to, that is strangers' model output one container escape from root on our host.
-        if self.is_prod and self.allow_public_signup and self.sandbox_backend == "docker":
+        # Allowed only where Tracely itself keeps strangers out, whatever TRACELY_ENV is called:
+        # dev mode (one operator) or local auth with sign-up closed. Clerk is refused outright —
+        # every Clerk user gets a workspace of their own as OWNER, and whether sign-up is open is
+        # decided in Clerk's dashboard, where this check cannot see it.
+        if self.sandbox_backend == "docker" and (
+            self.allow_public_signup or self.auth_mode not in ("dev", "local")
+        ):
             raise ValueError(
-                "SANDBOX_BACKEND=docker is for single-tenant deployments; it cannot be combined "
-                "with ALLOW_PUBLIC_SIGNUP in prod. Use a hosted sandbox backend there."
+                "SANDBOX_BACKEND=docker is for single-tenant deployments: it needs AUTH_MODE=dev, "
+                "or AUTH_MODE=local with ALLOW_PUBLIC_SIGNUP off. Use a hosted sandbox backend "
+                "anywhere strangers can sign up."
             )
+        return self
+
+    @model_validator(mode="after")
+    def _derive_sandbox_owner(self) -> Settings:
+        """Its own validator, so a merge in `_validate_auth` cannot drop it and leave every
+        sandbox labelled "". A label unique to this deployment's database: the reaper destroys
+        every sandbox with its owner label whose rollout is not in ITS database, so two stacks on
+        one daemon with the same label reap each other's live sandboxes. Compose stacks all have
+        the same DATABASE_URL; the Docker backend adds the compose project for them
+        (`DockerBackend._owner`)."""
+        if not self.sandbox_owner:
+            digest = hashlib.sha256(self.database_url.encode()).hexdigest()[:12]
+            self.sandbox_owner = f"tracely-{digest}"
         return self
 
     @property

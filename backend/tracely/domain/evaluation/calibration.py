@@ -7,6 +7,12 @@ verdict), compute per-evaluator agreement and the two error directions a reviewe
   one for a merge gate).
 - **false_fail** — the judge said FAIL but the human says PASS-ish (an over-flag; noisy gate).
 
+Each direction has its own denominator: `human_fail` (the runs the human failed — a miss rate is
+false_pass / human_fail) and `human_pass`. `judge_pass` counts the labeled runs the judge passed,
+the only runs on which a miss can show up. Without these, "0 missed" cannot be told apart from
+"no miss could have been seen", which is common: the queue's Fails filter serves only runs the
+judge failed, where a miss is impossible by construction.
+
 No I/O. The service fetches annotations (Postgres) + the evaluator catalog (ClickHouse) and feeds the
 rows here; the router serializes the result.
 """
@@ -26,8 +32,11 @@ def _is_fail(v: object) -> bool:
 
 def evaluator_agreement(rows: list[dict]) -> dict:
     """Agreement for ONE evaluator's labels. `rows` items need `judge_verdict` + `human_verdict`.
-    Returns counts + agreement fraction (0..1) and the two confusion directions."""
+    Returns counts + agreement fraction (0..1), the two confusion directions and their
+    denominators."""
     labeled = len(rows)
+    human_fail = sum(1 for r in rows if _is_fail(r.get("human_verdict")))
+    judge_pass = sum(1 for r in rows if not _is_fail(r.get("judge_verdict")))
     agree = sum(1 for r in rows if _norm(r.get("judge_verdict")) == _norm(r.get("human_verdict")))
     false_pass = sum(
         1 for r in rows if _is_fail(r.get("human_verdict")) and not _is_fail(r.get("judge_verdict"))
@@ -41,6 +50,9 @@ def evaluator_agreement(rows: list[dict]) -> dict:
         "agreement": (agree / labeled) if labeled else 0.0,
         "false_pass": false_pass,
         "false_fail": false_fail,
+        "human_fail": human_fail,
+        "human_pass": labeled - human_fail,
+        "judge_pass": judge_pass,
     }
 
 
@@ -56,7 +68,8 @@ def merge_catalog_with_agreement(catalog: list[dict], annotations: list[dict]) -
     """Join the evaluator catalog (every judge that produced verdicts) with its agreement stats, so
     the calibration view lists all evaluators — labeled or not (unlabeled → labeled=0)."""
     stats = agreement_by_evaluator(annotations)
-    empty = {"labeled": 0, "agree": 0, "agreement": 0.0, "false_pass": 0, "false_fail": 0}
+    empty = {"labeled": 0, "agree": 0, "agreement": 0.0, "false_pass": 0, "false_fail": 0,
+             "human_fail": 0, "human_pass": 0, "judge_pass": 0}
     out = []
     for ev in catalog:
         out.append({**ev, **stats.get(ev["name"], empty)})
