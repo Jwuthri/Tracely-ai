@@ -30,10 +30,10 @@ def store():
 
     base = URL.split("://", 1)[1]
     sync = create_engine(f"postgresql+psycopg://{base}", poolclass=NullPool)
-    ddl = _load_upgrade_sql()
     with sync.begin() as conn:
         conn.execute(text("DROP TABLE IF EXISTS traces, scores, events"))
-        conn.execute(text(ddl))
+        for statement in _load_upgrade_sql():
+            conn.execute(text(statement))
     old = _pg.SYNC, _pg.ASYNC
     # NullPool: every pytest-asyncio test runs its own loop, and asyncpg connections are loop-bound
     _pg.SYNC = sync
@@ -44,20 +44,42 @@ def store():
         _pg.SYNC, _pg.ASYNC = old
 
 
-def _load_upgrade_sql() -> str:
-    """The 0040 migration's DDL, without needing Alembic's runtime."""
+# Migrations after 0040 that change the span-store tables, oldest first. One that is missing here
+# leaves this schema behind the store, which then writes a column the tables do not have.
+_LATER_MIGRATIONS = ("0043_trace_cache_tokens.py",)
+
+
+def _load_upgrade_sql() -> list[str]:
+    """The span-store DDL as the migrations apply it (0040 creates the tables, later ones alter
+    them), without needing Alembic's runtime."""
     import ast
     from pathlib import Path
 
-    src = (
-        Path(__file__).resolve().parents[1] / "migrations" / "versions" / "0040_span_store.py"
-    ).read_text()
-    tree = ast.parse(src)
+    versions = Path(__file__).resolve().parents[1] / "migrations" / "versions"
+    tree = ast.parse((versions / "0040_span_store.py").read_text())
     env: dict = {}
     for node in tree.body:
         if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") in ("_T", "UPGRADE"):
             exec(compile(ast.Module([node], []), "0040", "exec"), env)  # noqa: S102
-    return env["UPGRADE"]
+    statements = [env["UPGRADE"]]
+    for name in _LATER_MIGRATIONS:
+        upgrade = next(
+            node
+            for node in ast.parse((versions / name).read_text()).body
+            if isinstance(node, ast.FunctionDef) and node.name == "upgrade"
+        )
+        # every `op.execute("...")` of upgrade(), in the order it runs them
+        executed = [
+            ast.literal_eval(stmt.value.args[0])
+            for stmt in upgrade.body
+            if isinstance(stmt, ast.Expr)
+            and isinstance(stmt.value, ast.Call)
+            and getattr(stmt.value.func, "attr", "") == "execute"
+        ]
+        if not executed:
+            raise AssertionError(f"{name}: upgrade() has no op.execute(<literal SQL>) to read")
+        statements += executed
+    return statements
 
 
 def _span(trace, span, **kw):
