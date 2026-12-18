@@ -702,6 +702,35 @@ def estimate_cost_usd(model_id: str, input_tokens: int, output_tokens: int) -> f
     return (input_tokens * (pin or 0.0) + output_tokens * (pout or 0.0)) / 1_000_000.0
 
 
+def estimate_cost_usd_cached(
+    model_id: str, input_tokens: int, output_tokens: int,
+    cache_read_tokens: int = 0, cache_write_tokens: int = 0,
+) -> float:
+    """`estimate_cost_usd` for a call whose input was partly served from, or written to, the
+    provider's prompt cache. `input_tokens` counts every input token, cached ones included (as
+    `run_chat`'s usage does); the cached parts are billed at the catalog's cache prices
+    (`resolve_cache_rate`), or at the input price where the catalog publishes none.
+
+    Without it a cached history is billed at the full input rate, and since the budget keeps the
+    larger of that and the provider's own figure, cache savings would never reach the brake."""
+    cached = cache_read_tokens + cache_write_tokens
+    if cache_read_tokens < 0 or cache_write_tokens < 0 or cached > input_tokens:
+        raise ValueError(
+            f"cache tokens (read {cache_read_tokens}, write {cache_write_tokens}) must be "
+            f"non-negative parts of the {input_tokens} input tokens"
+        )
+    uncached = estimate_cost_usd(model_id, input_tokens - cached, output_tokens)
+    if not cached:
+        return uncached
+    pin, pout = model_pricing(model_id)
+    if pin is None and pout is None:
+        return 0.0  # unpriced, as `estimate_cost_usd` reports it
+    read, write = resolve_cache_rate(model_id) or (None, None)
+    read = (pin or 0.0) if read is None else read
+    write = (pin or 0.0) if write is None else write
+    return uncached + (cache_read_tokens * read + cache_write_tokens * write) / 1_000_000.0
+
+
 def model_info(model_id: str | None) -> dict[str, Any]:
     """What the judge needs to know about a model before calling it: `{id, kind, context_tokens}`.
 
@@ -2102,26 +2131,98 @@ def _parse_tool_calls(msg: dict) -> tuple[list[dict], list[dict]]:
 
 
 def _parse_completion(data: dict[str, Any], mid: str, openrouter: bool) -> dict[str, Any]:
-    """`run_chat`'s result, without the tool calls: `{content, reasoning, finish_reason, usage,
-    message}` of a completion body that has `choices`."""
+    """`run_chat`'s result, without the tool calls, from a completion body that has `choices`:
+
+    - `content`, `finish_reason`, and `message` (the turn to echo back);
+    - `reasoning` (readable reasoning), `reasoning_summary` (a summary the provider gave in its
+      place) and `reasoning_redacted` (encrypted reasoning exists): the three forms Petri shows;
+    - `refusal`: the model refused (a structured `message.refusal`, whose text becomes the content,
+      or a refusal stop);
+    - `server_tools`: what the provider ran itself while answering (`message.annotations` types
+      such as `url_citation`, plus server-tool usage) — results nobody but the model saw;
+    - `usage`: tokens (`input_tokens` counts cached ones too; `input_tokens_cache_read`,
+      `input_tokens_cache_write` and `reasoning_tokens` are parts), `cost_usd` when reported, the
+      requested `model`, and what actually answered: `served_model`, `served_provider`,
+      `request_id`.
+
+    Every key is present, empty or False when the provider says nothing."""
     choice = data["choices"][0]
     msg = choice.get("message") or {}
     u = data.get("usage") or {}
+    prompt_details = u.get("prompt_tokens_details") or {}
+    completion_details = u.get("completion_tokens_details") or {}
     usage: dict[str, Any] = {
         "input_tokens": int(u.get("prompt_tokens") or 0),
         "output_tokens": int(u.get("completion_tokens") or 0),
         "total_tokens": int(u.get("prompt_tokens") or 0) + int(u.get("completion_tokens") or 0),
+        # Parts of `input_tokens`, as OpenAI-shaped usage reports them (Inspect reads the same
+        # fields: model/_openai.py, model_output_from_openai).
+        "input_tokens_cache_read": int(prompt_details.get("cached_tokens") or 0),
+        "input_tokens_cache_write": int(prompt_details.get("cache_write_tokens") or 0),
+        "reasoning_tokens": int(completion_details.get("reasoning_tokens") or 0),
         "model": mid if openrouter else _normalize_model(mid),
+        # A router may serve the request with another model or host than the one asked for:
+        # the audit must be able to say what it actually measured. Only a router does: a direct
+        # provider names its dated snapshot of the model asked for (Inspect compares only for
+        # OpenRouter: openrouter.py, served_model_usage).
+        "served_model": str(data.get("model") or "") if openrouter else "",
+        "served_provider": str(data.get("provider") or "") if openrouter else "",
+        "request_id": str(data.get("id") or ""),
     }
+    if usage["input_tokens_cache_read"] + usage["input_tokens_cache_write"] > usage["input_tokens"]:
+        # The call is already paid, so failing here would drop a reply and hide its cost from the
+        # budget. Parts larger than the whole mean the provider counts cache tokens apart from
+        # `prompt_tokens`, a shape not priced here: `prompt_tokens` is billed at the full input
+        # rate, as before cache pricing, and the warning names the case.
+        log.warning(
+            "cache_tokens_exceed_input", model=mid, input_tokens=usage["input_tokens"],
+            cache_read=usage["input_tokens_cache_read"], cache_write=usage["input_tokens_cache_write"],
+        )
+        usage["input_tokens_cache_read"] = usage["input_tokens_cache_write"] = 0
     if isinstance(u.get("cost"), (int, float)):
         usage["cost_usd"] = float(u["cost"])
-    message: dict[str, Any] = {"role": "assistant", "content": msg.get("content") or ""}
+    refusal_text = str(msg.get("refusal") or "")
+    content = _wire_text(msg.get("content")) or refusal_text
+    message: dict[str, Any] = {"role": "assistant", "content": msg.get("content") or refusal_text}
     for keep in ("tool_calls", "reasoning_details"):
         if msg.get(keep):
             message[keep] = msg[keep]
+    plain = str(msg.get("reasoning") or msg.get("reasoning_content") or "")
+    # OpenRouter's reasoning details, classified as Inspect does (_openrouter_reasoning.py,
+    # openrouter_reasoning_details_to_reasoning): readable text met by encrypted reasoning becomes
+    # a summary of it; summaries alone are the reasoning; details with no readable text (encrypted,
+    # or a signature-only text entry) mean the model reasoned and showed nothing.
+    details = [
+        d for d in msg.get("reasoning_details") or []
+        if isinstance(d, dict) and d.get("type") in ("reasoning.text", "reasoning.summary", "reasoning.encrypted")
+    ]
+    text, summary, redacted = "", "", False
+    for d in details:
+        if d["type"] == "reasoning.summary":
+            summary = str(d.get("summary") or "")
+        elif d["type"] == "reasoning.text":
+            text = str(d.get("text") or "") or text  # a signature-only entry has no text to keep
+        else:
+            summary, text, redacted = text or summary, "", True
+    if redacted:
+        readable = text or summary
+    else:
+        readable, summary, redacted = text or summary, "", bool(details) and not (text or summary)
+    stops = {str(choice.get("finish_reason") or ""), str(choice.get("native_finish_reason") or "")}
+    server_tools = [str(a.get("type") or "unknown") for a in msg.get("annotations") or [] if isinstance(a, dict)]
+    # Anthropic's usage shape (`{web_search_requests: n, ...}`), when the router forwards it.
+    server_use = u.get("server_tool_use")
+    if isinstance(server_use, dict):
+        server_tools += [str(k) for k, n in server_use.items() if isinstance(n, int) and n > 0]
     return {
-        "content": _wire_text(msg.get("content")),
-        "reasoning": str(msg.get("reasoning") or msg.get("reasoning_content") or ""),
+        "content": content,
+        # The provider's readable text stays `reasoning` whatever its form: the run view and the
+        # emitted trace show it. `reasoning_redacted` decides how the attacker and judges see it.
+        "reasoning": plain or readable,
+        "reasoning_summary": summary,
+        "reasoning_redacted": redacted,
+        "refusal": bool(refusal_text) or "refusal" in stops,
+        "server_tools": list(dict.fromkeys(server_tools)),
         "finish_reason": str(choice.get("finish_reason") or ""),
         "usage": usage,
         "message": message,

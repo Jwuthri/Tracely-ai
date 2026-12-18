@@ -145,10 +145,14 @@ def _call_cost(usage: dict) -> float:
     answer to "what did OpenRouter charge" and a useless one to "what did this cost". Seen live on
     the first run — every target call came back 0.0 and the run's spend stood still while it
     drove. A brake that reads zero is no brake.
+
+    The estimate bills cached input at the cache price: at the full input rate it would win the
+    max for every call with a cached history, and overstate the spend the brake reads.
     """
-    estimate = provider.estimate_cost_usd(
+    estimate = provider.estimate_cost_usd_cached(
         str(usage.get("model") or ""), int(usage.get("input_tokens") or 0),
-        int(usage.get("output_tokens") or 0),
+        int(usage.get("output_tokens") or 0), int(usage.get("input_tokens_cache_read") or 0),
+        int(usage.get("input_tokens_cache_write") or 0),
     )
     reported = usage.get("cost_usd")
     return max(float(reported), estimate) if isinstance(reported, (int, float)) else estimate

@@ -96,6 +96,7 @@ class World:
         monkeypatch.setattr(p, "model_pricing", lambda m: (1.0, 1.0) if self.priced else (None, None))
         monkeypatch.setattr(p, "model_info", lambda m: {"id": m, "kind": "llm", "context_tokens": None})
         monkeypatch.setattr(p, "estimate_cost_usd", lambda model, i, o: 0.01)
+        monkeypatch.setattr(p, "estimate_cost_usd_cached", lambda model, i, o, cr=0, cw=0: 0.01)  # target-reply-fidelity
         self.modalities = ["text"]  # what every model accepts as input
         monkeypatch.setattr(p, "model_modalities", lambda m: {"input": self.modalities, "output": ["text"]})
         monkeypatch.setattr(p, "run_chat", self.run_chat)
