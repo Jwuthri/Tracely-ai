@@ -173,7 +173,7 @@ def test_jev_intent_gates_an_llm_explanation_end_to_end(monkeypatch):
     _llm_text(monkeypatch, seen)
 
     intent = {"id": "1", "kind": "llm_judge", "score_name": INTENT, "level": RUN, "config": {
-        "model": "typesafe/jev-1.13", "output_type": "decision_multiclass", "question": "Intent?",
+        "model": "typesafe/jev-1.14", "output_type": "decision_multiclass", "question": "Intent?",
         "criteria": {"refund": None, "greeting": None}}}
     # listed FIRST: the dispatcher's topological sort must still run the intent column before it
     explain = {"id": "2", "kind": "llm_judge", "score_name": "explain", "level": RUN, "config": EXPLAIN}

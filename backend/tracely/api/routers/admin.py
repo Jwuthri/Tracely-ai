@@ -304,11 +304,15 @@ def _assistant_model(s, project_id: str) -> dict:
     own = repo.project_assistant_model_get(s, project_id)
     # The choices the assistant can actually run on: listed under its own key scope, not the
     # evaluators' (`use_project_key`), which narrows to openai/* in a workspace with no key.
+    added = repo.project_models_list(s, project_id)
     with provider.use_assistant_key(project_id):
-        models = [m for m in provider.list_models() if m["kind"] == "llm"]
+        models = [m for m in provider.picker_models(added) if m["kind"] == "llm"]
     ids = {m["id"] for m in models}
     for mid in {settings.assistant_model, own} - ids - {None}:
-        models.insert(0, {"id": mid, "label": mid, "kind": "llm", "context_tokens": None})
+        # Saved, still what the assistant runs on — never swapped for a listed model.
+        models.insert(
+            0, {"id": mid, "label": f"{mid} (not in the model list)", "kind": "llm", "context_tokens": None}
+        )
     return {
         "model": own or settings.assistant_model,
         "default": settings.assistant_model,

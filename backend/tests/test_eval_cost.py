@@ -187,3 +187,19 @@ def test_config_default_models_are_priced():
 def test_curated_models_have_no_duplicates():
     ids = [mid for mid, _ in provider._CURATED_MODELS]
     assert len(ids) == len(set(ids))
+
+
+def test_built_in_list_is_the_four_big_providers_only():
+    """Every other vendor's model is one a workspace adds itself (`project_models`)."""
+    vendors = {mid.split("/")[0] for mid, _ in provider._CURATED_MODELS}
+    assert vendors == {"anthropic", "openai", "google", "x-ai"}
+
+
+def test_every_text_default_is_a_built_in_model():
+    """A default the pickers can't show reads as "not in the model list" on a fresh workspace."""
+    from tracely.config import settings
+
+    built_in = {mid for mid, _ in provider._CURATED_MODELS}
+    defaults = {settings.llm_judge_model, settings.meta_analysis_model, settings.rolling_summary_model,
+                settings.agent_model, settings.assistant_model, settings.assistant_tool_selector_model}
+    assert {provider._normalize_model(m) for m in defaults} <= built_in
