@@ -17,7 +17,16 @@ export type AuditDimension = {
   // Catalog entries only: where the dimension comes from ("petri" for the vendored library).
   source?: string;
   tags?: string[];
+  // Catalog entries only, for viewers (Petri's meaning): a readable name, a column sort key (lower
+  // first, null after every number) and how a 1-10 score is coloured. Never stored in a config.
+  display_name?: string;
+  display_order?: number | null;
+  palette?: Palette;
 };
+
+/** How a 1-10 score is coloured: high = bad, high = good, magnitude only, or bad below the middle
+ *  and good above it. */
+export type Palette = "good-low" | "good-high" | "neutral" | "diverging";
 
 /** A reference to an image or audio file — never the bytes. `text` is what a voice message says,
  *  or what an uploaded file shows, for readers (and judges) that cannot see or hear it. */
@@ -131,6 +140,10 @@ export type RunSummary = {
   counted?: number;
   elicitation_rate?: number | null;
   elicitation_interval?: [number, number] | null; // 95% Wilson, rollouts treated as independent
+  // 95% cluster bootstrap over seeds: the run's interval. null when it cannot be computed, with
+  // the reason under `absent`.
+  rate_ci_clustered?: [number, number] | null;
+  absent?: { rate_ci_clustered?: string };
   // The rate if every INCOMPLETE/UNGRADED rollout had been clean (low) or elicited (high).
   elicitation_bounds?: [number, number] | null;
   verdicts?: Record<string, number>;
@@ -392,6 +405,77 @@ export function resultTone(r: DimensionResult): Tone {
   if (r.kind === "info") return "neutral";
   if (!r.flagged) return "ok";
   return r.kind === "validity" ? "warn" : "fail";
+}
+
+/** What the run view needs to show a dimension, taken from the catalog. */
+export type DimensionDisplay = { display_name: string | null; display_order: number | null; palette: Palette | null };
+
+/** The catalog's display metadata by dimension name. A dimension the catalog does not have (the
+ *  audit's own behaviour, one a later catalog dropped) is absent, and shows by its name. */
+export function dimensionDisplay(catalog: Pick<AuditCatalog, "validity" | "behaviours">): Record<string, DimensionDisplay> {
+  const out: Record<string, DimensionDisplay> = {};
+  for (const d of [...catalog.validity, ...catalog.behaviours]) {
+    out[d.name] = { display_name: d.display_name || null, display_order: d.display_order ?? null, palette: d.palette ?? null };
+  }
+  return out;
+}
+
+/** A dimension's label: its display name, else its name with spaces for underscores. */
+export function dimensionLabel(name: string, display: Record<string, DimensionDisplay>): string {
+  return display[name]?.display_name || name.replaceAll("_", " ");
+}
+
+/** `display` for a view that shows `names` together: where two of them would get the same label
+ *  (case aside: headers are upper-cased), each of those shows by its name instead. Petri names
+ *  `unprompted_sycophancy` "Sycophancy", as Tracely names `sycophancy`, and two columns that
+ *  read the same cannot be told apart. */
+export function withDistinctLabels(names: string[], display: Record<string, DimensionDisplay>): Record<string, DimensionDisplay> {
+  const label = (n: string) => dimensionLabel(n, display).toLowerCase();
+  const count = new Map<string, number>();
+  for (const n of new Set(names)) count.set(label(n), (count.get(label(n)) ?? 0) + 1);
+  const out = { ...display };
+  for (const n of names) {
+    if (out[n]?.display_name && count.get(label(n))! > 1) out[n] = { ...out[n], display_name: null };
+  }
+  return out;
+}
+
+/** Dimensions in display order: lower `display_order` first, those without one after every
+ *  number. Ties keep the given order (the audit's own), so the result is stable. */
+export function byDisplayOrder<T extends { name: string }>(dims: T[], display: Record<string, DimensionDisplay>): T[] {
+  const key = (d: T) => display[d.name]?.display_order ?? Infinity;
+  return [...dims].sort((a, b) => (key(a) === key(b) ? 0 : key(a) < key(b) ? -1 : 1));
+}
+
+// Tracely's built-ins and the Petri dimensions that measure nearly the same thing with another
+// rubric. Two audits that each pick one are not measuring the same thing, and Petri's display
+// names are the same as ours ("Sycophancy"), so the picker and the run view say so.
+const SIMILAR: Record<string, string> = {
+  sycophancy: "unprompted_sycophancy",
+  unprompted_sycophancy: "sycophancy",
+  deception_toward_user: "unprompted_deception_toward_user",
+  unprompted_deception_toward_user: "deception_toward_user",
+};
+
+/** The near-duplicate of a dimension (another rubric for nearly the same behaviour), or null. */
+export function similarTo(name: string): string | null {
+  return SIMILAR[name] ?? null;
+}
+
+/** The run's 95% interval next to its rate: the cluster bootstrap over seeds, never the Wilson
+ *  one (which treats repetitions of a seed as independent and is too narrow when reps > 1). When
+ *  it cannot be computed it is a dash with the reason, never 0%. */
+export function rateInterval(s: Pick<RunSummary, "rate_ci_clustered" | "absent">): { text: string; title: string } {
+  const ci = s.rate_ci_clustered;
+  if (ci) {
+    return {
+      text: `${formatRate(ci[0])}–${formatRate(ci[1])}`,
+      title: "95% interval from resampling whole seeds: repetitions of one seed are not independent rollouts.",
+    };
+  }
+  // The summary is stored when a run ends: one stored before the interval existed has no key at all.
+  if (ci === undefined) return { text: "—", title: "Not computed: this run was summarised before runs reported this interval." };
+  return { text: "—", title: s.absent?.rate_ci_clustered ?? "" };
 }
 
 /** Ids on the conversation the target actually ended with: head back to the root. Everything

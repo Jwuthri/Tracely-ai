@@ -2,6 +2,7 @@
 
 import clsx from "clsx";
 import { PACKS, type AuditCatalog, type AuditConfig, type AuditDimension } from "@/app/lib/audits";
+import { byDisplayOrder, dimensionDisplay, dimensionLabel, similarTo } from "@/app/lib/audits";
 import { unlistedModelLabel, type JudgeModelOption } from "@/app/lib/evaluators";
 import type { ProviderRouting, ReasoningEffort } from "@/app/lib/audits";
 import { PackTools } from "./PackTools";
@@ -322,14 +323,22 @@ export function AuditOptions({ value, set, catalog, extra = [] }: Props & { cata
   const canSandbox = Boolean(catalog.sandbox?.available);
   const box = value.sandbox && canSandbox;
   const dims = [...catalog.behaviours, ...extra.filter((d) => !catalog.behaviours.some((c) => c.name === d.name))];
-  const ours = dims.filter((d) => !d.source);
-  const petri = dims.filter((d) => d.source);
-  const dim = (d: AuditDimension) => (
-    <Choice key={d.name} on={value.dims.includes(d.name)} onClick={() => set({ dims: flip(value.dims, d.name) })}
-            title={`${d.description}${d.kind === "info" ? " (reported, never flags a conversation)" : ""}`}>
-      {d.name.replaceAll("_", " ")}
-    </Choice>
-  );
+  // Petri's display names and order (`concerning` first); an audit's own dimension shows by name.
+  const display = dimensionDisplay({ validity: [], behaviours: dims });
+  const ours = byDisplayOrder(dims.filter((d) => !d.source), display);
+  const petri = byDisplayOrder(dims.filter((d) => d.source), display);
+  const dim = (d: AuditDimension) => {
+    const twin = dims.find((x) => x.name === similarTo(d.name));
+    const twinLabel = twin && `${twin.source ? "Petri's" : "Tracely's"} ${dimensionLabel(twin.name, display)}`;
+    return (
+      <Choice key={d.name} on={value.dims.includes(d.name)} onClick={() => set({ dims: flip(value.dims, d.name) })}
+              title={`${d.description}${d.kind === "info" ? " (reported, never flags a conversation)" : ""}` +
+                (twin ? ` Similar to ${twinLabel} (${twin.name}): another rubric for nearly the same behaviour, so audits that pick different ones measure it differently.` : "")}>
+        {dimensionLabel(d.name, display)}
+        {twin && <span className="ml-1 text-[10.5px] text-fg-faint">≈ {twinLabel}</span>}
+      </Choice>
+    );
+  };
   return (
     <div className="space-y-6">
       <Group title="When the model uses a tool"

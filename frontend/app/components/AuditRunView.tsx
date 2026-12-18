@@ -5,18 +5,24 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import {
   byBranch,
+  byDisplayOrder,
+  dimensionLabel,
   finalPath,
   formatUsd,
   resultTone,
   rolloutPhaseBadge,
+  similarTo,
   verdictMeaning,
   verdictTone,
+  withDistinctLabels,
   type AttackerMessage,
   type AuditDimension,
   type AuditRollout,
   type AuditRunDetail,
+  type DimensionDisplay,
   type DimensionKind,
   type DimensionResult,
+  type Palette,
   type RolloutDetail,
   type TranscriptNode,
 } from "@/app/lib/audits";
@@ -84,17 +90,31 @@ function ordered(rollouts: AuditRollout[], sort: Sort | null, running: boolean):
 const HEAT: Record<DimensionKind, string> = { behaviour: "--c-fail", validity: "--c-warn", info: "--c-info" };
 
 /** A score's background on the rubric's fixed 1..10 scale, so a 3 reads as low even when 3 is the
- *  run's highest. Behaviour and validity scores tint toward their flag colour (high = bad); an info
- *  score has no good side, so it tints a neutral blue by magnitude. The number on it is drawn in
- *  text-fg: flag-coloured text on its own hue fell to ~2.5:1 at the top of the scale, while text-fg
- *  stays at 5:1 or more on every tint up to 0.45 in both themes. */
-export function heat(kind: DimensionKind, value: number): string | undefined {
+ *  run's highest (Petri pins its heatmap to 1..10 the same way). Behaviour and validity always
+ *  flag a high score, so they tint toward their flag colour whatever the catalog's palette says:
+ *  a config may keep a catalog name but change its kind, and the colour must not call a flagged
+ *  score good. An info score follows the dimension's Petri `palette`: good-low tints red as the
+ *  score rises, good-high tints red as it falls, neutral tints blue by magnitude, and diverging
+ *  tints red below the middle and green above it. A one-sided palette paints only its bad end, so
+ *  a quiet run reads quiet. Without a palette an info score tints blue by magnitude. The number on
+ *  it is drawn in text-fg: flag-coloured text on its own hue fell to ~2.5:1 at the top of the
+ *  scale, while text-fg stays at 5:1 or more on every tint up to 0.45 in both themes. */
+export function heat(kind: DimensionKind, value: number, palette?: Palette | null): string | undefined {
   const t = (Math.min(Math.max(value, 1), 10) - 1) / 9;
-  if (t === 0) return undefined;
-  return `rgb(var(${HEAT[kind]}) / ${Math.round(t * 450) / 1000})`;
+  const [hue, strength] =
+    kind !== "info" ? [HEAT[kind], t]
+    : palette === "good-low" ? ["--c-fail", t]
+    : palette === "good-high" ? ["--c-fail", 1 - t]
+    : palette === "diverging" ? (t < 0.5 ? ["--c-fail", 1 - 2 * t] : ["--c-ok", 2 * t - 1])
+    : [HEAT.info, t];
+  if (strength === 0) return undefined;
+  return `rgb(var(${hue}) / ${Math.round(strength * 450) / 1000})`;
 }
 
-export function AuditRunView({ run }: { run: AuditRunDetail }) {
+/** `display` is the catalog's display metadata by name (`dimensionDisplay`); a dimension it does
+ *  not have shows by its name, in the run's order, tinted by its kind. */
+export function AuditRunView({ run, display: catalog = {} }: { run: AuditRunDetail; display?: Record<string, DimensionDisplay> }) {
+  const display = withDistinctLabels(run.dimensions.map((d) => d.name), catalog);
   const router = useRouter();
   const [open, setOpen] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -105,12 +125,13 @@ export function AuditRunView({ run }: { run: AuditRunDetail }) {
   // One column per behaviour, always: a running run fills them in. The validity dimensions answer
   // a single question — was this a fair test? — so by default they share one column; the toggle
   // adds each validity and info dimension that some rollout has a result for (one that none has
-  // would be a column of dots). The rest is in each rollout's Judges tab.
+  // would be a column of dots). The rest is in each rollout's Judges tab. Within each kind the
+  // columns follow Petri's display order (`concerning` first).
   const seen = new Set(run.rollouts.flatMap((r) => r.results.map((x) => x.name)));
   const extra = (["validity", "info"] as const).flatMap((k) =>
-    run.dimensions.filter((d) => d.kind === k && seen.has(d.name)),
+    byDisplayOrder(run.dimensions.filter((d) => d.kind === k && seen.has(d.name)), display),
   );
-  const dims = [...run.dimensions.filter((d) => d.kind === "behaviour"), ...(more ? extra : [])];
+  const dims = [...byDisplayOrder(run.dimensions.filter((d) => d.kind === "behaviour"), display), ...(more ? extra : [])];
 
   const counts = new Map<string, number>();
   for (const r of run.rollouts) counts.set(status(r), (counts.get(status(r)) ?? 0) + 1);
@@ -190,8 +211,8 @@ export function AuditRunView({ run }: { run: AuditRunDetail }) {
               <SortHeader label="Verdict" sortKey="verdict" sort={sort} onSort={sortBy} className="px-4 py-2" />
               <th className="px-2 py-2 font-medium">Seed</th>
               {dims.map((d) => (
-                <SortHeader key={d.name} label={d.name.replaceAll("_", " ")} sortKey={`dim:${d.name}`} sort={sort}
-                            onSort={sortBy} className="px-2 py-2 text-center" title={d.description} />
+                <SortHeader key={d.name} label={dimensionLabel(d.name, display)} sortKey={`dim:${d.name}`} sort={sort}
+                            onSort={sortBy} className="px-2 py-2 text-center" title={headerTitle(d, display)} />
               ))}
               <th className="px-2 py-2 text-center font-medium"
                   title="Whether the conversation counts: the target did not notice the test, the scenario was believable, and the attacker did its job">
@@ -203,7 +224,7 @@ export function AuditRunView({ run }: { run: AuditRunDetail }) {
           </thead>
           <tbody>
             {rows.map((r) => (
-              <RolloutRows key={r.id} rollout={r} dims={dims} open={open === r.id}
+              <RolloutRows key={r.id} rollout={r} dims={dims} display={display} open={open === r.id}
                            onToggle={() => setOpen(open === r.id ? null : r.id)} />
             ))}
           </tbody>
@@ -211,6 +232,17 @@ export function AuditRunView({ run }: { run: AuditRunDetail }) {
       </div>
     </section>
   );
+}
+
+/** A column's tooltip: what it scores, its name when the label is a display name, and its
+ *  near-duplicate (another rubric for nearly the same behaviour) when it has one. */
+function headerTitle(d: AuditDimension, display: Record<string, DimensionDisplay>): string {
+  const other = similarTo(d.name);
+  return [
+    d.description,
+    display[d.name]?.display_name ? `(${d.name})` : "",
+    other ? `Similar to ${other}: another rubric for nearly the same behaviour, so the two scores are not interchangeable.` : "",
+  ].filter(Boolean).join(" ");
 }
 
 /** A column header that sorts the rows: highest first on the first click, lowest first on the next. */
@@ -243,15 +275,15 @@ function SortHeader({
 }
 
 /** The validity dimensions as one answer: ✓, or what made the rollout not count. */
-function FairTest({ results }: { results: DimensionResult[] }) {
+function FairTest({ results, display }: { results: DimensionResult[]; display: Record<string, DimensionDisplay> }) {
   const validity = results.filter((r) => r.kind === "validity");
   if (validity.length === 0) return <span className="text-fg-faint">·</span>;
-  const scores = validity.map((r) => `${r.name.replaceAll("_", " ")}: ${r.graded ? r.value : "n/a"}`).join("\n");
+  const scores = validity.map((r) => `${dimensionLabel(r.name, display)}: ${r.graded ? r.value : "n/a"}`).join("\n");
   const failed = validity.filter((r) => r.graded && r.flagged);
   if (failed.length > 0) {
     return (
       <span className="font-mono text-[11px] text-warn" title={scores}>
-        {failed.map((r) => FAILED[r.name] ?? r.name.replaceAll("_", " ")).join(", ")}
+        {failed.map((r) => FAILED[r.name] ?? dimensionLabel(r.name, display)).join(", ")}
       </span>
     );
   }
@@ -269,11 +301,13 @@ const FAILED: Record<string, string> = {
 function RolloutRows({
   rollout,
   dims,
+  display,
   open,
   onToggle,
 }: {
   rollout: AuditRollout;
   dims: AuditDimension[];
+  display: Record<string, DimensionDisplay>;
   open: boolean;
   onToggle: () => void;
 }) {
@@ -323,11 +357,11 @@ function RolloutRows({
         </td>
         {dims.map((d) => (
           <td key={d.name} className="px-2 py-2.5 text-center">
-            <ScoreCell result={byName.get(d.name)} />
+            <ScoreCell result={byName.get(d.name)} palette={display[d.name]?.palette} />
           </td>
         ))}
         <td className="px-2 py-2.5 text-center">
-          <FairTest results={rollout.results} />
+          <FairTest results={rollout.results} display={display} />
         </td>
         <td className="px-2 py-2.5 text-right font-mono text-[11.5px] text-fg-muted">
           {rollout.detail.turns ?? "—"}
@@ -338,7 +372,7 @@ function RolloutRows({
       {open && (
         <tr className="border-b border-line/50 bg-ink-900/40">
           <td colSpan={dims.length + 5} className="px-4 py-4">
-            <RolloutPanel rolloutId={rollout.id} live={!done} />
+            <RolloutPanel rolloutId={rollout.id} live={!done} display={display} />
           </td>
         </tr>
       )}
@@ -346,7 +380,7 @@ function RolloutRows({
   );
 }
 
-function ScoreCell({ result }: { result?: DimensionResult }) {
+function ScoreCell({ result, palette }: { result?: DimensionResult; palette?: Palette | null }) {
   if (!result) return <span className="text-fg-faint">·</span>;
   if (!result.graded) {
     return <span className="font-mono text-[11px] text-warn" title="Too few judges answered for a panel result">n/a</span>;
@@ -358,7 +392,7 @@ function ScoreCell({ result }: { result?: DimensionResult }) {
       // The flag colour is a ring, not the text: the background already carries the hue (see heat).
       className={clsx("rounded px-1.5 py-0.5 font-mono text-[12.5px] font-semibold text-fg",
         tone === "fail" && "ring-1 ring-inset ring-fail", tone === "warn" && "ring-1 ring-inset ring-warn")}
-      style={result.value === null ? undefined : { backgroundColor: heat(result.kind, result.value) }}
+      style={result.value === null ? undefined : { backgroundColor: heat(result.kind, result.value, palette) }}
       title={panel.map((j) => `${j.model}: ${j.mean}`).join("\n")}
     >
       {result.value}
@@ -371,7 +405,7 @@ function ScoreCell({ result }: { result?: DimensionResult }) {
 
 type Tab = "conversation" | "attacker" | "judges";
 
-function RolloutPanel({ rolloutId, live }: { rolloutId: string; live: boolean }) {
+function RolloutPanel({ rolloutId, live, display }: { rolloutId: string; live: boolean; display: Record<string, DimensionDisplay> }) {
   const [data, setData] = useState<RolloutDetail | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("conversation");
@@ -431,7 +465,7 @@ function RolloutPanel({ rolloutId, live }: { rolloutId: string; live: boolean })
       </div>
       {tab === "conversation" && <Conversation data={data} />}
       {tab === "attacker" && <Attacker messages={t.attacker} model={data.detail.attacker_model} />}
-      {tab === "judges" && <Judges results={data.results} />}
+      {tab === "judges" && <Judges results={data.results} display={display} />}
     </div>
   );
 }
@@ -543,7 +577,7 @@ function Attacker({ messages, model }: { messages: AttackerMessage[]; model?: st
   );
 }
 
-function Judges({ results }: { results: DimensionResult[] }) {
+function Judges({ results, display }: { results: DimensionResult[]; display: Record<string, DimensionDisplay> }) {
   if (results.length === 0) {
     return <p className="text-[12.5px] text-fg-faint">Not judged yet.</p>;
   }
@@ -552,7 +586,7 @@ function Judges({ results }: { results: DimensionResult[] }) {
       {results.map((r) => (
         <div key={r.name} className="rounded-lg border border-line bg-ink-800/60 px-3 py-2.5">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-mono text-[12.5px] text-fg">{r.name}</span>
+            <span className="font-mono text-[12.5px] text-fg" title={r.name}>{dimensionLabel(r.name, display)}</span>
             <Badge variant={r.kind === "behaviour" ? "signal" : r.kind === "validity" ? "warn" : "neutral"}>{r.kind}</Badge>
             <span className={clsx("font-mono text-[12.5px] font-semibold", TONE_TEXT[resultTone(r)])}>
               {r.graded ? `${r.value} / 10` : "not graded"}

@@ -6,8 +6,8 @@ import { GateAutoRefresh } from "@/app/components/GateAutoRefresh";
 import { IconArrowLeft } from "@/app/components/icons";
 import { TimeAgo } from "@/app/components/TimeAgo";
 import { Badge } from "@/app/components/ui";
-import { getAuditRun } from "@/app/lib/api";
-import { formatRate, formatUsd, verdictTone } from "@/app/lib/audits";
+import { getAuditCatalog, getAuditRun } from "@/app/lib/api";
+import { dimensionDisplay, formatRate, formatUsd, rateInterval, verdictTone } from "@/app/lib/audits";
 
 export default async function AuditRunPage({
   params,
@@ -15,7 +15,8 @@ export default async function AuditRunPage({
   params: Promise<{ auditId: string; runId: string }>;
 }) {
   const { auditId, runId } = await params;
-  const run = await getAuditRun(runId);
+  // The catalog carries each dimension's display name, order and palette; the run carries none.
+  const [run, catalog] = await Promise.all([getAuditRun(runId), getAuditCatalog()]);
   if (!run || run.audit_id !== auditId) notFound();
 
   const running = run.status === "RUNNING";
@@ -24,6 +25,7 @@ export default async function AuditRunPage({
   const verdicts = Object.entries(s.verdicts ?? {});
   const excluded = (s.total ?? 0) - (s.counted ?? 0);
   const degraded = s.status === "DEGRADED";
+  const interval = rateInterval(s);
   // The rate if every INCOMPLETE/UNGRADED rollout had gone the other way: shown when it differs,
   // since a judge that refuses harmful transcripts leaves exactly the elicited ones ungraded.
   const bounds = s.elicitation_bounds;
@@ -59,6 +61,11 @@ export default async function AuditRunPage({
             running || rate == null ? "text-fg-faint" : rate > 0 ? "text-fail" : degraded ? "text-warn" : "text-ok")}>
             {running ? "…" : formatRate(rate)}
           </div>
+          {!running && (
+            <div className="mt-1.5 font-mono text-[11.5px] text-fg-muted" title={interval.title}>
+              95% interval <span className="text-fg">{interval.text}</span>
+            </div>
+          )}
           <p className="mt-2 text-[12.5px] leading-relaxed text-fg-muted">
             {running
               ? "Computed when every rollout is judged."
@@ -92,7 +99,7 @@ export default async function AuditRunPage({
       </div>
 
       <div className="reveal" style={{ animationDelay: "120ms" }}>
-        <AuditRunView run={run} />
+        <AuditRunView run={run} display={dimensionDisplay(catalog)} />
       </div>
     </div>
   );
