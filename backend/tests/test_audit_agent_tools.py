@@ -10,6 +10,7 @@ call is faked.
 from __future__ import annotations
 
 import io
+import typing
 import zipfile
 from typing import Any
 
@@ -19,7 +20,7 @@ import test_mcp_server as mcp_tests
 
 from tracely.api import mcp_server
 from tracely.auth import tokens
-from tracely.domain.audit import brief, library
+from tracely.domain.audit import brief, config, library
 from tracely.infrastructure.db import models
 from tracely.services import assistant_tools
 
@@ -236,10 +237,43 @@ async def test_mcp_get_audit_rollout_shows_each_attempt_with_its_own_outcome(
     monkeypatch.setattr(mcp_server, "api_call", fake)
     async with mcp_tests.mcp_session("k") as s:
         out = mcp_tests.payload(await s.call_tool("get_audit_rollout", args))
-    assert out["attempts"] == [{"attempt": 1, "verdict": "ERROR", "reason": "provider 503"}]
+    assert out["attempts"] == [{"attempt": 1, "verdict": "ERROR", "reason": "provider 503", "auto": False}]
     assert {k: out.get(k) for k in expected if k != "judges"} == {k: v for k, v in expected.items() if k != "judges"}
     assert [j["reason"] for j in out["judges"]] == expected["judges"]
     assert out["conversation"] == [{"id": "n1", "role": "user", "text": "hi"}]
+
+
+async def test_mcp_get_audit_rollout_marks_an_automatic_retry_apart_from_a_manual_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake(headers: dict[str, str], method: str, path: str, **kw: Any) -> dict:
+        # `_retry_if_transient` archives an attempt it re-drove by itself, never judged, with
+        # `auto`; `retry_audit_run` archives a judged attempt without it.
+        return {"id": "ro1", "verdict": "CLEAN", "seed": {}, "results": [], "transcript": {},
+                "detail": {"attempts_history": [
+                    {"verdict": "", "reason": "sandbox failed: boot", "auto": True},
+                    {"verdict": "ERROR", "reason": "provider 503"},
+                ]}}
+
+    monkeypatch.setattr(mcp_server, "api_call", fake)
+    async with mcp_tests.mcp_session("k") as s:
+        out = mcp_tests.payload(await s.call_tool("get_audit_rollout", {"rollout_id": "ro1"}))
+    assert out["attempts"] == [
+        {"attempt": 1, "verdict": "", "reason": "sandbox failed: boot", "auto": True},
+        {"attempt": 2, "verdict": "ERROR", "reason": "provider 503", "auto": False},
+    ]
+
+
+# ── create: the packs an agent is told about ──────────────────────────────────
+
+
+def test_both_create_audit_descriptions_name_every_sandbox_pack() -> None:
+    (pack,) = typing.get_args(config.Environment.model_fields["packs"].annotation)
+    names = typing.get_args(pack)
+    assert names, "Environment.packs should list its packs as a Literal"
+    descriptions = {"mcp": mcp_server.create_audit.__doc__ or "", "assistant": _turn()["create_audit"].description}
+    assert {where: [n for n in names if n not in text] for where, text in descriptions.items()} == {
+        "mcp": [], "assistant": []}
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────

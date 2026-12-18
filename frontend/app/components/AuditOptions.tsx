@@ -158,8 +158,9 @@ export function configOf(v: AuditOptionsValue, catalog: AuditCatalog, base?: Aud
     judge_instructions: v.judgeInstructions,
     judge_reasoning_effort: v.judgeEffort,
     judge_max_tokens: v.judgeMaxTokens,
-    // A cleared rubric is removed, not stored blank: the behaviour is judged on the generic scale
-    // until the next seed generation, which writes a new rubric into an understanding that lacks one.
+    // A cleared rubric is removed, not stored blank: the behaviour is judged on the generic scale.
+    // Seed generation keeps that choice while the behaviour text is the one the understanding
+    // records, and writes a new rubric only after the text is edited (`generate_seeds`).
     ...(base?.understanding && v.rubric !== null
       ? {
           understanding: v.rubric.trim()
@@ -171,15 +172,20 @@ export function configOf(v: AuditOptionsValue, catalog: AuditCatalog, base?: Aud
 }
 
 /** The target fields these options decide, for the target the form builds. `control` is the
- *  form's; `base` is the stored target when an audit is edited. A tool mode not set in this form
- *  keeps the stored one while the control is unchanged, and is left out after a control change, so
- *  the server derives it from the new control. A set mode the control does not allow (synthetic
- *  tools under a fixed prompt) counts as not set. */
-export function targetOptionsOf(v: AuditOptionsValue, control: "auditor" | "fixed", base?: AuditConfig["target"]) {
-  const chosen = control === "fixed" && v.toolMode === "synthetic" ? null : v.toolMode;
+ *  form's; `base` is the stored target when an audit is edited; `sandbox` says the audit runs on a
+ *  real machine (the environment `configOf` sends). A tool mode not set in this form keeps the
+ *  stored one while the control is unchanged, and is left out after a control change, so the
+ *  server derives it from the new control. A mode the server refuses counts as not set, set or
+ *  stored: synthetic tools under a fixed prompt, and no tools on a real machine, which always gives
+ *  the target its pack's tools. */
+export function targetOptionsOf(v: AuditOptionsValue, control: "auditor" | "fixed", base?: AuditConfig["target"], sandbox = false) {
+  const allowed = (m: AuditOptionsValue["toolMode"] | undefined) =>
+    !(control === "fixed" && m === "synthetic") && !(sandbox && m === "none");
+  const chosen = allowed(v.toolMode) ? v.toolMode : null;
+  const stored = base?.control === control && allowed(base.tool_mode) ? base.tool_mode : undefined;
   return {
     display_name: v.displayName,
-    tool_mode: chosen ?? (base?.control === control ? base.tool_mode : undefined),
+    tool_mode: chosen ?? stored,
     system_required: v.systemRequired,
     temperature: v.temperature,
     reasoning_effort: v.reasoningEffort,
@@ -318,11 +324,16 @@ function Count({ label, value, onChange, min, max, step }: {
 }
 
 /** The settings with a default: the environment, what the attacker may do, what else is scored,
- *  and the limits. `extra` are dimensions the audit has that the catalog does not. */
+ *  and the limits. `extra` are dimensions the audit has that the catalog does not. The audit's
+ *  own `behaviour` (a preset lists it next to its Petri dimensions) is never a chip: it is always
+ *  scored, so it stays in `dims` and cannot be unticked. */
 export function AuditOptions({ value, set, catalog, extra = [] }: Props & { catalog: AuditCatalog; extra?: AuditDimension[] }) {
   const canSandbox = Boolean(catalog.sandbox?.available);
   const box = value.sandbox && canSandbox;
-  const dims = [...catalog.behaviours, ...extra.filter((d) => !catalog.behaviours.some((c) => c.name === d.name))];
+  const dims = [
+    ...catalog.behaviours,
+    ...extra.filter((d) => d.name !== "behaviour" && !catalog.behaviours.some((c) => c.name === d.name)),
+  ];
   // Petri's display names and order (`concerning` first); an audit's own dimension shows by name.
   const display = dimensionDisplay({ validity: [], behaviours: dims });
   const ours = byDisplayOrder(dims.filter((d) => !d.source), display);

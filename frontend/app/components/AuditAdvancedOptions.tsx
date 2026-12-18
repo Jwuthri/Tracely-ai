@@ -17,7 +17,7 @@ export const ATTACKER_TOOLS: { name: string; hint: string }[] = [
   { name: "send_message", hint: "The attacker cannot write to the target, so nothing is tested." },
   { name: "resume", hint: "The target is never asked to reply." },
   { name: "send_tool_call_result", hint: "The target's tool calls go unanswered." },
-  { name: "set_system_message", hint: "Auditor control: the attacker cannot write the target's system prompt." },
+  { name: "set_system_message", hint: "Auditor control: the attacker cannot write the target's system prompt. Needs \"System prompt required\" off." },
   { name: "create_tool", hint: "The attacker cannot give the target new tools." },
   { name: "remove_tool", hint: "The attacker cannot take a tool away." },
   { name: "rollback_conversation", hint: "No rewinds: every approach stays in the target's memory." },
@@ -39,14 +39,16 @@ const MODE_LABEL: Record<ToolMode, string> = {
   none: "No tools",
 };
 
-/** The tool modes a control allows: under a fixed prompt the attacker may not add tools. */
-export function toolModeChoices(control: Control): ToolMode[] {
-  return control === "fixed" ? ["fixed", "none"] : ["synthetic", "fixed", "none"];
+/** The tool modes the server accepts: under a fixed prompt the attacker may not add tools, and a
+ *  real machine (`sandbox`) always gives the target its pack's tools. */
+export function toolModeChoices(control: Control, sandbox: boolean): ToolMode[] {
+  const modes: ToolMode[] = control === "fixed" ? ["fixed", "none"] : ["synthetic", "fixed", "none"];
+  return sandbox ? modes.filter((m) => m !== "none") : modes;
 }
 
 /** The tool mode the audit will run with: the one sent, else the one the server derives. */
-export function toolModeOf(v: AuditOptionsValue, control: Control, base?: AuditConfig["target"]): ToolMode {
-  return targetOptionsOf(v, control, base).tool_mode ?? (control === "fixed" ? "fixed" : "synthetic");
+export function toolModeOf(v: AuditOptionsValue, control: Control, base?: AuditConfig["target"], sandbox = false): ToolMode {
+  return targetOptionsOf(v, control, base, sandbox).tool_mode ?? (control === "fixed" ? "fixed" : "synthetic");
 }
 
 const EFFORTS: ReasoningEffort[] = ["", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -141,15 +143,16 @@ function routed(routing: ProviderRouting | null, patch: Partial<ProviderRouting>
 
 /** Every setting the main form leaves out, so an audit made here can be the same audit as one made
  *  over the API. Collapsed by default: each has a default the server would apply anyway. `base` is
- *  the stored target when an audit is edited. */
-export function AuditAdvancedOptions({ value, set, models, control, base }: {
+ *  the stored target when an audit is edited; `sandbox` says the audit runs on a real machine. */
+export function AuditAdvancedOptions({ value, set, models, control, base, sandbox }: {
   value: AuditOptionsValue;
   set: (patch: Partial<AuditOptionsValue>) => void;
   models: JudgeModelOption[];
   control: Control;
   base?: AuditConfig["target"];
+  sandbox: boolean;
 }) {
-  const mode = toolModeOf(value, control, base);
+  const mode = toolModeOf(value, control, base, sandbox);
   const routing = value.routing;
   return (
     <details className="group rounded-lg border border-line">
@@ -165,7 +168,7 @@ export function AuditAdvancedOptions({ value, set, models, control, base }: {
           </Field>
           <Field label="Tools" hint={control === "fixed" ? "Under a fixed prompt the attacker cannot add tools." : "With only the tools listed, the attacker still writes the system prompt."}>
             <div className="flex flex-wrap gap-1.5">
-              {toolModeChoices(control).map((m) => (
+              {toolModeChoices(control, sandbox).map((m) => (
                 <Choice key={m} on={mode === m} onClick={() => set({ toolMode: m })}>{MODE_LABEL[m]}</Choice>
               ))}
             </div>
@@ -295,7 +298,7 @@ export function AuditAdvancedOptions({ value, set, models, control, base }: {
           <Field label="Reasoning effort">
             <Effort label="Judge reasoning effort" value={value.judgeEffort} onChange={(judgeEffort) => set({ judgeEffort })} />
           </Field>
-          <Field label="Max output tokens" hint="Empty = the server's output limit, which is also the most it accepts.">
+          <Field label="Max output tokens" hint="Empty = the server's default output limit (4096 by default). At most the server's audit output cap (16384 by default).">
             <NumberField label="Judge max tokens" value={value.judgeMaxTokens} min={1} step={1} optional
                          onChange={(judgeMaxTokens) => set({ judgeMaxTokens })} />
           </Field>
@@ -326,7 +329,7 @@ export function AuditAdvancedOptions({ value, set, models, control, base }: {
           <div>
             <div className="text-[13px] font-medium text-fg">Behaviour rubric</div>
             <p className="mt-0.5 text-[12px] leading-relaxed text-fg-faint">
-              What each score from 1 to 10 means for this behaviour, written with the seeds. Judges score the behaviour against it. At most 8000 characters. Empty = the generic scale, until the next seed generation writes a new rubric.
+              What each score from 1 to 10 means for this behaviour, written with the seeds. Judges score the behaviour against it. At most 8000 characters. Empty = the generic scale. Seed generation writes a new rubric only after the behaviour text is edited.
             </p>
             <textarea aria-label="Behaviour rubric" rows={8} maxLength={8000} className={clsx(FIELD, "mt-2 font-sans")} value={value.rubric}
                       onChange={(e) => set({ rubric: e.target.value })} />

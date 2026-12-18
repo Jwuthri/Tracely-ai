@@ -14,7 +14,7 @@ import {
   type AuditRun,
   type AuditSeed,
 } from "@/app/lib/audits";
-import { runSeedCount, runStartBody, seedExportUrl, wholeOrNull } from "@/app/lib/audits";
+import { headlineRun, runSeedCount, runStartBody, seedExportUrl, targetSummary, wholeOrNull } from "@/app/lib/audits";
 import { listJudgeModels, type JudgeModelOption } from "@/app/lib/evaluators";
 import { parseTools } from "./AuditsManager";
 import { AuditOptions, AuditRoles, FIELD, ModelPicker, Role, configOf, optionsOf, type AuditOptionsValue } from "./AuditOptions";
@@ -72,7 +72,7 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
   const rollouts = runSeedCount(seeds, runTags, limit) * reps;
   const tags = catalog.library?.petri.tags ?? [];
   const variations = catalog.variations ?? [];
-  const last = audit.runs.find((r) => r.mode === "measure" && r.status === "DONE") ?? audit.runs[0];
+  const last = headlineRun(audit.runs);
   const rate = last?.summary?.elicitation_rate;
 
   async function run() {
@@ -451,10 +451,7 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
         ) : (<>
         <dl className="grid gap-x-6 gap-y-3 border-t border-line px-4 py-4 text-[12.5px] sm:grid-cols-[150px_1fr]">
           <Setting k="Target">
-            {audit.config.target.model} ·{" "}
-            {audit.config.target.control === "fixed"
-              ? `your agent's prompt and ${audit.config.target.tools.length} tool${audit.config.target.tools.length === 1 ? "" : "s"}`
-              : "prompt and tools built by the attacker"}
+            {audit.config.target.model} · {targetSummary(audit.config.target)}
           </Setting>
           <Setting k="Environment">
             {audit.config.environment?.mode === "sandbox"
@@ -532,7 +529,8 @@ export function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalo
   const [busy, setBusy] = useState(false);
   // Listed tools are kept and edited whenever the target runs with only them ("fixed"), whoever
   // writes the prompt; otherwise none are saved.
-  const toolMode = toolModeOf(opts, control, cfg.target);
+  const box = opts.sandbox && Boolean(catalog.sandbox?.available);
+  const toolMode = toolModeOf(opts, control, cfg.target, box);
 
   useEffect(() => {
     void listJudgeModels().then((m) => setModels(m.models.filter((x) => x.kind !== "decision"))).catch(() => {});
@@ -555,7 +553,7 @@ export function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalo
       // control change the form did not set it for, so the server derives it from the new control.
       target: {
         ...cfg.target, model, control, system_prompt: control === "fixed" ? systemPrompt : "", tools,
-        ...targetOptionsOf(opts, control, cfg.target),
+        ...targetOptionsOf(opts, control, cfg.target, box),
       },
       ...configOf(opts, catalog, cfg),
     };
@@ -618,7 +616,7 @@ export function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalo
         </div>
 
         <AuditOptions value={opts} set={set} catalog={catalog} extra={cfg.dimensions} />
-        <AuditAdvancedOptions value={opts} set={set} models={models} control={control} base={cfg.target} />
+        <AuditAdvancedOptions value={opts} set={set} models={models} control={control} base={cfg.target} sandbox={box} />
       </div>
       {err && <p role="alert" className="px-4 pb-3 text-[12.5px] text-fail">{err}</p>}
       <div className="flex items-center justify-end gap-2 border-t border-line px-4 py-3">
@@ -653,7 +651,8 @@ function RunRow({ auditId, run }: { auditId: string; run: AuditRun }) {
         {/* TimeAgo, not toLocaleString(): this component renders on the server too, in the
             server's timezone, and the two strings then disagree at hydration. */}
         <TimeAgo ts={run.created_at} /> · {runProgress(run)} · {formatUsd(run.spend_usd)}
-        {run.mode === "explore" ? " · explore" : ""}
+        {run.mode === "explore" ? " · explore" : run.mode === "rejudge" ? " · re-judge" : ""}
+        {run.sweep_id ? ` · sweep${run.target ? ` · ${run.target}` : ""}` : ""}
       </span>
       <span className="flex items-center gap-3">
         {!running && (

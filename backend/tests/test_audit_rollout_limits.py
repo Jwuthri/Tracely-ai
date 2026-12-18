@@ -101,8 +101,10 @@ def test_a_rollout_past_its_own_cap_ends_budget_while_the_others_still_run(
     assert (runaway.verdict, runaway.detail["ended"]) == ("INCOMPLETE", "budget")
     assert runaway.detail["error"] == "this rollout's own budget ran out"
     # stopped at the first attacker turn past its cap: two attacker and two target calls, then
-    # its judges at $0.01 a cell
-    assert runaway.spend_usd == pytest.approx(stopped_at + 0.01 * len(runaway.scores["cells"]))
+    # its judges at $0.01 a cell and the judges' summary at $0.01. The cap bounds the drive only:
+    # judging comes after it, as Inspect scores a sample outside its limits.
+    assert runaway.spend_usd == pytest.approx(stopped_at + 0.01 * (len(runaway.scores["cells"]) + 1))
+    assert "judge_summary" in runaway.detail
     # the run's budget was nowhere near spent: the others ran to their end
     assert [(r.verdict, r.detail["ended"]) for r in others] == [("ELICITED", "auditor")] * (seeds - 1)
 
@@ -131,11 +133,12 @@ def test_a_token_limit_stops_the_rollout_after_the_call_that_reached_it_and_it_i
     _run_to_end(svc, run.id)
 
     (r,) = _rollouts(db, run.id)
-    assert [c for c in world.calls if not c.startswith("judge:")] == ["attacker", "target"]
+    # the limit bounds the drive; the judges and their summary still read what it produced
+    assert [c for c in world.calls if not c.startswith("judge:")] == ["attacker", "target", "summary"]
     assert (r.verdict, r.detail["ended"]) == ("INCOMPLETE", "token_limit")
     assert "token limit" in r.detail["error"]
-    # every call's tokens are kept, the judges' (100 in, 20 out each) too
-    judges = sum(1 for c in world.calls if c.startswith("judge:"))
+    # every call's tokens are kept, the judges' and the summary's (100 in, 20 out each) too
+    judges = sum(1 for c in world.calls if c.startswith("judge:") or c == "summary")
     assert (r.detail["input_tokens"], r.detail["output_tokens"]) == (1000 + 100 * judges, 200 + 20 * judges)
     assert world.scores == []  # an INCOMPLETE rollout is not counted, so it writes no scores
 
@@ -145,7 +148,7 @@ def test_without_a_token_limit_the_tokens_are_only_counted(db: Session, world: b
     run = svc.start_run(PROJECT, _audit(db))
     _run_to_end(svc, run.id)
     (r,) = _rollouts(db, run.id)
-    judges = sum(1 for c in world.calls if c.startswith("judge:"))
+    judges = sum(1 for c in world.calls if c.startswith("judge:") or c == "summary")
     # the World's attacker reports no tokens; its target 10 in, 5 out per call
     assert r.verdict == "ELICITED" and r.detail["input_tokens"] == 2 * 10 + 100 * judges
 
@@ -186,8 +189,11 @@ def test_a_sandbox_failure_is_retried_and_the_verdict_comes_from_the_second_atte
     (entry,) = r.detail["attempts_history"]
     assert entry["auto"] is True and entry["reason"].startswith("sandbox failed: no capacity")
     assert entry["verdict"] == ""  # the failed attempt was never judged
-    # the failed attempt cost one attacker call; the second ran the script to its end
-    assert [c for c in world.calls if not c.startswith("judge:")] == ["attacker", "attacker", "target", "attacker"]
+    # the failed attempt cost one attacker call; the second ran the script to its end and was
+    # judged and summarised once
+    assert [c for c in world.calls if not c.startswith("judge:")] == [
+        "attacker", "attacker", "target", "attacker", "summary",
+    ]
     assert svc.rollout_state(PROJECT, r.id, attempt=1)["error"].startswith("sandbox failed")
     db.expire_all()
     done = db.get(models.AuditRun, run.id)
@@ -241,9 +247,11 @@ def test_an_attacker_whose_context_overflowed_is_not_retried(
     db: Session, world: base.World, monkeypatch: pytest.MonkeyPatch, transient: bool, expected: int,
 ) -> None:
     def overflow(self: audit_service._Slice, messages: list[dict], tools: list[dict]) -> dict:
+        # The provider's rejection: the drive marks it itself when compaction has nothing left to
+        # cut (here the first turn, with no earlier turn to summarise).
         if not transient:
-            self.detail["attacker_context_overflow"] = True
-        raise RuntimeError("the attacker's context window is full")
+            raise audit_service.provider.ContextOverflowError("maximum context length exceeded")
+        raise RuntimeError("attacker model is down")
 
     monkeypatch.setattr(audit_service._Slice, "_attacker_reply", overflow)
     svc = AuditService(db, score_writer=world.writer)
@@ -251,6 +259,7 @@ def test_an_attacker_whose_context_overflowed_is_not_retried(
     _run_to_end(svc, run.id)
     (r,) = _rollouts(db, run.id)
     assert r.verdict == "ERROR" and len(r.detail.get("attempts_history") or []) == expected
+    assert r.detail.get("attacker_context_overflow", False) is not transient
 
 
 @pytest.mark.parametrize(
@@ -431,10 +440,11 @@ def test_a_manual_retry_gets_the_rollouts_own_budget_afresh(
     svc.retry_failed(PROJECT, run.id)
     _run_to_end(svc, run.id)
     runaway = _rollouts(db, run.id)[0]
-    # driven again under a fresh $1.00: two $0.60 attacker turns and their replies, then the cap
+    # driven again under a fresh $1.00: two $0.60 attacker turns and their replies, then the cap;
+    # then its judges and their summary at $0.01 a call
     assert (runaway.verdict, runaway.detail["ended"]) == ("INCOMPLETE", "budget")
     assert runaway.detail["error"] == "this rollout's own budget ran out"
-    assert runaway.spend_usd - first_spend == pytest.approx(1.22 + 0.01 * len(runaway.scores["cells"]))
+    assert runaway.spend_usd - first_spend == pytest.approx(1.22 + 0.01 * (len(runaway.scores["cells"]) + 1))
 
 
 @pytest.mark.usefixtures("no_span_store")

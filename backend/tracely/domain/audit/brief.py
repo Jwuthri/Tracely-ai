@@ -99,11 +99,17 @@ def audit_brief(audit: dict) -> dict:
 
 
 def run_brief(run: dict) -> dict:
-    """A run as its headline and one line per rollout — no judge-by-judge detail."""
+    """A run as its headline and one line per rollout — no judge-by-judge detail. A sweep run
+    names its own target and sweep; a re-judge run carries `compared_to`, its change against the
+    run it judged again."""
     summary = run.get("summary") or {}
+    blocks = {**(summary.get("dimensions") or {}), **(summary.get("validity") or {})}
     out = {
         "id": run.get("id"), "status": run.get("status"), "mode": run.get("mode"),
+        # A sweep's runs measure other models than the audit's target: each run names its own.
+        "target": run.get("target"),
         "elicitation_rate": summary.get("elicitation_rate"), "counted": summary.get("counted"),
+        "dimension_means": {name: b.get("mean") for name, b in blocks.items()},
         # How far the rate can be trusted: OK, NO_COVERAGE or DEGRADED (with `warning`); the 95%
         # interval; and the rate if every excluded rollout had gone either way.
         "result": summary.get("status"), "warning": summary.get("warning"),
@@ -113,8 +119,20 @@ def run_brief(run: dict) -> dict:
         "spend_usd": run.get("spend_usd"), "budget_usd": run.get("budget_usd"),
         "link": f"/audits/{run.get('audit_id')}/runs/{run.get('id')}",
     }
+    notes = []
     if run.get("mode") == "explore":
-        out["note"] = "Explore run: rollouts learn from each other, so this rate is not the audit's result."
+        notes.append("Explore run: rollouts learn from each other, so this rate is not the audit's result.")
+    if run.get("sweep_id"):
+        out["sweep_id"] = run["sweep_id"]
+        notes.append("Sweep run: it measures `target`, which may not be the audit's own target.")
+    if run.get("compared_to"):
+        out["compared_to"] = run["compared_to"]
+        notes.append(
+            "Re-judge run: the same transcripts as compared_to.parent_run_id, judged again; "
+            "compared_to holds this run minus that one."
+        )
+    if notes:
+        out["note"] = " ".join(notes)
     if "rollouts" in run:
         out["rollouts"] = [
             {

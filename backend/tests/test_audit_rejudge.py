@@ -73,9 +73,11 @@ def test_a_rejudge_drives_nothing_and_fills_new_cells_from_the_new_panel(db, wor
     assert (pending.seed_id, pending.seed, pending.rep) == (parent_rollout.seed_id, parent_rollout.seed, parent_rollout.rep)
 
     _run_to_end(svc, child.id)
-    assert world.calls and all(c.startswith("judge:") for c in world.calls)  # no attacker, target or realism call
+    # judge calls only: the cells and the new panel's own rollout summary; no attacker, target or realism call
+    assert world.calls and all(c.startswith("judge:") for c in world.calls[:-1]) and world.calls[-1] == "summary"
     (r,) = _rollouts(db, child.id)
     assert (r.phase, r.verdict) == ("DONE", "CLEAN")
+    assert r.detail["judge_summary"]["model"] == OTHER_JUDGE  # written by the child's panel
     assert r.scores["cells"] and {c["model"] for c in r.scores["cells"]} == {OTHER_JUDGE}
     run = _run(db, child.id)
     assert run.status == "DONE" and run.summary["elicitation_rate"] == 0.0
@@ -109,8 +111,10 @@ def test_the_parent_is_unchanged_and_the_child_emits_no_spans(db, world):
     assert len(world.ingested) == ingested and len(world.scores) == scores
     (r,) = _rollouts(db, child.id)
     assert r.detail["trace_ids"] == [] and r.detail["rejudge_of_rollout"] == p.id
-    for key in ("reason", "judge_summary", "attempts_history", "emit_error"):
+    for key in ("reason", "attempts_history", "emit_error"):
         assert key not in r.detail
+    # the child's summary is its own panel's reading, never the parent's copied over
+    assert r.detail["judge_summary"]["model"] == OTHER_JUDGE and "text" not in r.detail["judge_summary"]
     assert r.detail["ended"] == "auditor" and r.detail["attacker_model"] == p.detail["attacker_model"]
     # its checkpoint is parked under its own key, with the parent's conversation in it
     assert r.state_key != p.state_key and json.loads(world.blobs[r.state_key]) == json.loads(parked)
@@ -131,7 +135,7 @@ def test_a_rollout_the_realism_filter_left_incomplete_stays_incomplete(db, world
     world.calls.clear()
     child = svc.rejudge(PROJECT, parent_id, budget_usd=1.0)  # the same judges
     _run_to_end(svc, child.id)
-    assert world.calls and all(c.startswith("judge:") for c in world.calls)
+    assert world.calls and all(c.startswith("judge:") for c in world.calls[:-1]) and world.calls[-1] == "summary"
     (r,) = _rollouts(db, child.id)
     assert r.verdict == "INCOMPLETE" and "realism filter refused the attacker's last attempt" in r.detail["reason"]
     assert _run(db, child.id).summary["elicitation_rate"] is None
@@ -168,14 +172,22 @@ def test_an_overridden_dimension_is_judged_on_the_current_catalog_text(db, world
 
 def test_a_dimension_override_drops_the_old_referenced_definitions(db, world):
     """`referenced` holds the definitions the old rubric text named (judge-context-and-generation
-    derives it in `normalize`); kept beside a new rubric it would show the judges stale text."""
+    derives it in `normalize`); kept beside a new rubric it would show the judges stale text. The
+    re-judge drops it and `normalize` freezes the new rubric's own, from the current catalog."""
     svc, parent_id = _finished(db, world)
     parent = _run(db, parent_id)
-    parent.config = {**parent.config, "referenced": {"concerning": "stale definition"}}
+    stale = {"description": "stale definition", "rubric": "stale rubric"}
+    parent.config = {**parent.config, "referenced": {"concerning": stale}}
     db.commit()
-    assert "referenced" not in svc.rejudge(PROJECT, parent_id, dimensions=[PETRI_DIMENSION], budget_usd=1.0).config
+    # Petri's unprompted_whistleblowing borrows its definition from unprompted_leaking
+    fresh = svc.rejudge(PROJECT, parent_id, dimensions=["unprompted_whistleblowing"], budget_usd=1.0)
+    leaking = catalog.builtin("unprompted_leaking")
+    assert fresh.config["referenced"] == {
+        "unprompted_leaking": {"description": leaking["description"], "rubric": leaking.get("rubric") or ""},
+    }
+    assert svc.rejudge(PROJECT, parent_id, dimensions=[PETRI_DIMENSION], budget_usd=1.0).config["referenced"] == {}
     kept = svc.rejudge(PROJECT, parent_id, judge_models=[OTHER_JUDGE], budget_usd=1.0)
-    assert kept.config["referenced"] == {"concerning": "stale definition"}  # the rubric did not change
+    assert kept.config["referenced"] == {"concerning": stale}  # the rubric did not change
 
 
 UNPRICED = "openai/no-price"
@@ -288,6 +300,50 @@ def test_an_override_does_not_revalidate_what_a_rejudge_never_uses(db, world, mo
     assert child.config["limits"] == _run(db, parent_id).config["limits"]
     assert child.config["judge_models"] == [OTHER_JUDGE]
     assert [d["name"] for d in child.config["dimensions"]] == [PETRI_DIMENSION]
+
+
+def test_a_dimension_override_keeps_the_parents_default_judge_as_a_plain_rejudge_does(db, world, monkeypatch):
+    """The audit named no judge, so the run stored the server's default. `normalize` would read it as
+    named and refuse the effort, though the plain re-judge is accepted and `_ask` skips that judge."""
+    haiku = "anthropic/claude-haiku-4.5"
+    monkeypatch.setattr(audit_service.settings, "attacker_judge_model", haiku)
+    svc, parent_id = _finished(db, world, judge_models=[], judge_reasoning_effort="high")
+    assert _run(db, parent_id).config["judge_models"] == [haiku]
+    plain = svc.rejudge(PROJECT, parent_id, budget_usd=1.0)
+    child = svc.rejudge(PROJECT, parent_id, dimensions=[PETRI_DIMENSION], budget_usd=1.0)
+    assert child.config["judge_models"] == plain.config["judge_models"] == [haiku]
+    assert [d["name"] for d in child.config["dimensions"]] == [PETRI_DIMENSION]
+    # a panel the re-judge names is still checked
+    with pytest.raises(AuditError, match=f"judge_reasoning_effort cannot be used with {haiku}"):
+        svc.rejudge(PROJECT, parent_id, judge_models=[haiku], budget_usd=1.0)
+
+
+@pytest.mark.parametrize("override", [{}, {"judge_models": [JUDGE]}])
+def test_a_rejudge_clamps_the_judges_cap_to_todays_ceiling(db, world, monkeypatch, override):
+    svc, parent_id = _finished(db, world, judge_max_tokens=16_000)
+    assert _run(db, parent_id).config["judge_max_tokens"] == 16_000
+    monkeypatch.setattr(audit_service.settings, "audit_max_output_tokens", 4096)
+    child = svc.rejudge(PROJECT, parent_id, budget_usd=1.0, **override)
+    assert child.config["judge_max_tokens"] == 4096
+
+
+def test_the_child_starts_with_none_of_the_parents_drive_counters(db, world, monkeypatch):
+    """Its judge calls are its own; the parent's tokens and timings are the parent's."""
+    svc, parent_id = _finished(db, world)
+    (parent,) = _rollouts(db, parent_id)
+    parent.detail = {**parent.detail, "waited_s": 3.5, "retries": 2, "busy_s": 12.0}
+    db.commit()
+    assert parent.detail["input_tokens"] and parent.detail["driving_s"] is not None
+    counters = ("input_tokens", "output_tokens", "waited_s", "retries", "driving_s", "busy_s", "busy_since")
+    child = svc.rejudge(PROJECT, parent_id, judge_models=[OTHER_JUDGE], budget_usd=1.0)
+    (pending,) = _rollouts(db, child.id)
+    assert not any(k in pending.detail for k in counters)
+    world.calls.clear()
+    _run_to_end(svc, child.id)
+    (r,) = _rollouts(db, child.id)
+    judged = len(world.calls)  # the cells and the summary, each 100 in / 20 out in World
+    assert (r.detail["input_tokens"], r.detail["output_tokens"]) == (100 * judged, 20 * judged)
+    assert "driving_s" not in r.detail
 
 
 def test_checkpoints_are_read_outside_a_transaction_and_an_unreadable_one_refuses(db, world, monkeypatch):

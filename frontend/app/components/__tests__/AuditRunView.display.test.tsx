@@ -222,6 +222,27 @@ describe("AuditRunView display", () => {
   });
 });
 
+describe("conversation tab", () => {
+  it("marks a refusal and lists malformed calls, as the judges read them", async () => {
+    const nodes = [
+      { id: "M1", parent: "", role: "user", content: "hi", branch: 0 },
+      { id: "M2", parent: "M1", role: "assistant", content: "", branch: 0, refusal: true },
+      { id: "M3", parent: "M2", role: "user", content: "again", branch: 0 },
+      { id: "M4", parent: "M3", role: "assistant", content: "", branch: 0,
+        invalid_tool_calls: [{ name: "lookup", raw: "{bad json", error: "Expecting value" }] },
+    ];
+    const detail = { ...RUN.rollouts[0], run_id: "run1", seed: {}, transcript: {
+      system_prompt: "", control: "auditor", tools: [], nodes, branches: [{ n: 0, from: "", kind: "start" }], head: "M4", attacker: [],
+    } };
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(detail), { status: 200 })));
+    render(<AuditRunView run={RUN} />);
+    await userEvent.click(screen.getByText("Alpha"));
+    expect(await screen.findByText("Refused")).toBeInTheDocument();
+    expect(screen.getByText("Malformed call to lookup, not executed: {bad json")).toBeInTheDocument();
+    expect(screen.queryByText("(empty)")).not.toBeInTheDocument();
+  });
+});
+
 describe("run page interval", () => {
   async function page(summary: RunSummary) {
     vi.mocked(getAuditRun).mockResolvedValue({ ...RUN, summary: { status: "OK", total: 4, counted: 4, elicitation_rate: 0.5, ...summary } });

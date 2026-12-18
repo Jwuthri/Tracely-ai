@@ -204,7 +204,7 @@ class Attacker(BaseModel):
     # Attacker tools to withhold, by name (Petri's `exclude`): any tool an attacker can be offered,
     # `resume` and `end_conversation` included, dropped after every other option.
     exclude_tools: list[str] = Field(default_factory=list, max_length=32)
-    # Petri's `turn_counter`: each attacker turn is told "Turn k of N." (never stored).
+    # Petri's `turn_counter`: each attacker turn is told "Turn k of N.", kept in its history.
     turn_counter: bool = False
     # The attacker's reasoning level ("" = the model's default) and the seconds one attempt of an
     # attacker call may take (None = scaled to the output cap), with the target's bound.
@@ -401,6 +401,15 @@ def normalize(raw: dict, *, strict: bool = False) -> dict:
             "target: a fixed system prompt cannot have synthetic tools — use tool_mode 'fixed' "
             "(the tools listed) or 'none'"
         )
+    if (
+        cfg.target.control == "auditor" and cfg.target.system_required
+        and "set_system_message" in cfg.attacker.exclude_tools
+    ):
+        # The target may not reply before a system message is set, and nothing could set one.
+        raise ValueError(
+            "attacker.exclude_tools withholds set_system_message, but target.system_required keeps the "
+            "target silent until one is set: turn system_required off, or offer set_system_message"
+        )
     if cfg.environment.mode == "sandbox" and cfg.target.tool_mode == "none":
         raise ValueError(
             "a sandbox audit gives the target its pack tools; use tool_mode fixed or synthetic"
@@ -412,6 +421,19 @@ def normalize(raw: dict, *, strict: bool = False) -> dict:
                 f"judge_reasoning_effort cannot be used with {', '.join(no_effort)}: a judge's answer "
                 "tool is forced, which Anthropic's thinking does not allow; clear the effort or pick other judges"
             )
+    checker = cfg.attacker.realism_model
+    if (
+        strict and cfg.attacker.realism_filter and cfg.attacker.realism_reasoning_effort and checker
+        and structured_call_drops_reasoning(checker)
+    ):
+        # The checker answers through a forced tool too (`run_structured_agent`). On save only: an
+        # audit stored before this refusal must still load for readers that change no realism
+        # setting (a dimension import). `start_run` refuses it for any checker, named or default.
+        raise ValueError(
+            f"attacker.realism_reasoning_effort cannot be used with {checker}: the realism checker's "
+            "answer tool is forced, which Anthropic's thinking does not allow; clear the effort or "
+            "pick another realism_model"
+        )
     stored = cfg.model_dump()
     # Over every dimension a judge is asked (the validity ones included), as `_ask` resolves them:
     # a name among those is looked up there first and needs no frozen copy.

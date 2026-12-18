@@ -114,9 +114,35 @@ def test_judge_effort_and_capped_output_reach_the_judge_and_its_context_check(db
     _run_to_end(svc, run.id)
 
     assert asked and {(a["reasoning_effort"], a["max_tokens"]) for a in asked} == {("high", 8000)}
+    # the cells' checks and the rollout summary's: the summary is asked as a judge is
     assert reserved and set(reserved) == {8000}
     # one sample per cell here: the first look stays deterministic
     assert {a["temperature"] for a in asked} == {0.0}
+
+
+def test_the_rollout_summary_is_asked_with_the_judges_effort_and_capped_output(db, world, monkeypatch) -> None:
+    """judge-transcript-summary meets judge-context-and-generation: the summary is one more judge
+    call, so it takes the judge role's output cap (clamped by the model) and effort, not the
+    server's default cap."""
+    summaries: list[dict[str, Any]] = []
+    real = world.run_judge
+
+    def run_judge(prompt: Any, **kw: Any) -> Any:
+        if kw.get("response_format") is judge.JudgeSummary:
+            summaries.append(kw)
+        return real(prompt, **kw)
+
+    monkeypatch.setattr(audit_service.provider, "run_structured_agent", run_judge)
+    monkeypatch.setattr(audit_service.provider, "output_cap", lambda model, wanted: min(wanted, 8000))
+    svc = AuditService(db, score_writer=world.writer)
+    run = svc.start_run(PROJECT, _audit(db, judge_reasoning_effort="high", judge_max_tokens=12000))
+    _run_to_end(svc, run.id)
+
+    assert [(s["model"], s["reasoning_effort"], s["max_tokens"], s["temperature"]) for s in summaries] == [
+        (JUDGE, "high", 8000, 0.0)
+    ]
+    (r,) = _rollouts(db, run.id)
+    assert r.detail["judge_summary"]["model"] == JUDGE
 
 
 def test_an_audit_without_judge_settings_is_judged_as_before(db, world, monkeypatch) -> None:
@@ -279,6 +305,10 @@ def test_a_default_judge_that_cannot_reason_is_not_asked_with_an_effort(db, worl
     assert asked == []
     errors = _cell_errors(db, run.id)
     assert errors and all(f"{_HAIKU} cannot judge with judge_reasoning_effort" in e for e in errors)
+    # nor is the rollout summary, which that judge would be asked as well
+    assert "summary" not in world.calls
+    (r,) = _rollouts(db, run.id)
+    assert "judge_summary" not in r.detail
 
 
 def test_an_output_cap_too_large_for_the_context_is_named_as_the_cause(db, world, monkeypatch) -> None:
@@ -294,6 +324,7 @@ def test_an_output_cap_too_large_for_the_context_is_named_as_the_cause(db, world
     errors = _cell_errors(db, run.id)
     assert errors and all("the judge's output cap of 12k do not fit the 10k context" in e for e in errors)
     assert not any("Input is over" in e for e in errors)
+    assert "summary" not in world.calls  # the summary reserves the same cap, so it is not sent either
 
 
 class _Stop(Exception):

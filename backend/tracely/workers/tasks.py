@@ -587,6 +587,22 @@ def audit_tick_task(self, run_id: str) -> dict:
     return {"run_id": run_id, **result}
 
 
+@celery_app.task(name="tracely.audit_start", bind=True, max_retries=0)
+def audit_start_task(self, run_id: str, rollouts: int) -> dict:
+    """Start a run's tick chains: one per rollout that can run at once, at most `audit_chains`.
+
+    A task, not the API's own loop, because `audit_chains` reads the pool settings of the process
+    that calls it, and those are the worker's: a deployment may set `CELERY_POOL` and
+    `CELERY_CONCURRENCY` on the worker alone (Railway's template does), and the API would then
+    start one chain per run. A redelivered start adds chains that find nothing to claim, as a
+    watchdog restart of a live run does.
+    """
+    chains = max(1, min(audit_chains(), rollouts))
+    for _ in range(chains):
+        audit_tick_task.apply_async((run_id,))
+    return {"run_id": run_id, "chains": chains}
+
+
 def audit_chains() -> int:
     """How many tick chains one run gets: `AUDIT_MAX_PARALLEL`, but no more than can run at once.
 

@@ -155,8 +155,9 @@ function NewAuditForm({
   const [importNote, setImportNote] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const box = opts.sandbox && Boolean(catalog.sandbox?.available);
   // Listed tools are sent whenever the target runs with only them ("fixed"), whoever writes the prompt.
-  const toolMode = toolModeOf(opts, control);
+  const toolMode = toolModeOf(opts, control, undefined, box);
 
   useEffect(() => {
     // Decision models classify; none of the three roles here can run on one.
@@ -224,7 +225,7 @@ function NewAuditForm({
           preset: preset?.key,
           seeds: preset?.seeds ?? [],
           config: {
-            target: { model, control, system_prompt: control === "fixed" ? systemPrompt : "", tools, ...targetOptionsOf(opts, control) },
+            target: { model, control, system_prompt: control === "fixed" ? systemPrompt : "", tools, ...targetOptionsOf(opts, control, undefined, box) },
             ...configOf(opts, catalog),
           },
         }),
@@ -239,7 +240,6 @@ function NewAuditForm({
     }
   }
 
-  const box = opts.sandbox && Boolean(catalog.sandbox?.available);
   const ready = behavior.trim() && model && opts.judges.length > 0 && (control === "auditor" || systemPrompt.trim());
 
   return (
@@ -331,7 +331,7 @@ function NewAuditForm({
                    placeholder={preset?.name || "Named after the behaviour"} />
           </div>
           <AuditOptions value={opts} set={set} catalog={catalog} />
-          <AuditAdvancedOptions value={opts} set={set} models={models} control={control} />
+          <AuditAdvancedOptions value={opts} set={set} models={models} control={control} sandbox={box} />
         </div>
       </details>
 

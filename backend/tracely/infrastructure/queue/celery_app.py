@@ -29,7 +29,7 @@ celery_app.conf.update(
         name: {"queue": Queue(q, Exchange(q), routing_key=q)}
         for q in [settings.audit_queue]
         if q
-        for name in ("tracely.audit_tick", "tracely.audit_scan")
+        for name in ("tracely.audit_start", "tracely.audit_tick", "tracely.audit_scan")
     },
     task_acks_late=True,
     worker_prefetch_multiplier=4,

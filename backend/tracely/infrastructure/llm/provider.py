@@ -1785,6 +1785,14 @@ def _chat_client() -> Any:
 # waits in the queue, holding no lease, instead of on a slot.
 _LIMITER_WAIT_S = 10.0
 
+# The seconds the attempts of the current `_chat_send` call spent waiting for a limiter slot, added
+# up by `_LimitedTransport` (which runs in the caller's thread). `_chat_send` reports them in
+# `waited_s` with its back-off, so the audit keeps them out of its driving time, as Inspect keeps a
+# connection-slot wait out of working time. None outside `_chat_send`: nobody reads them there.
+_slot_wait: contextvars.ContextVar[list[float] | None] = contextvars.ContextVar(
+    "tracely_llm_slot_wait", default=None
+)
+
 
 class _LimitedTransport:
     """An httpx transport that holds one slot of the shared (API key, model) limit
@@ -1827,6 +1835,7 @@ class _LimitedTransport:
         sent, outcome = False, "transient"
         try:
             with contextlib.ExitStack() as held:
+                asked = time.monotonic()
                 try:
                     held.enter_context(self._limiter.acquire(key, model, wait_s))
                 except LimiterTimeout as exc:
@@ -1835,6 +1844,9 @@ class _LimitedTransport:
                     log.warning(
                         "llm_concurrency_unavailable", model=model, step="acquire", error=repr(exc)
                     )
+                finally:
+                    if (box := _slot_wait.get()) is not None:
+                        box[0] += time.monotonic() - asked
                 sent = True
                 response = self._inner.handle_request(request)
                 try:
@@ -2067,7 +2079,8 @@ def _chat_send(
     retry_read_timeouts: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """POST `body` (with `headers` beside the auth ones, on every attempt) with `run_chat`'s
-    retries and return `(completion, {attempts, waited_s})`.
+    retries and return `(completion, {attempts, waited_s})`. `waited_s` is the back-off plus the
+    time the attempts waited for a limiter slot (`_LimitedTransport`): time not spent working.
 
     A transient failure that outlasts the retry budget raises `ProviderBusy`. A length rejection
     raises `ContextOverflowError`; any other refusal, or an error body with no `choices`, raises
@@ -2077,10 +2090,15 @@ def _chat_send(
 
     mid = body["model"]
     started, waited, attempt = time.monotonic(), 0.0, 0
+    slot_waited = [0.0]  # `_LimitedTransport` adds each attempt's wait for a slot
     while True:
         resp: Any = None
         try:
-            resp = _post_once(url, key, body, timeout_s, headers)
+            token = _slot_wait.set(slot_waited)
+            try:
+                resp = _post_once(url, key, body, timeout_s, headers)
+            finally:
+                _slot_wait.reset(token)
             data = resp.json() if resp.status_code < 400 else {}
         except httpx.ReadTimeout as exc:
             if not retry_read_timeouts:
@@ -2124,7 +2142,7 @@ def _chat_send(
             f"{mid} returned an error body instead of a completion — most often OpenRouter "
             f"credit exhaustion (https://openrouter.ai/settings/credits). [{detail}]"
         )
-    return data, {"attempts": attempt + 1, "waited_s": round(waited, 3)}
+    return data, {"attempts": attempt + 1, "waited_s": round(waited + slot_waited[0], 3)}
 
 
 def _parse_tool_calls(msg: dict) -> tuple[list[dict], list[dict]]:
@@ -2285,7 +2303,8 @@ def run_chat(
     `{content, reasoning, tool_calls: [{id, name, args}], invalid_tool_calls: [{id, name, raw,
     error}], finish_reason, usage, message}` — `message` is the assistant turn to append to the
     history verbatim (it keeps `reasoning_details`, which providers want echoed back). `usage`
-    also carries `attempts` and `waited_s`, the seconds spent backing off.
+    also carries `attempts` and `waited_s`, the seconds spent backing off or waiting for a limiter
+    slot.
 
     Same key scoping as every other call here. Transient failures retry with back-off for up to
     `_CHAT_RETRY_BUDGET_S` in all (see `_chat_send`), then raise `ProviderBusy`; a length

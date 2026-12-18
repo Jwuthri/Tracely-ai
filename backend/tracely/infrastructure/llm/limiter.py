@@ -234,11 +234,18 @@ class ConcurrencyLimiter:
 
     def _try_acquire(self, slots: str, state_key: str, lease: str) -> tuple[bool, float]:
         """One attempt at a slot. Returns whether it was taken and Redis's time of the attempt."""
+        # An EXEC went out. redis-py raises WatchError for a reply that timed out while watching,
+        # even when Redis applied the transaction: the lease may already be booked.
+        sent = False
         with self._client.pipeline() as pipe:
             while True:
                 try:
                     pipe.watch(slots, state_key)
                     now = _now(pipe)
+                    score = pipe.zscore(slots, lease) if sent else None
+                    if score is not None and float(score) > now:
+                        pipe.reset()
+                        return True, now
                     state = self._read(pipe, state_key)
                     # Expired leases are pruned inside the transaction below: a write before
                     # MULTI would itself invalidate the WATCH.
@@ -257,10 +264,21 @@ class ConcurrencyLimiter:
                     if now >= state.cooldown_until and held + 1 > state.peak:
                         pipe.hset(state_key, "peak", str(held + 1))
                         pipe.expire(state_key, _STATE_IDLE_TTL_S)
+                    sent = True
                     pipe.execute()
                     return True, now
                 except redis.WatchError:
                     continue
+                except redis.RedisError:
+                    if sent:
+                        # The caller sees a failed acquire, so nothing would ever release a
+                        # lease booked after all: take it back, or it holds a slot until it
+                        # expires.
+                        try:
+                            self._client.zrem(slots, lease)
+                        except redis.RedisError as exc:
+                            log.warning("llm_concurrency_release_failed", error=repr(exc))
+                    raise
 
     def _read(self, client: Any, state_key: str) -> _State:
         raw = client.hgetall(state_key)

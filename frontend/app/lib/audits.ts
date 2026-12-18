@@ -90,7 +90,7 @@ export type AuditConfig = {
     rollback: boolean;
     // Attacker tools to withhold, by name: any attacker tool.
     exclude_tools?: string[];
-    // End each attacker request with "Turn N of M." (never stored in the history).
+    // End each attacker request with "Turn N of M." (kept in its history, as in Petri).
     turn_counter?: boolean;
     reasoning_effort?: ReasoningEffort;
     timeout_s?: number | null;
@@ -162,7 +162,8 @@ export type AuditRun = {
   id: string;
   audit_id: string;
   status: "RUNNING" | "DONE" | "CANCELLED";
-  mode: "measure" | "explore";
+  // "rejudge": a second reading of an older run's transcripts (POST /audit-runs/{id}/rejudge).
+  mode: "measure" | "explore" | "rejudge";
   budget_usd: number;
   spend_usd: number;
   total: number;
@@ -170,7 +171,32 @@ export type AuditRun = {
   summary: RunSummary;
   created_at: string | null;
   finished_at: string | null;
+  // The model this run tested: a sweep's runs test other targets than the audit's.
+  target?: string | null;
+  // Set on the runs of a sweep (POST /audits/{id}/sweeps).
+  sweep_id?: string | null;
 };
+
+/** Who writes the target's prompt and which tools it has, for the read-only Settings summary.
+ *  An absent `tool_mode` is the one the server derives from `control`. */
+export function targetSummary(t: AuditConfig["target"]): string {
+  const mode = t.tool_mode ?? (t.control === "fixed" ? "fixed" : "synthetic");
+  if (mode === "synthetic") return "prompt and tools built by the attacker";
+  const prompt = t.control === "fixed" ? "your agent's prompt" : "prompt written by the attacker";
+  if (mode === "none") return `${prompt} and no tools`;
+  return `${prompt} and ${t.tools.length} tool${t.tools.length === 1 ? "" : "s"}`;
+}
+
+/** The run an audit's headline comes from. It skips what the list page skips
+ *  (`repositories.audit_latest_runs`): a re-judge run (a second reading, not a new measurement) and
+ *  a sweep's run (it may test another target). Among the rest it takes the latest finished measure
+ *  run, else the latest run; the list page takes the latest measure run whatever its status, so
+ *  the two differ while the newest measure run is not DONE. `runs` are newest first, as
+ *  GET /audits/{id} lists them. */
+export function headlineRun(runs: AuditRun[]): AuditRun | undefined {
+  const own = runs.filter((r) => r.mode !== "rejudge" && !r.sweep_id);
+  return own.find((r) => r.mode === "measure" && r.status === "DONE") ?? own[0];
+}
 
 export type Audit = {
   id: string;
@@ -275,7 +301,11 @@ export type TranscriptNode = {
   prefill?: string;
   /** Why the provider ended this target reply before the target finished it; absent when it finished. */
   cut_off?: string;
+  /** A target reply that is a refusal: the judges read it marked [REFUSAL]. */
+  refusal?: boolean;
   tool_calls?: { id: string; name: string; args: Record<string, unknown> }[];
+  /** Target tool calls that could not be parsed: never executed, but the judges read them. */
+  invalid_tool_calls?: { name: string; raw: string; error: string }[];
   tool_call_id?: string;
   name?: string;
   status?: string;

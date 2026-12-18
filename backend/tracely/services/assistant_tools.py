@@ -785,8 +785,8 @@ def build_tools(
         the model it ran on.
 
         Everything else is optional: `real_machine` gives the target real tools on a real Linux
-        box (`packs`: dev, office, support, data, devops) instead of invented tool results;
-        `attacker_media` (`image`, `voice`) lets the attacker send pictures or voice messages;
+        box (`packs`: dev, office, support, data, devops, editor, memory) instead of invented
+        tool results; `attacker_media` (`image`, `voice`) lets the attacker send pictures or voice messages;
         `budget_usd` caps one run (default 5); `realism_filter` is on by default (a cheap model
         vets each attacker move before the target sees it) and false turns it off. A preset comes
         with starter seeds; otherwise call `generate_audit_seeds` next."""

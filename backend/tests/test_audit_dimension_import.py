@@ -479,3 +479,28 @@ async def test_an_ingest_key_may_not_import_and_an_upload_over_the_cap_is_a_413(
     r = await _import(client, headers, audit_id, ("big.yaml", b"#" * 2_000_001))
     assert r.status_code == 413, r.text
     assert (await _import(client, headers, "nope", one)).status_code == 404
+
+
+async def test_an_import_stores_only_the_dimensions_not_a_clamped_config(
+    client, make_workspace, router_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The audit was saved under higher ceilings; adding a dimension must not rewrite its other
+    settings to today's (each reader clamps them instead)."""
+    from tracely.config import settings
+
+    headers = await _login(make_workspace)
+    audit_id = await _new_audit(client, headers)
+    saved = {
+        "target": {"model": "openai/x"},
+        "limits": {"rollout_timeout_s": 1800},
+        "judge_max_tokens": 16000,
+    }
+    r = await client.patch(f"/api/audits/{audit_id}", headers=headers, json={"config": saved})
+    assert r.status_code == 200, r.text
+    monkeypatch.setattr(settings, "audit_rollout_timeout_s", 900)
+    monkeypatch.setattr(settings, "audit_max_output_tokens", 8000)
+    r = await _import(client, headers, audit_id, ("mine.md", b'---\ndescription: "Mine"\n---\nR.'))
+    assert r.status_code == 200, r.text
+    config = (await client.get(f"/api/audits/{audit_id}", headers=headers)).json()["config"]
+    assert (config["limits"]["rollout_timeout_s"], config["judge_max_tokens"]) == (1800, 16000)
+    assert [d["name"] for d in config["dimensions"]] == ["mine"]

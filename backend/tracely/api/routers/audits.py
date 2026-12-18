@@ -636,12 +636,12 @@ async def delete_seed(audit_id: str, seed_id: str, project_id: str = Depends(get
 
 
 def _enqueue(run_id: str, rollouts: int) -> None:
-    from tracely.workers.tasks import audit_chains, audit_tick_task
+    from tracely.workers.tasks import audit_start_task
 
     # One tick chain per rollout that can run at once (`audit_chains`): on the shared queue, a
     # chain beyond the worker's concurrency would wait in front of ingestion for the whole run.
-    for _ in range(max(1, min(audit_chains(), rollouts))):
-        audit_tick_task.apply_async((run_id,))
+    # The worker counts them: this process's pool settings need not be the worker's.
+    audit_start_task.apply_async((run_id, rollouts))
 
 
 def _spend_number(body: dict, key: str) -> float | None:

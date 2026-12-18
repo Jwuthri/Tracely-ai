@@ -316,6 +316,35 @@ def test_a_limiter_timeout_becomes_a_pool_timeout_that_run_chat_retries(
     assert fake.clock.now() - started == pytest.approx(provider._LIMITER_WAIT_S, abs=1.0)
 
 
+def test_the_wait_for_a_slot_is_reported_as_waited_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both slot waits count in `waited_s`, which the audit keeps out of its driving time: the
+    first attempt waits its whole bound and fails as `PoolTimeout`, the second waits for the other
+    call to end and then succeeds. The back-off itself is 0 s, so all of `waited_s` is slot wait."""
+    limiter = _limiter(FakeRedis(WallClock()), limit=1)
+    inner = FakeProvider()
+    monkeypatch.setattr(settings, "llm_concurrency_enabled", True)
+    monkeypatch.setattr(provider, "_http_client", None)
+    monkeypatch.setattr(lim, "shared_limiter", lambda: limiter)
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kw: inner)
+    elsewhere = ExitStack()
+    elsewhere.enter_context(limiter.acquire(KEY, base.TARGET, 0))
+    release = threading.Timer(0.15, elsewhere.close)
+
+    def retry_delay(resp: Any, attempt: int) -> float:
+        release.start()  # the other call ends 0.15 s into the second attempt's wait
+        return 0.0
+
+    monkeypatch.setattr(provider, "_chat_retry_delay", retry_delay)
+    started = time.monotonic()
+    # A 0.3 s attempt timeout bounds the first attempt's wait for a slot to 0.3 s.
+    data, meta = provider._chat_send(URL, KEY, {"model": base.TARGET, "messages": []}, 0.3)
+    took = time.monotonic() - started
+    release.join(timeout=5)
+    assert data["choices"][0]["message"]["content"] == "hello"
+    assert meta["attempts"] == 2 and len(inner.requests) == 1
+    assert 0.4 <= meta["waited_s"] <= took  # 0.3 s + about 0.15 s
+
+
 def test_redis_down_at_acquire_and_report_still_sends() -> None:
     limiter = _limiter(BrokenRedis(), limit=2)
     inner = FakeProvider()
@@ -427,6 +456,25 @@ def test_in_use_counts_live_leases_only(fake: FakeRedis) -> None:
 
 
 # ── the claim cap ────────────────────────────────────────────────────────────
+def test_a_rejudges_cap_follows_its_judges_not_the_target_it_never_calls(
+    db: Session, world: base.World, fake: FakeRedis, limited: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    limiter = _limiter(fake, limit=16)
+    monkeypatch.setattr(lim, "shared_limiter", lambda: limiter)
+    svc = AuditService(db, score_writer=world.writer)
+    parent = svc.start_run(base.PROJECT, base._audit(db, seeds=tuple("abcdefgh")))
+    base._run_to_end(svc, parent.id)
+    child = svc.rejudge(base.PROJECT, parent.id, budget_usd=1.0)
+    with ExitStack() as other_run:
+        for _ in range(16):  # another run holds every target and attacker slot on this key
+            other_run.enter_context(limiter.acquire(KEY, base.TARGET, 0))
+            other_run.enter_context(limiter.acquire(KEY, base.ATTACKER, 0))
+        assert _cap_of_next_claim(svc, child.id, monkeypatch)[0] == 4  # 16 judge slots, 4 a rollout
+        for _ in range(8):  # its judges' limit still bounds it
+            other_run.enter_context(limiter.acquire(KEY, base.JUDGE, 0))
+        assert _cap_of_next_claim(svc, child.id, monkeypatch)[0] == 2
+
+
 def test_the_cap_follows_the_headroom_of_the_runs_models(
     db: Session, world: base.World, fake: FakeRedis, limited: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -653,6 +701,8 @@ def test_a_run_gets_as_many_chains_as_can_run_at_once(
     monkeypatch.setattr(settings, "audit_queue", audit_queue)
     sent: list[tuple] = []
     monkeypatch.setattr(tasks.audit_tick_task, "apply_async", lambda args: sent.append(args))
+    # The start task runs on the worker, which counts the chains with its own settings.
+    monkeypatch.setattr(tasks.audit_start_task, "apply_async", lambda args: tasks.audit_start_task.run(*args))
     audits_router._enqueue("r1", 20)
     assert sent == [("r1",)] * chains
     sent.clear()
@@ -665,11 +715,33 @@ def test_a_run_gets_as_many_chains_as_can_run_at_once(
     assert sent == [("r2",)] * chains
 
 
+def test_the_worker_not_the_api_counts_a_new_runs_chains(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Railway sets CELERY_POOL and CELERY_CONCURRENCY on the worker service only: counted in the
+    API process, which keeps the solo default, every run got one chain."""
+    import tracely.api.routers.audits as audits_router
+    from tracely.workers import tasks
+
+    monkeypatch.setattr(settings, "audit_max_parallel", 8)
+    monkeypatch.setattr(settings, "audit_queue", "")
+    started: list[tuple] = []
+    ticks: list[tuple] = []
+    monkeypatch.setattr(tasks.audit_start_task, "apply_async", lambda args: started.append(args))
+    monkeypatch.setattr(tasks.audit_tick_task, "apply_async", lambda args: ticks.append(args))
+    monkeypatch.setattr(settings, "celery_pool", "solo")  # the API service's settings
+    monkeypatch.setattr(settings, "celery_concurrency", 1)
+    audits_router._enqueue("r1", 20)
+    assert started == [("r1", 20)] and ticks == []
+    monkeypatch.setattr(settings, "celery_pool", "prefork")  # the worker's, where the start runs
+    monkeypatch.setattr(settings, "celery_concurrency", 4)
+    assert tasks.audit_start_task.run(*started[0]) == {"run_id": "r1", "chains": 4}
+    assert ticks == [("r1",)] * 4
+
+
 # ── the audit queue ──────────────────────────────────────────────────────────
 def test_audit_tasks_stay_on_the_default_queue_when_no_audit_queue_is_set() -> None:
     router = celery_app.amqp.router
     assert settings.audit_queue == ""
-    for name in ("tracely.audit_tick", "tracely.audit_scan"):
+    for name in ("tracely.audit_start", "tracely.audit_tick", "tracely.audit_scan"):
         assert router.route({}, name)["queue"].name == settings.celery_queue
 
 
@@ -680,7 +752,7 @@ def test_audit_tasks_follow_the_audit_queue(tmp_path: Path) -> None:
         "import json\n"
         "from tracely.infrastructure.queue.celery_app import celery_app\n"
         "r = celery_app.amqp.router\n"
-        "names = ['tracely.audit_tick', 'tracely.audit_scan', 'tracely.process_otlp']\n"
+        "names = ['tracely.audit_start', 'tracely.audit_tick', 'tracely.audit_scan', 'tracely.process_otlp']\n"
         "routes = {n: r.route({}, n)['queue'].name for n in names}\n"
         "consumes = sorted(celery_app.amqp.queues.consume_from)\n"
         "print(json.dumps({'routes': routes, 'consumes': consumes}))\n"
@@ -702,6 +774,7 @@ def test_audit_tasks_follow_the_audit_queue(tmp_path: Path) -> None:
     )
     assert json.loads(out.stdout.strip().splitlines()[-1]) == {
         "routes": {
+            "tracely.audit_start": "audits",
             "tracely.audit_tick": "audits",
             "tracely.audit_scan": "audits",
             "tracely.process_otlp": "ingestion",

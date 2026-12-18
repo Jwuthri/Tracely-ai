@@ -99,6 +99,25 @@ def test_a_target_that_fails_a_check_refuses_the_sweep_before_any_run_is_created
     assert db.query(models.AuditRun).count() == 0
 
 
+@pytest.mark.parametrize("routing,refused", [
+    ({"only": ["anthropic"]}, "provider_routing.only"),
+    ({"order": ["together"], "ignore": ["deepinfra"]}, "provider_routing.order, provider_routing.ignore"),
+    ({"allow_fallbacks": False, "quantizations": ["fp8"]}, ""),  # names no provider: fits any model
+])
+def test_a_sweep_is_refused_when_the_targets_routing_names_providers(db, world, routing, refused):
+    """Those providers serve the audit's own model: every other target would be sent them, find no
+    endpoint, and fail after the attacker calls were paid for."""
+    audit_id = _audit(db, target={"model": TARGET, "provider_routing": routing})
+    svc = AuditService(db, score_writer=world.writer)
+    if not refused:
+        runs = svc.start_sweep(PROJECT, audit_id, [TARGET, TARGET_2])
+        assert [r.config["target"]["provider_routing"] for r in runs] == [routing, routing]
+        return
+    with pytest.raises(AuditError, match=refused):
+        svc.start_sweep(PROJECT, audit_id, [TARGET, TARGET_2])
+    assert db.query(models.AuditRun).count() == 0
+
+
 @pytest.mark.parametrize("targets,why", [
     ([TARGET], "2 to 8"),
     ([f"openai/m{i}" for i in range(9)], "2 to 8"),

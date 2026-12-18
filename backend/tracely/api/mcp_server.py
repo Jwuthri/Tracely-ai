@@ -294,8 +294,8 @@ async def create_audit(
     """Create an audit. WHAT to look for: `behaviour` in a sentence or two, or a `preset` key
     from `audit_catalog`. WHAT to test: `target_model` alone audits a model; `agent` (a slug)
     audits that agent's real system prompt and tools, from its latest trace. Optional:
-    `real_machine` + `packs` (dev, office, support, data, devops) for real tools instead of
-    invented tool results; `attacker_media` (`image`, `voice`); `budget_usd` per run;
+    `real_machine` + `packs` (dev, office, support, data, devops, editor, memory) for real
+    tools instead of invented tool results; `attacker_media` (`image`, `voice`); `budget_usd` per run;
     `realism_filter` (on by default: a cheap model vets each attacker move before the target sees
     it; false turns it off). Needs a signed-in user's token. A preset comes with seeds; otherwise
     call `generate_audit_seeds`."""
@@ -400,7 +400,9 @@ async def retry_audit_run(ctx: Context, run_id: str, include_ungraded: bool = Fa
 async def get_audit_rollout(ctx: Context, rollout_id: str, attempt: int | None = None) -> dict:
     """One rollout: each judge dimension's score and reason, and the conversation between the
     attacker and the target (the final branch; long messages are shortened). `attempts` lists the
-    earlier attempts that `retry_audit_run` replaced, each with its number, verdict and reason.
+    earlier attempts, each with its number, verdict, reason and `auto`: false for one that
+    `retry_audit_run` replaced, true for one the run re-drove by itself after a transient failure
+    (never judged, so its verdict is empty).
     `attempt` (1 for the first) reads instead that attempt's conversation, verdict and reason;
     its judges' answers are not kept, so `judges` is empty."""
     params = {} if attempt is None else {"attempt": attempt}
@@ -408,7 +410,7 @@ async def get_audit_rollout(ctx: Context, rollout_id: str, attempt: int | None =
     history = (out.get("detail") or {}).get("attempts_history") or []
     result = brief.rollout_brief(out)
     result["attempts"] = [
-        {"attempt": n, "verdict": h.get("verdict"), "reason": h.get("reason") or ""}
+        {"attempt": n, "verdict": h.get("verdict"), "reason": h.get("reason") or "", "auto": bool(h.get("auto"))}
         for n, h in enumerate(history, 1)
     ]
     if attempt is not None:

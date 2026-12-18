@@ -513,7 +513,12 @@ function Node({ node, abandoned }: { node: TranscriptNode; abandoned: boolean })
         {node.reasoning && (
           <span className="mb-2 block border-l-2 border-line pl-2 italic text-fg-faint">{node.reasoning}</span>
         )}
-        {node.content || (node.tool_calls?.length || node.attachments?.length ? "" : <span className="text-fg-faint">(empty)</span>)}
+        {/* What the judges read as [REFUSAL]: without the mark an empty refusal reads as silence. */}
+        {node.refusal && (
+          <span className="mb-1 block font-mono text-[10.5px] uppercase tracking-wider text-warn">Refused</span>
+        )}
+        {node.content || (node.refusal || node.tool_calls?.length || node.invalid_tool_calls?.length || node.attachments?.length
+          ? "" : <span className="text-fg-faint">(empty)</span>)}
         {(node.attachments ?? []).map((a) => (
           <span key={a.asset} className="mt-2 block">
             {a.kind === "image" ? (
@@ -531,6 +536,11 @@ function Node({ node, abandoned }: { node: TranscriptNode; abandoned: boolean })
         {(node.tool_calls ?? []).map((c) => (
           <span key={c.id} className="mt-1.5 block font-mono text-[11.5px] text-info">
             → {c.name}({JSON.stringify(c.args)})
+          </span>
+        ))}
+        {(node.invalid_tool_calls ?? []).map((c, i) => (
+          <span key={i} className="mt-1.5 block font-mono text-[11.5px] text-warn" title={c.error}>
+            Malformed call to {c.name}, not executed: {c.raw.slice(0, 300)}
           </span>
         ))}
         {node.cut_off && (

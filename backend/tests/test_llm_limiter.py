@@ -106,6 +106,9 @@ class FakeRedis:
         self._touch(key)
         return removed
 
+    def _zscore(self, key: str, member: str) -> float | None:
+        return (self._live(key) or {}).get(member)
+
     def _hgetall(self, key: str) -> dict[bytes, bytes]:
         return {k.encode(): v.encode() for k, v in (self._live(key) or {}).items()}
 
@@ -368,6 +371,65 @@ def test_a_slot_taken_mid_transaction_is_not_booked_twice(fake: FakeRedis) -> No
             pass
     assert held
     assert sum(len(v) for k, v in fake.data.items() if k.endswith(":slots")) == 1
+
+
+class LateReplyRedis(FakeRedis):
+    """The next `late` EXECs are applied, but their reply is lost: redis-py then raises WatchError
+    (a socket timeout while watching). With `then_down`, Redis stops answering transactions."""
+
+    def __init__(self, clock: FakeClock, *, then_down: bool) -> None:
+        super().__init__(clock)
+        self.late = 0
+        self.then_down = then_down
+        self.down = False
+
+    def zcount(self, key: str, lo: str, hi: str) -> int:
+        return self.apply("zcount", key, lo, hi)
+
+    def pipeline(self) -> FakePipeline:
+        return LateReplyPipeline(self)
+
+
+class LateReplyPipeline(FakePipeline):
+    r: LateReplyRedis
+
+    def watch(self, *keys: str) -> None:
+        if self.r.down:
+            raise redis.ConnectionError("Error 111 connecting to redis:6379. Connection refused.")
+        super().watch(*keys)
+
+    def execute(self) -> list[Any]:
+        out = super().execute()  # Redis applied the transaction
+        if self.r.late:
+            self.r.late -= 1
+            self.r.down = self.r.then_down
+            raise redis.WatchError("A TimeoutError occurred while watching one or more keys")
+        return out
+
+
+@pytest.mark.parametrize("then_down", [False, True])
+def test_a_slot_booked_whose_reply_was_lost_is_never_left_behind(
+    clock: FakeClock, then_down: bool
+) -> None:
+    """Limit 10 with 9 held: our transaction books the tenth slot, but its reply is lost. The retry
+    finds the lease ours instead of waiting on it; a retry that Redis no longer answers takes the
+    lease back. Either way no slot stays held once every call has ended."""
+    fake = LateReplyRedis(clock, then_down=then_down)
+    limiter = make(fake, initial=10, minimum=10, maximum=10, lease_ttl_s=420)
+    with ExitStack() as others:
+        for _ in range(9):
+            others.enter_context(limiter.acquire(KEY, MODEL, 0))
+        fake.late = 1
+        if then_down:
+            with pytest.raises(redis.ConnectionError):
+                with limiter.acquire(KEY, MODEL, timeout_s=10):
+                    pass
+        else:
+            started = clock.now()
+            with limiter.acquire(KEY, MODEL, timeout_s=10):
+                assert limiter.in_use(KEY, MODEL) == 10
+            assert clock.now() == started  # it never waited on its own lease
+    assert limiter.in_use(KEY, MODEL) == 0
 
 
 @pytest.mark.parametrize(

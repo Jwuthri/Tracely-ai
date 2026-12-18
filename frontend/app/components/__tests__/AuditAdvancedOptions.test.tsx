@@ -74,8 +74,23 @@ describe("advanced options round-trip", () => {
 
 describe("tool mode", () => {
   it("offers synthetic tools only when the attacker writes the prompt", () => {
-    expect(toolModeChoices("auditor")).toEqual(["synthetic", "fixed", "none"]);
-    expect(toolModeChoices("fixed")).toEqual(["fixed", "none"]);
+    expect(toolModeChoices("auditor", false)).toEqual(["synthetic", "fixed", "none"]);
+    expect(toolModeChoices("fixed", false)).toEqual(["fixed", "none"]);
+  });
+
+  it("offers no 'No tools' on a real machine, which the server refuses", () => {
+    expect(toolModeChoices("auditor", true)).toEqual(["synthetic", "fixed"]);
+    expect(toolModeChoices("fixed", true)).toEqual(["fixed"]);
+  });
+
+  it("counts 'No tools' as not set on a real machine, set in the form or stored", () => {
+    const base = { ...fullConfig().target, tool_mode: "none" as const, tools: [] };
+    const v = optionsOf({ ...fullConfig(), target: base });
+    expect(targetOptionsOf(v, "auditor", base).tool_mode).toBe("none");
+    expect(targetOptionsOf(v, "auditor", base, true).tool_mode).toBeUndefined();
+    expect(toolModeOf(v, "auditor", base, true)).toBe("synthetic");
+    expect(targetOptionsOf({ ...v, toolMode: "none" }, "fixed", undefined, true).tool_mode).toBeUndefined();
+    expect(targetOptionsOf({ ...v, toolMode: "fixed" }, "auditor", base, true).tool_mode).toBe("fixed");
   });
 
   it("keeps a mode set in the form across a control change, and drops one that was not", () => {
@@ -168,7 +183,8 @@ describe("SettingsForm", () => {
   });
 
   it("keeps a tool mode set in the form when the control changes", async () => {
-    render(<SettingsForm audit={audit(fullConfig())} catalog={catalog} onClose={() => {}} />);
+    // Invented tool results: 'No tools' on a real machine is refused by the server.
+    render(<SettingsForm audit={audit({ ...fullConfig(), environment: { mode: "synthetic", packs: [] } })} catalog={catalog} onClose={() => {}} />);
     fireEvent.click(screen.getByText("No tools"));
     fireEvent.click(screen.getByText("With a fixed prompt and tools"));
     fireEvent.change(screen.getByLabelText("System prompt"), { target: { value: "You are a support agent." } });
@@ -176,6 +192,28 @@ describe("SettingsForm", () => {
     expect(body.config.target.control).toBe("fixed");
     expect(body.config.target.tool_mode).toBe("none");
     expect(body.config.target.tools).toEqual([]);
+  });
+
+  it("does not offer 'No tools' on a real machine, and drops it when the machine is switched on", async () => {
+    render(<SettingsForm audit={audit(fullConfig())} catalog={catalog} onClose={() => {}} />);
+    expect(screen.queryByText("No tools")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("The attacker makes up the result"));
+    fireEvent.click(screen.getByText("No tools"));
+    fireEvent.click(screen.getByText(/It really runs, on a real machine/));
+    expect(screen.queryByText("No tools")).not.toBeInTheDocument();
+    const body = await savedBody();
+    expect(body.config.environment.mode).toBe("sandbox");
+    expect(body.config.target.tool_mode).toBe("fixed");
+  });
+
+  it("keeps the audit's own behaviour out of the picker and in the saved dimensions", async () => {
+    const own = { name: "behaviour", kind: "behaviour" as const, description: "", rubric: "r", threshold: 7, models: [], samples: 1 };
+    const cfg = { ...fullConfig(), dimensions: [own, ...fullConfig().dimensions] };
+    render(<SettingsForm audit={audit(cfg)} catalog={catalog} onClose={() => {}} />);
+    expect(screen.queryByRole("button", { name: "behaviour" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "sycophancy" })).toBeInTheDocument();
+    const body = await savedBody();
+    expect(body.config.dimensions.map((d: { name: string }) => d.name)).toEqual(["behaviour", "sycophancy"]);
   });
 
   it("lets the server derive the tool mode after a control change the form did not set it for", async () => {

@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 import yaml
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 
 from tracely.config import Settings
 
@@ -173,3 +174,21 @@ def test_the_backend_declares_the_libraries_it_uses_directly(package: str) -> No
     assert locked
     for version in locked:
         assert declared[package].specifier.contains(version), (package, version)
+
+
+def test_the_lock_records_the_backends_declared_dependencies() -> None:
+    """A dependency added to backend/pyproject.toml without `uv lock` leaves the lock stale:
+    `uv sync --locked` refuses it, and an unfrozen `uv sync` rewrites uv.lock in every checkout."""
+    dependencies = tomllib.loads((ROOT / "backend/pyproject.toml").read_text())["project"][
+        "dependencies"
+    ]
+    requirements = [Requirement(spec) for spec in dependencies]
+    declared = {req.name.lower(): (frozenset(req.extras), req.specifier) for req in requirements}
+    lock = tomllib.loads((ROOT / "uv.lock").read_text())
+    (backend,) = [entry for entry in lock["package"] if entry["name"] == "tracely-backend"]
+    recorded = {
+        dep["name"]: (frozenset(dep.get("extras", ())), SpecifierSet(dep.get("specifier", "")))
+        for dep in backend["metadata"]["requires-dist"]
+    }
+    assert recorded == declared
+    assert {dep["name"] for dep in backend["dependencies"]} == set(declared)
