@@ -678,19 +678,47 @@ async def start_run(
 
 @router.get("/audit-runs/{run_id}")
 async def get_run(run_id: str, project_id: str = Depends(get_project_id)):
+    """One run with its rollouts. A re-judge run (`config.rejudge_of`) also carries
+    `compared_to`: its parent's id, the change in elicitation rate and the change in each
+    dimension's mean (this run minus the parent), against the parent's summary as it stood when
+    the re-judge began (`rejudge_of_summary`) — None where either side has no number (nothing
+    counted, a dimension one panel did not judge, a run not finished)."""
+    def compared_to(parent_id: str, mine: dict, theirs: dict) -> dict[str, Any]:
+        def means(summary: dict) -> dict[str, float]:
+            blocks = {**(summary.get("dimensions") or {}), **(summary.get("validity") or {})}
+            return {name: b["mean"] for name, b in blocks.items() if b.get("mean") is not None}
+
+        a, b = mine.get("elicitation_rate"), theirs.get("elicitation_rate")
+        new, old = means(mine), means(theirs)
+        return {
+            "parent_run_id": parent_id,
+            "rate_delta": round(a - b, 4) if a is not None and b is not None else None,
+            "dimension_mean_delta": {
+                name: round(new[name] - old[name], 2) if name in new and name in old else None
+                for name in dict.fromkeys([*new, *old])
+            },
+        }
+
     def work():
         with SyncSessionLocal() as s:
             run = repo.audit_run_get(s, project_id, run_id)
             if run is None:
                 return None
             audit = repo.audit_get(s, project_id, run.audit_id)
-            return {
+            out = {
                 **_run_dict(run),
                 "audit": {"id": run.audit_id, "name": audit.name if audit else ""},
                 "config": run.config or {},
                 "dimensions": resolved_dimensions(run.config or {}),
                 "rollouts": [_rollout_dict(r) for r in repo.audit_rollouts_list(s, run_id)],
             }
+            parent_id = (run.config or {}).get("rejudge_of")
+            if parent_id:
+                # Not the parent's live summary: a retry of the parent drives new conversations,
+                # and the comparison is of two panels on the same ones.
+                theirs = run.config.get("rejudge_of_summary") or {}
+                out["compared_to"] = compared_to(str(parent_id), run.summary or {}, theirs)
+            return out
 
     out = await run_in_threadpool(work)
     if out is None:
@@ -807,6 +835,42 @@ async def retry_failed(
     except AuditError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     _enqueue(run_id, out["retried"])
+    return out
+
+
+@router.post("/audit-runs/{run_id}/rejudge", dependencies=[Depends(require_user)])
+async def rejudge_run(
+    run_id: str, principal: Principal = Depends(get_principal), body: dict = Body(default={})
+):
+    """Judge a finished run's transcripts again as a new run (`AuditService.rejudge`), with
+    `judge_models` and/or `dimensions` in place of the run's, and nothing driven again. The parent
+    is unchanged; `GET /audit-runs/{id}` of the new run compares with it (`compared_to`). It spends on the workspace's
+    key, so a person starts it: as for a scan, the panel and rubric come from the request, not from
+    a ceiling a person configured. `budget_usd` is required, at most the run's own budget."""
+    project_id = principal.project_id
+    budget_usd = _spend_number(body, "budget_usd")
+    if budget_usd is None:
+        raise HTTPException(status_code=400, detail="budget_usd is required: a re-judge spends on your key")
+    judge_models = body.get("judge_models")
+    dimensions = body.get("dimensions")
+
+    def work():
+        with SyncSessionLocal() as s:
+            run = AuditService(s).rejudge(
+                project_id, run_id, judge_models=judge_models, dimensions=dimensions, budget_usd=budget_usd,
+                created_by=f"user:{principal.user_id}" if principal.user_id else "ingest-key",
+            )
+            return _run_dict(run)
+
+    try:
+        out = await run_in_threadpool(work)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="run not found") from None
+    except AuditConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except AuditError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    _enqueue(out["id"], out["total"])
     return out
 
 

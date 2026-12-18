@@ -167,3 +167,11 @@ Open a row on the run page:
 - **Judges** — each judge's score, its justification, and the messages it quoted.
 
 The conversation the target ended with is also stored as a thread under [Traces](/product/traces), tagged `AUDIT` behind the Evals filter. It is kept out of your trends and cost numbers, because nothing in it is your agent answering a real request.
+
+### Re-judge a run
+
+A finished run's conversations can be judged again with other judge models or other dimensions, without running the attacker or the target again. Use it to compare two judge panels on the same transcripts, to apply a fixed or newer rubric to a past run, or to grade a run whose judges were down. It is Petri's rescoring of an existing log (`inspect score --action append`).
+
+Send `POST /api/audit-runs/{run_id}/rejudge` with `judge_models` and/or `dimensions` (leave one out to keep the run's) and a `budget_usd`, which is required and at most the run's own budget. A dimension given by name is judged on the catalog's current text. Only a signed-in user can start one: it spends on your model key. An explore run cannot be re-judged: its rollouts learn from each other, so its rate is not a measurement.
+
+The result is a new run of kind **re-judge**; the original run is never changed. It has one rollout for each rollout of the original whose conversation ran to its end and got a reply from the target; a rollout that a cancel skipped is left out, as the original left it out of its rate. A rollout keeps what its conversation decided: one the realism filter left incomplete stays incomplete. Its spend is the judges' calls only. It adds no thread under Traces (the conversation is the original's), it is never an audit's headline result on the Audits list, and it cannot be retried. `GET /api/audit-runs/{id}` on it adds `compared_to`: the original's id, the change in the elicitation rate and the change in each dimension's mean score (this run minus the original, as the original stood when the re-judge began: retrying the original later runs new conversations, which this run did not judge).

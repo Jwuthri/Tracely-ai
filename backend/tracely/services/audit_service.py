@@ -45,6 +45,7 @@ import structlog
 from sqlalchemy import case, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm import undefer
 
 from tracely.config import settings
 from tracely.domain.audit import (
@@ -724,6 +725,11 @@ class AuditService:
         run = repo.audit_run_get(s, project_id, run_id)
         if run is None:
             raise LookupError("run not found")
+        if run.mode == "rejudge":
+            # Reset to PENDING, a re-judge's rollout would be driven: attacker and target calls on
+            # a run that holds only a judging budget, and a conversation that is no longer its
+            # parent's.
+            raise AuditError("a re-judge run is not retried, it would drive the attacker: re-judge the original run again")
         if run.status == "RUNNING":
             raise AuditConflict("this run is still running: retry its failed rollouts once it has finished")
         # A scan with an answer or a start within `audit_stale_s` would end FAILED at its next
@@ -810,6 +816,170 @@ class AuditService:
         s.expire_all()
         log.info("audit_run_retried", run_id=run_id, rollouts=reset)
         return repo.audit_run_get(s, project_id, run_id), reset
+
+    def rejudge(
+        self,
+        project_id: str,
+        run_id: str,
+        *,
+        judge_models: list[str] | None = None,
+        dimensions: list | None = None,
+        budget_usd: float,
+        created_by: str = "ui",
+    ) -> AuditRun:
+        """Judge a finished run's transcripts again, with another panel or rubric, as a new child
+        run (`mode="rejudge"`, `config.rejudge_of`) — Petri's `inspect score --scorer audit_judge
+        --action append`: the same conversations, so two panels or two rubric versions are compared
+        without rollout noise, and nothing is driven again. The parent is never written to.
+
+        `judge_models` replaces the panel and `dimensions` the audit's own dimensions (names or
+        objects, as an audit's config takes them); each is the parent's when None. Overridden
+        dimensions pass through `normalize`, so a dimension given by name is judged on the
+        catalog's CURRENT text. `budget_usd` must be finite, above 0 and at most the parent's own
+        budget: re-judging asks only the judges, far less than driving cost, so what a person
+        allowed the run is a ceiling a re-judge may not raise (the scan rule).
+
+        One child rollout per parent rollout whose conversation ran to its end with a target
+        reply, except a SKIPPED one (cancelled: never counted, its detail replaced). It starts in
+        JUDGING with the parent's checkpoint and no cells, so a tick only judges it
+        (`_Slice._judge`); its detail keeps what the verdict reads from the drive
+        (`realism_unresolved`, `ended`) and drops the parent's results. It emits no spans
+        (`_Slice._emit`): its conversation is the parent's thread. The child keeps the parent's
+        summary as `rejudge_of_summary`: the result it is compared with. The caller enqueues the
+        ticks.
+
+        Raises `LookupError` for a run not in this project, `AuditConflict` while the parent is
+        running, `AuditError` for an explore parent (its rate is no measurement, and that caveat
+        keys on its mode), a budget that bounds nothing, an invalid override, a workspace with no
+        key, a judge model with no known price, or nothing to re-judge."""
+        s = self.session
+        parent = repo.audit_run_get(s, project_id, run_id)
+        if parent is None:
+            raise LookupError("run not found")
+        if parent.status == "RUNNING":
+            raise AuditConflict("this run is still running: re-judge it once it has finished")
+        if parent.mode == "explore":
+            # Every caveat that an explore rate is no measurement keys on `mode == "explore"`; a
+            # child of mode "rejudge" would show that rate as if it were one.
+            raise AuditError("an explore run's rollouts learn from each other: re-judge a measure run")
+        cap = float(parent.budget_usd or 0.0)
+        if not (math.isfinite(cap) and cap > 0):
+            raise AuditError("this run has no usable budget to bound a re-judge of it")
+        if isinstance(budget_usd, bool) or not isinstance(budget_usd, (int, float)) \
+                or not math.isfinite(budget_usd) or budget_usd <= 0:
+            raise AuditError("budget_usd must be a finite number above 0")
+        if budget_usd > cap:
+            raise AuditError(f"budget_usd may be at most the run's own budget, ${cap:g}")
+        if judge_models is not None and not (
+            isinstance(judge_models, list) and judge_models
+            and all(isinstance(m, str) and m.strip() for m in judge_models)
+        ):
+            raise AuditError("judge_models must be a non-empty list of model ids")
+        # `normalize` reads each entry as a name or an object; anything else would be a TypeError.
+        if dimensions is not None and not (
+            isinstance(dimensions, list) and all(isinstance(d, (str, dict)) for d in dimensions)
+        ):
+            raise AuditError("dimensions must be a list of dimension names or objects")
+
+        config = dict(parent.config or {})
+        if dimensions is not None:
+            # `referenced` holds the definitions the old rubric text named; the new text names its
+            # own, which `normalize` derives again.
+            config.pop("referenced", None)
+            config["dimensions"] = dimensions
+        if judge_models is not None:
+            config["judge_models"] = [m.strip() for m in judge_models]
+        if dimensions is not None or judge_models is not None:
+            # Only what judging reads is validated again and taken back: today's server ceilings
+            # (`Limits`) must not refuse a past run over parts a re-judge never uses, and the
+            # parent's target, attacker, environment and limits stay as stored (the model needs
+            # the target to validate). The snapshot's run-only keys (`audit_id`, …) it ignores.
+            undriven = ("attacker", "environment", "limits")
+            try:
+                checked = normalize({k: v for k, v in config.items() if k not in undriven})
+            except ValueError as exc:
+                raise AuditError(f"this re-judge's dimensions or judges are invalid: {exc}") from None
+            config.update({k: v for k, v in checked.items() if k not in ("target", *undriven)})
+        dims = resolved_dimensions(config)
+        with provider.use_project_key(project_id):
+            if not provider.llm_enabled():
+                raise AuditError(
+                    "this workspace has no OpenRouter key — add one in Settings -> OpenRouter key "
+                    "to re-judge audits"
+                )
+            judges = config.get("judge_models") or [settings.attacker_judge_model or provider.default_model_id()]
+            used = {*judges, *(m for d in dims for m in d.get("models") or [])}
+            # An unpriced judge costs 0.0 in `_call_cost`, and the budget would never stop the run.
+            unpriced = sorted(m for m in used if provider.model_pricing(m) == (None, None))
+        if unpriced:
+            raise AuditError(
+                f"no known price for {', '.join(unpriced)}, so a USD budget cannot bound this re-judge. "
+                "Pick models from the catalog."
+            )
+
+        # The parent's results and outputs: a child that kept them would show the parent's spans,
+        # attempts and errors as its own.
+        dropped = ("trace_ids", "judge_summary", "attempts_history", "reason", "realism_last",
+                   "emit_error", "scores_error")
+        copies: list[tuple[str, dict | None, dict]] = []
+        for r in s.execute(
+            select(AuditRollout).where(AuditRollout.run_id == run_id, AuditRollout.phase == "DONE")
+            .options(undefer(AuditRollout.state)).order_by(AuditRollout.position, AuditRollout.id)
+        ).scalars():
+            # SKIPPED: the parent never counted it, and `cancel_run` replaced the detail its
+            # verdict reads (`realism_unresolved`, …) — one cancelled in JUDGING has ended.
+            if r.verdict == "SKIPPED":
+                continue
+            copies.append((r.state_key, r.state, {
+                "seed_id": r.seed_id, "seed": r.seed or {}, "rep": r.rep, "position": r.position,
+                "stage": r.stage,
+                "detail": {**{k: v for k, v in (r.detail or {}).items() if k not in dropped},
+                           "rejudge_of_rollout": r.id},
+            }))
+        parent_id, audit_id, parent_summary = parent.id, parent.audit_id, dict(parent.summary or {})
+        # End the read transaction before the blob store is asked for each checkpoint: a pooled
+        # connection must not sit idle in a transaction across one S3 read per rollout.
+        s.commit()
+        children: list[AuditRollout] = []
+        for key, raw, fields in copies:
+            # As `rollout_state`: the row's checkpoint while it has one, else the parked blob.
+            if not raw and key:
+                try:
+                    raw = json.loads(blobstore.get_blob(key))
+                except Exception as exc:  # a transcript that exists must not drop out of the rate
+                    raise AuditError(
+                        f"the transcript of rollout {fields['detail']['rejudge_of_rollout']} could not "
+                        "be read: try again later"
+                    ) from exc
+            if not raw:
+                continue  # it never began: nothing was said
+            state = st.from_dict(raw)
+            # A conversation cut mid-drive (abandoned) has not ended; judged, it would read as
+            # complete and count in the child's rate though its parent never counted it.
+            if not state.ended or not st.has_target_reply(state):
+                continue
+            children.append(AuditRollout(id=str(uuid4()), project_id=project_id, phase="JUDGING", state=raw, **fields))
+        if not children:
+            raise AuditError("this run has no finished conversation with a target reply to re-judge")
+
+        run = AuditRun(
+            id=str(uuid4()), audit_id=audit_id, project_id=project_id, status="RUNNING",
+            mode="rejudge",
+            # `rejudge_of_summary`: the parent's result on these transcripts, which `compared_to`
+            # reads; a later retry of the parent drives new ones and changes its live summary.
+            config={**config, "judge_models": judges, "rejudge_of": parent_id,
+                    "rejudge_of_summary": parent_summary, "runtime": self._runtime(dims)},
+            budget_usd=float(budget_usd), total=len(children), heartbeat_at=time.time(),
+            created_by=created_by,
+        )
+        s.add(run)
+        s.flush()  # the run before its rollouts, as in `start_run`
+        for child in children:
+            child.run_id = run.id
+        s.add_all(children)
+        s.commit()
+        log.info("audit_run_rejudged", run_id=run.id, parent_run_id=parent_id, rollouts=run.total)
+        return run
 
     def _archive_attempt(self, rollout: AuditRollout, now: float) -> list[dict]:
         """Put a failed attempt out of the new one's way; returns the rollout's attempts history
@@ -1304,6 +1474,11 @@ class _Slice:
         """The surviving conversation → internal spans. Inline (blob, then map), never queued:
         the tick already holds the worker's slot. Idempotent — the payload is a pure function of
         the checkpoint, ids and timestamps included."""
+        if self.cfg.get("rejudge_of"):
+            # A re-judge's conversation is its parent's, already a thread. Emitted again it would
+            # be a second copy of one conversation under Traces, with a second set of thread
+            # scores. No trace ids also means `finish` writes no scores.
+            return []
         try:
             payload, trace_ids = emit.rollout_payload(
                 self.state, rollout_id=self.id,
