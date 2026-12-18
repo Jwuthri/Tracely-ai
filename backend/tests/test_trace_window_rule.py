@@ -19,19 +19,21 @@ import pytest
 from tracely.infrastructure.clickhouse import async_reader as ch
 from tracely.infrastructure.spans import reads as pg
 
-LOOKBACK = f"toIntervalHour({ch.TRACE_START_LOOKBACK_HOURS})"
+SLACK = f"toIntervalHour({ch.TRACE_WINDOW_SLACK_HOURS})"
 
 
 class _CH:
-    def __init__(self):
+    def __init__(self, first_rows: list[dict] | None = None):
         self.sql: list[str] = []
+        self._first = first_rows or []
 
     async def query(self, sql, parameters=None):
         self.sql.append(" ".join(sql.split()))
+        rows = self._first if len(self.sql) == 1 else []
 
         class R:
-            column_names: list = []
-            result_rows: list = []
+            column_names = list(rows[0]) if rows else []
+            result_rows = [tuple(r.values()) for r in rows]
 
         return R()
 
@@ -62,8 +64,10 @@ def pg_sql(monkeypatch):
 def _assert_started_in(sql: str, lo: str) -> None:
     """The `_started_in` shape: outer prune at `lo`, trace start decided over a bounded look-back,
     and Tracely's own runs still excluded."""
-    assert f"AND start_time >= {lo} AND trace_id IN (SELECT trace_id FROM events FINAL" in sql
-    assert f"start_time >= ({lo}) - {LOOKBACK}" in sql
+    outer, _, sub = sql.partition("trace_id IN (SELECT trace_id FROM events FINAL")
+    assert sub, "no trace-start subquery"
+    assert f"AND start_time >= {lo}" in outer
+    assert f"start_time >= ({lo}) - {SLACK}" in sql
     assert f"HAVING min(start_time) >= {lo}" in sql
     assert "internal_kind = ''" in sql  # `_REAL` untouched
 
@@ -105,16 +109,37 @@ async def test_ch_traces_list_shows_whole_traces(ch_sql):
     sql = ch_sql[0]
     _assert_started_in(sql, "parseDateTimeBestEffort({from:String})")
     assert "AND min(start_time) < parseDateTimeBestEffort({to:String})" in sql
-    # The trace's own spans are not cut at `to` (only the subquery deciding its START is).
+    # The trace's own spans run past `to` (only the subquery deciding its START stops there),
+    # up to the slack.
     outer = sql.split("trace_id IN (SELECT trace_id FROM events FINAL")[0]
     assert "start_time < parseDateTimeBestEffort({to:String})" not in outer
+    assert f"start_time < (parseDateTimeBestEffort({{to:String}})) + {SLACK}" in outer
+
+
+async def test_ch_traces_list_page_text_reads_the_same_spans(monkeypatch):
+    """The page's second query (display text) reads the picked traces' spans with the same
+    prune as their rows: from `from` up to `to` plus the slack, not cut at `to`."""
+    row = {"internal_kind": "", "_first_trace": "t1", "_last_trace": "t1", "_root_name": "",
+           "_has_content": 1, "subject_id": "", "metadata": "{}"}
+    fake = _CH(first_rows=[row])
+
+    async def _get():
+        return fake
+
+    monkeypatch.setattr(ch, "get_async_client", _get)
+    await ch.sessions_overview("p", 10, 0, from_ts="2026-01-01", to_ts="2026-01-02")
+    text_sql = fake.sql[1]
+    assert "PREWHERE trace_id IN {ids:Array(String)}" in text_sql
+    assert "AND start_time >= parseDateTimeBestEffort({from:String})" in text_sql
+    assert f"start_time < (parseDateTimeBestEffort({{to:String}})) + {SLACK}" in text_sql
+    assert "start_time < parseDateTimeBestEffort({to:String})" not in text_sql
 
 
 async def test_ch_traces_list_with_only_an_end(ch_sql):
     await ch.sessions_overview("p", 10, 0, to_ts="2026-01-02", count_only=True)
     sql = ch_sql[0]
     assert "HAVING min(start_time) < parseDateTimeBestEffort({to:String})" in sql
-    assert LOOKBACK not in sql  # nothing before an absent `from` to look back from
+    assert "start_time >= (" not in sql  # nothing before an absent `from` to look back from
 
 
 # ── Postgres, one read at a time ─────────────────────────────────────────────

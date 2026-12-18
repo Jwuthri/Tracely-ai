@@ -57,16 +57,34 @@ _SCORE_COLS = (
 _REAL = "internal_kind = ''"
 
 
-# How far before a window's start `_started_in` looks for a trace's earlier spans. Deciding that a
-# trace STARTED in the window means proving it has no span before `from`; reading every older
-# partition for that (up to the 90-day TTL) is what this bound avoids. The consequence, by
-# construction: a trace with a span more than this long before `from`, and NO span in the hours
-# between, is taken to start at its first span after `from` and listed with those spans only.
+# How far past a window's edges a trace's spans are read, in both directions. Exactness would mean
+# reading every partition: before `from`, to prove a trace has no earlier span (i.e. did not start
+# before the window); after `to`, to collect every later span of a trace that started inside it.
+# This bound keeps every scan pruned by `start_time` to the window plus a day on each side. What
+# it gives up, by construction:
+# - a trace with a span more than this long before `from` and NO span in between is taken to start
+#   at its first span after `from`: listed in this window too, with those spans only (so such a
+#   trace can appear in two windows);
+# - a trace that started before `to` and still emits spans more than this long after `to` shows
+#   only its spans up to that point (it is cut at the bound).
 # A trace that keeps emitting spans is classified correctly however long it runs — only a silent
-# gap longer than the bound misleads it. Each conversation turn is its own trace, so a gap of a day
-# inside one trace is rare. The Postgres store is exact (`traces.ts_min`); the copy verifier sees
-# the difference only for such traces.
-TRACE_START_LOOKBACK_HOURS = 24
+# gap longer than the bound misleads the first case. Each conversation turn is its own trace, so a
+# day inside one trace is rare. The Postgres store is exact (`traces.ts_min`, whole-trace rollup);
+# the copy verifier sees the difference only for such traces.
+#
+# Cost: the subquery reads the window plus this slack, under FINAL. For a short window that is
+# most of the read — a monitor's 60-minute `trace_failure_rate` window now scans ~25 h of the
+# project's spans on each beat (a 15-minute window ~97x what it read before).
+TRACE_WINDOW_SLACK_HOURS = 24
+
+
+def _window_prune(lo: str | None, hi: str | None) -> str:
+    """The spans read for traces that started in `[lo, hi)`: none of them starts before `lo`
+    (exact), and none is read past `hi` plus the slack (see `TRACE_WINDOW_SLACK_HOURS`)."""
+    prune = f" AND start_time >= {lo}" if lo else ""
+    if hi:
+        prune += f" AND start_time < ({hi}) + toIntervalHour({TRACE_WINDOW_SLACK_HOURS})"
+    return prune
 
 
 def _started_in(lo: str | None, hi: str | None = None) -> str:
@@ -77,21 +95,21 @@ def _started_in(lo: str | None, hi: str | None = None) -> str:
     per span instead, a trace straddling `lo` was listed with only its later spans' turns, tokens
     and cost, and one crossing midnight was counted on two days.
 
-    Both scans stay pruned by `start_time` (partitions and the `toStartOfMinute(start_time)` sort
-    key). The outer `start_time >= lo` is exact: no span of such a trace starts earlier. The
-    subquery reads from `TRACE_START_LOOKBACK_HOURS` before `lo` (see that constant for what the
-    bound gives up) up to `hi`: a trace whose first span is before `hi` has a span before `hi`, so
-    that bound is exact. `hi` bounds only the trace's start: its later spans may run past it."""
+    Every scan is pruned by `start_time` (partitions and the `toStartOfMinute(start_time)` sort
+    key) to the window plus `TRACE_WINDOW_SLACK_HOURS` on each side — see that constant for what
+    the bound gives up and costs. With no `lo`, nothing bounds the scan from below: everything
+    before `hi` is a candidate, as it always was. The subquery's `start_time < hi` is exact: a
+    trace whose first span is before `hi` has a span before `hi`."""
+    assert lo or hi, "a window needs at least one bound"
     scan, having = "", []
     if lo:
-        scan += f" AND start_time >= ({lo}) - toIntervalHour({TRACE_START_LOOKBACK_HOURS})"
+        scan += f" AND start_time >= ({lo}) - toIntervalHour({TRACE_WINDOW_SLACK_HOURS})"
         having.append(f"min(start_time) >= {lo}")
     if hi:
         scan += f" AND start_time < {hi}"
         having.append(f"min(start_time) < {hi}")
-    prune = f" AND start_time >= {lo}" if lo else ""
     return (
-        f"{prune} AND trace_id IN (SELECT trace_id FROM events FINAL WHERE project_id = {{p:String}} AND is_deleted = 0"
+        f"{_window_prune(lo, hi)} AND trace_id IN (SELECT trace_id FROM events FINAL WHERE project_id = {{p:String}} AND is_deleted = 0"
         f"{scan} GROUP BY trace_id HAVING {' AND '.join(having)})"
     )
 
@@ -593,14 +611,13 @@ async def sessions_overview(
     span_prune = ""
     if from_ts:
         params["from"] = from_ts
-        span_prune = " AND start_time >= parseDateTimeBestEffort({from:String})"
     if to_ts:
         params["to"] = to_ts
     if from_ts or to_ts:
-        time_clause = _started_in(
-            "parseDateTimeBestEffort({from:String})" if from_ts else None,
-            "parseDateTimeBestEffort({to:String})" if to_ts else None,
-        )
+        lo = "parseDateTimeBestEffort({from:String})" if from_ts else None
+        hi = "parseDateTimeBestEffort({to:String})" if to_ts else None
+        time_clause = _started_in(lo, hi)
+        span_prune = _window_prune(lo, hi)
     agent_clause = ""
     if agent_id:
         agent_clause = "HAVING t_agent = {ag:String}"
@@ -712,8 +729,9 @@ async def _trace_texts(
     client, project_id: str, trace_ids: set[str], span_clause: str, params: dict
 ) -> dict[str, tuple[str, str]]:
     """`trace_id -> (input, output)` display text for a page's traces — the second half of
-    `sessions_overview`. `span_clause` is that query's own time/internal span filter, so a trace's
-    text comes from the same spans its row was rolled up from."""
+    `sessions_overview`. `span_clause` is that query's span prune (`_window_prune`) plus its
+    internal filter: the page's traces are already picked, so this reads the same spans of them
+    that their rows were rolled up from."""
     if not trace_ids:
         return {}
     res = await client.query(

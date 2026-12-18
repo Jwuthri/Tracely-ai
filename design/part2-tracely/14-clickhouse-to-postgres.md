@@ -338,23 +338,41 @@ Each needs a line in the release notes and a test that pins the new rule.
    in, and everything it shows is the whole trace.** Postgres: `traces.ts_min` in the window
    (`traces_start` index); span-level reads (ops per model, slowest spans) take the spans of those
    traces. ClickHouse: `_started_in` in `async_reader.py` (a trace-level `HAVING min(start_time)`
-   subquery, plus `start_time >= from` as the partition prune). Applies to the traces list
-   (`sessions_overview` from/to), `traces_in_window`, `trace_failure_samples_in_window` (monitors),
-   `ops_metrics`, `daily_trace_failures` and `trace_failure_totals`. Before, ClickHouse kept a
-   trace when any of its spans started in the window and totalled only those spans, and Postgres
-   kept a trace that merely overlapped it (`ts_max >= from`). Chosen because each trace then falls
-   in exactly one window (no double counting across adjacent windows or days) and a row's numbers
-   are never a fragment of a trace. What moves: a trace that began before `from` drops out of the
-   window (it used to show in part on ClickHouse, whole on Postgres); a monitor's
-   `trace_failure_rate` samples traces that *started* in its last N minutes. Not covered by the
-   rule: `score_samples_in_window`, which windows scores by `created_at`. Postgres is exact.
-   ClickHouse keeps both scans pruned by `start_time`: deciding that a trace has no span before
-   `from` reads back only `TRACE_START_LOOKBACK_HOURS` (24) before it. The price, by
-   construction: a trace with a span more than 24 h before `from` and none in the 24 h between is
-   taken to start at its first span after `from`, and listed with those spans only. A trace that
-   keeps emitting spans is classified correctly however long it runs. Cost on a large project
-   is unmeasured; the measuring queries are in the low-bug fixes report.
-
+   subquery under FINAL, plus `start_time` prunes on every scan). Applies to the traces list
+   (`sessions_overview` from/to, page and count), `traces_in_window`,
+   `trace_failure_samples_in_window` (monitors), `ops_metrics`, `daily_trace_failures` and
+   `trace_failure_totals`. Before, ClickHouse kept a trace when any of its spans started in the
+   window and totalled only those spans, and Postgres kept a trace that merely overlapped it
+   (`ts_max >= from`).
+   - **Why:** a row's numbers are never a fragment of a trace, and each trace falls in one
+     window, so adjacent windows and days do not double count (ClickHouse: except the look-back
+     case below).
+   - **What moves:** a trace that began before `from` drops out of the window (it used to show in
+     part on ClickHouse, whole on Postgres). Straddling traces inside the window show full totals
+     on ClickHouse.
+   - **Monitors:** a `trace_failure_rate` monitor samples traces that *started* in its last W
+     minutes. A trace is graded after its last span (debounce + judge time), so a trace whose
+     duration plus grading delay exceeds W is sampled only while still ungraded: it counts as
+     PASS and its FAIL is never seen. Before, a trace stayed sampled until W after its last
+     span. Keep W well above an agent run's length plus grading time.
+   - **ClickHouse bound:** exactness would mean reading every partition (to prove a trace has no
+     span before `from`, and to collect all spans after `to`). `TRACE_WINDOW_SLACK_HOURS` (24)
+     keeps every scan to the window plus a day on each side. The price: a trace with a span more
+     than 24 h before `from` and none in between is taken to start at its first span after
+     `from` (listed in this window too, with those spans only, so it can count in two windows);
+     a trace still emitting spans more than 24 h after `to` is cut there. A trace that keeps
+     emitting spans is classified correctly however long it runs. With only `to`, the scan has
+     no lower bound, as before. Postgres is exact.
+   - **ClickHouse cost:** the subquery reads the window plus the slack under FINAL, so short
+     windows pay most: a 60-minute monitor now scans ~25 h of the project's spans per beat
+     (a 15-minute one ~97x its old read). Measure before merging on the largest project: run the
+     traces-list count query before and after with `EXPLAIN indexes = 1` (the subquery must
+     select only the window's parts plus a day) and compare `read_rows` / `memory_usage` in
+     `system.query_log`. Do not merge if the count reads more than 3x the rows or 2x the memory
+     of the old query, or uses over half of `max_memory_usage`, or takes more than 2 s.
+   - **Not covered:** `score_samples_in_window` windows scores by `created_at`; with
+     `target_agent` set it also keeps the any-span-in-the-window rule on `events` to match the
+     agent (the same in both stores).
 ---
 
 ## 6. Writes and deletes
