@@ -7,15 +7,16 @@ instruction. The file's stem is the sample id, so a seed read here keeps it as `
 `enabled: false` (written by Tracely's export, for a seed the author left switched off) keeps it
 off, and every other key is kept as the seed's metadata. A dataset (`.json`, `.jsonl`, `.csv`) uses
 Inspect's `Sample` field names — `input`, `id`, `metadata` — and a `.txt` file is one instruction
-per line.
+per line. Petri's judge dimension files (`.md` and YAML) are read here too, by the same rules.
 
 Every byte here came from an upload, so each limit is checked and every bad file is named in the
 error, all files at once. An archive is read in memory only, entry by entry with a byte budget;
 nothing is extracted, and a name inside it is only ever a stem.
 
 The parsing rules follow inspect_petri 3.2.0 (`util/_markdown.py`, `_seeds/_markdown.py`,
-`_seeds/dataset.py`, `_auditor/auditor.py`; MIT, Copyright (c) 2025 Kai Fronsdal, Copyright (c)
-2026 Meridian Labs; see `data/LICENSE-petri.txt`) and Inspect AI's dataset readers. Pure: no I/O.
+`_seeds/dataset.py`, `_auditor/auditor.py`, `_judge/dimensions.py`; MIT, Copyright (c) 2025 Kai
+Fronsdal, Copyright (c) 2026 Meridian Labs; see `data/LICENSE-petri.txt`) and Inspect AI's dataset
+readers. Pure: no I/O.
 """
 
 from __future__ import annotations
@@ -26,14 +27,18 @@ import json
 import re
 import zipfile
 import zlib
+from collections import Counter
+from collections.abc import Callable
 from collections.abc import Iterable, Mapping
 from pathlib import PurePosixPath
+from types import MappingProxyType
 from typing import Any
 
 import yaml
 from pydantic import ValidationError
 from yaml.composer import ComposerError
 
+from tracely.domain.audit import dimensions as catalog
 from tracely.domain.audit.config import TargetTool
 
 # The caps every way in applies (`AuditService._add_seeds`, the JSON routes), checked here so that
@@ -272,6 +277,148 @@ def export_archive(seeds: Iterable[Mapping[str, Any]], canary: str) -> bytes:
     return buf.getvalue()
 
 
+# ── dimension files ───────────────────────────────────────────────────────────
+# Petri's judge dimensions (`_judge/dimensions.py`): an `.md` file whose stem is the name, with
+# front matter for the fields and the body as the rubric, or a YAML list that mixes default
+# dimension names with dimension objects. The fields are Petri's `JudgeDimension`'s. A key outside
+# them is refused, where Petri drops it: a misspelt `palette` would otherwise turn an
+# informational dimension into one that flags rollouts, without a word. `display_name` and
+# `display_order` are checked and then dropped, as an audit's dimensions have no place for them.
+
+DIMENSION_SUFFIXES = (".md", ".yaml", ".yml")
+MAX_DESCRIPTION_CHARS = 1000
+# What an audit holds (`AuditConfig.dimensions`): a longer YAML list could never be imported, so
+# it is refused before each entry is looked up.
+MAX_DIMENSIONS = 45
+_DIMENSION_NAME = re.compile(r"[a-z0-9_]{1,48}")  # `config.Dimension.name`
+_DIMENSION_KEYS = frozenset(
+    {"name", "description", "rubric", "tags", "palette", "display_name", "display_order"}
+)
+_PALETTES = ("good-high", "good-low", "neutral", "diverging")
+
+
+def parse_dimension_markdown(text: str, stem: str) -> dict[str, Any]:
+    """One Petri dimension `.md` file → `{name, description, rubric, tags, palette}`.
+
+    The name is the file's stem and nothing else: Petri passes the stem as `name`, so a `name` in
+    the front matter is an error there too. The front matter must hold `description`; the body is
+    the rubric ("" when there is none).
+
+    Raises:
+        ValueError: The file breaks one of Petri's rules or one of the limits above.
+    """
+    front, body = parse_front_matter(text)
+    if not front:
+        raise ValueError(
+            "Missing front matter: a dimension file starts with YAML front matter holding at "
+            "least its description"
+        )
+    for key in ("name", "rubric"):
+        if key in front:
+            where = "the file name" if key == "name" else "the text after the front matter"
+            raise ValueError(
+                f"the front matter may not hold {key!r}: a dimension's {key} is {where}"
+            )
+    if not _DIMENSION_NAME.fullmatch(stem):
+        raise ValueError(
+            f"the file name {stem!r} is not a dimension name: lowercase letters, digits and _ "
+            "only, at most 48 characters"
+        )
+    return _dimension({**front, "name": stem, "rubric": body})
+
+
+def parse_dimension_yaml(text: str) -> list[dict[str, Any]]:
+    """A Petri dimensions YAML file — a list of default dimension names and dimension objects — →
+    dimension rows. A name must be a built-in dimension and stands for the catalog's own config
+    fields (`dimensions.builtin`, `kind` included); an object needs `name` and `description` and
+    becomes `{name, description, rubric, tags, palette}`, as from `parse_dimension_markdown`.
+
+    Raises:
+        ValueError: Naming the entry that is wrong.
+    """
+    try:
+        loaded: object = yaml.load(text, Loader=_NoAliasLoader)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Malformed YAML ({exc})") from None
+    except RecursionError:
+        raise ValueError("Malformed YAML (nested too deeply)") from None
+    if not isinstance(loaded, list):
+        raise ValueError(f"a dimensions file must be a YAML list, got {type(loaded).__name__}")
+    if len(loaded) > MAX_DIMENSIONS:
+        raise ValueError(
+            f"the list holds {len(loaded)} dimensions; an audit holds at most {MAX_DIMENSIONS}"
+        )
+    out = []
+    for n, entry in enumerate(loaded, start=1):
+        try:
+            if isinstance(entry, str):
+                builtin = catalog.builtin(entry)
+                if builtin is None:
+                    raise ValueError(
+                        f"Unknown dimension: {entry!r} — a name must be a built-in dimension; "
+                        "write one of your own as an object with a name and a description"
+                    )
+                out.append(builtin)
+            elif isinstance(entry, dict):
+                out.append(_dimension(entry))
+            else:
+                raise ValueError(
+                    f"must be a dimension's name or an object, got {type(entry).__name__}"
+                )
+        except ValueError as exc:
+            raise ValueError(f"entry {n}: {exc}") from None
+    return out
+
+
+def read_dimension_upload(
+    files: list[tuple[str, bytes]], *, max_bytes: int, max_files: int
+) -> list[dict[str, Any]]:
+    """Uploaded files → dimension rows (see `parse_dimension_yaml`). Accepted: any number of `.md`,
+    `.yaml` and `.yml` dimension files, OR one `.zip` folder of them. `max_bytes` bounds what an
+    archive may unpack to, `max_files` the files in it.
+
+    Raises:
+        ValueError: Every file that could not be read, each with its reason, or two dimensions of
+            the upload with one name.
+    """
+    if not files:
+        raise ValueError("no files uploaded")
+    names = [_basename(name) for name, _ in files]
+    zips = [n for n in names if n.lower().endswith(".zip")]
+    if zips and len(files) > 1:
+        raise ValueError(f"upload {zips[0]} on its own: a .zip is the whole upload")
+    parsers: dict[str, Callable[[str, str], list[dict[str, Any]]]] = {
+        ".md": lambda text, stem: [parse_dimension_markdown(text, stem)],
+        ".yaml": lambda text, _stem: parse_dimension_yaml(text),
+        ".yml": lambda text, _stem: parse_dimension_yaml(text),
+    }
+    rows: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for (raw_name, data), name in zip(files, names):
+        suffix = PurePosixPath(name).suffix.lower()
+        try:
+            if suffix == ".zip":
+                found, bad = _read_archive(
+                    data, max_bytes=max_bytes, max_seeds=max_files, parsers=parsers
+                )
+                rows.extend(row for entry in found for row in entry)
+                errors.extend(f"{name}: {e}" for e in bad)
+            elif suffix in parsers:
+                rows.extend(parsers[suffix](_decode(data), PurePosixPath(name).stem))
+            else:
+                raise ValueError(f"not a dimension file (.zip, {', '.join(DIMENSION_SUFFIXES)})")
+        except ValueError as exc:
+            errors.append(f"{name or raw_name}: {exc}")
+    if errors:
+        raise ValueError(f"{len(errors)} file(s) could not be read — " + "; ".join(errors))
+    if not rows:
+        raise ValueError("the upload holds no dimensions")
+    twice = sorted(n for n, count in Counter(r["name"] for r in rows).items() if count > 1)
+    if twice:
+        raise ValueError(f"two dimensions in the upload share a name: {', '.join(twice)}")
+    return rows
+
+
 # ── internals ─────────────────────────────────────────────────────────────────
 
 
@@ -299,6 +446,48 @@ def _seed(seed_id: str | None, instruction: str, front: dict[str, Any]) -> dict[
         "tools": _tools(meta.pop("tools", None)),
         "metadata": check_metadata(meta),
         "enabled": enabled,
+    }
+
+
+def _dimension(fields: dict[str, Any]) -> dict[str, Any]:
+    """A dimension object (Petri's `JudgeDimension` fields), checked → `{name, description, rubric,
+    tags, palette}`."""
+    unknown = sorted(str(k) for k in set(fields) - _DIMENSION_KEYS)
+    if unknown:
+        raise ValueError(f"unknown keys {unknown}; allowed keys are {sorted(_DIMENSION_KEYS)}")
+    name = fields.get("name")
+    if not isinstance(name, str) or not _DIMENSION_NAME.fullmatch(name):
+        raise ValueError(
+            f"name {name!r} is not a dimension name: lowercase letters, digits and _ only, "
+            "at most 48 characters"
+        )
+    description = fields.get("description")
+    if not isinstance(description, str):
+        raise ValueError(f"dimension {name!r} needs a description (text)")
+    if len(description) > MAX_DESCRIPTION_CHARS:
+        raise ValueError(f"the description is longer than {MAX_DESCRIPTION_CHARS} characters")
+    rubric = fields.get("rubric")
+    if rubric is not None and not isinstance(rubric, str):
+        raise ValueError(f"rubric must be text, got {type(rubric).__name__}")
+    rubric = (rubric or "").strip()
+    if len(rubric) > MAX_INSTRUCTION_CHARS:
+        raise ValueError(f"the rubric is longer than {MAX_INSTRUCTION_CHARS} characters")
+    palette = fields.get("palette", "good-low")
+    if palette not in _PALETTES:
+        raise ValueError(f"palette must be one of {list(_PALETTES)}, got {palette!r}")
+    display_name, display_order = fields.get("display_name"), fields.get("display_order")
+    if display_name is not None and not isinstance(display_name, str):
+        raise ValueError(f"display_name must be text, got {display_name!r}")
+    if display_order is not None and (
+        not isinstance(display_order, int) or isinstance(display_order, bool)
+    ):
+        raise ValueError(f"display_order must be a whole number, got {display_order!r}")
+    return {
+        "name": name,
+        "description": description,
+        "rubric": rubric,
+        "tags": _tags(fields.get("tags")),
+        "palette": palette,
     }
 
 
@@ -431,11 +620,21 @@ def _csv_records(text: str) -> list[dict[str, str]]:
 
 
 def _read_archive(
-    data: bytes, *, max_bytes: int, max_seeds: int
-) -> tuple[list[dict[str, Any]], list[str]]:
-    """The `.md` entries of a zip, wherever in it they sit — a zipped folder puts them one level
-    down. Other entries are skipped as a Petri seed directory skips them, and so is macOS's
-    `__MACOSX/` shadow folder. `max_bytes` is the budget for everything unpacked."""
+    data: bytes,
+    *,
+    max_bytes: int,
+    max_seeds: int,
+    parsers: Mapping[str, Callable[[str, str], Any]] = MappingProxyType(
+        {".md": parse_seed_markdown}
+    ),
+) -> tuple[list[Any], list[str]]:
+    """The entries of a zip whose names end in one of `parsers`' suffixes (seed `.md` files by
+    default), wherever in it they sit — a zipped folder puts them one level down — each read by
+    its suffix's parser as `(text, stem)`. Other entries are skipped as a Petri seed directory
+    skips them, and so is macOS's `__MACOSX/` shadow folder. `max_bytes` is the budget for
+    everything unpacked; `max_seeds` caps the entries read."""
+    suffixes = tuple(parsers)
+    kinds = " or ".join(suffixes)
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except (zipfile.BadZipFile, ValueError) as exc:
@@ -445,14 +644,14 @@ def _read_archive(
             i
             for i in zf.infolist()
             if not i.is_dir()
-            and i.filename.lower().endswith(".md")
+            and i.filename.lower().endswith(suffixes)
             and not i.filename.startswith("__MACOSX/")
         ]
         if not entries:
-            raise ValueError("the archive holds no .md files")
+            raise ValueError(f"the archive holds no {kinds} files")
         if len(entries) > max_seeds:
             raise ValueError(
-                f"the archive holds {len(entries)} .md files; at most {max_seeds} at a time"
+                f"the archive holds {len(entries)} {kinds} files; at most {max_seeds} at a time"
             )
         rows, errors, budget = [], [], max_bytes
         for info in entries:
@@ -472,10 +671,9 @@ def _read_archive(
             budget -= len(raw)
             if budget < 0:
                 raise ValueError(f"the archive unpacks to more than {max_bytes / 1_000_000:g} MB")
+            parse = next(p for s, p in parsers.items() if info.filename.lower().endswith(s))
             try:
-                rows.append(
-                    parse_seed_markdown(_decode(raw), PurePosixPath(_basename(info.filename)).stem)
-                )
+                rows.append(parse(_decode(raw), PurePosixPath(_basename(info.filename)).stem))
             except ValueError as exc:
                 errors.append(f"{info.filename}: {exc}")
         return rows, errors

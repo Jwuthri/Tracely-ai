@@ -748,6 +748,80 @@ class AuditService:
                 fresh.append(row)
         return self._add_seeds(audit, fresh, origin="file")
 
+    def import_dimensions(
+        self,
+        project_id: str,
+        audit_id: str,
+        files: list[tuple[str, bytes]],
+        *,
+        max_bytes: int,
+        max_files: int,
+        replace: bool = False,
+    ) -> list[dict]:
+        """Add judge dimensions read from uploaded Petri dimension files
+        (`seedfile.read_dimension_upload`) to the audit's config, and return its dimensions. A
+        file's dimension is stored whole, as a custom one: its description and rubric are the
+        file's, even where empty, and its kind comes from its palette and tags the way Petri's
+        vendored dimensions get theirs (`library._kind`), except that a validity dimension's name
+        stays a validity dimension. A built-in named in a YAML file is stored as picking it by
+        name would store it. All or nothing.
+
+        Raises:
+            LookupError: The audit is not this project's.
+            AuditError: A file that cannot be read, named with its reason, or dimensions the
+                config refuses (more than it holds).
+            AuditConflict: A name the audit already has, unless `replace`, which puts the file's
+                dimension in its place.
+        """
+        from tracely.domain.audit import dimensions as catalog
+
+        # Parsed before the first query, so no pooled connection is held while untrusted YAML is
+        # read (the session connects lazily).
+        try:
+            rows = seedfile.read_dimension_upload(files, max_bytes=max_bytes, max_files=max_files)
+        except ValueError as exc:
+            raise AuditError(str(exc)) from None
+        audit = repo.audit_get(self.session, project_id, audit_id)
+        if audit is None:
+            raise LookupError("audit not found")
+        # Petri ships eval_awareness.md and auditor_failure.md, informational there. Here those
+        # names exclude a rollout (`resolved_dimensions` drops the catalog's validity entry for a
+        # name the audit lists), so a file of that name keeps the kind, or importing Petri's folder
+        # would silently count eval-aware and auditor-failed rollouts.
+        validity = {d["name"] for d in catalog.VALIDITY_DIMENSIONS}
+        incoming = {
+            row["name"]: row if "kind" in row else {
+                "name": row["name"],
+                "kind": judge.VALIDITY if row["name"] in validity else library._kind(row),
+                "description": row["description"], "rubric": row["rubric"],
+            }
+            for row in rows
+        }
+        own_text = {
+            row["name"]: (row["description"], row["rubric"]) for row in rows if "kind" not in row
+        }
+        current = list((audit.config or {}).get("dimensions") or [])
+        clash = sorted({str(d.get("name")) for d in current} & set(incoming))
+        if clash and not replace:
+            raise AuditConflict(
+                f"this audit already has the dimension(s) {', '.join(clash)}; import with replace=true "
+                "to overwrite them, and nothing was added"
+            )
+        merged = [incoming.pop(str(d.get("name")), d) for d in current] + list(incoming.values())
+        try:
+            config = normalize({**(audit.config or {}), "dimensions": merged})
+        except ValueError as exc:
+            raise AuditError(f"the dimensions cannot be added: {exc}") from None
+        # normalize fills an empty description or rubric from a catalog dimension of the same
+        # name; a file's dimension is the file's alone, so its own text goes back (any str is a
+        # valid `Dimension` description and rubric, and the file's lengths were checked).
+        for dim in config["dimensions"]:
+            if dim["name"] in own_text:
+                dim["description"], dim["rubric"] = own_text[dim["name"]]
+        audit.config = config
+        self.session.commit()
+        return config["dimensions"]
+
     def _add_seeds(
         self, audit: Audit, rows: list[dict], *, origin: str, parent_seed_id: str | None = None, enabled: bool = True,
     ) -> list[AuditSeed]:

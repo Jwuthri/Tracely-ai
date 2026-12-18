@@ -283,6 +283,48 @@ async def update_audit(
     return out
 
 
+@router.post("/audits/{audit_id}/dimensions/import", dependencies=[Depends(require_user)])
+async def import_dimensions(
+    audit_id: str, request: Request, project_id: str = Depends(get_project_id), replace: bool = False
+):
+    """Add judge dimensions from Petri dimension files, multipart field `files`: `.md` files (the
+    name is the file's stem, the front matter holds `description` and optionally `tags` and
+    `palette`, the body is the rubric), `.yaml` / `.yml` lists of built-in dimension names and
+    dimension objects, or one `.zip` folder of them. All files or none: a bad one fails the
+    upload, named with its reason (400). A name the audit already has is a 409 unless
+    `?replace=true`, which overwrites it. Returns the audit's dimensions."""
+    # An audit holds at most 45 dimensions (`AuditConfig.dimensions`), and 45 with rubrics as long
+    # as Petri's longest fit in a tenth of this. YAML is parsed in pure Python, several seconds
+    # per MB, so anything larger is refused before it is parsed.
+    max_files, max_bytes = 45, 2_000_000
+    bounded = Request(request.scope, _capped(request.receive, media.MAX_BYTES + _FORM_OVERHEAD))
+    files: list[tuple[str, bytes]] = []
+    total = 0
+    async with bounded.form(max_files=max_files, max_fields=0) as form:
+        for part in form.getlist("files"):
+            if not isinstance(part, UploadFile):
+                raise HTTPException(status_code=400, detail="files must be file parts")
+            data = await part.read(max_bytes - total + 1)
+            total += len(data)
+            if total > max_bytes:
+                raise HTTPException(status_code=413, detail=f"the upload is larger than {max_bytes / 1_000_000:g} MB")
+            files.append((part.filename or "", data))
+
+    def work():
+        with SyncSessionLocal() as s:
+            try:
+                return AuditService(s).import_dimensions(
+                    project_id, audit_id, files, max_bytes=max_bytes, max_files=max_files, replace=replace)
+            except LookupError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from None
+            except AuditConflict as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
+            except AuditError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    return await run_in_threadpool(work)
+
+
 @router.delete("/audits/{audit_id}", dependencies=[Depends(require_user)])
 async def delete_audit(audit_id: str, project_id: str = Depends(get_project_id)):
     def work():
