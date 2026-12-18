@@ -148,6 +148,9 @@ x-app-env: &app-env
   # Multi-tenant signup: off means the first registrant claims the deployment and everyone else
   # arrives by invite (the safe self-host default).
   ALLOW_PUBLIC_SIGNUP: ${ALLOW_PUBLIC_SIGNUP:-false}
+  # User ids (from /auth/me, comma-separated) allowed to read deployment-wide views such as the
+  # activation funnel. Blank = nobody outside dev mode.
+  OPERATOR_USER_IDS: ${OPERATOR_USER_IDS:-}
   # Agent endpoints / monitor webhooks on private addresses. Unset = allowed outside prod.
   ALLOW_PRIVATE_URLS: ${ALLOW_PRIVATE_URLS:-}
   # Scenario gates warn when an evaluator's mean falls this much vs the last green gate.
