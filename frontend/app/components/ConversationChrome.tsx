@@ -3,7 +3,9 @@
 import clsx from "clsx";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import type { ViewMode } from "../lib/traceViewMode";
 import { fmtUsd } from "../lib/usage";
+import { ViewSwitch } from "./chat-view/ViewSwitch";
 import { CopyId } from "./CopyId";
 import { SaveAsScenarioButton } from "./SaveAsScenarioButton";
 import { ShareButton } from "./ShareButton";
@@ -63,31 +65,41 @@ const underline = <span className="absolute inset-x-3 -bottom-px h-0.5 rounded b
 /**
  * The strip. Table/Timeline are BUTTONS when the conversation page owns that state and LINKS
  * from Replay/Fleet (where switching back is a navigation); Replay/Fleet are always links.
+ *
+ * With `onMode` the strip opens with the Conversation | Detailed switch. Table and Timeline are
+ * lenses of the detailed view, so they are not offered while the chat is showing.
  */
 export function ConversationTabs({
-  threadId, active, spans, onSelect, right,
+  threadId, active, spans, onSelect, right, mode, onMode,
 }: {
   threadId: string;
-  active: ConvView;
+  /** `null`: the page is showing the conversation view, so no lens is the active one. */
+  active: ConvView | null;
   spans: number;
   /** Provided by the conversation page, which toggles Table/Timeline client-side. */
   onSelect?: (view: "table" | "timeline") => void;
   right?: ReactNode;
+  mode?: ViewMode | null;
+  onMode?: (mode: ViewMode) => void;
 }) {
   const base = `/sessions/${encodeURIComponent(threadId)}`;
   const cls = (v: ConvView) => clsx(TAB, active === v ? "text-fg" : "text-fg-faint hover:text-fg-muted");
+  // From Replay/Fleet the links name the view outright: "Table" must open the table, whatever
+  // view this browser prefers.
   const local = (v: "table" | "timeline", label: ReactNode) =>
     onSelect ? (
       <button key={v} onClick={() => onSelect(v)} className={cls(v)}>{label}{active === v && underline}</button>
     ) : (
-      <Link key={v} href={v === "table" ? base : `${base}?view=timeline`} className={cls(v)}>{label}</Link>
+      <Link key={v} href={`${base}?view=${v === "table" ? "detailed" : "timeline"}`} className={cls(v)}>{label}</Link>
     );
+  const lenses = !onMode || mode === "detailed";
   return (
-    <div className="flex items-center justify-between gap-1 border-b border-line">
+    <div className="flex flex-wrap items-center justify-between gap-1 border-b border-line">
       <div className="flex items-center gap-1">
-        {local("table", "Table")}
-        {local("timeline", <>Timeline <span className="font-mono text-[11px] text-fg-faint">{spans}</span></>)}
-        <span className="mx-1 h-4 w-px bg-line" />
+        {onMode && <span className="mr-2"><ViewSwitch mode={mode ?? null} onChange={onMode} /></span>}
+        {lenses && local("table", "Table")}
+        {lenses && local("timeline", <>Timeline <span className="font-mono text-[11px] text-fg-faint">{spans}</span></>)}
+        {lenses && <span className="mx-1 h-4 w-px bg-line" />}
         <Link href={`${base}/replay`} className={cls("replay")}>▶ Replay{active === "replay" && underline}</Link>
         <Link href={`${base}/fleet`} className={cls("fleet")}>⌂ Fleet{active === "fleet" && underline}</Link>
       </div>

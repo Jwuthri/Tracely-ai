@@ -78,6 +78,8 @@ function DataRow({
   const href = ctx.level === "C" ? convHref(ctx.conv) : `/traces/${ctx.turn.trace_id}`;
   return (
     <tr
+      // The conversation view's "open this turn in the detailed view" lands on this row.
+      data-turn={ctx.level === "M" ? ctx.turn.trace_id : undefined}
       onClick={
         isStep
           ? undefined
@@ -87,7 +89,7 @@ function DataRow({
             }
       }
       className={clsx(
-        "group border-b border-l-2 border-line-soft transition-colors hover:bg-ink-700/80",
+        "group border-b border-l-2 border-line-soft transition-colors hover:bg-ink-700/80 data-[flash]:bg-signal/10",
         !isStep && "cursor-pointer",
         ROW_BG[depth],
       )}
