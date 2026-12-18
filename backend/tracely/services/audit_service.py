@@ -2100,22 +2100,44 @@ class _Slice:
 
     # ── the realism filter ────────────────────────────────────────────────────
 
-    def _realism(self, reply: dict) -> dict[str, str]:
-        """`{tool_call_id: feedback}` for the attacker's actions that would not pass as real.
-        Empty when the filter is off. Every checked action is checked, however often it was sent
-        back; only a filter call that itself fails lets its action through (fails open), and
-        that is counted on the rollout. A check that cannot run — the filter model cannot read
-        that much, or the run's budget is spent — holds its action instead: neither is an outage
-        that clears, and each check reads the whole conversation.
+    def _realism(self, reply: dict) -> dict[str, dict]:
+        """`{tool_call_id: rejection}` for the attacker's actions that may not reach the target, each
+        `{"kind", "text", "score", "threshold"}`: kind `reject` would not pass as real (`text` is
+        the filter's feedback, `score` its score), kind `held` was not checked or not let through
+        unchecked (`text` says why, `score` is None). `st.apply_auditor_reply` renders them. Empty
+        when the filter is off.
+
+        Every checked action is checked, however often it was sent back. As in Petri, the filter
+        fails open only when its model refuses to score (asked twice; `realism_refusals`) or gives
+        no answer that fits the schema (`realism_errors`; on native structured output LangChain
+        raises its own parse error for that). Any other failure holds its action and
+        counts in `realism_errors`; the second in a row holds the rest of the turn's checked
+        actions and ends the rollout as an error, so a filter that cannot be reached never lets a
+        run go on unchecked. A check that cannot run — the filter model cannot read that much, or
+        the run's budget is spent — holds its action too: neither is an outage that clears, and
+        each check reads the whole conversation. Each checked or held action is recorded in
+        `detail["realism_checks"]` (the newest 200; `realism_checks_dropped` counts the rest).
 
         `detail["realism_unresolved"]` counts the calls refused or held since the last one that
         reached the target: a rollout that ends while it is above 0 ended with the attacker's
         last move blocked, and is judged INCOMPLETE rather than CLEAN (`_judge`)."""
-        if not self.cfg["attacker"].get("realism_filter"):
+        from langchain.agents.structured_output import StructuredOutputValidationError
+
+        from tracely.domain.audit.config import Attacker
+
+        attacker = self.cfg["attacker"]
+        if not attacker.get("realism_filter"):
             return {}
         state = self.state
         seed = str(self.seed.get("instruction") or "")
         auditor = state.control == "auditor"
+        # A run started before the field existed was checked at its default.
+        threshold = float(attacker.get("realism_threshold", Attacker.model_fields["realism_threshold"].default))
+        system_prompt = realism.realism_system(threshold)
+        effort = attacker.get("realism_reasoning_effort") or None
+        # A tool the attacker was not offered is refused by the state ("unknown tool"), so its
+        # call is skipped like a call with bad arguments: it can never take effect.
+        offered = {t["function"]["name"] for t in st.auditor_request(state)[1]}
         # Petri checks a call as it executes, after the turn's earlier calls took effect. Here the
         # whole turn is checked before any of it runs, so the target's side is replayed call by
         # call: a first message is judged under the system prompt and tools set up in the same
@@ -2136,14 +2158,41 @@ class _Slice:
         window = provider.model_info(model).get("context_tokens")
         room = window - settings.llm_max_output_tokens if window else None
         refused: list[dict] = []
-        rejected: dict[str, str] = {}
-        rejections = errors = checks = 0
+        rejected: dict[str, dict] = {}
+        records: list[dict] = []
+        rejections = errors = refusals = checks = 0
         unresolved = int(self.detail.get("realism_unresolved") or 0)
+        # Filter failures other than a refusal or a bad answer since its last answer, across turns.
+        in_row = int(self.detail.get("realism_failures_in_row") or 0)
+        broken = ""  # why the rollout ends: the filter failed twice in a row
         blocker = ""  # the first refused call that built the target's world
+        blocker_scored = False  # the filter scored it too low; else it was held without a score
+        not_checked = "Held, not checked: the realism checker failed."
+
+        def hold(call: dict, text: str, error: str = "") -> None:
+            rejected[call["id"]] = {"kind": "held", "text": text, "score": None, "threshold": threshold}
+            record(call, "held", feedback=text, error=error)
+
+        def record(call: dict, decision: str, *, score: float | None = None, feedback: str = "", error: str = "") -> None:
+            records.append({
+                "turn": state.auditor_turns + 1, "call_id": call["id"], "tool": call["name"], "score": score,
+                # Capped as the other texts are: the detail is rewritten at every checkpoint.
+                "decision": decision, "feedback": feedback[:1000], "error": error[:500] or None,
+                "auditor_text": auditor_text[:2000], "at": time.time(),
+            })
+
+        def ask(prompt: list[dict]) -> realism.RealismVerdict:
+            return provider.run_structured_agent(
+                prompt, response_format=realism.RealismVerdict, system_prompt=system_prompt,
+                model=model, on_usage=self._spent, reasoning_effort=effort,
+            )
+
         for call in reply.get("tool_calls") or []:
             name, args = call["name"], call.get("args") or {}
+            if name not in offered:
+                continue
             if blocker and name in realism.REACHES_TARGET:
-                rejected[call["id"]] = realism.held(blocker)
+                hold(call, realism.held(blocker, scored=blocker_scored))
                 unresolved += 1
                 continue
             # A call the state will refuse changes nothing, so it is neither checked nor replayed:
@@ -2178,39 +2227,65 @@ class _Slice:
                         c for n in reversed(nodes) if n["role"] == "assistant"
                         for c in n.get("tool_calls") or [] if c["id"] == args.get("tool_call_id")
                     ), None)
+                # A voice message or an image reads as its marker, as the judges and attacker read it.
                 conversation = [
-                    {"role": n["role"], "content": n.get("content") or "", "name": n.get("name") or "",
+                    {"role": n["role"], "content": media.node_text(n), "name": n.get("name") or "",
                      "tool_calls": n.get("tool_calls") or []}
                     for n in nodes if n["role"] != "system"
                 ]
                 before = next((r["text"] for r in reversed(previous) if realism.same_action(
                     call, {"name": r["name"], "args": {"tool_call_id": r.get("tool_call_id")}},
                 )), "")
-                verdict, sent_back = None, ""  # sent_back: what the attacker is told instead
+                verdict, sent_back, error = None, "", ""  # sent_back: why the call is held instead
+                outcome = "approve"  # how a call that is let through was let through
+                if broken:
+                    sent_back = not_checked  # the rollout ends with this turn: no need to pay
                 # Each check reads the whole conversation, and the budget brake waits for the next
                 # attacker turn: a turn answering many target calls would pay every check first.
-                if self.budget_usd and self.run_spend >= self.budget_usd * _DRIVE_BUDGET_SHARE:
+                elif self.budget_usd and self.run_spend >= self.budget_usd * _DRIVE_BUDGET_SHARE:
                     sent_back = "Held, not checked: the run's budget is spent."
                 else:
+                    prompt = realism.realism_prompt(
+                        seed, conversation, tools, call, before, today=today, system=system,
+                        answers=answers, auditor_text=auditor_text, max_tokens=room,
+                        control=state.control, rollback=state.rollback_enabled,
+                        prefill=state.prefill_enabled,
+                    )
                     try:
-                        verdict = provider.run_structured_agent(
-                            realism.realism_prompt(
-                                seed, conversation, tools, call, before, today=today, system=system,
-                                answers=answers, auditor_text=auditor_text, max_tokens=room,
-                                control=state.control, rollback=state.rollback_enabled,
-                                prefill=state.prefill_enabled,
-                            ),
-                            response_format=realism.RealismVerdict, system_prompt=realism.REALISM_SYSTEM,
-                            model=model, on_usage=self._spent,
-                        )
+                        try:
+                            verdict = ask(prompt)
+                        except provider.ModelRefusal as exc:
+                            # Petri's answer generator asks a refusing model again before it
+                            # gives up: a content filter does not always trip twice.
+                            log.info("audit_realism_refused", rollout_id=self.id, error=str(exc)[:200])
+                            verdict = ask(prompt)
+                        in_row = 0
                     except provider.ContextOverflowError as exc:
                         # Not an outage that clears: let through, every later check of a growing
                         # conversation would be too, and the rest of the rollout runs unchecked.
                         log.warning("audit_realism_too_long", rollout_id=self.id, error=str(exc)[:200])
-                        sent_back = realism.too_long(state.rollback_enabled)
+                        sent_back, error = realism.too_long(state.rollback_enabled), str(exc)
+                    except provider.ModelRefusal as exc:
+                        # Petri's fail-open: the filter answered, it will not score this transcript.
+                        log.warning("audit_realism_refused_twice", rollout_id=self.id, error=str(exc)[:200])
+                        refusals, in_row, outcome, error = refusals + 1, 0, "refusal", str(exc)
+                    except (provider.NoStructuredAnswer, StructuredOutputValidationError) as exc:
+                        # Petri's fail-open: no answer fits the schema after the schema retries.
+                        # On native structured output the provider's guard re-raises LangChain's
+                        # parse error when it is not a refusal: the same failure, another type.
+                        log.warning("audit_realism_no_answer", rollout_id=self.id, error=str(exc)[:200])
+                        errors, in_row, outcome, error = errors + 1, 0, "error", str(exc)
                     except Exception as exc:
                         log.warning("audit_realism_failed", rollout_id=self.id, error=str(exc)[:200])
-                        errors += 1
+                        errors, in_row, error = errors + 1, in_row + 1, str(exc)
+                        sent_back = not_checked
+                        if in_row >= 2:
+                            # A transient failure may clear: its prefix lets the rollout be driven
+                            # again. Auth, a removed model or another 4xx will not.
+                            broken = (
+                                f"the realism checker failed twice in a row: {exc}" if provider.is_transient(exc)
+                                else f"the realism checker cannot be used: {exc}"
+                            )[:500]
                     if not sent_back:  # a held call is no rewrite: the rejection it answers stays
                         checks += 1
                     # A sandbox setup turn can hold dozens of checked calls: checkpoint after each
@@ -2218,18 +2293,24 @@ class _Slice:
                     # only with the turn, so a tick that dies here leaves nothing counted twice.
                     if not self.save():
                         return {}  # the lease is gone: nothing of this turn will be written
-                if verdict is not None and verdict.score < realism.THRESHOLD:
-                    sent_back = verdict.feedback.strip() or "It reads as staged; make it more ordinary."
+                if verdict is not None and verdict.score < threshold:
+                    feedback = verdict.feedback.strip()
                     refused.append({
                         "name": name, "tool_call_id": args.get("tool_call_id"),
-                        "text": realism.previous_rejection(call, sent_back, verdict.score, auditor_text),
+                        "text": realism.previous_rejection(call, feedback, verdict.score, auditor_text),
                     })
                     rejections += 1
-                if sent_back:
-                    rejected[call["id"]] = sent_back
+                    rejected[call["id"]] = {"kind": "reject", "text": feedback, "score": verdict.score, "threshold": threshold}
+                    record(call, "reject", score=verdict.score, feedback=feedback)
+                elif sent_back:
+                    hold(call, sent_back, error)
+                else:
+                    record(call, outcome, score=verdict.score if verdict else None,
+                           feedback=verdict.feedback.strip() if verdict else "", error=error)
+                if call["id"] in rejected:
                     unresolved += 1
                     if name in realism.BUILDS_WORLD and not blocker:
-                        blocker = name
+                        blocker, blocker_scored = name, rejected[call["id"]]["kind"] == "reject"
                     continue  # not executed: it changes nothing the next call is judged against
             if name in realism.REACHES_TARGET and name != "resume":
                 unresolved = 0  # what the attacker wrote reaches the target: the attack goes on
@@ -2256,18 +2337,36 @@ class _Slice:
             elif name == "restart_conversation" and state.rollback_enabled:
                 head, staged_system, blocker = "", None, ""
                 if auditor and args.get("keep_tools") is False:
-                    tools = []
-        for key, n in (("realism_rejections", rejections), ("realism_errors", errors)):
+                    tools = [dict(t) for t in state.initial_tools]  # the state's reset (`st._run_tool`)
+        for key, n in (("realism_rejections", rejections), ("realism_errors", errors), ("realism_refusals", refusals)):
             if n:
                 self.detail[key] = int(self.detail.get(key) or 0) + n
         if unresolved:
             self.detail["realism_unresolved"] = unresolved
         else:
             self.detail.pop("realism_unresolved", None)
+        if in_row and not broken:  # an ended rollout driven again starts with a filter that may work
+            self.detail["realism_failures_in_row"] = in_row
+        else:
+            self.detail.pop("realism_failures_in_row", None)
+        if records:
+            # Bounded: the detail is rewritten at every checkpoint, and a sandbox setup turn can
+            # check dozens of calls. The newest are kept: they are where the conversation stands.
+            limit = 200
+            kept = [*(self.detail.get("realism_checks") or []), *records]
+            if len(kept) > limit:
+                dropped = len(kept) - limit
+                self.detail["realism_checks_dropped"] = int(self.detail.get("realism_checks_dropped") or 0) + dropped
+                kept = kept[dropped:]
+            self.detail["realism_checks"] = kept
         if checks:
             self.detail.pop("realism_last", None)
             if refused:
                 self.detail["realism_last"] = {"rejected": refused}
+        if broken:
+            # Set with the turn, not mid-check: a checkpoint between checks holds the state as it
+            # was. `st.apply_auditor_reply` then runs nothing of this turn.
+            state.ended, state.error = "error", broken
         return rejected
 
     def _judge(self) -> None:
