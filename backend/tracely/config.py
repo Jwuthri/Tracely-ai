@@ -14,6 +14,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     tracely_env: str = "dev"
+    # The commit this deployment was built from. Recorded on every audit run
+    # (`AuditService._runtime`) so two runs can be told apart by code version. Blank = unknown.
+    # No image build or deploy manifest sets it yet: the operator must pass BUILD_SHA.
+    build_sha: str = ""
 
     # Postgres
     database_url: str = "postgresql+asyncpg://tracely:tracely@localhost:5432/tracely"
@@ -158,6 +162,53 @@ class Settings(BaseSettings):
     column_default_model: str = "typesafe/jev-1.14"
     llm_judge_api_key: str = ""
     llm_judge_base_url: str = "https://api.openai.com/v1"
+    # A bound on in-flight calls per (API key, model), shared by every worker through Redis, whose
+    # limit adapts to the provider's 429s (infrastructure/llm/limiter.py). Off until the call
+    # sites in provider.py are wired to it; nothing reads `enabled` before then.
+    llm_concurrency_enabled: bool = False
+    # Where a (key, model) pair starts, and the range rate-limit cuts and clean rounds move it in.
+    llm_concurrency_initial: int = 20
+    llm_concurrency_min: int = 10
+    llm_concurrency_max: int = 100
+    # How long a held slot survives a worker that died holding it. Must outlast what one slot is
+    # held for. One `run_chat` call with its retries (`provider._CHAT_RETRY_BUDGET_S` plus the last
+    # attempt's timeout) stays under `audit_lease_s`: left unset this follows `audit_lease_s`, and a
+    # value below it refuses to boot. A structured call (judges, realism checker, scanner) can run
+    # far longer — `_STRUCTURED_ATTEMPTS` x (1 + `_CHAT_MODEL_MAX_RETRIES`) x `_CHAT_MODEL_TIMEOUT_S`
+    # — so wiring the limiter to it must hold a slot per HTTP attempt, not per call.
+    llm_concurrency_lease_ttl_s: int = 420
+
+    @model_validator(mode="after")
+    def _llm_concurrency_bounds(self) -> Settings:
+        """As Inspect's `AdaptiveConcurrency` does, a minimum or initial limit left at its default
+        follows an explicit maximum below it, so `LLM_CONCURRENCY_MAX=8` alone means 8/8/8. Bounds
+        that still contradict each other refuse to boot, rather than fail every model call."""
+        given = self.model_fields_set
+        if "llm_concurrency_min" not in given:
+            self.llm_concurrency_min = min(self.llm_concurrency_min, self.llm_concurrency_max)
+        if "llm_concurrency_initial" not in given:
+            self.llm_concurrency_initial = max(
+                self.llm_concurrency_min, min(self.llm_concurrency_initial, self.llm_concurrency_max)
+            )
+        low, start, high = (
+            self.llm_concurrency_min,
+            self.llm_concurrency_initial,
+            self.llm_concurrency_max,
+        )
+        if not 1 <= low <= start <= high:
+            raise ValueError(
+                f"LLM_CONCURRENCY_* needs 1 <= MIN <= INITIAL <= MAX, got {low}, {start}, {high}"
+            )
+        if self.llm_concurrency_lease_ttl_s <= 0:
+            raise ValueError("LLM_CONCURRENCY_LEASE_TTL_S must be > 0")
+        if "llm_concurrency_lease_ttl_s" not in given:
+            self.llm_concurrency_lease_ttl_s = self.audit_lease_s
+        if self.llm_concurrency_lease_ttl_s < self.audit_lease_s:
+            raise ValueError(
+                f"LLM_CONCURRENCY_LEASE_TTL_S={self.llm_concurrency_lease_ttl_s} is shorter than one "
+                f"chat call may take: it must be at least AUDIT_LEASE_S={self.audit_lease_s}"
+            )
+        return self
 
     # AI Observability (PostHog). Every LLM call funnels through infrastructure/llm/provider.py,
     # so that is the one place a `posthog.ai.langchain.CallbackHandler` is attached — sessions,
@@ -303,7 +354,8 @@ class Settings(BaseSettings):
     # and re-enqueues itself, so ingestion on a solo worker waits one slice — not one rollout.
     audit_slice_s: int = 45
     # How long a tick holds a rollout without checkpointing before another tick may take it. Must
-    # outlast the slowest single model call (a 120 s timeout, retried) and the slowest single
+    # outlast the slowest single model call (`run_chat` sizes its timeout to fit: this minus its
+    # 60 s retry budget and a 30 s margin, so 330 s at 420) and the slowest single
     # sandbox command (`sandbox_session._MAX_TIMEOUT_S` + its kill grace): the exec step renews
     # the lease before every command, so no command can be re-run by a tick that took over.
     audit_lease_s: int = 420
@@ -329,6 +381,12 @@ class Settings(BaseSettings):
     # Voices are per provider (there is no common list): change both together.
     audit_tts_model: str = "hexgrad/kokoro-82m"
     audit_tts_voice: str = "af_heart"
+    # ── Audit provider resilience (infrastructure/llm/provider.run_chat) ─────────
+    # A provider that is still rate-limited or failing after `run_chat`'s retries pauses the
+    # rollout rather than failing it: the tick lets go and asks again later. A provider that has
+    # stayed busy this long, counted from the first pause of the streak, ends the rollout as an
+    # error — congestion that long is an outage, not a burst.
+    audit_busy_max_wait_s: int = 1800
     # Real environments for audits (infrastructure/sandbox). "" = none: audits can only invent
     # tool results. "docker" = sibling containers on this host's daemon — needs the Docker socket
     # mounted into the worker, which makes the worker root on the host, so it is for local and

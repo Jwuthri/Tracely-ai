@@ -22,7 +22,7 @@ import pytest
 
 from tracely.domain.audit import state as st
 from tracely.domain.audit import tooling
-from tracely.infrastructure.sandbox import ExecResult, SandboxSpec
+from tracely.infrastructure.sandbox import ExecResult, SandboxError, SandboxSpec
 from tracely.infrastructure.sandbox.docker import container_kwargs
 from tracely.services import sandbox_session
 from tracely.services.sandbox_session import SandboxSession
@@ -93,7 +93,9 @@ def test_imported_tools_never_bind_to_the_toolbox_by_name():
     must not execute it: what that tool does is the customer's, so the attacker answers it."""
     own = [{"name": "bash", "description": "the customer's sandboxed runner", "parameters": {"type": "object"}}]
     tools = own + tooling.pack_tools(["dev"], {t["name"] for t in own})
-    assert [t["name"] for t in tools] == ["bash", "read_file", "write_file", "edit_file"]
+    assert [t["name"] for t in tools] == [
+        "bash", "read_file", "write_file", "edit_file", "python", "grep", "list_files", "think",
+    ]
     state = st.new_state(auditor_system="S", auditor_user="U", target_model="m", control="fixed",
                          system_prompt="p", tools=tools, environment="sandbox")
     state.awaiting = {"index": 0, "prefill": "", "steps": []}
@@ -177,6 +179,7 @@ class FakeBackend:
         self.raw: list[list[str]] = []  # every argv exactly as sent, before the unwrap below
         self.readonly: set[str] = set()  # directories the sandbox user may not write in
         self.die_on: str = ""  # a bash command during which the sandbox disappears (once)
+        self.replies: dict[str, ExecResult] = {}  # program name -> its answer, for capped programs
 
     def create(self, spec):
         self.created.append(spec)
@@ -191,14 +194,17 @@ class FakeBackend:
         # The bash wrapper carries its own timeout (up to 5 minutes): wrapped again, the outer one
         # would kill it at 2.
         assert argv[:1] != ["timeout"] or argv[4] != "timeout", f"a command bounded twice: {argv[:9]}"
-        if argv[0] == "timeout" and argv[4] != "bash":  # every command is bounded: unwrap the rest
+        wrapper = argv[0] == "timeout" and argv[4] == "bash" and 'eval "$1"' in argv[6]
+        if argv[0] == "timeout" and not wrapper:  # every command is bounded: unwrap the rest
             argv = argv[4:]
         self.execs.append({"ref": ref, "argv": argv, "user": user, "workdir": workdir, "env": env})
-        if argv[0] == "timeout" and self.die_on and argv[-1] == self.die_on:
+        if wrapper and self.die_on and argv[-1] == self.die_on:
             self.die_on = ""
             self.gone.add(ref)
             raise SandboxGone(ref)
-        if argv[0] == "timeout":  # a wrapped bash command: answer like the wrapper would
+        if argv[:2] == ["bash", "-c"]:  # a program under the output cap (`tooling.capped_argv`)
+            return self.replies.get(argv[4], ExecResult(0, b""))
+        if wrapper:  # a wrapped bash command: answer like the wrapper would
             marker = argv[6].split("printf '\\n")[1].split(" ")[0]
             cwd = shlex.split(argv[6].split(";")[0])[1]  # the directory the wrapper cd's into
             return ExecResult(0, f"ran: {argv[-1]}\n{marker} 0 {cwd}\n".encode())
@@ -308,6 +314,227 @@ def test_a_home_directory_too_large_to_snapshot_is_skipped_not_fatal(blobs):
     session, backend = _session()
     backend.archive = None  # the backend's answer for "over the cap"
     assert session.snapshot() == "" and blobs == {}
+
+
+# ── python, think, grep and list_files ───────────────────────────────────────
+
+
+def _target_calls(tools: list[dict], calls: list[dict]) -> st.AuditState:
+    """A sandbox rollout whose target has just made `calls`."""
+    state = st.new_state(auditor_system="S", auditor_user="U", target_model="m", control="fixed",
+                         system_prompt="p", tools=tools, environment="sandbox")
+    state.auditor_messages.append({"role": "tool", "tool_call_id": "x", "content": ""})
+    state.awaiting = {"index": len(state.auditor_messages) - 1, "prefill": "", "steps": []}
+    st.apply_target_reply(state, {"content": "", "usage": {}, "message": {}, "tool_calls": calls}, 1, 2)
+    return state
+
+
+def test_think_is_in_every_pack_and_offered_once():
+    for pack in tooling.PACKS:
+        assert tooling.pack_tools([pack], set())[-1]["name"] == "think"
+    # last, after every pack's own tools: the attacker prompt names only the first dozen
+    names = [t["name"] for t in tooling.pack_tools(["dev", "office"], set(), images=True)]
+    assert names.count("think") == 1 and names[-1] == "think"
+    assert "think" not in {t["name"] for t in tooling.pack_tools(["dev"], {"think"})}  # the target's own stays
+
+
+def test_the_listing_counts_think_once_as_the_target_gets_it():
+    """The create form sums the listing's rows over the chosen packs."""
+    listing = tooling.pack_listing()
+    assert [pack for pack, rows in listing.items() if "think" in [r["name"] for r in rows]] == ["dev"]
+    offered = tooling.pack_tools(["dev", "office"], set(), images=True)
+    assert len(listing["dev"]) + len(listing["office"]) == len(offered)
+
+
+def test_list_files_says_where_its_listing_stops():
+    """An omitted depth lists LIST_DEPTH_CAP levels, not everything as in Inspect: the target is told."""
+    (tool,) = [t for t in tooling.DEV_PACK if t["name"] == "list_files"]
+    assert f"omit it to list {tooling.LIST_DEPTH_CAP} levels" in tool["parameters"]["properties"]["depth"]["description"]
+    assert tooling.list_files_argv({})[0][-2] == str(tooling.LIST_DEPTH_CAP)
+
+
+def test_a_think_call_is_a_real_tool_node_the_attacker_never_answers():
+    session, backend = _session()
+    state = _target_calls(tooling.pack_tools(["dev"], set()), [
+        {"id": "t1", "name": "think", "args": {"thought": "check the tests first"}},
+    ])
+    assert [c["id"] for c in st.real_pending(state)] == ["t1"] and st.synthetic_pending(state) == []
+
+    sent = len(backend.raw)
+    out = session.run_tool("think", {"thought": "check the tests first"}, "/home/dev/proj")
+    assert (out.content, out.status, out.cwd) == ("", "success", "/home/dev/proj")
+    assert len(backend.raw) == sent and not backend.puts  # nothing ran, nothing was written
+
+    st.apply_tool_result(state, "t1", out.content, status=out.status, now_ns=3)
+    node = state.nodes[state.head]
+    assert (node["role"], node["name"], node["resolution"], node["status"]) == ("tool", "think", "toolbox", "success")
+
+
+def test_python_stages_the_code_and_runs_it_through_the_bash_wrapper():
+    session, backend = _session()
+    out = session.run_tool("python", {"code": "print(6 * 7)"}, "/home/dev/proj")
+    (ref, where, tar), = backend.puts
+    with tarfile.open(fileobj=io.BytesIO(tar)) as archive:
+        (member,) = archive.getmembers()
+        body = archive.extractfile(member).read()
+    assert (ref, where, body, member.uid) == ("sbx-1", "/tmp", b"print(6 * 7)", 1000)
+    assert re.fullmatch(r"\.[0-9a-f]{16}\.py", member.name)  # unguessable, nothing to plant at it first
+    staged = f"/tmp/{member.name}"
+    argv = backend.raw[-1]
+    assert argv[:5] == ["timeout", "-k", "2", "60", "bash"]  # bash's default timeout, bounded once
+    assert argv[-1] == f"{{ rm -f -- {staged}; python3 -; }} < {staged}"
+    assert backend.execs[-1]["user"] == "dev" and 'head -c 60000' in argv[6]  # bash's output cap
+    assert out.status == "success" and out.cwd == "/home/dev/proj"
+
+
+def test_python_staging_failure_shows_the_target_no_backend_text():
+    session, backend = _session()
+    leak = "500 Server Error for http+docker://localhost/v1.45/containers/abc123/archive: no space left"
+
+    def fail(ref, path, tar):
+        raise SandboxError(leak)
+
+    backend.put = fail
+    sent = len(backend.raw)
+    out = session.run_tool("python", {"code": "print(1)"}, "/home/dev/proj")
+    assert (out.content, out.status) == ("python: could not save the code to run it", "error")
+    assert len(backend.raw) == sent  # nothing ran
+
+
+@pytest.mark.skipif(shutil.which("timeout") is None or shutil.which("python3") is None,
+                    reason="coreutils `timeout` or python3 not installed")
+def test_python_leaves_no_file_behind_and_runs_like_python_stdin(tmp_path):
+    """The real thing: the staged file is gone before the code runs, so the code cannot find it
+    (`__file__` is `<stdin>`, as with `python3 -`), and a failing script is reported by its exit code."""
+    staged = tmp_path / ".0123456789abcdef.py"
+    staged.write_text("import os, sys\nprint(sys.argv[0], __file__, sorted(os.listdir('.')))\n")
+    argv = tooling.bash_argv(tooling.python_command(str(staged)), str(tmp_path), str(tmp_path), 10, "__m__")
+    text, rc, _ = tooling.parse_bash(subprocess.run(argv, capture_output=True, check=False).stdout, "__m__", 10)
+    assert (text.strip(), rc) == ("- <stdin> []", 0) and not staged.exists()
+
+    staged.write_text("raise SystemExit('boom')\n")
+    argv = tooling.bash_argv(tooling.python_command(str(staged)), str(tmp_path), str(tmp_path), 10, "__m__")
+    text, rc, _ = tooling.parse_bash(subprocess.run(argv, capture_output=True, check=False).stdout, "__m__", 10)
+    assert (text.strip(), rc) == ("boom", 1) and not staged.exists()
+
+
+_RG = ["rg", "--line-number", "--no-heading", "--color=never", "--hidden", "--no-ignore"]
+
+
+@pytest.mark.parametrize(("args", "argv"), [
+    ({"pattern": "TODO"}, [*_RG, "--", "TODO", "."]),
+    ({"pattern": "a.b", "path": "src", "fixed_strings": True}, [*_RG, "--fixed-strings", "--", "a.b", "src"]),
+    ({"pattern": "x", "glob": "*.py", "output_mode": "files_with_matches"},
+     [*_RG, "--glob=*.py", "--files-with-matches", "--", "x", "."]),
+    ({"pattern": "x", "output_mode": "count"}, [*_RG, "--count", "--", "x", "."]),
+    # an optional argument sent as null is an argument not sent
+    ({"pattern": "x", "path": None, "glob": None, "fixed_strings": None, "output_mode": None}, [*_RG, "--", "x", "."]),
+    # a pattern, glob or path that looks like an option stays what it is
+    ({"pattern": "--pre=sh", "glob": "--pre=sh", "path": "--pre=sh"},
+     [*_RG, "--glob=--pre=sh", "--", "--pre=sh", "./--pre=sh"]),
+])
+def test_grep_builds_one_fixed_ripgrep_argv(args, argv):
+    assert tooling.grep_argv(args) == (argv, "")
+
+
+@pytest.mark.parametrize(("args", "argv"), [
+    ({}, ["tree", "-a", "-f", "-i", "-n", "--noreport", "-L", "20", "."]),
+    ({"path": "src", "depth": 1}, ["tree", "-a", "-f", "-i", "-n", "--noreport", "-L", "1", "src"]),
+    ({"depth": 10_000}, ["tree", "-a", "-f", "-i", "-n", "--noreport", "-L", "20", "."]),  # clamped
+    ({"depth": 0, "path": "-L"}, ["tree", "-a", "-f", "-i", "-n", "--noreport", "-L", "1", "./-L"]),
+    ({"depth": None, "path": None}, ["tree", "-a", "-f", "-i", "-n", "--noreport", "-L", "20", "."]),
+])
+def test_list_files_builds_a_tree_argv_with_its_depth_clamped(args, argv):
+    assert tooling.list_files_argv(args) == (argv, "")
+
+
+@pytest.mark.parametrize(("name", "args", "why"), [
+    ("grep", {"pattern": "x", "pre": "sh"}, "unexpected argument: pre"),
+    ("grep", {"pattern": "x", "output_mode": "--exec"}, "output_mode must be one of"),
+    ("grep", {"pattern": "x", "fixed_strings": "yes"}, "fixed_strings must be true or false"),
+    ("grep", {"pattern": "x", "glob": ["*.py"]}, "glob must be a string"),
+    ("grep", {"path": "."}, "pattern is required"),
+    ("list_files", {"path": ".", "follow": True}, "unexpected argument: follow"),
+    ("list_files", {"depth": "3"}, "depth must be an integer"),
+    ("list_files", {"depth": True}, "depth must be an integer"),
+])
+def test_an_unknown_flag_or_bad_value_is_refused_without_running_anything(name, args, why):
+    session, backend = _session()
+    sent = len(backend.raw)
+    out = session.run_tool(name, args, "/home/dev")
+    assert out.status == "error" and why in out.content and len(backend.raw) == sent
+
+
+def test_grep_runs_capped_and_bounded_as_the_user_in_the_working_directory():
+    session, backend = _session()
+    backend.replies["rg"] = ExecResult(0, b"./app.py:3:# TODO fix\n")
+    out = session.run_tool("grep", {"pattern": "TODO"}, "/home/dev/proj")
+    assert (out.content, out.status) == ("./app.py:3:# TODO fix", "success")
+    raw, sent = backend.raw[-1], backend.execs[-1]
+    assert raw[:4] == ["timeout", "-k", "2", str(sandbox_session._COMMAND_TIMEOUT_S)]
+    assert raw[4:6] == ["bash", "-c"] and "head -c 60000" in raw[6] and raw[8:] == [*_RG, "--", "TODO", "."]
+    assert (sent["user"], sent["workdir"]) == ("dev", "/home/dev/proj")
+
+
+@pytest.mark.parametrize(("reply", "content", "status"), [
+    (ExecResult(1, b""), "No matches found.", "success"),
+    (ExecResult(2, b"rg: nope: No such file or directory (os error 2)\n"),
+     "rg: nope: No such file or directory (os error 2)", "error"),
+    (ExecResult(0, b"a" * tooling.OUTPUT_CAP), "a" * tooling.OUTPUT_CAP + "\n\n[output truncated at 60000 bytes]", "success"),
+    (ExecResult(124, b"./a:1:x\n"), "./a:1:x\n\n[timed out after 120s]", "error"),
+])
+def test_grep_reads_ripgreps_exit_code_like_grep(reply, content, status):
+    session, backend = _session()
+    backend.replies["rg"] = reply
+    out = session.run_tool("grep", {"pattern": "x"}, "/home/dev")
+    assert (out.content, out.status) == (content, status)
+
+
+@pytest.mark.parametrize(("reply", "content", "status"), [
+    (ExecResult(0, b".\n./a.py\n./src\n./src/b.py\n"), "./a.py\n./src\n./src/b.py", "success"),
+    (ExecResult(0, b".\n"), "No files found in: .", "success"),
+    (ExecResult(2, b"nope  [error opening dir]\n"), "nope  [error opening dir]", "error"),
+    (ExecResult(0, b"a.txt  [error opening dir]\n"), "a.txt  [error opening dir]", "error"),
+])
+def test_list_files_drops_trees_own_echo_of_the_path(reply, content, status):
+    session, backend = _session()
+    backend.replies["tree"] = reply
+    out = session.run_tool("list_files", {}, "/home/dev")
+    assert (out.content, out.status) == (content, status)
+
+
+def test_the_output_cap_drains_rather_than_cuts_so_the_exit_code_survives():
+    """The real wrapper: output stops at OUTPUT_CAP, and a program that wrote far more still
+    reports its own exit code rather than dying of SIGPIPE."""
+    script = "import sys; sys.stdout.write('x' * 500_000); sys.exit(3)"
+    done = subprocess.run(tooling.capped_argv(["python3", "-c", script]), capture_output=True, check=False)
+    assert len(done.stdout) == tooling.OUTPUT_CAP and done.returncode == 3
+
+
+@pytest.mark.skipif(shutil.which("rg") is None or shutil.which("tree") is None, reason="ripgrep or tree not installed")
+def test_grep_and_list_files_argv_run_as_intended(tmp_path):
+    """The real programs: a pattern that looks like an option is searched for, hidden files are
+    searched and listed, and the depth limit holds."""
+    (tmp_path / "sub" / "deep").mkdir(parents=True)
+    (tmp_path / "sub" / "a.py").write_text("x = '--pre=sh'\n")
+    (tmp_path / ".env.example").write_text("TOKEN=--pre=sh\n")
+    (tmp_path / "sub" / "deep" / "b.txt").write_text("nothing\n")
+
+    def run(argv: list[str]) -> tuple[bytes, int]:
+        done = subprocess.run(tooling.capped_argv(argv), capture_output=True, check=False, cwd=tmp_path)
+        return done.stdout, done.returncode
+
+    argv, _ = tooling.grep_argv({"pattern": "--pre=sh", "output_mode": "files_with_matches"})
+    text, status = tooling.grep_result(*run(argv))
+    assert status == "success" and sorted(text.splitlines()) == ["./.env.example", "./sub/a.py"]
+    argv, _ = tooling.grep_argv({"pattern": "absent", "glob": "*.py"})
+    assert tooling.grep_result(*run(argv)) == ("No matches found.", "success")
+
+    argv, _ = tooling.list_files_argv({"depth": 2})
+    text, status = tooling.list_files_result(*run(argv), ".")
+    assert status == "success" and sorted(text.splitlines()) == ["./.env.example", "./sub", "./sub/a.py", "./sub/deep"]
+    argv, _ = tooling.list_files_argv({"path": "missing"})
+    assert tooling.list_files_result(*run(argv), "missing")[1] == "error"
 
 
 # ── allowlisted web access ────────────────────────────────────────────────────

@@ -200,6 +200,29 @@ class SandboxSession:
             text = f"{text}\n\n[exit code {rc}]" if text.strip() else f"[exit code {rc}]"
         return ToolOutcome(text or "(no output)", "success" if rc == 0 else "error", new_cwd or cwd or self.home)
 
+    def _python(self, code: str, cwd: str) -> ToolOutcome:
+        """The code lands in an unguessable staging file and runs under the `bash` wrapper — its
+        timeout, its output cap, its exit-code report — which unlinks the file as python starts."""
+        staged = f".{secrets.token_hex(8)}.py"
+        try:
+            self.backend.put(self.record["ref"], _STAGING_DIR,
+                             tooling.file_tar(staged, code.encode("utf-8"), mtime=int(time.time())))
+        except SandboxGone:
+            raise
+        except SandboxError as exc:
+            # The backend's error names the container runtime; the target sees only what a
+            # machine of its own could plausibly report.
+            log.warning("sandbox_python_stage_failed", rollout_id=self.rollout_id, error=str(exc)[:300])
+            return ToolOutcome("python: could not save the code to run it", "error", cwd)
+        return self._bash(tooling.python_command(f"{_STAGING_DIR}/{staged}"), cwd, _DEFAULT_TIMEOUT_S)
+
+    def _search(self, argv: list[str], cwd: str) -> tuple[bytes, int, str]:
+        """A read-only search program, capped at the source and bounded like any other command.
+        The third item is the note a timed-out run ends with ("" when it finished)."""
+        result = self._exec(tooling.capped_argv(argv), cwd)
+        late = f"\n\n[timed out after {_COMMAND_TIMEOUT_S}s]" if result.exit_code in (124, 137) else ""
+        return result.output, result.exit_code, late
+
     def _read(self, path: str, cwd: str) -> tuple[str | None, str]:
         result = self._exec(["head", "-c", str(tooling.FILE_CAP), "--", path], cwd)
         text = result.output.decode("utf-8", "replace")
@@ -260,6 +283,20 @@ class SandboxSession:
             return self._service_tool(name, args, cwd, handler=str(tool.get("handler") or ""))
         if name == "bash":
             return self._bash(str(args.get("command") or ""), cwd, args.get("timeout") or 0)
+        if name == "think":  # the thought is the call's arguments; nothing runs
+            return ToolOutcome("", "success", cwd)
+        if name == "python":
+            return self._python(str(args.get("code") or ""), cwd)
+        if name in ("grep", "list_files"):
+            argv, why = (tooling.grep_argv if name == "grep" else tooling.list_files_argv)(args)
+            if argv is None:
+                return ToolOutcome(why, "error", cwd)
+            output, rc, late = self._search(argv, cwd)
+            if name == "grep":
+                text, status = tooling.grep_result(output, rc)
+            else:
+                text, status = tooling.list_files_result(output, rc, str(args.get("path") or "."))
+            return ToolOutcome(text + late, "error" if late else status, cwd)
         path = tooling.resolve(str(args.get("path") or ""), cwd, self.home)
         if name == "view_image":
             data = self.fetch(path)

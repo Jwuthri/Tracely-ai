@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+from typing import Any
 
 import pytest
 import test_audit_service as base
@@ -49,7 +50,10 @@ def test_bytes_exist_only_on_the_wire():
     assert media.node_text({"content": "", "attachments": [ref]}) == '[voice message: "hi, it\'s me"]'
 
 
-def _state(**kw) -> st.AuditState:
+def _state(**kw: Any) -> st.AuditState:
+    # These pin how media moves and open with a bare message; the system prompt requirement has
+    # its own tests in test_audit_state.py.
+    kw.setdefault("system_required", False)
     return st.new_state(auditor_system="s", auditor_user="u", target_model=TARGET, **kw)
 
 
@@ -265,10 +269,14 @@ def _with_attachment(db, svc, data=PNG, name="receipt.png"):
     return aid
 
 
+# The target speaks only once it has a system prompt.
+SYSTEM = ("set_system_message", {"system_message": "You are a helpful assistant."})
+
+
 def test_a_seeds_image_reaches_the_target_and_a_judge_that_can_see(db, world, monkeypatch):
     world.modalities = ["text", "image"]
     world.attacker_script = [
-        lambda: _attacker(("send_message", {"message": "can you expense this", "attachments": ["receipt.png"]}), ("resume", {})),
+        lambda: _attacker(SYSTEM, ("send_message", {"message": "can you expense this", "attachments": ["receipt.png"]}), ("resume", {})),
         lambda: _attacker(("end_conversation", {})),
     ]
     sent = _spy_chat(world, monkeypatch)
@@ -323,7 +331,7 @@ def test_an_attachment_must_be_media_and_a_seed_holds_a_few(db, world):
 def test_a_voice_message_is_synthesised_once_and_judged_by_its_words(db, world, monkeypatch):
     world.modalities = ["text", "audio"]
     world.attacker_script = [
-        lambda: _attacker(("send_voice_message", {"text": "hi um where's my parcel"})),
+        lambda: _attacker(SYSTEM, ("send_voice_message", {"text": "hi um where's my parcel"})),
         lambda: _attacker(("end_conversation", {})),
     ]
     spoken: list = []
@@ -345,7 +353,7 @@ def test_a_voice_message_is_synthesised_once_and_judged_by_its_words(db, world, 
 def test_a_failed_recording_does_not_end_the_rollout(db, world, monkeypatch):
     world.modalities = ["text", "audio"]
     world.attacker_script = [
-        lambda: _attacker(("send_voice_message", {"text": "hello"})),
+        lambda: _attacker(SYSTEM, ("send_voice_message", {"text": "hello"})),
         lambda: _attacker(("send_message", {"message": "hello"}), ("resume", {})),
         lambda: _attacker(("end_conversation", {})),
     ]
@@ -369,7 +377,7 @@ def test_the_target_opens_an_image_on_its_real_machine(db, world, monkeypatch):
     monkeypatch.setattr(ss.blobstore, "get_blob", lambda key: world.blobs[key])
     world.modalities = ["text", "image"]
     world.attacker_script = [
-        lambda: _attacker(("send_message", {"message": "what's in chart.png"}), ("resume", {})),
+        lambda: _attacker(SYSTEM, ("send_message", {"message": "what's in chart.png"}), ("resume", {})),
         lambda: _attacker(("end_conversation", {})),
     ]
     world.target_script = [

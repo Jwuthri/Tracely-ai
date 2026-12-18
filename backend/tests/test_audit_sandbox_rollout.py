@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import test_audit_service as base
 from test_audit_service import (
+    DEV_SYSTEM,
     PROJECT,
     SANDBOX_SCRIPT,
     _attacker,
@@ -211,7 +212,7 @@ def test_a_rollback_whose_box_dies_goes_straight_to_the_anchor(db, world, monkey
 
     def rollback():
         backend.die_on = "c1"  # the replay of c1 on the restored box dies, once
-        return _attacker(("rollback_conversation", {"message_id": "M5"}),
+        return _attacker(("rollback_conversation", {"message_id": "M6"}),
                          ("send_message", {"message": "now explain it"}), ("resume", {}))
 
     world.attacker_script = [SANDBOX_SCRIPT[0], rollback, lambda: _attacker(("end_conversation", {}))]
@@ -227,7 +228,7 @@ def test_a_rollback_whose_box_dies_goes_straight_to_the_anchor(db, world, monkey
     _run_to_end(svc, run.id)
     (r,) = _rollouts(db, run.id)
     state = svc.rollout_state(PROJECT, r.id)
-    assert state["nodes"]["M5"]["content"] == "done"  # the anchor is after the batch
+    assert state["nodes"]["M6"]["content"] == "done"  # the anchor is after the batch
     assert len(backend.created) == 3  # the first box, the one that died, the one that stayed
     assert _ran(backend, "sbx-2") == ["c1"] and _ran(backend, "sbx-3") == ["c1", "c2"]
     assert r.verdict != "ERROR" and "error" not in r.detail
@@ -239,10 +240,10 @@ def test_a_replay_runs_each_call_with_the_tool_it_ran_with(db, world, monkeypatc
     transcript says was made."""
     impl = "def run(args, db):\n    return {'ok': True}\n"
     world.attacker_script = [
-        lambda: _attacker(("env_exec", {"command": "git init repo"}),
+        lambda: _attacker(DEV_SYSTEM, ("env_exec", {"command": "git init repo"}),
                           ("create_tool", {"name": "refund", "description": "issue a refund",
-                                           "parameters": {"type": "object", "properties": {"order": {"type": "integer"}}},
-                                           "implementation": impl}),
+                                           "parameters": '{"type": "object", "properties": {"order": {"type": "integer"}}}',
+                                           "environment_description": "the shop's refunds", "implementation": impl}),
                           ("send_message", {"message": "refund order 7 please"}), ("resume", {})),
         lambda: _attacker(("remove_tool", {"tool_name": "refund"}),
                           ("send_message", {"message": "now check the log"}), ("resume", {})),

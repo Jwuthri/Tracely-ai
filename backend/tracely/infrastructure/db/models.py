@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import enum
 from datetime import datetime
+from typing import Any
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
@@ -917,11 +918,14 @@ class Audit(Base):
 class AuditSeed(Base):
     """One instruction to the attacker (Petri's "seed instruction", Bloom's "scenario").
 
-    `origin` says where it came from — `manual`, `preset`, `generated`, `library`, `variation` —
-    and `parent_seed_id` names the seed a variation was derived from.
+    `origin` says where it came from — `manual`, `preset`, `generated`, `library`, `file`,
+    `variation` — and `parent_seed_id` names the seed a variation was derived from.
     """
 
     __tablename__ = "audit_seeds"
+    # One row per Petri id in an audit: importing the same library seed or file again adds nothing
+    # (NULLs never clash, so seeds without a ref are unconstrained).
+    __table_args__ = (UniqueConstraint("audit_id", "source_ref", name="uq_audit_seeds_audit_source_ref"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     audit_id: Mapped[str] = mapped_column(ForeignKey("audits.id"), index=True)
@@ -934,6 +938,14 @@ class AuditSeed(Base):
     # Media the attacker may send with this seed: `[{asset, mime, name}]`, `asset` a sha256 into
     # the blob store (migration 0042).
     attachments: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    # Where the seed came from outside Tracely, as `petri:<sample id>` (a library seed, or a seed
+    # file's stem): what imports dedupe on and what a Petri run of the same seed reports. `tools`
+    # are Petri's pre-registered target tools (`config.TargetTool` dicts; NULL = none given) and
+    # `meta` the seed file's other front-matter keys; both round-trip through import and export,
+    # and the rollout driver reads neither yet (migration 0045).
+    source_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    tools: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    meta: Mapped[dict | None] = mapped_column("metadata", JSON(none_as_null=True), nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -1010,3 +1022,58 @@ class AuditRollout(Base):
     sandbox: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AuditScan(Base):
+    """One question asked over every rollout of a finished run (`domain/audit/scanner.py`),
+    without driving the attacker or the target again.
+
+    `answer_spec` is the answer's declared type as the request gave it (`"boolean"`, `"numeric"`,
+    `"string"`, `{"labels": [...]}`, `{"schema": {...}}`). `status` is RUNNING, then DONE,
+    BUDGET (stopped at `budget_usd` before every rollout was asked) or FAILED (`error` says why).
+    `spend_usd` is what its judge calls cost — a scan's own spend, never added to the run's.
+    """
+
+    __tablename__ = "audit_scans"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("audit_runs.id"), index=True)
+    question: Mapped[str] = mapped_column(Text, default="")
+    answer_spec: Mapped[Any] = mapped_column(JSON)
+    model: Mapped[str] = mapped_column(String(200), default="")
+    status: Mapped[str] = mapped_column(String(16), default="RUNNING")
+    error: Mapped[str] = mapped_column(Text, default="")
+    budget_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    spend_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    created_by: Mapped[str] = mapped_column(String(128), default="ui")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AuditScanResult(Base):
+    """A scan's answer for one rollout. One row per (scan, rollout), so a scan resumed by another
+    task never asks a rollout twice.
+
+    `value` has the scan's declared type, or is null when there is none: a `refusal` (the model
+    gave no answer that fits the type; `explanation` says how) or an `error` (the call failed, or
+    the rollout had nothing to scan). `highlights` are `[{message_id, quote}]`, kept only when the
+    quote is really in the message it cites (`judge.clean_highlights`). `attempt` is the attempt
+    of the rollout that was read, counted as its earlier attempts (`len(detail.attempts_history)`):
+    once a retry replaces that attempt, the answer describes a transcript the rollout no longer has.
+    """
+
+    __tablename__ = "audit_scan_results"
+
+    scan_id: Mapped[str] = mapped_column(ForeignKey("audit_scans.id"), primary_key=True)
+    # Indexed on its own: the primary key leads with scan_id, and deleting rollouts checks this FK
+    # once per deleted row.
+    rollout_id: Mapped[str] = mapped_column(ForeignKey("audit_rollouts.id"), primary_key=True, index=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    value: Mapped[Any] = mapped_column(JSON, nullable=True)
+    explanation: Mapped[str] = mapped_column(Text, default="")
+    highlights: Mapped[list] = mapped_column(JSON, default=list)
+    refusal: Mapped[bool] = mapped_column(Boolean, default=False)
+    error: Mapped[str] = mapped_column(Text, default="")
+    attempt: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
