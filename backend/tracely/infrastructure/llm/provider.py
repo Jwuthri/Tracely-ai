@@ -24,6 +24,7 @@ import atexit
 import contextlib
 import contextvars
 import json
+import math
 import time
 from typing import Any, AsyncIterator, Callable, Iterator, TypeVar
 
@@ -917,6 +918,55 @@ class ContextOverflowError(RuntimeError):
     most of these before any spend; this is the authoritative backstop when the estimate is off."""
 
 
+class DecisionIncompleteError(RuntimeError):
+    """A successful HTTP response omitted answers but may still have incurred usage."""
+
+    def __init__(self, message: str, receipt: Any, model: str):
+        super().__init__(message)
+        self.usage: dict[str, Any] = {}
+        self.usage_status = "unknown"
+        self.cost_status = "unknown"
+        self.reported_cost_usd: float | None = None
+        if receipt is None:
+            return
+        if not isinstance(receipt, dict):
+            self.usage_status = self.cost_status = "invalid"
+            return
+        # Score metadata requires both counters, and OTLP intValue is signed int64.
+        # Do not coerce booleans, fractional values, strings or missing fields into counts.
+        keys = ("input_tokens", "output_tokens")
+        limit = (1 << 63) - 1
+        if any(
+            type(receipt[k]) is not int or not 0 <= receipt[k] <= limit
+            for k in keys
+            if k in receipt
+        ):
+            self.usage_status = "invalid"
+        elif all(k in receipt for k in keys):
+            inp, out = (receipt[k] for k in keys)
+            if inp + out > limit:
+                self.usage_status = "invalid"
+            else:
+                self.usage_status = "reported"
+                self.usage = {
+                    "input_tokens": inp,
+                    "output_tokens": out,
+                    "total_tokens": inp + out,
+                    "model": model,
+                }
+        if "cost" in receipt:
+            cost = receipt["cost"]
+            try:
+                valid = type(cost) in (int, float) and math.isfinite(cost) and cost >= 0
+            except OverflowError:
+                valid = False
+            self.cost_status = "reported" if valid else "invalid"
+            if valid:
+                self.reported_cost_usd = float(cost)
+                if self.usage:
+                    self.usage["cost_usd"] = self.reported_cost_usd
+
+
 # Substrings providers use for "input too long". OpenRouter passes the upstream message through
 # (OpenAI: "maximum context length is …", Anthropic: "prompt is too long", Google: "exceeds the
 # maximum number of tokens"); the Decisions API has no dedicated code, only a 400/413 body.
@@ -991,9 +1041,26 @@ def _recorded(prompt: str, system_prompt: str | None, model: str | None) -> Iter
         # The error IS this call's output. Recording it only as the span's error status left the
         # OUTPUT cell blank, so a judge failing on every call looked identical to one that simply
         # had nothing to say — a whole eval recording of empty cells and no reason anywhere in it.
-        rec.add(label, input=_prompt_text(system_prompt, prompt),
-                output=json.dumps({"error": str(exc)[:2000]}, indent=2, ensure_ascii=False),
-                error=str(exc)[:500], model=label, start_ns=start_ns)
+        output: dict[str, Any] = {"error": str(exc)[:2000]}
+        usage = {}
+        if isinstance(exc, DecisionIncompleteError):
+            usage = exc.usage
+            output["usage_status"] = exc.usage_status
+            output["cost_status"] = exc.cost_status
+            if usage:
+                output["usage"] = usage
+            elif exc.reported_cost_usd is not None:
+                # Preserve a cost-only receipt without fabricating token metadata.
+                output["reported_cost_usd"] = exc.reported_cost_usd
+        rec.add(
+            label,
+            input=_prompt_text(system_prompt, prompt),
+            output=json.dumps(output, indent=2, ensure_ascii=False),
+            error=str(exc)[:500],
+            model=label,
+            tokens=usage,
+            start_ns=start_ns,
+        )
         raise
     text, usage = (sink[0] if sink else ("", {}))
     rec.add(
@@ -1178,7 +1245,12 @@ def run_decision(
         answers = data.get("answers") or {}
         missing = [qid for qid in questions if not isinstance(answers.get(qid), dict)]
         if missing:
-            raise RuntimeError(f"Decisions API left {missing} unanswered for {mid}: {str(data)[:300]}")
+            # Preserve validated usage without making a verdict from an incomplete answer.
+            raise DecisionIncompleteError(
+                f"Decisions API left {missing} unanswered for {mid}: {str(data)[:300]}",
+                data.get("usage"),
+                mid,
+            )
         answers = {qid: answers[qid] for qid in questions}
         u = data.get("usage") or {}
         usage = {
