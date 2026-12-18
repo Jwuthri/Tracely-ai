@@ -20,17 +20,28 @@ COMPOSE = Path(__file__).resolve().parents[2] / "docker-compose.yml"
 EXCLUDED: dict[str, str] = {}
 
 
-def _anchor() -> dict[str, str]:
+def _anchor_items() -> list[tuple[str, str]]:
     lines = COMPOSE.read_text().splitlines()
     start = next(i for i, line in enumerate(lines) if line.startswith("x-app-env:"))
-    out: dict[str, str] = {}
+    out: list[tuple[str, str]] = []
     for line in lines[start + 1 :]:
         if line and not line.startswith(" "):
             break  # the next top-level key ends the anchor
         m = re.match(r"^  ([A-Z0-9_]+): ?(.*)$", line)
         if m:
-            out[m.group(1)] = m.group(2).strip()
+            out.append((m.group(1), m.group(2).strip()))
     return out
+
+
+def _anchor() -> dict[str, str]:
+    return dict(_anchor_items())
+
+
+def test_no_setting_is_listed_twice():
+    """Compose refuses a mapping with a duplicate key — two branches each adding the same
+    setting merge cleanly as text and then break `docker compose up`."""
+    keys = [k for k, _ in _anchor_items()]
+    assert sorted({k for k in keys if keys.count(k) > 1}) == []
 
 
 def _env_names(name: str) -> set[str]:
