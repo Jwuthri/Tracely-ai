@@ -262,6 +262,28 @@ async def test_a_trace_belongs_to_the_window_it_started_in(store):
     assert (c["turns"], c["tokens"]) == (1, 15)
 
 
+async def test_a_monitor_counts_a_trace_by_its_last_activity(store):
+    """60-minute monitor: counted when the trace's last activity is in the window, wherever it
+    started; not when it ended before the window."""
+    from tracely.infrastructure.spans import reads, writer
+
+    _seed(store)  # T1, T2 start now: counted
+    writer.insert_events([
+        # started before the window, ended inside it
+        _span("A", "a", input="long", start_time=NOW - timedelta(minutes=90),
+              end_time=NOW - timedelta(minutes=5)),
+        # started inside, still running past the window's end (now)
+        _span("B", "b", input="running", start_time=NOW - timedelta(minutes=30),
+              end_time=NOW + timedelta(minutes=30)),
+        # ended before the window
+        _span("C", "c", input="old", start_time=NOW - timedelta(minutes=200),
+              end_time=NOW - timedelta(minutes=120)),
+    ])
+    assert len(await reads.trace_failure_samples_in_window(P, 60, [])) == 4  # T1, T2, A, B
+    # The trace-start rule still holds everywhere else: A started 90 minutes ago.
+    assert await reads.traces_in_window(P, 1) == 5  # T1, T2, A, B, C all started in the day
+
+
 def test_deletes_keep_the_rollup_in_step(store):
     from tracely.infrastructure.spans import pg_deletes, writer
     from tracely.infrastructure.spans.score_writer import ScoreWriter

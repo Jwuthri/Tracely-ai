@@ -73,8 +73,8 @@ _REAL = "internal_kind = ''"
 # the copy verifier sees the difference only for such traces.
 #
 # Cost: the subquery reads the window plus this slack, under FINAL. For a short window that is
-# most of the read — a monitor's 60-minute `trace_failure_rate` window now scans ~25 h of the
-# project's spans on each beat (a 15-minute window ~97x what it read before).
+# most of the read (a 1-hour traces-list range scans ~49 h). Monitors do not use it: they count a
+# trace by its last activity over about two of their own windows (`MONITOR_SCAN_WINDOWS`).
 TRACE_WINDOW_SLACK_HOURS = 24
 
 
@@ -111,6 +111,30 @@ def _started_in(lo: str | None, hi: str | None = None) -> str:
     return (
         f"{_window_prune(lo, hi)} AND trace_id IN (SELECT trace_id FROM events FINAL WHERE project_id = {{p:String}} AND is_deleted = 0"
         f"{scan} GROUP BY trace_id HAVING {' AND '.join(having)})"
+    )
+
+
+# Monitors are the one exception to `_started_in` (design doc 14 §5, change 9): they count a trace by
+# its LAST activity — `max(coalesce(end_time, start_time))`, the Postgres store's `traces.ts_max` —
+# in the last W minutes. Counted by its start instead, a run longer than W minus its grading time was
+# only ever sampled while still ungraded, so its FAIL never reached the alert.
+#
+# The scan reads spans that started in the last `MONITOR_SCAN_WINDOWS` x W minutes, so a check
+# costs about two of its own windows (a 60-minute monitor reads 2 h of spans, not the ~25 h a
+# trace-start look-back needed). What the bound gives up: a trace whose only activity in the window
+# is a span that started more than W before the window (a single span longer than W) is missed;
+# with `target_agent`, a trace whose root span started before the scan is attributed from its
+# later spans (`_TRACE_AGENT`'s fallbacks: the app-root span, then any span's agent). Postgres is
+# exact (`ts_max`, `traces.agent_id`).
+MONITOR_SCAN_WINDOWS = 2
+
+
+def _active_in_last(window: str) -> tuple[str, str]:
+    """`(span scan, trace condition)` for traces whose last activity is in the last `window`
+    minutes: a `WHERE` prune on `start_time` and the `HAVING` that decides it."""
+    return (
+        f" AND start_time >= now() - toIntervalMinute({MONITOR_SCAN_WINDOWS} * {window})",
+        f"max(coalesce(end_time, start_time)) >= now() - toIntervalMinute({window})",
     )
 
 
@@ -303,9 +327,15 @@ async def score_samples_in_window(
     Trace-scoped scores carry an `agent_run_id` we can match against — conversation scores don't
     (they're keyed by thread). When `target_agent` is set and the score is conversation-level the
     join would be ambiguous, so we restrict to trace-scoped rows. Empty `target_agent` matches
-    everything across the project."""
+    everything across the project.
+
+    The score is windowed by `created_at` (when it was graded). The agent filter keeps traces
+    where that agent was active in the window — a span of it ending (or starting) there — read
+    over the same bounded scan as `trace_failure_samples_in_window` (`MONITOR_SCAN_WINDOWS`)."""
     client = await get_async_client()
     if target_agent:
+        agent_scan, _ = _active_in_last("{w:UInt32}")
+        agent_active = "coalesce(end_time, start_time) >= now() - toIntervalMinute({w:UInt32})"
         # Join scores → events to filter by agent_id. Cheap because both are partitioned by month
         # and the window is short; we only pull rows in `target_agent`'s production traces.
         sql = (
@@ -313,8 +343,8 @@ async def score_samples_in_window(
             "FROM scores AS s FINAL "
             "INNER JOIN ("
             "  SELECT trace_id FROM events FINAL WHERE project_id = {p:String} "
-            f"  AND agent_id = {{ag:String}} AND env != 'ci' AND {_REAL} "
-            "  AND start_time >= now() - toIntervalMinute({w:UInt32}) "
+            f"  AND agent_id = {{ag:String}} AND env != 'ci' AND {_REAL}{agent_scan}"
+            f"  AND {agent_active} "
             "  GROUP BY trace_id"
             ") AS e USING trace_id "
             f"WHERE s.project_id = {{p:String}} AND s.{_ONLINE} "
@@ -340,12 +370,14 @@ async def trace_failure_samples_in_window(
     advisory: Sequence[str],
     target_agent: str = "",
 ) -> list[dict]:
-    """One sample per production trace in the window (`{verdict: 'FAIL'|'PASS'}`), using the same
-    advisory-aware failing-trace definition as the trends page. Used by `trace_failure_rate`.
+    """One sample per production trace whose LAST activity is in the window (`{verdict:
+    'FAIL'|'PASS'}`; see `MONITOR_SCAN_WINDOWS`), using the same advisory-aware failing-trace
+    definition as the trends page. Used by `trace_failure_rate` monitors only.
 
     Trace-scoped reads only: we collect each trace's `(agent_id, has_failing_non_advisory_score)`
     over its spans + scores. Empty `target_agent` matches everything."""
     client = await get_async_client()
+    scan, active = _active_in_last("{w:UInt32}")
     sql = (
         "WITH trace_meta AS ( "
         f"  SELECT trace_id, {_TRACE_AGENT} AS root_agent "
@@ -354,9 +386,8 @@ async def trace_failure_samples_in_window(
         # traces, at `env='prod'`, roughly ONE PER GRADED TRACE. Without this they land in the
         # denominator carrying no scores — so they all read PASS, the sample count doubles and the
         # measured failure rate halves. A monitor set to fire at 20% would need 40% real failures.
-        f"  WHERE project_id = {{p:String}} AND env != 'ci' AND {_REAL}"
-        + _started_in("now() - toIntervalMinute({w:UInt32})")
-        + "  GROUP BY trace_id"
+        f"  WHERE project_id = {{p:String}} AND env != 'ci' AND {_REAL}{scan}"
+        f"  GROUP BY trace_id HAVING {active}"
         "), trace_verdict AS ( "
         "  SELECT trace_id, maxIf(1, verdict = 'FAIL' AND name NOT IN {adv:Array(String)}) AS fail "
         f"  FROM scores FINAL WHERE project_id = {{p:String}} AND {_ONLINE} "

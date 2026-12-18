@@ -80,10 +80,27 @@ async def test_ch_traces_in_window(ch_sql):
     _assert_started_in(ch_sql[0], "now() - toIntervalDay({d:UInt32})")
 
 
-async def test_ch_monitor_failure_samples(ch_sql):
+# Monitors are the exception: a trace counts by its LAST activity in the window (the user's
+# choice), so a run longer than the window still reaches the alert once it is graded.
+_CH_ACTIVE = "HAVING max(coalesce(end_time, start_time)) >= now() - toIntervalMinute({w:UInt32})"
+_CH_SCAN = f"start_time >= now() - toIntervalMinute({ch.MONITOR_SCAN_WINDOWS} * {{w:UInt32}})"
+
+
+async def test_ch_monitor_failure_samples_count_by_last_activity(ch_sql):
     await ch.trace_failure_samples_in_window("p", 15, ["adv"])
-    _assert_started_in(ch_sql[0], "now() - toIntervalMinute({w:UInt32})")
-    assert "name NOT IN {adv:Array(String)}" in ch_sql[0]  # verdict policy untouched
+    sql = ch_sql[0]
+    assert _CH_SCAN in sql and _CH_ACTIVE in sql
+    assert "HAVING min(start_time)" not in sql  # not the trace-start rule
+    assert "name NOT IN {adv:Array(String)}" in sql  # verdict policy untouched
+    assert "internal_kind = ''" in sql  # `_REAL` untouched
+
+
+async def test_ch_score_monitor_agent_filter_by_last_activity(ch_sql):
+    await ch.score_samples_in_window("p", "quality", 15, "bot")
+    sql = ch_sql[0]
+    assert _CH_SCAN in sql
+    assert "coalesce(end_time, start_time) >= now() - toIntervalMinute({w:UInt32})" in sql
+    assert "s.created_at >= now() - toIntervalMinute({w:UInt32})" in sql  # graded in the window
 
 
 async def test_ch_daily_chart_dates_a_trace_once(ch_sql):
@@ -150,9 +167,10 @@ async def test_pg_traces_in_window(pg_sql):
     assert "ts_min >= now() - make_interval(days => :d)" in pg_sql[0]
 
 
-async def test_pg_monitor_failure_samples(pg_sql):
+async def test_pg_monitor_failure_samples_count_by_last_activity(pg_sql):
     await pg.trace_failure_samples_in_window("p", 15, ["adv"])
-    assert "ts_min >= now() - make_interval(mins => :w)" in pg_sql[0]
+    assert "ts_max >= now() - make_interval(mins => :w)" in pg_sql[0]
+    assert "ts_min" not in pg_sql[0]
     assert "name <> ALL(:adv)" in pg_sql[0]  # verdict policy untouched
     assert "internal_kind = ''" in pg_sql[0]  # `_REAL` untouched
 
@@ -180,6 +198,21 @@ async def test_pg_daily_and_totals_were_already_on_ts_min(pg_sql):
     assert all("ts_min >= now() - make_interval(days => :d)" in sql for sql in pg_sql)
 
 
-def test_no_postgres_read_windows_on_the_trace_end():
+async def test_pg_score_monitor_agent_filter_by_last_activity(pg_sql):
+    await pg.score_samples_in_window("p", "quality", 15, "bot")
+    sql = pg_sql[0]
+    assert "start_time >= now() - make_interval(mins => 2 * :w)" in sql
+    assert "coalesce(end_time, start_time) >= now() - make_interval(mins => :w)" in sql
+
+
+def test_both_stores_scan_the_same_number_of_monitor_windows():
+    assert pg._MONITOR_SCAN == f"now() - make_interval(mins => {ch.MONITOR_SCAN_WINDOWS} * :w)"
+
+
+def test_only_the_monitor_read_windows_on_the_trace_end():
+    """`ts_max` (last activity) is the monitors' rule; everywhere else it is the old overlap rule."""
     src = Path(pg.__file__).read_text()
-    assert not re.search(r"ts_max\s*>=", src), "a window on ts_max is the old overlap rule"
+    hits = [m.start() for m in re.finditer(r"ts_max\s*>=", src)]
+    assert len(hits) == 1
+    owner = src.rfind("\nasync def ", 0, hits[0])
+    assert src[owner:].startswith("\nasync def trace_failure_samples_in_window(")

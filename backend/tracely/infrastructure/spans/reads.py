@@ -103,6 +103,11 @@ _STARTED_SINCE = (
 )
 
 
+# Monitors count a trace by its LAST activity (`ts_max`), not its start: see the ClickHouse
+# twin's `MONITOR_SCAN_WINDOWS`. Span-level monitor reads scan the same two windows it does.
+_MONITOR_SCAN = "now() - make_interval(mins => 2 * :w)"
+
+
 def _int(v) -> int:
     return int(v) if v is not None else 0
 
@@ -210,14 +215,16 @@ async def traces_in_window(project_id: str, days: int) -> int:
 async def score_samples_in_window(
     project_id: str, score_name: str, window_minutes: int, target_agent: str = ""
 ) -> list[dict]:
-    """See the ClickHouse twin. `target_agent` matches any span of the trace carrying that agent,
-    exactly as before (span-level, through the `events_agent` index)."""
+    """See the ClickHouse twin. `target_agent` keeps traces where a span carrying that agent was
+    active in the window (span-level, through the `events_agent` index), over the same bounded
+    scan as the ClickHouse twin, so the two stores agree."""
     params = {"p": project_id, "n": score_name, "w": window_minutes}
     agent = ""
     if target_agent:
         agent = (
             "AND trace_id IN (SELECT DISTINCT trace_id FROM events WHERE project_id = :p "
-            f"AND agent_id = :ag AND env <> 'ci' AND {_REAL} AND start_time >= {_mins_ago()}) "
+            f"AND agent_id = :ag AND env <> 'ci' AND {_REAL} AND start_time >= {_MONITOR_SCAN} "
+            f"AND coalesce(end_time, start_time) >= {_mins_ago()}) "
         )
         params["ag"] = target_agent
     rows = await aquery_rows(
@@ -231,6 +238,8 @@ async def score_samples_in_window(
 async def trace_failure_samples_in_window(
     project_id: str, window_minutes: int, advisory: Sequence[str], target_agent: str = ""
 ) -> list[dict]:
+    """See the ClickHouse twin: one sample per trace whose LAST activity (`ts_max`) is in the
+    window. Exact here — the rollup holds each trace's last activity and root agent."""
     params: dict[str, object] = {"p": project_id, "w": window_minutes, "adv": list(advisory)}
     agent = ""
     if target_agent:
@@ -238,7 +247,7 @@ async def trace_failure_samples_in_window(
         params["ag"] = target_agent
     rows = await aquery_rows(
         "WITH m AS (SELECT trace_id FROM traces WHERE project_id = :p AND env <> 'ci' "
-        f"  AND {_REAL} AND ts_min >= {_mins_ago()} {agent}) "
+        f"  AND {_REAL} AND ts_max >= {_mins_ago()} {agent}) "
         "SELECT CASE WHEN m.trace_id IN (" + _FAILING + ") THEN 'FAIL' ELSE 'PASS' END FROM m",
         params,
     )
