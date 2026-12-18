@@ -49,7 +49,11 @@ def score_drops(
     threshold: float,
     exclude: Sequence[str] = (),
 ) -> list[ScoreDrop]:
-    """Evaluators whose mean fell by at least `threshold` (absolute) vs `baseline`, worst first."""
+    """Evaluators whose mean fell by at least `threshold` (absolute) vs `baseline`, worst first.
+
+    Only a strict decrease is a drop. `threshold=0` (`--max-score-drop 0`) means "no decrease
+    allowed", so an unchanged mean must not be listed — `0 >= 0` would fail every gate whose
+    scores simply held."""
     skip = set(exclude)
     per_name: dict[str, list[tuple[float, float]]] = {}
     unit_scale: dict[str, bool] = {}
@@ -71,6 +75,7 @@ def score_drops(
             continue
         base = _mean([b for b, _ in pairs])
         cur = _mean([c for _, c in pairs])
-        if base - cur >= threshold - _EPS:
+        fell = base - cur
+        if fell > _EPS and fell >= threshold - _EPS:
             drops.append(ScoreDrop(name, base, cur, len(pairs)))
     return sorted(drops, key=lambda d: d.delta)

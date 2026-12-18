@@ -153,11 +153,28 @@ def test_drive_failure_without_turns_fails_not_skips(db, monkeypatch):
     assert any("could not drive the endpoint" in f for f in o.detail["failed_expectations"])
 
 
-def test_no_turns_and_no_error_is_still_skip(db, monkeypatch):
+def test_no_turns_and_no_error_is_ungraded(db, monkeypatch):
+    """The attacker failed or refused on turn 1 (or no LLM key): 0 turns, no transport error.
+    As a SKIP it left the pass rate, so one other passing scenario cleared the gate with the
+    adversarial probe never run."""
+    monkeypatch.setattr(settings, "gate_scenario_span_grace_s", 0)
+    o = ScenarioOutcome(
+        scenario_id="sc1", title="", conversation_id="c1",
+        detail={"reason": "the attacker produced no turns — is an LLM key configured?"},
+    )
+    _svc(db)._grade_conversations(PROJECT, [o])
+    assert o.verdict == "UNGRADED"
+    assert o.detail["reason"].startswith("the attacker produced no turns")
+    passing = ScenarioOutcome(scenario_id="sc2", title="", conversation_id="c2", verdict="PASS")
+    assert gate_verdict([passing, o])[0] == "FAIL"
+
+
+def test_no_turns_without_a_reason_still_says_why(db, monkeypatch):
     monkeypatch.setattr(settings, "gate_scenario_span_grace_s", 0)
     o = ScenarioOutcome(scenario_id="sc1", title="", conversation_id="c1")
     _svc(db)._grade_conversations(PROJECT, [o])
-    assert o.verdict == "SKIP"
+    assert o.verdict == "UNGRADED"
+    assert o.detail["reason"] == "the scenario produced no turns"
 
 
 def test_attack_judge_not_consulted_on_errored_transcript(db, monkeypatch):

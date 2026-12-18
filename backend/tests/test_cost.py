@@ -187,3 +187,146 @@ def test_input_beside_cache_is_folded_into_the_total_input():
     openai = {"gen_ai.usage.input_tokens": 1000, "gen_ai.usage.cache_read_input_tokens": 900}
     assert _usage(openai) == {"input": 1000}
     assert CACHE_WRITE_KEY in _cache_usage(anthropic)
+
+
+# ── a raw attribute under the canonical name ─────────────────────────────────
+
+
+def _mapped(otype: str, value: dict) -> dict:
+    import json
+
+    from tracely.otel.parser import parse_otlp_traces_json
+
+    span = {
+        "traceId": "AAAAAAAAAAAAAAAAAAAAAA==", "spanId": "AAAAAAAAAAE=", "name": "step",
+        "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000001000000000",
+        "attributes": [
+            {"key": "tracely.observation.type", "value": {"stringValue": otype}},
+            {"key": "gen_ai.request.model", "value": {"stringValue": "claude-sonnet-4-5"}},
+            {"key": "gen_ai.usage.input_tokens", "value": {"intValue": "1000000"}},
+            {"key": CACHE_READ_KEY, "value": value},
+        ],
+    }
+    body = {"resourceSpans": [{"resource": {}, "scopeSpans": [{"spans": [span]}]}]}
+    return parse_otlp_traces_json(json.dumps(body).encode(), "p")[0]
+
+
+@pytest.mark.parametrize("otype", ["SPAN", "GENERATION"])
+@pytest.mark.parametrize("value", [{"stringValue": "1.5"}, {"stringValue": "12.0"}, {"stringValue": "lots"}])
+def test_a_non_integer_canonical_cache_attribute_never_reaches_metadata(otype, value):
+    """`tracely.usage.cache_read_tokens: 1.5` passed through the mapper verbatim: `_attach_costs`
+    then raised on `int()` (both stores) and Postgres's rollup on `::bigint`, so the batch was
+    retried six times and dropped — every other span in it with it."""
+    ev = _mapped(otype, value)
+    assert CACHE_READ_KEY not in ev["metadata"]
+    IngestionService._attach_costs([ev])  # and pricing the batch does not raise
+
+
+def test_an_integer_canonical_cache_attribute_still_counts():
+    ev = _mapped("GENERATION", {"intValue": "1000000"})
+    assert ev["metadata"][CACHE_READ_KEY] == "1000000"
+    IngestionService._attach_costs([ev])
+    assert ev["cost_details"] == {"cache_read": 0.3}
+
+
+def test_a_float_canonical_cache_attribute_is_read_as_a_whole_count():
+    """`doubleValue: 12.0` is how some exporters send every number; it is read like the other
+    cache keys (`int()`), and stored as the integer the readers expect."""
+    ev = _mapped("GENERATION", {"doubleValue": 12.0})
+    assert ev["metadata"][CACHE_READ_KEY] == "12"
+    IngestionService._attach_costs([ev])
+
+
+def test_a_non_llm_span_keeps_no_canonical_cache_count():
+    """Its counts belong to its GENERATION children; a stored copy would double-count them."""
+    assert CACHE_READ_KEY not in _mapped("SPAN", {"intValue": "12"})["metadata"]
+
+
+def test_the_postgres_rollup_adds_a_stored_non_count_as_zero():
+    """Rows stored before the mapper fix may hold `12.0`; a strict `::bigint` failed the refresh
+    (and every later batch of that trace). Twin of ClickHouse's `toUInt64OrZero`."""
+    from tracely.infrastructure.spans import rollup
+
+    assert f"nullif(g.metadata->>'{CACHE_READ_KEY}', '')::bigint" not in rollup.REFRESH
+    assert f"WHEN (g.metadata->>'{CACHE_READ_KEY}') ~ '^[0-9]{{1,18}}$'" in rollup.REFRESH
+
+
+# ── a reasoning step's own tokens (THINKING spans) ───────────────────────────
+
+
+def _thinking_span(otype: str, usage: dict[str, int], model: str = "gpt-4o") -> dict:
+    import json
+
+    from tracely.otel.parser import parse_otlp_traces_json
+
+    attrs = [
+        {"key": "tracely.observation.type", "value": {"stringValue": otype}},
+        *([{"key": "gen_ai.request.model", "value": {"stringValue": model}}] if model else []),
+        *({"key": k, "value": {"intValue": str(v)}} for k, v in usage.items()),
+    ]
+    span = {
+        "traceId": "AAAAAAAAAAAAAAAAAAAAAA==", "spanId": "AAAAAAAAAAE=", "name": "thinking",
+        "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000001000000000",
+        "attributes": attrs,
+    }
+    body = {"resourceSpans": [{"resource": {}, "scopeSpans": [{"spans": [span]}]}]}
+    ev = parse_otlp_traces_json(json.dumps(body).encode(), "p")[0]
+    IngestionService._attach_costs([ev])
+    return ev
+
+
+@pytest.mark.parametrize("otype", ["THINKING", "reasoning"])
+def test_a_thinking_spans_reasoning_tokens_are_counted_and_priced(otype):
+    """`tracely.thinking(model=…)` + `set_usage(th, thinking_tokens=120)` — the documented way to
+    record a reasoning step — was dropped whole: a non-LLM span's counts were ignored and it had
+    no `model_id`, so the step showed no tokens and cost nothing."""
+    ev = _thinking_span(otype, {"gen_ai.usage.reasoning_tokens": 1_000_000})
+    assert ev["type"] == "THINKING" and ev["model_id"] == "gpt-4o"
+    assert ev["usage_details"] == {"output": 1_000_000}
+    assert ev["cost_details"] == {"output": 10.0}  # gpt-4o output rate, $10 / Mtok
+    assert ev["metadata"]["gen_ai.usage.reasoning_tokens"] == "1000000"  # the UI's breakdown
+
+
+def test_a_thinking_span_counts_only_its_reasoning_tokens():
+    """Every other count on a THINKING span stays ignored, as on any non-LLM span: a callback
+    stamping its LLM child's counts on an enclosing span is the double count that rule stops."""
+    ev = _thinking_span("THINKING", {
+        "gen_ai.usage.input_tokens": 10, "gen_ai.usage.output_tokens": 500,
+        "gen_ai.usage.completion_tokens": 500, "llm.token_count.completion": 500,
+        "gen_ai.usage.reasoning_tokens": 100,
+    })
+    assert ev["usage_details"] == {"output": 100}
+    usage_keys = {k for k in ev["metadata"] if k.startswith(("gen_ai.usage.", "llm.token_count."))}
+    assert usage_keys == {"gen_ai.usage.reasoning_tokens"}  # the cell shows what was counted
+
+
+def test_a_thinking_span_with_no_model_is_counted_but_not_priced():
+    """No model, no price — never one guessed from a sibling or a parent."""
+    ev = _thinking_span("THINKING", {"gen_ai.usage.reasoning_tokens": 120}, model="")
+    assert ev["model_id"] == ""
+    assert ev["usage_details"] == {"output": 120}
+    assert not ev.get("cost_details")
+
+
+def test_a_generations_reasoning_breakdown_is_not_added_to_its_output():
+    """A GENERATION's `output_tokens` is the total (the OTel convention): its `reasoning_tokens`
+    is a breakdown, never added on top."""
+    ev = _thinking_span("GENERATION", {
+        "gen_ai.usage.input_tokens": 100, "gen_ai.usage.output_tokens": 910,
+        "gen_ai.usage.reasoning_tokens": 900,
+    })
+    assert ev["usage_details"] == {"input": 100, "output": 910}
+
+
+def test_re_ingesting_a_thinking_span_gives_the_same_row():
+    """Ids, tokens and cost come from the body alone, so a redelivered batch converges on the
+    same row instead of adding to it."""
+    first = _thinking_span("THINKING", {"gen_ai.usage.reasoning_tokens": 1_000_000})
+    again = _thinking_span("THINKING", {"gen_ai.usage.reasoning_tokens": 1_000_000})
+    keys = ("trace_id", "span_id", "start_time", "model_id", "usage_details", "cost_details")
+    assert {k: first[k] for k in keys} == {k: again[k] for k in keys}
+
+
+def test_an_agent_spans_usage_is_still_its_childrens():
+    ev = _thinking_span("AGENT", {"gen_ai.usage.output_tokens": 500})
+    assert ev["usage_details"] == {} and ev["model_id"] == ""

@@ -4,6 +4,7 @@ import clsx from "clsx";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentRow, Monitor } from "@/app/lib/api";
+import { errorDetail } from "@/app/lib/apiError";
 import { TRIGGERS, draftProblem, toBody, triggerSummary, type Draft } from "@/app/lib/alerts";
 import { listJudgeModels } from "@/app/lib/evaluators";
 import {
@@ -207,7 +208,7 @@ export function RuleEditor({
       });
       const d = await r.json().catch(() => null);
       if (!r.ok) {
-        setErr(d?.detail ?? `Could not save (HTTP ${r.status}).`);
+        setErr(errorDetail(d, `Could not save (HTTP ${r.status}).`));
         return;
       }
       setSaved(true);
@@ -241,7 +242,7 @@ export function RuleEditor({
       });
       const d = await r.json().catch(() => null);
       if (!r.ok) {
-        setErr(d?.detail ?? `Test failed (HTTP ${r.status}).`);
+        setErr(errorDetail(d, `Test failed (HTTP ${r.status}).`));
         return;
       }
       if (d?.execution) setTestRun(d.execution);
@@ -267,6 +268,7 @@ export function RuleEditor({
               id="rule-name"
               value={draft.name}
               onChange={(e) => patchDraft({ name: e.target.value })}
+              maxLength={120}
               placeholder="Page on-call when the gate fails"
               className={FIELD}
             />
@@ -279,6 +281,7 @@ export function RuleEditor({
               id="rule-desc"
               value={draft.description}
               onChange={(e) => patchDraft({ description: e.target.value })}
+              maxLength={400}
               placeholder="Optional"
               className={FIELD}
             />

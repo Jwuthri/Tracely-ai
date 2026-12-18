@@ -873,7 +873,7 @@ def _replay_notes(rep) -> list[str]:
     if rep.diverged:
         notes.append(f"input diverged from recording: {', '.join(e.key for e in rep.diverged[:6])}")
     if rep.live:
-        notes.append(f"ran live (lenient): {', '.join(rep.live[:6])}")
+        notes.append(f"ran live: {', '.join(rep.live[:6])}")
     for e in rep.errors[:3]:
         notes.append(e.message)
     return notes

@@ -332,7 +332,9 @@ if any of them fails — a new agent is covered the day someone writes its first
 <summary><b>Option B — gate the traces your CI already emits</b></summary>
 
 If your pipeline already runs your agent instrumented with `tracely.env=ci`, the gate matches those
-traces to your promoted cases (by input) and returns PASS/FAIL.
+traces to your promoted cases (by input) and returns PASS/FAIL. The action only accepts traces from
+*this* workflow run, so the step that runs your agent must export the same `TRACELY_RUN_ID` (the SDK
+stamps it on every span); without it every case is INCOMPLETE and the job fails.
 
 ```yaml
 # .github/workflows/tracely.yml
@@ -347,7 +349,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # → your existing step(s) that run the agent and emit env=ci traces go here ←
+      # → your existing step(s) that run the agent and emit env=ci traces go here, with: ←
+      #     env:
+      #       TRACELY_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
       - uses: Jwuthri/Tracely-ai/.github/actions/tracely-gate@master
         with:
           mode:  gate                          # grade the ci traces this workflow emitted

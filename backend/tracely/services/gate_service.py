@@ -316,6 +316,17 @@ class GateService:
         warnings = list(gate.warnings or [])
         if misconfigured:
             warnings.append("scenarios are enabled but this agent has no endpoint configured")
+        ran_nothing_here = not execution_mode and not candidates and not failed
+        if cases and run_id and ran_nothing_here and not case_to_trace:
+            # `tracely gate` (no execution mode: it ran nothing itself) whose agent step did not
+            # stamp the run id: the gate action exports it to the gate step only. Name the fix,
+            # or every case reads as an unexplained INCOMPLETE. `tracely replay` sets the run id
+            # itself, so there the cause is elsewhere (its commands failed, or nothing ingested).
+            warnings.append(
+                f"no case matched a trace stamped with run id {run_id} — the step that runs your "
+                f"agent must export TRACELY_RUN_ID={run_id} (the gate action uses "
+                "<github.run_id>-<github.run_attempt>), or its traces carry no run id"
+            )
         if cases and not run_id:
             warnings.append(
                 "candidates paired without a run id — an older trace with the same input could "
@@ -800,7 +811,14 @@ class GateService:
                     o.verdict = "FAIL"
                     o.detail = {**o.detail, "failed_expectations": [f"could not drive the endpoint: {error}"]}
                 else:
-                    o.verdict = "SKIP"  # scenario produced no turns at all
+                    # It was asked to run and produced nothing: the attacker failed or refused on
+                    # its first move, or no LLM key is set. Nothing was tested, so it counts
+                    # against the pass rate rather than leaving the pass rate to other scenarios.
+                    o.verdict = "UNGRADED"
+                    o.detail = {
+                        **o.detail,
+                        "reason": str(o.detail.get("reason") or "the scenario produced no turns"),
+                    }
                 continue
             pooled = [s for tid in o.trace_ids for s in scores_by_trace.get(tid, [])]
             pooled += scores_by_thread.get(o.conversation_id, [])

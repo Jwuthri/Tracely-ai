@@ -23,7 +23,7 @@ from tracely.infrastructure.spans import async_reader, deletes
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.llm import checkpointer, provider
-from tracely.services import demo_seed, purge_service
+from tracely.services import assistant_service, demo_seed, purge_service
 
 log = structlog.get_logger()
 
@@ -345,6 +345,14 @@ async def set_assistant_model(
         raise HTTPException(
             status_code=400, detail=f"{model} is a classifier, it can't hold a conversation"
         )
+
+    def refusal() -> str:
+        with provider.use_assistant_key(project_id) as on_our_credit:
+            return assistant_service.unpriced_on_our_credit(model) if on_our_credit else ""
+
+    problem = await run_in_threadpool(refusal) if model else ""
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
 
     def work() -> dict | None:
         with SyncSessionLocal() as s:

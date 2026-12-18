@@ -101,7 +101,7 @@ now answer them separately.
 
 ## Reasoning — `thinking(...)`
 
-Chain-of-thought as its own span, with reasoning-token usage:
+Chain-of-thought as its own span, with reasoning-token usage. `thinking_tokens` are the step's own output: priced at its `model` (counted but not priced without one). To avoid being billed twice, put reasoning tokens on the THINKING span **or** inside a GENERATION's `output_tokens`, never both:
 
 ```python
 with tracely.thinking(agent="support-agent", model="gpt-4o") as th:

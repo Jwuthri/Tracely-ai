@@ -291,6 +291,7 @@ class FailureIntelService:
 
         now = datetime.now(timezone.utc)
         written = 0
+        keys: set[str] = set()
         for g in groups:
             idxs = [i for i in g.member_cluster_indices if 0 <= i < len(analyses)]
             if not idxs:
@@ -302,6 +303,16 @@ class FailureIntelService:
                 member_tids.update(ctids)
                 for ts in analysis.trace_summaries:
                     per_trace[ts.trace_id] = ts.summary
+            # Keyed on the title AND the traces: the consolidating model can give two distinct
+            # issues one title, and a title-only key broke `uq_cluster_project_agent_key` — the
+            # run died after the API had said "started", with earlier agents already rebuilt.
+            # Same title and same traces is the same issue listed twice: kept once.
+            key_src = g.title + "\x00" + ",".join(sorted(member_tids))
+            cluster_key = hashlib.sha256(key_src.encode()).hexdigest()[:16]
+            if cluster_key in keys:
+                log.info("failure_issue_duplicate_skipped", agent_id=agent_id, title=g.title)
+                continue
+            keys.add(cluster_key)
             first = analyses[idxs[0]][0]
             match = _match(member_tids)
             status = match[1] if match else "OPEN"
@@ -315,7 +326,7 @@ class FailureIntelService:
                 id=str(uuid.uuid4()),
                 project_id=project_id,
                 agent_id=agent_id,
-                cluster_key=hashlib.sha256(g.title.encode()).hexdigest()[:16],
+                cluster_key=cluster_key,
                 label=g.title,
                 taxonomy=first.taxonomy,
                 signature=(" ## " + " || ".join(merged_texts))[:2000] if merged_texts else "",

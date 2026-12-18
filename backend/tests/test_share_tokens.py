@@ -14,6 +14,7 @@ import pytest
 
 from tracely.auth.tokens import (
     SHARE_ISSUER,
+    SharingDisabled,
     TokenError,
     issue_session,
     issue_share,
@@ -128,3 +129,34 @@ def test_missing_scope_claims_are_rejected():
     )
     with pytest.raises(TokenError):
         verify_share(partial)
+
+
+# ── no secret, no sharing ─────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("secret", ["", "short-but-not-empty"], ids=["unset", "too-short"])
+def test_sharing_is_off_without_a_long_enough_secret(monkeypatch, secret):
+    """AUTH_MODE=dev (the compose default) and clerk boot without SESSION_SECRET. An empty key
+    made PyJWT raise on every mint (a 500), and a short one makes every project's links
+    forgeable — so neither signs nor accepts a link."""
+    good = issue_share("proj-1", "thread-abc")
+    monkeypatch.setattr(settings, "session_secret", secret)
+    with pytest.raises(SharingDisabled, match="SESSION_SECRET"):
+        issue_share("proj-1", "thread-abc")
+    with pytest.raises(TokenError):
+        verify_share(good)
+
+
+async def test_minting_without_a_secret_says_why(client, make_workspace, monkeypatch):
+    await make_workspace("acme", "tk_share", "owner@x.test")
+    h = {"Authorization": "Bearer tk_share"}
+    r = await client.post("/api/share", json={"kind": "conversation", "id": "t1"}, headers=h)
+    assert r.status_code == 200, r.text
+    token = r.json()["token"]
+
+    monkeypatch.setattr(settings, "session_secret", "")
+    r = await client.post("/api/share", json={"kind": "conversation", "id": "t1"}, headers=h)
+    assert r.status_code == 503
+    assert "SESSION_SECRET" in r.json()["detail"]
+    r = await client.get(f"/api/share/{token}")
+    assert r.status_code == 404

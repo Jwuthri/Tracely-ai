@@ -13,7 +13,7 @@ export function ClusterActions({ clusterId, status }: { clusterId: string; statu
     if (
       action === "unpromote" &&
       !window.confirm(
-        "Remove from regression? The case and its replay history are deleted and the cluster reopens. Promote again to recreate it.",
+        "Remove from regression? The cluster reopens, and the case it created is deleted with its replay history (a case promoted earlier from its trace, or shared with another cluster, is kept). Promote again to recreate it.",
       )
     )
       return;

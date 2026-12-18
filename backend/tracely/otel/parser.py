@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import json
 from typing import Any
 
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
@@ -34,6 +36,62 @@ def events_from_request(
     return events
 
 
+# OTLP/JSON carries span and trace ids as case-insensitive HEX (OTLP spec, "JSON Protobuf
+# Encoding": not the base64 of the standard Protobuf JSON mapping), on `Span` and `Link` alike.
+# `json_format` decodes `bytes` as base64 and never raises on hex, so a spec id became a 24-byte
+# (trace) or 12-byte (span) id nothing could join: not Tracely's `traceparent` turn trace, not a
+# protobuf service's spans of the same trace. Base64 of a well-sized id is 24 or 12 characters,
+# never 32 or 16, so pure hex of exactly the spec length is unambiguous — Tracely's own emitter
+# (`domain/simulation/emit.py`, base64) is untouched.
+_HEX_ID_LENGTHS = {
+    "traceId": 32, "trace_id": 32,
+    "spanId": 16, "span_id": 16,
+    "parentSpanId": 16, "parent_span_id": 16,
+}
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+
+def _hex_ids_to_base64(obj: dict) -> None:
+    for key, length in _HEX_ID_LENGTHS.items():
+        value = obj.get(key)
+        if isinstance(value, str) and len(value) == length and _HEX_DIGITS.issuperset(value):
+            obj[key] = base64.b64encode(bytes.fromhex(value)).decode()
+
+
+def _normalize_json_ids(body: Any) -> None:
+    """Rewrite every spec-length hex id of every span and link in an OTLP/JSON body to the
+    base64 `json_format` expects, in place."""
+    if not isinstance(body, dict):
+        return
+    for rs in _items(body, "resourceSpans", "resource_spans"):
+        for ss in _items(rs, "scopeSpans", "scope_spans"):
+            for span in _items(ss, "spans"):
+                _hex_ids_to_base64(span)
+                for link in _items(span, "links"):
+                    _hex_ids_to_base64(link)
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict:
+    """`json_format.Parse` refuses an object with a repeated key; `json.loads` keeps the last.
+    Kept refused, so which of two values counts is never decided silently."""
+    out: dict = {}
+    for key, value in pairs:
+        if key in out:
+            raise OtlpDecodeError(f"duplicate key {key!r} in the OTLP/JSON body")
+        out[key] = value
+    return out
+
+
+def _items(obj: Any, *keys: str) -> list[dict]:
+    if not isinstance(obj, dict):
+        return []
+    for key in keys:
+        value = obj.get(key)
+        if isinstance(value, list):
+            return [v for v in value if isinstance(v, dict)]
+    return []
+
+
 class OtlpDecodeError(ValueError):
     """The body is not an OTLP ExportTraceServiceRequest in the encoding its Content-Type names."""
 
@@ -48,11 +106,15 @@ def decode_request(raw: bytes, content_type: str) -> ExportTraceServiceRequest:
     req = ExportTraceServiceRequest()
     try:
         if "json" in (content_type or "").lower():
+            body = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+            if not isinstance(body, dict):
+                raise OtlpDecodeError("an OTLP/JSON body is a JSON object")
+            _normalize_json_ids(body)
             # OTLP receivers must ignore fields they do not know (a newer exporter's additions).
-            json_format.Parse(raw.decode("utf-8"), req, ignore_unknown_fields=True)
+            json_format.ParseDict(body, req, ignore_unknown_fields=True)
         else:
             req.ParseFromString(raw)
-    except (DecodeError, json_format.ParseError, UnicodeDecodeError) as e:
+    except (DecodeError, json_format.ParseError, UnicodeDecodeError, json.JSONDecodeError) as e:
         raise OtlpDecodeError(str(e) or type(e).__name__) from e
     return req
 

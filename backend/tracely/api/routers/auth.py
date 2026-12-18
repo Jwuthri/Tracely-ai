@@ -208,8 +208,9 @@ async def delete_organization(
 
     Two refusals, both about not stranding people: a personal account is your own login and has
     no other org to fall back to, and an org you have no alternative to would leave you with
-    nothing to sign in to. The members of a deleted org keep their accounts and their own
-    personal workspace.
+    nothing to sign in to. The members of a deleted org keep their accounts and their other orgs;
+    a member for whom this was the only one (an account created by invite has no personal org)
+    gets a personal org first, as leaving does (`remove_member`).
     """
     org = await _require_org(principal, session)
     if org.kind != KIND_COMPANY:
@@ -233,6 +234,22 @@ async def delete_organization(
             "this is your only organization — deleting it would leave you with no workspace "
             "to sign in to",
         )
+
+    # Before anything is deleted, so a delete that dies half-way strands nobody either. Local
+    # accounts only: a Clerk user's memberships come from the identity provider, not from here.
+    for member, _role in await queries.organization_members(session, org.id):
+        if member.id == principal.user_id or member.source != "local":
+            continue
+        if not any(
+            p.organization_id != org.id
+            for (p, _r) in await queries.user_workspaces(session, member.id)
+        ):
+            await provisioning.create_personal_org(
+                session,
+                user_id=member.id,
+                name=(member.display_name or (member.email or "").split("@")[0]),
+            )
+    await session.commit()
 
     org_id, org_name = org.id, org.name
 

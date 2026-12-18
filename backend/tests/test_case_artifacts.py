@@ -284,3 +284,12 @@ def test_gate_result_pins_case_version_and_artifact(db, blobs):
     assert gate.status == "PASS"
     assert gc.detail["case_version"] == 1 and gc.detail["artifact_digest"] == case.artifact_digest
     assert gc.detail["expectations"]["assertions"]["required_tools"] == ["get_weather"]
+
+
+def test_a_promote_records_who_created_the_case(db, blobs):
+    """Unpromote deletes only a case its cluster's promote created; the creator is on the row,
+    and a later promote of the same input returns the case without re-stamping it."""
+    svc = _svc(db, _Reader())
+    case = svc.promote_trace(PROJECT, "src", created_by="cluster")
+    assert case.created_by == "cluster"
+    assert svc.promote_trace(PROJECT, "src").created_by == "cluster"
