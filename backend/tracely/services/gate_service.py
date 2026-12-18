@@ -104,7 +104,10 @@ def _unmatched(selected: Sequence[str] | None, found: set[str]) -> list[str]:
 
 
 def _unmatched_warning(kind: str, ids: list[str]) -> str:
-    return f"selected {kind}(s) not run by this gate (unknown, another agent's, or deleted): " + ", ".join(ids)
+    return (
+        f"selected {kind}(s) not run by this gate (unknown, another agent's, deleted, or not "
+        "promoted): " + ", ".join(ids)
+    )
 
 
 @dataclass

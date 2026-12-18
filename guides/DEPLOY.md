@@ -161,6 +161,10 @@ everyone else arriving by invite; set it to `true` for hosted cloud, where each 
 own personal organization. Caps are only enforced when `BILLING_ENABLED=true`, so a self-hosted
 deployment is never limited.
 
+**Operators.** Views that count across every tenant (`GET /api/admin/milestones/funnel`) answer
+only the user ids listed in `OPERATOR_USER_IDS` (comma-separated, as `GET /auth/me` returns
+them). Empty, the default, means nobody outside dev mode.
+
 **What counts as a trace:** externally-POSTed OTLP traces, once per (project, month) however
 many batches carry their spans. Tracely's own recordings (evaluations, scenario drives) never
 count. Over the cap, `/v1/traces` answers **429 + Retry-After** until the month rolls over or
