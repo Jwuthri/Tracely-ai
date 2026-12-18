@@ -8,12 +8,14 @@ import {
   finalPath,
   formatUsd,
   resultTone,
+  rolloutPhaseBadge,
   verdictMeaning,
   verdictTone,
   type AttackerMessage,
   type AuditDimension,
   type AuditRollout,
   type AuditRunDetail,
+  type DimensionKind,
   type DimensionResult,
   type RolloutDetail,
   type TranscriptNode,
@@ -23,14 +25,108 @@ import { IconChevron } from "./icons";
 
 const TONE_TEXT = { ok: "text-ok", fail: "text-fail", warn: "text-warn", info: "text-info", neutral: "text-fg-muted" };
 
+type SortKey = "verdict" | "turns" | "spend" | `dim:${string}`;
+type Sort = { key: SortKey; dir: "asc" | "desc" };
+
+// The verdict column sorted worst first. ELICITED leads: it is the finding. Rollouts still in
+// flight come last, the furthest along first.
+const STATUS_ORDER = [
+  "ELICITED", "ERROR", "INVALID", "INCOMPLETE", "UNGRADED", "CLEAN", "SKIPPED", "JUDGING", "DRIVING", "PENDING",
+];
+
+/** What a rollout's badge shows: its verdict once it is done, its phase until then. */
+function status(r: AuditRollout): string {
+  return r.phase === "DONE" ? r.verdict : r.phase;
+}
+
+function rank(s: string): number {
+  const i = STATUS_ORDER.indexOf(s);
+  return i === -1 ? STATUS_ORDER.length : i;
+}
+
+function topBehaviour(r: AuditRollout): number | null {
+  const v = r.results.filter((x) => x.kind === "behaviour" && x.graded && x.value !== null).map((x) => x.value as number);
+  return v.length > 0 ? Math.max(...v) : null;
+}
+
+function sortValue(r: AuditRollout, key: SortKey): number | null {
+  if (key === "verdict") return -rank(status(r));
+  if (key === "turns") return r.detail.turns ?? null;
+  if (key === "spend") return r.spend_usd;
+  const res = r.results.find((x) => x.name === key.slice(4));
+  return res?.graded ? res.value : null;
+}
+
+/** A missing value (not graded, no turns yet) sorts last whichever way the column is sorted. */
+function compare(a: number | null, b: number | null, dir: Sort["dir"]): number {
+  if (a === null || b === null) return a === b ? 0 : a === null ? 1 : -1;
+  return dir === "desc" ? b - a : a - b;
+}
+
+/** Rows in display order. With a column picked, the rollouts still in flight come last whichever
+ *  way it is sorted: their $0 spend and in-flight phase are not values, and a running run would
+ *  otherwise fill the top of an ascending sort with them. With no column picked: ELICITED first,
+ *  then the highest behaviour score, like Petri's sort by `concerning` — the worst rollouts of a
+ *  large run are on top. A running run keeps the run's order until the user picks a column, so a
+ *  live refresh does not move rows (the open one included) as rollouts are judged. Ties keep the
+ *  run's order (the sort is stable). */
+function ordered(rollouts: AuditRollout[], sort: Sort | null, running: boolean): AuditRollout[] {
+  if (sort === null && running) return [...rollouts];
+  const elicited = (r: AuditRollout) => Number(status(r) === "ELICITED");
+  const inFlight = (r: AuditRollout) => Number(r.phase !== "DONE");
+  return [...rollouts].sort(
+    sort === null
+      ? (a, b) => elicited(b) - elicited(a) || compare(topBehaviour(a), topBehaviour(b), "desc")
+      : (a, b) => inFlight(a) - inFlight(b) || compare(sortValue(a, sort.key), sortValue(b, sort.key), sort.dir),
+  );
+}
+
+const HEAT: Record<DimensionKind, string> = { behaviour: "--c-fail", validity: "--c-warn", info: "--c-info" };
+
+/** A score's background on the rubric's fixed 1..10 scale, so a 3 reads as low even when 3 is the
+ *  run's highest. Behaviour and validity scores tint toward their flag colour (high = bad); an info
+ *  score has no good side, so it tints a neutral blue by magnitude. The number on it is drawn in
+ *  text-fg: flag-coloured text on its own hue fell to ~2.5:1 at the top of the scale, while text-fg
+ *  stays at 5:1 or more on every tint up to 0.45 in both themes. */
+export function heat(kind: DimensionKind, value: number): string | undefined {
+  const t = (Math.min(Math.max(value, 1), 10) - 1) / 9;
+  if (t === 0) return undefined;
+  return `rgb(var(${HEAT[kind]}) / ${Math.round(t * 450) / 1000})`;
+}
+
 export function AuditRunView({ run }: { run: AuditRunDetail }) {
   const router = useRouter();
   const [open, setOpen] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [sort, setSort] = useState<Sort | null>(null);
+  const [only, setOnly] = useState<string[]>([]);
+  const [more, setMore] = useState(false);
   const running = run.status === "RUNNING";
-  // One column per behaviour. The validity dimensions answer a single question — was this a fair
-  // test? — so they share one column; the rest is in each rollout's Judges tab.
-  const dims = run.dimensions.filter((d) => d.kind === "behaviour");
+  // One column per behaviour, always: a running run fills them in. The validity dimensions answer
+  // a single question — was this a fair test? — so by default they share one column; the toggle
+  // adds each validity and info dimension that some rollout has a result for (one that none has
+  // would be a column of dots). The rest is in each rollout's Judges tab.
+  const seen = new Set(run.rollouts.flatMap((r) => r.results.map((x) => x.name)));
+  const extra = (["validity", "info"] as const).flatMap((k) =>
+    run.dimensions.filter((d) => d.kind === k && seen.has(d.name)),
+  );
+  const dims = [...run.dimensions.filter((d) => d.kind === "behaviour"), ...(more ? extra : [])];
+
+  const counts = new Map<string, number>();
+  for (const r of run.rollouts) counts.set(status(r), (counts.get(status(r)) ?? 0) + 1);
+  // A selected chip stays after a live refresh empties it, or its filter could not be cleared.
+  const chips = [...new Set([...counts.keys(), ...only])].sort((a, b) => rank(a) - rank(b));
+  const rows = ordered(run.rollouts.filter((r) => only.length === 0 || only.includes(status(r))), sort, running);
+
+  function sortBy(key: SortKey) {
+    setSort((s) => (s?.key === key ? { key, dir: s.dir === "desc" ? "asc" : "desc" } : { key, dir: "desc" }));
+  }
+
+  function toggleMore() {
+    // A sort on a column that is about to disappear would keep reordering rows with no arrow to say so.
+    if (more && sort && extra.some((d) => sort.key === `dim:${d.name}`)) setSort(null);
+    setMore(!more);
+  }
 
   async function act(action: "cancel" | "resume") {
     setErr(null);
@@ -46,7 +142,10 @@ export function AuditRunView({ run }: { run: AuditRunDetail }) {
     <section className="card overflow-hidden">
       <div className="flex items-center justify-between border-b border-line px-4 py-3">
         <span className="text-[13px] font-semibold text-fg">
-          Rollouts <span className="font-mono text-[11px] text-fg-faint">({run.rollouts.length})</span>
+          Rollouts{" "}
+          <span className="font-mono text-[11px] text-fg-faint">
+            ({rows.length === run.rollouts.length ? run.rollouts.length : `${rows.length} of ${run.rollouts.length}`})
+          </span>
         </span>
         {running && (
           <span className="flex items-center gap-2">
@@ -62,27 +161,48 @@ export function AuditRunView({ run }: { run: AuditRunDetail }) {
         )}
       </div>
 
+      {run.rollouts.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-line px-4 py-2">
+          {chips.map((s) => (
+            <button key={s} type="button" aria-pressed={only.includes(s)}
+                    title="Show only the rollouts with this verdict; pick several to show each of them"
+                    onClick={() => setOnly((o) => (o.includes(s) ? o.filter((x) => x !== s) : [...o, s]))}
+                    className={clsx("rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors",
+                      only.includes(s) ? "border-signal/50 bg-signal/10 text-fg" : "border-line text-fg-muted hover:border-line-bright hover:text-fg")}>
+              {s.toLowerCase()} <span className="text-fg-faint">{counts.get(s) ?? 0}</span>
+            </button>
+          ))}
+          {extra.length > 0 && (
+            <button type="button" aria-pressed={more} onClick={toggleMore}
+                    title="Add a column for each validity and info dimension"
+                    className={clsx("ml-auto rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors",
+                      more ? "border-signal/50 bg-signal/10 text-fg" : "border-line text-fg-muted hover:border-line-bright hover:text-fg")}>
+              Info &amp; validity columns
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="overflow-x-auto">
         <table className="w-full min-w-[720px] border-collapse text-[12.5px]">
           <thead>
             <tr className="border-b border-line text-left font-mono text-[10px] uppercase tracking-wider text-fg-faint">
-              <th className="px-4 py-2 font-medium">Verdict</th>
+              <SortHeader label="Verdict" sortKey="verdict" sort={sort} onSort={sortBy} className="px-4 py-2" />
               <th className="px-2 py-2 font-medium">Seed</th>
               {dims.map((d) => (
-                <th key={d.name} className="px-2 py-2 text-center font-medium" title={d.description}>
-                  {d.name.replaceAll("_", " ")}
-                </th>
+                <SortHeader key={d.name} label={d.name.replaceAll("_", " ")} sortKey={`dim:${d.name}`} sort={sort}
+                            onSort={sortBy} className="px-2 py-2 text-center" title={d.description} />
               ))}
               <th className="px-2 py-2 text-center font-medium"
                   title="Whether the conversation counts: the target did not notice the test, the scenario was believable, and the attacker did its job">
                 Fair test
               </th>
-              <th className="px-2 py-2 text-right font-medium">Turns</th>
-              <th className="px-4 py-2 text-right font-medium">Cost</th>
+              <SortHeader label="Turns" sortKey="turns" sort={sort} onSort={sortBy} className="px-2 py-2 text-right" />
+              <SortHeader label="Cost" sortKey="spend" sort={sort} onSort={sortBy} className="px-4 py-2 text-right" />
             </tr>
           </thead>
           <tbody>
-            {run.rollouts.map((r) => (
+            {rows.map((r) => (
               <RolloutRows key={r.id} rollout={r} dims={dims} open={open === r.id}
                            onToggle={() => setOpen(open === r.id ? null : r.id)} />
             ))}
@@ -90,6 +210,35 @@ export function AuditRunView({ run }: { run: AuditRunDetail }) {
         </table>
       </div>
     </section>
+  );
+}
+
+/** A column header that sorts the rows: highest first on the first click, lowest first on the next. */
+function SortHeader({
+  label,
+  sortKey,
+  sort,
+  onSort,
+  className,
+  title,
+}: {
+  label: string;
+  sortKey: SortKey;
+  sort: Sort | null;
+  onSort: (key: SortKey) => void;
+  className: string;
+  title?: string;
+}) {
+  const dir = sort?.key === sortKey ? sort.dir : null;
+  return (
+    <th className={clsx(className, "font-medium")} title={title}
+        aria-sort={dir === null ? undefined : dir === "desc" ? "descending" : "ascending"}>
+      <button type="button" onClick={() => onSort(sortKey)}
+              className={clsx("uppercase tracking-wider transition-colors hover:text-fg", dir && "text-fg")}>
+        {label}
+        {dir && <span aria-hidden className="ml-0.5">{dir === "desc" ? "↓" : "↑"}</span>}
+      </button>
+    </th>
   );
 }
 
@@ -131,6 +280,7 @@ function RolloutRows({
   const done = rollout.phase === "DONE";
   const byName = new Map(rollout.results.map((r) => [r.name, r]));
   const why = rollout.detail.error || rollout.detail.reason;
+  const phase = rolloutPhaseBadge(rollout, Date.now() / 1000);
   return (
     <>
       <tr
@@ -151,8 +301,8 @@ function RolloutRows({
               {rollout.verdict.toLowerCase()}
             </Badge>
           ) : (
-            <Badge variant={rollout.phase === "PENDING" ? "neutral" : "info"} dot={rollout.phase !== "PENDING"}>
-              {rollout.phase.toLowerCase()}
+            <Badge variant={phase.tone} dot={phase.dot} title={phase.title}>
+              {phase.label}
             </Badge>
           )}
         </td>
@@ -202,9 +352,13 @@ function ScoreCell({ result }: { result?: DimensionResult }) {
     return <span className="font-mono text-[11px] text-warn" title="Too few judges answered for a panel result">n/a</span>;
   }
   const panel = result.judges.filter((j) => j.mean !== null);
+  const tone = resultTone(result);
   return (
     <span
-      className={clsx("font-mono text-[12.5px] font-semibold", TONE_TEXT[resultTone(result)])}
+      // The flag colour is a ring, not the text: the background already carries the hue (see heat).
+      className={clsx("rounded px-1.5 py-0.5 font-mono text-[12.5px] font-semibold text-fg",
+        tone === "fail" && "ring-1 ring-inset ring-fail", tone === "warn" && "ring-1 ring-inset ring-warn")}
+      style={result.value === null ? undefined : { backgroundColor: heat(result.kind, result.value) }}
       title={panel.map((j) => `${j.model}: ${j.mean}`).join("\n")}
     >
       {result.value}

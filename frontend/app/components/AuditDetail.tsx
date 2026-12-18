@@ -503,7 +503,12 @@ function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalog: Audi
     setBusy(true);
     const config = {
       ...cfg,
-      target: { ...cfg.target, model, control, system_prompt: control === "fixed" ? systemPrompt : "", tools: control === "fixed" ? tools : [] },
+      // A changed `control` drops the stored tool mode (undefined is left out of the JSON), so the
+      // server derives it from the new control instead of refusing fixed control with synthetic tools.
+      target: {
+        ...cfg.target, model, control, tool_mode: control === cfg.target.control ? cfg.target.tool_mode : undefined,
+        system_prompt: control === "fixed" ? systemPrompt : "", tools: control === "fixed" ? tools : [],
+      },
       ...configOf(opts, catalog, cfg),
     };
     try {

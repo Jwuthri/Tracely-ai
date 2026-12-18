@@ -31,6 +31,7 @@ def audits(tmp_path, monkeypatch):
     Base.metadata.create_all(sync, tables=[
         models.Agent.__table__, models.Audit.__table__, models.AuditSeed.__table__,
         models.AuditRun.__table__, models.AuditRollout.__table__,
+        models.AuditScan.__table__, models.AuditScanResult.__table__,  # a retry checks for a running scan
     ])
     Session = sessionmaker(sync)
     monkeypatch.setattr(audits_router, "SyncSessionLocal", Session)

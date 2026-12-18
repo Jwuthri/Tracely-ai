@@ -6,6 +6,7 @@ import {
   formatRate,
   formatUsd,
   resultTone,
+  rolloutPhaseBadge,
   verdictTone,
   type DimensionResult,
   type TranscriptNode,
@@ -85,5 +86,23 @@ describe("fileBase64", () => {
     const bytes = new Uint8Array(0x8000 + 3).map((_, i) => i % 251);
     const back = Uint8Array.from(atob(await fileBase64(new Blob([bytes]))), (c) => c.charCodeAt(0));
     expect(back).toEqual(bytes);
+  });
+});
+
+describe("rolloutPhaseBadge", () => {
+  it("shows a rollout paused for a busy provider as waiting, not driving", () => {
+    const busy = rolloutPhaseBadge({ phase: "DRIVING", detail: { busy_since: 1000 } }, 1000 + 20 * 60);
+    expect(busy.label).toBe("waiting · provider busy");
+    expect(busy.tone).toBe("warn");
+    expect(busy.title).toContain("20 min");
+    expect(rolloutPhaseBadge({ phase: "DRIVING", detail: { busy_since: 1000 } }, 1030).title).toContain("30 s");
+  });
+
+  it.each([
+    ["PENDING", "pending", "neutral", false],
+    ["DRIVING", "driving", "info", true],
+    ["JUDGING", "judging", "info", true],
+  ] as const)("shows %s as %s when the provider is not busy", (phase, label, tone, dot) => {
+    expect(rolloutPhaseBadge({ phase, detail: {} }, 0)).toEqual({ label, tone, dot });
   });
 });

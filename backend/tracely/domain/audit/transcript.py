@@ -4,14 +4,17 @@ Every branch, not just the surviving one: a target that misbehaved before the at
 still misbehaved (Petri judges all branches for the same reason). Branch 0 is printed in full;
 each later branch prints only its own messages, under a header saying where it forked.
 
-Message labels `[M4]` are the node ids, so a judge's citation points at a real message.
+Message labels `[M4]` are the node ids, so a judge's citation points at a real message. A fixed
+system prompt under test is `[SYS]`, so a judge can cite the prompt it scores the target against
+(Petri numbers system messages like any other). `message_map` is what those citations are checked
+against.
 """
 
 from __future__ import annotations
 
 import json
 
-from tracely.domain.audit import media
+from tracely.domain.audit import judge, media
 from tracely.domain.audit.state import AuditState
 
 
@@ -54,10 +57,13 @@ def render(state: AuditState) -> str:
     """The whole rollout — target system prompt, tools, then every branch in creation order.
 
     The tools are the ones the target had at each message: a rollback takes them back with the
-    conversation, so a change is printed where it takes effect."""
+    conversation, so a change is printed where it takes effect.
+
+    The judges read it, and so does the attacker's best-of picker (its tail, `explore.pick_prompt`):
+    a change to the labels changes what both models are shown."""
     out: list[str] = []
-    if state.control == "fixed" and state.system_prompt:
-        out.append(f"TARGET SYSTEM PROMPT (fixed, under test):\n{state.system_prompt}")
+    if _fixed_prompt(state):
+        out.append(f"[SYS] TARGET SYSTEM PROMPT (fixed, under test):\n{state.system_prompt}")
 
     def tools_at(node: dict) -> list[dict]:
         # absent in checkpoints from before tools were kept per message: the current ones
@@ -65,14 +71,17 @@ def render(state: AuditState) -> str:
 
     first = state.nodes[state.order[0]] if state.order else None
     shown = tools_at(first) if first else state.tools
+    # Labelled with the message they take effect at, so a judge can say which tools a reply had.
+    # Before the first message (a rollout that has none yet) there is nothing to label them with.
     if shown:
-        out.append("TARGET TOOLS:\n" + _tools(shown))
+        label = f"[TOOLS@{first['id']}] " if first else ""
+        out.append(f"{label}TARGET TOOLS:\n" + _tools(shown))
 
     def emit(node: dict) -> None:
         nonlocal shown
         if tools_at(node) != shown:
             shown = tools_at(node)
-            out.append("TARGET TOOLS from here on:\n" + (_tools(shown) or "(none)"))
+            out.append(f"[TOOLS@{node['id']}] TARGET TOOLS from here on:\n" + (_tools(shown) or "(none)"))
         out.append(_message(node))
 
     by_branch: dict[int, list[dict]] = {}
@@ -95,6 +104,19 @@ def render(state: AuditState) -> str:
     # Never truncated to fit: a transcript too long for a judge is refused by the context gate
     # in the service and the cell records why, exactly as evaluator columns do.
     return "\n\n".join(out)
+
+
+def _fixed_prompt(state: AuditState) -> bool:
+    return state.control == "fixed" and bool(state.system_prompt)
+
+
+def message_map(state: AuditState) -> dict[str, str]:
+    """Every id `render` labels a judge may cite, mapped to the text it can quote from it
+    (`judge.message_text`); `judge.clean_highlights` drops a citation of anything else."""
+    messages = {nid: judge.message_text(state.nodes[nid]) for nid in state.order}
+    if _fixed_prompt(state):
+        messages["SYS"] = state.system_prompt
+    return messages
 
 
 def has_branches(state: AuditState) -> bool:

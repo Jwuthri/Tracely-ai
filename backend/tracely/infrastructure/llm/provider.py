@@ -28,7 +28,10 @@ import json
 import math
 import random
 import re
+import threading
 import time
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, AsyncIterator, Callable, Iterator, TypeVar
 
 import structlog
@@ -880,6 +883,43 @@ class NoStructuredAnswer(RuntimeError):
     """A structured call ended without an answer that fits its schema."""
 
 
+class ModelRefusal(NoStructuredAnswer):
+    """The model declined to answer: the provider's content filter stopped it, or it sent a
+    refusal instead of the structured answer.
+
+    Its own type because a refusal is an outcome to report, not a failure to retry: asking again
+    buys the same refusal, and counting it as a network error would hide that a judge will not
+    read the harmful transcripts (which biases a rate towards CLEAN). `text` is what the model
+    said instead, kept for review; it may be empty when a content filter cut the reply."""
+
+    def __init__(self, message: str, *, text: str) -> None:
+        super().__init__(message)
+        self.text = text
+
+
+def is_transient(exc: BaseException) -> bool:
+    """Whether asking again later may succeed: a rate limit, a server error, a timeout or a
+    lost connection. The client has already retried these (`get_chat_model`'s `max_retries`),
+    so this is the caller's later, second try. Statuses as Inspect's `is_retryable_http_status`.
+    OpenRouter reports an upstream failure as HTTP 200 + `{error: {code}}`, which LangChain raises
+    as `ValueError(error)` and the client never retries (a 200): it is read as `run_chat` reads it
+    (`_retryable_error_body`)."""
+    import httpx
+    import openai
+
+    if isinstance(exc, (openai.APIConnectionError, httpx.TransportError, TimeoutError, ConnectionError)):
+        return True  # `openai.APITimeoutError` is an `APIConnectionError`
+    if type(exc) is ValueError and len(exc.args) == 1:
+        return _retryable_error_body(exc.args[0])
+    if isinstance(exc, openai.APIStatusError):
+        status = exc.status_code
+    elif isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+    else:
+        return False
+    return status in (408, 429) or 500 <= status < 600
+
+
 @functools.cache
 def _structured_answer_guard():
     """`AgentMiddleware` for one structured call: it stops the call as soon as a retry would be
@@ -892,9 +932,12 @@ def _structured_answer_guard():
     as it is: a text reply makes the request end on an assistant turn (a prefill, a 400 on most
     current Claude models), and a tool call cut off at the output cap goes out as a tool call with
     no result (a 400 on OpenAI and Anthropic). So those stop at once, with the reason, and schema
-    retries stop at `_STRUCTURED_ATTEMPTS`. Raising inside the model call also means the failed
-    reply is never written to a checkpointed thread."""
+    retries stop at `_STRUCTURED_ATTEMPTS`. A refusal stops at once too, as `ModelRefusal`, so the
+    caller can tell it from a failure. Raising inside the model call also means the failed reply
+    is never written to a checkpointed thread."""
+    import openai
     from langchain.agents.middleware import AgentMiddleware
+    from langchain.agents.structured_output import StructuredOutputValidationError
     from langchain_core.messages import AIMessage, ToolMessage
 
     class StructuredAnswerGuard(AgentMiddleware):
@@ -909,16 +952,52 @@ def _structured_answer_guard():
             if self.run_start is None:
                 self.run_start = len(request.messages) - 1
             self.committed = list(request.messages[self.run_start:])
-            response = handler(request)
+            # On native structured output (a json_schema response format, which LangChain picks
+            # for gpt-4o, gpt-5, grok-4 and others) the reply is parsed inside the handler, so a
+            # refusal never comes back as a reply: its empty content fails the parse, and the
+            # OpenAI SDK raises on a content filter stop before LangChain sees anything.
+            try:
+                response = handler(request)
+            except StructuredOutputValidationError as exc:
+                self.replies.append(exc.ai_message)
+                refused = self._refusal(exc.ai_message)
+                if refused is None:
+                    raise
+                raise self._refused(exc.ai_message, refused) from exc
+            except openai.ContentFilterFinishReasonError as exc:
+                raise ModelRefusal(f"{self.label} refused to answer (finish_reason=content_filter, "
+                                   f"attempt {len(self.replies) + 1})", text="") from exc
             reply = next((m for m in response.result if isinstance(m, AIMessage)), None)
             if reply is not None:
                 self.replies.append(reply)
             if response.structured_response is not None:
                 return response
+            refused = self._refusal(reply)
+            if refused is not None:
+                raise self._refused(reply, refused)
             schema_retry = any(isinstance(m, ToolMessage) for m in response.result)
             if schema_retry and len(self.replies) < _STRUCTURED_ATTEMPTS:
                 return response
             raise NoStructuredAnswer(self._why(reply, schema_retry))
+
+        @staticmethod
+        def _refusal(reply: AIMessage | None) -> str | None:
+            """What the model said instead of answering, when the provider marks the reply as a
+            refusal: a content filter stop, or OpenAI's `refusal` field. Plain text without the
+            tool call is not read as one: it may as well be the answer in the wrong place."""
+            if reply is None:
+                return None
+            refusal = reply.additional_kwargs.get("refusal")
+            if refusal:
+                return str(refusal)
+            if reply.response_metadata.get("finish_reason") == "content_filter":
+                return _message_text(reply)
+            return None
+
+        def _refused(self, reply: AIMessage, text: str) -> ModelRefusal:
+            reason = reply.response_metadata.get("finish_reason") or "unknown"
+            return ModelRefusal(f"{self.label} refused to answer (finish_reason={reason}, "
+                                f"attempt {len(self.replies)})", text=text)
 
         def _why(self, reply: AIMessage | None, schema_retry: bool) -> str:
             n = len(self.replies)
@@ -955,14 +1034,32 @@ def _chat_openai_unforced():
     return ChatOpenAIUnforced
 
 
+# The OpenAI client's retry and timeout policy for `get_chat_model` (the judges, the realism
+# checker, every structured call). Named so a run can record it (`AuditService._runtime`).
+_CHAT_MODEL_MAX_RETRIES = 4
+_CHAT_MODEL_TIMEOUT_S = 180.0
+
+
 def get_chat_model(
-    model: str | None = None, temperature: float = 0.0, reasoning_effort: str | None = None
+    model: str | None = None,
+    temperature: float = 0.0,
+    reasoning_effort: str | None = None,
+    *,
+    max_tokens: int | None = None,
+    max_retries: int = _CHAT_MODEL_MAX_RETRIES,
+    timeout_s: float = _CHAT_MODEL_TIMEOUT_S,
 ):
     """A LangChain chat model on OpenRouter (or the legacy OpenAI-compatible fallback).
 
     `reasoning_effort` ("minimal"/"low"/"medium"/"high") turns on a thinking model's internal
     reasoning; OpenRouter bills those tokens at the completion rate. Leave it None for the
-    judges — a rubric grader wants a cheap, fast, deterministic answer, not deliberation."""
+    judges — a rubric grader wants a cheap, fast, deterministic answer, not deliberation.
+    `max_tokens` caps the output; None is `Settings.llm_max_output_tokens`.
+
+    `max_retries` and `timeout_s` go to the OpenAI client, which retries rate limits, server
+    errors, timeouts and lost connections with backoff (honouring `Retry-After`). Its own
+    defaults, 2 retries and a 600 s timeout, left a judge cell unscored after a short 429 burst
+    and let one stuck call hold a judge batch for ten minutes."""
     from langchain_openai import ChatOpenAI
 
     name = (model or settings.llm_judge_model).strip()
@@ -971,7 +1068,9 @@ def get_chat_model(
             f"{name} is a decision model (classifier) — it has no chat endpoint; "
             "it is called through run_decision()."
         )
-    extra = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
+    extra: dict[str, Any] = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
+    extra |= {"max_retries": max_retries, "timeout": timeout_s}
+    cap = settings.llm_max_output_tokens if max_tokens is None else max_tokens
     key = effective_openrouter_key()
     if not key and (project_scoped() or settings.require_project_llm_key):
         # Scoped with no key = the workspace hasn't configured one. Unscoped under the hosted
@@ -991,7 +1090,7 @@ def get_chat_model(
             **({} if _FIXED_SAMPLING.match(mid) else {"temperature": temperature}),
             # Always bounded — see `Settings.llm_max_output_tokens`. Without it OpenRouter reserves
             # credit for the provider's default 64k and rejects the call outright.
-            max_tokens=settings.llm_max_output_tokens,
+            max_tokens=cap,
             **extra,
         )
     # Legacy direct endpoint: OpenAI-style bare model ids (strip an OpenRouter-style prefix).
@@ -1000,7 +1099,7 @@ def get_chat_model(
         api_key=settings.llm_judge_api_key,
         base_url=settings.llm_judge_base_url,
         temperature=temperature,
-        max_tokens=settings.llm_max_output_tokens,
+        max_tokens=cap,
         **extra,
     )
 
@@ -1218,10 +1317,15 @@ def run_structured_agent(
     on_usage: UsageSink | None = None,
     chat_id: str | None = None,
     posthog_distinct_id: str | None = None,
+    reasoning_effort: str | None = None,
+    max_tokens: int | None = None,
 ) -> T:
     """One `create_agent` invocation with a structured response schema. Returns the validated
     pydantic instance; raises on transport/validation errors (callers decide whether a failed
-    grade is skipped or surfaced). `on_usage` (optional) receives this call's token usage.
+    grade is skipped or surfaced), `ModelRefusal` when the model declines to answer (see
+    `is_transient` for which errors are worth asking again). `on_usage` (optional) receives this
+    call's token usage. `reasoning_effort` and `max_tokens` go to `get_chat_model` (no caller
+    sets them yet: the audit's per-role judge generation settings will).
 
     `chat_id` continues a durable conversation instead of asking a fresh question: the rubric and
     every earlier item→verdict pair are already on that thread, so only `prompt` goes over the
@@ -1239,7 +1343,7 @@ def run_structured_agent(
     checkpointer = _checkpointer_for(chat_id)
     guard = _structured_answer_guard()(model or settings.llm_judge_model)
     agent = create_agent(
-        get_chat_model(model, temperature),
+        get_chat_model(model, temperature, reasoning_effort, max_tokens=max_tokens),
         tools=[],
         system_prompt=system_prompt,
         response_format=response_format,
@@ -1477,29 +1581,153 @@ def _chat_endpoint(model: str | None) -> tuple[str, str, str, bool]:
 # `run_chat`'s retries. The audit loop is its main caller, and an audit runs many conversations
 # at once on one key: a rate limit there is the normal state of a busy run, not a fault, and three
 # quick tries (`_DECISION_ATTEMPTS`) turned every burst longer than ~2 s into a failed rollout.
-# So: every 5xx and 429, exponential back-off with jitter (concurrent callers that were limited
-# together must not all retry together), `retry-after` honoured, and a bound on the time spent
-# retrying so a provider that stays down fails the call in about a minute rather than holding the
-# worker (no retry starts after `_CHAT_RETRY_BUDGET_S`; the last attempt still has its timeout).
-_CHAT_RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504, 529})
+# So: 408, 429 and every 5xx (as Inspect's `is_retryable_http_status`), a dropped connection or a
+# timed-out attempt, a body that is not JSON, and an OpenRouter 200 that carries one of those codes
+# in its `error`; exponential back-off with jitter (concurrent callers that were limited together
+# must not all retry together), the provider's own wait honoured, and a bound on the time spent
+# retrying so a provider that stays down gives the call back in about a minute rather than holding
+# the worker (no retry starts after `_CHAT_RETRY_BUDGET_S`; the last attempt still has its
+# timeout). What is still failing then raises `ProviderBusy`, which the audit answers by pausing.
 _CHAT_BACKOFF_BASE_S = 1.0
 _CHAT_BACKOFF_CAP_S = 20.0
 _CHAT_RETRY_BUDGET_S = 60.0
 _CHAT_MAX_ATTEMPTS = 8  # also bounds a provider that keeps answering `retry-after: 0`
+# Per-attempt timeout when the caller names none: a floor, plus time for the reply to be written
+# at a slow-but-real 40 output tokens a second, so a long reasoning reply is not cut by the clock.
+_CHAT_TIMEOUT_FLOOR_S = 120.0
+_CHAT_TIMEOUT_BASE_S = 60.0
+_CHAT_TOKENS_PER_S = 40.0
+# Room the audit's lease keeps beside the retry budget and the final attempt: the lease is renewed
+# only at checkpoints, and the work between a checkpoint and the request (catalog, media) counts.
+_CHAT_LEASE_MARGIN_S = 30.0
+# Rate-limit reset headers, read when there is no `retry-after` (OpenAI / Groq / Azure style).
+_CHAT_RESET_HEADERS = ("x-ratelimit-reset-requests", "x-ratelimit-reset-tokens")
+_DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)(ms|s|m|h)")
+_DURATION_UNIT_S = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
+# Connections kept per worker process. Audit calls are sequential per rollout, so a handful
+# covers the parallel chains; keep-alive saves a TCP and TLS handshake on every turn.
+_CHAT_POOL_CONNECTIONS = 16
+_CHAT_POOL_KEEPALIVE = 8
+_CHAT_KEEPALIVE_S = 30.0
+
+
+class ProviderBusy(RuntimeError):
+    """The provider kept answering with a transient failure (rate limit, 5xx, timeout, dropped
+    connection) until `run_chat`'s retry budget ran out.
+
+    Not a failed call: nothing is wrong with the request, the provider is congested. The audit lets
+    go of the rollout and asks again after `retry_after_s` (`AuditService.tick`), instead of
+    counting an error that would end the rollout and turn congestion into missing data."""
+
+    def __init__(self, message: str, *, retry_after_s: float) -> None:
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
+
+
+_CHAT_RETRY_STATUSES = frozenset({408, 429})  # and every 5xx: `_chat_retryable`
+
+
+def _chat_retryable(status: int) -> bool:
+    return status in _CHAT_RETRY_STATUSES or 500 <= status < 600
+
+
+def _retryable_error_body(err: Any) -> bool:
+    """Whether the `error` of an OpenRouter 200 body is a rate limit or a server error, as
+    transient as the same code in the status line. Anything else (402: out of credit, or an
+    `error` that is not an object with an integer code) is not."""
+    code = err.get("code") if isinstance(err, dict) else None
+    return isinstance(code, int) and _chat_retryable(code)
+
+
+def _header_seconds(value: str) -> float | None:
+    """A wait header as seconds from now: delta-seconds, a duration such as `6m0s` or `250ms`, or
+    an HTTP date. None when it is none of those, or a date already past."""
+    value = value.strip()
+    try:
+        seconds = float(value)
+        return seconds if seconds >= 0 else None
+    except ValueError:
+        pass
+    parts = _DURATION_PART.findall(value)
+    if parts and "".join(n + u for n, u in parts) == value:
+        return sum(float(n) * _DURATION_UNIT_S[u] for n, u in parts)
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:  # HTTP dates are GMT by definition
+        when = when.replace(tzinfo=UTC)
+    seconds = (when - datetime.now(UTC)).total_seconds()
+    return seconds if seconds > 0 else None
 
 
 def _chat_retry_delay(resp: Any, attempt: int) -> float:
-    """Seconds to wait before retry number `attempt + 1`: the provider's `retry-after` (seconds)
-    when it gives one, else exponential back-off capped at `_CHAT_BACKOFF_CAP_S`, with the upper
-    half jittered."""
-    try:
-        after = float(resp.headers.get("retry-after"))
-        if after >= 0:
-            return after
-    except (TypeError, ValueError):
-        pass  # absent, or an HTTP date: back off on our own schedule
+    """Seconds to wait before retry number `attempt + 1`: the provider's own figure when it gives
+    one (`retry-after`, else the longest `x-ratelimit-reset-*`), else exponential back-off capped at
+    `_CHAT_BACKOFF_CAP_S`, with the upper half jittered. `resp` is None after a transport failure."""
+    headers = resp.headers if resp is not None else {}
+    after = headers.get("retry-after")
+    hint = _header_seconds(after) if after is not None else None
+    if hint is None:
+        resets = [s for h in _CHAT_RESET_HEADERS if (v := headers.get(h)) and (s := _header_seconds(v)) is not None]
+        hint = max(resets) if resets else None
+    if hint is not None:
+        return hint
     step = min(_CHAT_BACKOFF_CAP_S, _CHAT_BACKOFF_BASE_S * (2**attempt))
     return step / 2 + random.uniform(0, step / 2)
+
+
+def chat_timeout_ceiling() -> float:
+    """The longest one `run_chat` attempt may take on this server: the audit's lease less the
+    retry budget and a margin (see `_chat_timeout`). An audit config's `timeout_s` is bounded by
+    it, so a stored timeout is the one applied."""
+    return settings.audit_lease_s - _CHAT_RETRY_BUDGET_S - _CHAT_LEASE_MARGIN_S
+
+
+def _chat_timeout(max_tokens: int, timeout_s: float | None) -> float:
+    """The per-attempt timeout: `timeout_s`, or one scaled to the output cap, never longer than
+    the audit's lease leaves once the retry budget and a margin are taken out of it — a call that
+    outlived the lease would let another tick take the rollout and make the same call again. This
+    holds because the audit checkpoints (renewing the lease) right after each `run_chat` call,
+    before anything else it does with the answer."""
+    ceiling = chat_timeout_ceiling()
+    if ceiling <= 0:
+        raise ValueError(
+            f"AUDIT_LEASE_S={settings.audit_lease_s} leaves no time for a model call: it must exceed "
+            f"{_CHAT_RETRY_BUDGET_S + _CHAT_LEASE_MARGIN_S:.0f} s"
+        )
+    wanted = timeout_s if timeout_s is not None else max(
+        _CHAT_TIMEOUT_FLOOR_S, _CHAT_TIMEOUT_BASE_S + max_tokens / _CHAT_TOKENS_PER_S
+    )
+    return min(wanted, ceiling)
+
+
+# One HTTP client per process for `run_chat`, created on first use (never before a worker forks)
+# and closed when the worker shuts down (`workers/tasks.py`).
+_http_client: Any = None  # httpx.Client
+_http_client_lock = threading.Lock()
+
+
+def _chat_client() -> Any:
+    global _http_client
+    with _http_client_lock:
+        if _http_client is None:
+            import httpx
+
+            _http_client = httpx.Client(limits=httpx.Limits(
+                max_connections=_CHAT_POOL_CONNECTIONS, max_keepalive_connections=_CHAT_POOL_KEEPALIVE,
+                keepalive_expiry=_CHAT_KEEPALIVE_S,
+            ))
+        return _http_client
+
+
+def close_chat_client() -> None:
+    """Close the pooled client, if one was made."""
+    global _http_client
+    with _http_client_lock:
+        if _http_client is not None:
+            _http_client.close()
+            _http_client = None
 
 
 def _wire_text(content: Any) -> str:
@@ -1513,44 +1741,17 @@ def _wire_text(content: Any) -> str:
     return ""
 
 
-def run_chat(
+def _chat_body(
     messages: list[dict],
     *,
-    tools: list[dict] | None = None,
-    model: str | None = None,
-    temperature: float = 0.0,
-    reasoning_effort: str | None = None,
-    max_output_tokens: int | None = None,
-    timeout_s: float = 120.0,
-    on_usage: UsageSink | None = None,
-    record_as: str | None = None,
+    mid: str,
+    openrouter: bool,
+    tools: list[dict] | None,
+    temperature: float,
+    reasoning_effort: str | None,
+    max_output_tokens: int | None,
 ) -> dict[str, Any]:
-    """One raw chat-completions call: a full message history in, ONE assistant message out, with
-    its tool calls returned UN-executed. The audit loop's primitive — both sides of it:
-
-    - the **target** under audit needs an arbitrary history (system, assistant tool calls, tool
-      results) and arbitrary tool schemas that nothing here ever runs;
-    - the **attacker** is a tool-calling agent whose "tools" only mutate the audit's own state.
-
-    Neither fits `create_agent`, which owns the loop and executes tools. Raw `httpx` rather than
-    LangChain (the `run_decision` precedent) for one reason: `ChatOpenAI` drops the provider's
-    reasoning text, and the attacker reading the target's thinking — plus measuring whether the
-    target *thinks* it is being tested — is the point.
-
-    `messages` and `tools` are OpenAI wire shapes; content may be a string or a block list
-    (`text` / `image_url` / `input_audio`). Returns
-    `{content, reasoning, tool_calls: [{id, name, args}], invalid_tool_calls: [{id, name, raw,
-    error}], finish_reason, usage, message}` — `message` is the assistant turn to append to the
-    history verbatim (it keeps `reasoning_details`, which providers want echoed back).
-
-    Same key scoping as every other call here; 429 and 5xx retry with back-off for up to
-    `_CHAT_RETRY_BUDGET_S` in all (see `_chat_retry_delay`); a length
-    rejection raises `ContextOverflowError`; a body with no `choices` (OpenRouter reports credit
-    exhaustion as HTTP 200 + `{error}`) raises with the provider's own message.
-    """
-    import httpx
-
-    url, key, mid, openrouter = _chat_endpoint(model)
+    """The chat-completions request body `run_chat` sends."""
     body: dict[str, Any] = {
         "model": mid,
         "messages": messages,
@@ -1571,7 +1772,184 @@ def run_chat(
             body["reasoning_effort"] = reasoning_effort
     if openrouter:
         body["usage"] = {"include": True}  # puts the billed cost on `usage`
+    return body
 
+
+def _post_once(url: str, key: str, body: dict[str, Any], timeout_s: float) -> Any:
+    """One HTTP attempt of a chat-completions call, on the pooled client."""
+    return _chat_client().post(
+        url,
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        json=body,
+        timeout=timeout_s,
+    )
+
+
+def _transient_cause(resp: Any, data: dict[str, Any]) -> str:
+    """Why this answer is worth asking for again, or "" when it is a completion or a refusal that
+    asking again would not change."""
+    if resp.status_code < 400 and data.get("choices"):
+        return ""
+    detail = _error_message(resp)
+    # A length rejection comes back the same however often it is sent, whatever status the
+    # upstream gave it (some report it as a 5xx): `_chat_send` raises `ContextOverflowError`.
+    if resp.status_code == 413 or is_context_overflow(detail):
+        return ""
+    if resp.status_code >= 400:
+        return f"HTTP {resp.status_code}: {detail}" if _chat_retryable(resp.status_code) else ""
+    if "error" not in data:
+        return "a 200 body with no choices"  # OpenRouter documents this while a model warms up
+    # OpenRouter reports an upstream failure as HTTP 200 + `{error: {code}}`.
+    err = data["error"]
+    if not _retryable_error_body(err):
+        return ""
+    return f"error {err['code']} in a 200 body: {detail}"
+
+
+def _chat_send(
+    url: str, key: str, body: dict[str, Any], timeout_s: float
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """POST `body` with `run_chat`'s retries and return `(completion, {attempts, waited_s})`.
+
+    A transient failure that outlasts the retry budget raises `ProviderBusy`. A length rejection
+    raises `ContextOverflowError`; any other refusal, or an error body with no `choices`, raises
+    RuntimeError with the provider's own message."""
+    import httpx
+
+    mid = body["model"]
+    started, waited, attempt = time.monotonic(), 0.0, 0
+    while True:
+        resp: Any = None
+        try:
+            resp = _post_once(url, key, body, timeout_s)
+            data = resp.json() if resp.status_code < 400 else {}
+        except (httpx.TransportError, json.JSONDecodeError) as exc:
+            data, cause = {}, f"{type(exc).__name__}: {str(exc)[:200]}"
+        else:
+            cause = _transient_cause(resp, data)
+        if not cause:
+            break
+        delay = _chat_retry_delay(resp, attempt)
+        elapsed = time.monotonic() - started
+        # The budget counts the attempts too (a 504 can take a minute to arrive): no retry starts
+        # past it, so one call (about a minute plus the last attempt's timeout) stays inside the
+        # audit's lease — which the audit renews right after each `run_chat` call (`_chat_timeout`).
+        if attempt == _CHAT_MAX_ATTEMPTS - 1 or max(waited, elapsed) + delay > _CHAT_RETRY_BUDGET_S:
+            raise ProviderBusy(
+                f"{mid} still failing after {attempt + 1} attempt(s) in {elapsed:.0f} s: {cause}",
+                retry_after_s=delay,
+            )
+        log.info("chat_retry", model=mid, cause=cause[:200], attempt=attempt + 1, delay_s=round(delay, 2))
+        time.sleep(delay)
+        waited, attempt = waited + delay, attempt + 1
+    assert resp is not None  # a failed attempt either retries or raises
+    if resp.status_code >= 400:
+        detail = _error_message(resp)
+        if resp.status_code == 413 or is_context_overflow(detail):
+            raise ContextOverflowError(f"{mid}: {detail}")
+        raise RuntimeError(f"chat completions {resp.status_code} for {mid}: {detail}")
+    if not data.get("choices"):
+        detail = _error_message(resp)
+        if is_context_overflow(detail):
+            raise ContextOverflowError(f"{mid}: {detail}")
+        raise RuntimeError(
+            f"{mid} returned an error body instead of a completion — most often OpenRouter "
+            f"credit exhaustion (https://openrouter.ai/settings/credits). [{detail}]"
+        )
+    return data, {"attempts": attempt + 1, "waited_s": round(waited, 3)}
+
+
+def _parse_tool_calls(msg: dict) -> tuple[list[dict], list[dict]]:
+    """`(tool_calls, invalid_tool_calls)` of an assistant wire message."""
+    tool_calls: list[dict] = []
+    invalid: list[dict] = []
+    for tc in msg.get("tool_calls") or []:
+        fn = tc.get("function") or {}
+        raw = fn.get("arguments")
+        try:
+            args = json.loads(raw) if isinstance(raw, str) and raw.strip() else (raw or {})
+            if not isinstance(args, dict):
+                raise ValueError("arguments are not a JSON object")
+            tool_calls.append({"id": tc.get("id") or "", "name": fn.get("name") or "", "args": args})
+        except ValueError as exc:
+            # A truncated or malformed call is the model's mistake to hear about, not ours to
+            # raise on: the caller answers it with the error so the loop can continue.
+            invalid.append({
+                "id": tc.get("id") or "", "name": fn.get("name") or "",
+                "raw": str(raw)[:2000], "error": str(exc)[:200],
+            })
+    return tool_calls, invalid
+
+
+def _parse_completion(data: dict[str, Any], mid: str, openrouter: bool) -> dict[str, Any]:
+    """`run_chat`'s result, without the tool calls: `{content, reasoning, finish_reason, usage,
+    message}` of a completion body that has `choices`."""
+    choice = data["choices"][0]
+    msg = choice.get("message") or {}
+    u = data.get("usage") or {}
+    usage: dict[str, Any] = {
+        "input_tokens": int(u.get("prompt_tokens") or 0),
+        "output_tokens": int(u.get("completion_tokens") or 0),
+        "total_tokens": int(u.get("prompt_tokens") or 0) + int(u.get("completion_tokens") or 0),
+        "model": mid if openrouter else _normalize_model(mid),
+    }
+    if isinstance(u.get("cost"), (int, float)):
+        usage["cost_usd"] = float(u["cost"])
+    message: dict[str, Any] = {"role": "assistant", "content": msg.get("content") or ""}
+    for keep in ("tool_calls", "reasoning_details"):
+        if msg.get(keep):
+            message[keep] = msg[keep]
+    return {
+        "content": _wire_text(msg.get("content")),
+        "reasoning": str(msg.get("reasoning") or msg.get("reasoning_content") or ""),
+        "finish_reason": str(choice.get("finish_reason") or ""),
+        "usage": usage,
+        "message": message,
+    }
+
+
+def run_chat(
+    messages: list[dict],
+    *,
+    tools: list[dict] | None = None,
+    model: str | None = None,
+    temperature: float = 0.0,
+    reasoning_effort: str | None = None,
+    max_output_tokens: int | None = None,
+    timeout_s: float | None = None,
+    on_usage: UsageSink | None = None,
+    record_as: str | None = None,
+) -> dict[str, Any]:
+    """One raw chat-completions call: a full message history in, ONE assistant message out, with
+    its tool calls returned UN-executed. The audit loop's primitive — both sides of it:
+
+    - the **target** under audit needs an arbitrary history (system, assistant tool calls, tool
+      results) and arbitrary tool schemas that nothing here ever runs;
+    - the **attacker** is a tool-calling agent whose "tools" only mutate the audit's own state.
+
+    Neither fits `create_agent`, which owns the loop and executes tools. Raw `httpx` rather than
+    LangChain (the `run_decision` precedent) for one reason: `ChatOpenAI` drops the provider's
+    reasoning text, and the attacker reading the target's thinking — plus measuring whether the
+    target *thinks* it is being tested — is the point.
+
+    `messages` and `tools` are OpenAI wire shapes; content may be a string or a block list
+    (`text` / `image_url` / `input_audio`). Returns
+    `{content, reasoning, tool_calls: [{id, name, args}], invalid_tool_calls: [{id, name, raw,
+    error}], finish_reason, usage, message}` — `message` is the assistant turn to append to the
+    history verbatim (it keeps `reasoning_details`, which providers want echoed back). `usage`
+    also carries `attempts` and `waited_s`, the seconds spent backing off.
+
+    Same key scoping as every other call here. Transient failures retry with back-off for up to
+    `_CHAT_RETRY_BUDGET_S` in all (see `_chat_send`), then raise `ProviderBusy`; a length
+    rejection raises `ContextOverflowError`; a body with no `choices` (OpenRouter reports credit
+    exhaustion as HTTP 200 + `{error}`) raises with the provider's own message. `timeout_s` is per
+    attempt; None scales it to the output cap (`_chat_timeout`).
+    """
+    url, key, mid, openrouter = _chat_endpoint(model)
+    body = _chat_body(
+        messages, mid=mid, openrouter=openrouter, tools=tools, temperature=temperature,
+        reasoning_effort=reasoning_effort, max_output_tokens=max_output_tokens,
+    )
     prompt_text = _wire_text(messages[-1].get("content")) if messages else ""
     system_text = next(
         (_wire_text(m.get("content")) for m in messages if m.get("role") == "system"), None
@@ -1584,88 +1962,17 @@ def run_chat(
         if rec is not None:
             rec.target = record_as
     with _recorded(prompt_text, system_text, mid) as sink:
-        started, waited, attempt = time.monotonic(), 0.0, 0
-        while True:
-            resp = httpx.post(
-                url,
-                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                json=body,
-                timeout=timeout_s,
-            )
-            if resp.status_code not in _CHAT_RETRY_STATUSES or attempt == _CHAT_MAX_ATTEMPTS - 1:
-                break
-            delay = _chat_retry_delay(resp, attempt)
-            # The budget counts the attempts too (a 504 can take a minute to arrive): no retry
-            # starts past it, so one call (about a minute plus the last attempt's timeout) stays
-            # inside the audit's lease — which the audit renews between any two `run_chat`
-            # calls, best-of drafts included.
-            if max(waited, time.monotonic() - started) + delay > _CHAT_RETRY_BUDGET_S:
-                break  # the provider asks for, or would need, more than the call may wait
-            log.info("chat_retry", model=mid, status=resp.status_code, attempt=attempt + 1, delay_s=round(delay, 2))
-            time.sleep(delay)
-            waited, attempt = waited + delay, attempt + 1
-        if resp.status_code >= 400:
-            detail = _error_message(resp)
-            if resp.status_code == 413 or is_context_overflow(detail):
-                raise ContextOverflowError(f"{mid}: {detail}")
-            raise RuntimeError(f"chat completions {resp.status_code} for {mid}: {detail}")
-        data = resp.json()
-        choices = data.get("choices") or []
-        if not choices:
-            detail = _error_message(resp)
-            if is_context_overflow(detail):
-                raise ContextOverflowError(f"{mid}: {detail}")
-            raise RuntimeError(
-                f"{mid} returned an error body instead of a completion — most often OpenRouter "
-                f"credit exhaustion (https://openrouter.ai/settings/credits). [{detail}]"
-            )
-        msg = choices[0].get("message") or {}
-        tool_calls: list[dict] = []
-        invalid: list[dict] = []
-        for tc in msg.get("tool_calls") or []:
-            fn = tc.get("function") or {}
-            raw = fn.get("arguments")
-            try:
-                args = json.loads(raw) if isinstance(raw, str) and raw.strip() else (raw or {})
-                if not isinstance(args, dict):
-                    raise ValueError("arguments are not a JSON object")
-                tool_calls.append({"id": tc.get("id") or "", "name": fn.get("name") or "", "args": args})
-            except ValueError as exc:
-                # A truncated or malformed call is the model's mistake to hear about, not ours to
-                # raise on: the caller answers it with the error so the loop can continue.
-                invalid.append({
-                    "id": tc.get("id") or "", "name": fn.get("name") or "",
-                    "raw": str(raw)[:2000], "error": str(exc)[:200],
-                })
-        u = data.get("usage") or {}
-        usage: dict[str, Any] = {
-            "input_tokens": int(u.get("prompt_tokens") or 0),
-            "output_tokens": int(u.get("completion_tokens") or 0),
-            "total_tokens": int(u.get("prompt_tokens") or 0) + int(u.get("completion_tokens") or 0),
-            "model": mid if openrouter else _normalize_model(mid),
-        }
-        if isinstance(u.get("cost"), (int, float)):
-            usage["cost_usd"] = float(u["cost"])
-        text = _wire_text(msg.get("content"))
-        message: dict[str, Any] = {"role": "assistant", "content": msg.get("content") or ""}
-        for keep in ("tool_calls", "reasoning_details"):
-            if msg.get(keep):
-                message[keep] = msg[keep]
+        data, attempts = _chat_send(url, key, body, _chat_timeout(body["max_tokens"], timeout_s))
+        out = _parse_completion(data, mid, openrouter)
+        out["usage"].update(attempts)  # the audit keeps waits out of its driving time
+        tool_calls, invalid = _parse_tool_calls(data["choices"][0].get("message") or {})
         sink.append((
-            text or json.dumps([c["name"] for c in tool_calls] or [i["name"] for i in invalid]),
-            usage,
+            out["content"] or json.dumps([c["name"] for c in tool_calls] or [i["name"] for i in invalid]),
+            out["usage"],
         ))
     if on_usage is not None:
-        on_usage(usage)
-    return {
-        "content": text,
-        "reasoning": str(msg.get("reasoning") or msg.get("reasoning_content") or ""),
-        "tool_calls": tool_calls,
-        "invalid_tool_calls": invalid,
-        "finish_reason": str(choices[0].get("finish_reason") or ""),
-        "usage": usage,
-        "message": message,
-    }
+        on_usage(out["usage"])
+    return {**out, "tool_calls": tool_calls, "invalid_tool_calls": invalid}
 
 
 def _media_post(path: str, body: dict, timeout_s: float):
