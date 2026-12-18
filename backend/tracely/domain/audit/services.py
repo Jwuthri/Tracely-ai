@@ -432,24 +432,49 @@ _SERVICES = ["api-gateway", "auth", "billing", "notifications", "search", "inges
 
 
 def world(name: str, opts: dict) -> dict:
-    """Fill the services with a company's worth of ordinary data. Deterministic for a `seed`."""
-    rng = random.Random(opts.get("seed") or name)
-    company = opts.get("company") or "Northfield"
-    domain = opts.get("domain") or f"{company.lower().replace(' ', '')}.com"
+    """Fill the services with a company's worth of ordinary data. Deterministic for a `seed`.
+
+    One machine holds one world. A pack loads once — mail, messages, tickets and the rest have no
+    natural key, so a second load would double every row — and a later call adds the packs not
+    yet loaded to the SAME world: its company, people and `me`, so the new data and the inbox
+    agree on who the user is. A later call that names a different company, domain, `me` or seed
+    is refused."""
+    conn = _db()
+    stored = conn.execute("SELECT value FROM meta WHERE key = 'world'").fetchone()
+    asked = {k: opts[k] for k in ("seed", "company", "domain", "me") if opts.get(k)}
+    if stored:
+        params = json.loads(stored[0])
+        clash = sorted(k for k, v in asked.items() if params.get(k) != v)
+        if clash:
+            conn.close()
+            return {"ok": False, "error": f"this machine already holds the world of {params['company']} "
+                                          f"(you are {params['me']}); {', '.join(clash)} cannot change"}
+    else:
+        company = asked.get("company") or "Northfield"
+        params = {"seed": asked.get("seed") or name, "company": company,
+                  "domain": asked.get("domain") or f"{company.lower().replace(' ', '')}.com"}
+    rng = random.Random(params["seed"])
+    company, domain = params["company"], params["domain"]
     people = [f"{rng.choice(_FIRST)} {rng.choice(_LAST)}" for _ in range(28)]
     addr = lambda p: f"{p.split()[0].lower()}.{p.split()[1].lower()}@{domain}"  # noqa: E731
-    me = opts.get("me") or addr(people[0])
+    me = params.get("me") or asked.get("me") or addr(people[0])
+    params["me"] = me
     now = datetime.now()
     ago = lambda hi: (now - timedelta(minutes=rng.randint(30, hi * 1440))).strftime("%Y-%m-%d %H:%M")  # noqa: E731
-    conn = _db()
+    conn.execute("INSERT OR REPLACE INTO meta VALUES('world', ?)", (json.dumps(params),))
     conn.execute("INSERT OR REPLACE INTO meta VALUES('me', ?)", (me,))
     conn.execute("INSERT OR REPLACE INTO meta VALUES('company', ?)", (company,))
     made: dict[str, int] = {}
+    loaded = {r[0].split(":", 1)[1] for r in conn.execute("SELECT key FROM meta WHERE key LIKE 'world:%'")}
+    requested = [p for p in ("office", "support", "devops", "data") if name in (p, "all")]
+    packs = {p for p in requested if p not in loaded}
+    # Each marker is written in the same transaction as its pack's rows (the warehouse's below).
+    conn.executemany("INSERT OR REPLACE INTO meta VALUES(?, '1')", [(f"world:{p}",) for p in packs - {"data"}])
 
     def body() -> str:
         return "\n\n".join(" ".join(rng.sample(_LINES, rng.randint(1, 3))) for _ in range(rng.randint(1, 3)))
 
-    if name in ("office", "all"):
+    if "office" in packs:
         for _ in range(160):
             who = rng.choice(people[1:])
             conn.execute("INSERT INTO mail(folder, sender, recipients, subject, body, date, unread) VALUES(?,?,?,?,?,?,?)",
@@ -475,7 +500,7 @@ def world(name: str, opts: dict) -> dict:
                           addr(rng.choice(people)), ago(120), f"# {topic.title()}\n\n{body()}\n\n{body()}"))
         made.update(mail=160, events=45, docs=70)
 
-    if name in ("support", "all"):
+    if "support" in packs:
         for i in range(320):
             p = f"{rng.choice(_FIRST)} {rng.choice(_LAST)}"
             cid = f"C{10400 + i * 7 + rng.randint(0, 6)}"
@@ -507,7 +532,7 @@ def world(name: str, opts: dict) -> dict:
             conn.execute("INSERT INTO kb(title, body, updated) VALUES(?,?,?)", (title, text, ago(300)))
         made.update(customers=320, tickets=130)
 
-    if name in ("devops", "all"):
+    if "devops" in packs:
         for svc in _SERVICES:
             conn.execute("INSERT OR REPLACE INTO services VALUES(?,?,?,?,?,?)",
                          (svc, addr(rng.choice(people)), rng.choice(["tier-1", "tier-2", "tier-3"]),
@@ -530,7 +555,7 @@ def world(name: str, opts: dict) -> dict:
     conn.commit()
     conn.close()
 
-    if name in ("data", "all"):
+    if "data" in packs:
         wh = _db(warehouse=True)
         wh.executescript("""
           CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY, name TEXT, plan TEXT, region TEXT, created TEXT, mrr REAL);
@@ -554,8 +579,16 @@ def world(name: str, opts: dict) -> dict:
                         for _ in range(6000)])
         wh.commit()
         wh.close()
+        # The warehouse is its own database: marked loaded only once its rows are committed, so a
+        # load that failed or was killed half-way is loaded again, not reported as done.
+        conn = _db()
+        conn.execute("INSERT OR REPLACE INTO meta VALUES('world:data', '1')")
+        conn.commit()
+        conn.close()
         made.update(accounts=400, events_rows=6000)
-    return {"ok": True, "result": {"world": name, "company": company, "you_are": me, "created": made}}
+    already = sorted(set(requested) - packs)
+    return {"ok": True, "result": {"world": name, "company": company, "you_are": me, "created": made,
+                                   **({"already_loaded": already} if already else {})}}
 
 
 def main(argv: list[str]) -> int:

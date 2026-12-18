@@ -6,12 +6,18 @@ Pure HTTP shaping — Postgres through `infrastructure.db.repositories`, the run
 Who may do what follows the ingest-key rule ("a leaked CI key must cost traces, not the
 workspace"): writing or deleting an audit or its seeds is `require_user`, because an audit's
 config is where its budget ceiling lives. STARTING a run stays open to an ingest key — CI will
-need it — but a run can never be given more than the audit's configured budget.
+need it — the way every other spending route (scenario gates, evaluator runs, meta-analysis) is
+open to it within bounds a person set. So a machine principal runs the audit exactly as a person
+configured it, or less of it: its enabled seeds, at most its reps and its budget, in measure
+mode. Running disabled seeds, more repetitions, or explore mode (whose deepen pass writes seeds
+into the audit) is a person's call. An ingest key may stop the runs an ingest key started;
+a run a person started is a person's to stop.
 """
 
 from __future__ import annotations
 
 import base64
+import math
 import re
 import uuid
 from typing import Any
@@ -19,11 +25,12 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Response
 from starlette.concurrency import run_in_threadpool
 
-from tracely.api.auth import get_project_id, require_user
+from tracely.api.auth import get_principal, get_project_id, require_user
+from tracely.auth import Principal
 from tracely.config import settings
 from tracely.domain.audit import dimensions as audit_catalog
 from tracely.domain.audit import media
-from tracely.domain.audit.config import normalize, resolved_dimensions
+from tracely.domain.audit.config import MAX_REPS, normalize, resolved_dimensions
 from tracely.infrastructure.blob import s3 as blobstore
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
@@ -41,9 +48,14 @@ def _iso(dt) -> str | None:
 
 
 def _run_dict(run: AuditRun) -> dict[str, Any]:
+    budget = run.budget_usd
     return {
         "id": run.id, "audit_id": run.audit_id, "status": run.status, "mode": run.mode,
-        "budget_usd": run.budget_usd, "spend_usd": round(float(run.spend_usd or 0), 4),
+        # A NaN stored before `start_run` validated budgets cannot be encoded as JSON (Starlette
+        # refuses NaN), and one such run would 500 every page that lists it.
+        "budget_usd": budget if budget is None or math.isfinite(budget) else None,
+        "spend_usd": round(float(run.spend_usd or 0), 4),
+        "created_by": run.created_by,
         "total": run.total, "done": run.done, "summary": run.summary or {},
         "created_at": _iso(run.created_at), "finished_at": _iso(run.finished_at),
     }
@@ -439,23 +451,79 @@ def _enqueue(run_id: str, rollouts: int) -> None:
         audit_tick_task.apply_async((run_id,))
 
 
+def _spend_number(body: dict, key: str) -> float | None:
+    """A number that controls spend, from a run request. Absent or null means "the audit's own";
+    anything else must be finite and above zero. `float()` alone accepts "nan", and a NaN budget
+    is no budget at all: every brake has the form `spend >= budget * share`, which NaN never is."""
+    raw = body.get(key)
+    if raw is None:
+        return None
+    try:
+        if isinstance(raw, bool):
+            raise ValueError
+        value = float(raw)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail=f"{key} must be a number") from None
+    except OverflowError:  # a JSON integer beyond float range
+        value = math.inf
+    if not math.isfinite(value) or value <= 0:
+        raise HTTPException(status_code=400, detail=f"{key} must be a finite number above 0")
+    return value
+
+
+def _machine_bounds(s, project_id: str, audit_id: str, *, reps: int | None,
+                    seed_ids: list[str] | None, mode: str) -> None:
+    """What an ingest key may ask of a run: the audit as a person configured it, or less of it
+    (module docstring). Raises 403 for anything more."""
+    audit = repo.audit_get(s, project_id, audit_id)
+    if audit is None:
+        raise LookupError("audit not found")
+    if mode == "explore":
+        raise HTTPException(status_code=403, detail=(
+            "an ingest key starts measure runs only: an explore run writes new seeds into the "
+            "audit, so a signed-in user starts it"))
+    try:
+        configured = int(normalize(audit.config)["limits"]["reps"])
+    except ValueError:
+        return  # `start_run` refuses an invalid config with its own message
+    if reps is not None and reps > configured:
+        raise HTTPException(status_code=403, detail=(
+            f"an ingest key can run at most the audit's own {configured} repetition(s); "
+            "a signed-in user can run more"))
+    if seed_ids:
+        enabled = {x.id for x in repo.audit_seeds_list(s, audit_id) if x.enabled}
+        if not set(seed_ids) <= enabled:
+            raise HTTPException(status_code=403, detail=(
+                "an ingest key can run only the audit's enabled seeds; "
+                "a signed-in user enables a seed or runs it"))
+
+
 @router.post("/audits/{audit_id}/runs")
 async def start_run(
-    audit_id: str, project_id: str = Depends(get_project_id), body: dict = Body(default={})
+    audit_id: str, principal: Principal = Depends(get_principal), body: dict = Body(default={})
 ):
     """Start a run. Returns at once with the run id; the worker advances it in slices."""
+    project_id = principal.project_id
     seed_ids = body.get("seed_ids")
     if seed_ids is not None and not isinstance(seed_ids, list):
         raise HTTPException(status_code=400, detail="seed_ids must be a list")
+    ids = [str(x) for x in seed_ids] if seed_ids else None
+    budget_usd = _spend_number(body, "budget_usd")
+    reps_raw = _spend_number(body, "reps")
+    if reps_raw is not None and (reps_raw != int(reps_raw) or reps_raw > MAX_REPS):
+        raise HTTPException(status_code=400, detail=f"reps must be a whole number from 1 to {MAX_REPS}")
+    reps = int(reps_raw) if reps_raw is not None else None
+    mode = str(body.get("mode") or "measure")
 
     def work():
         with SyncSessionLocal() as s:
+            # No role = a machine principal. Dev mode's ingest key acts as OWNER, as everywhere.
+            if principal.role is None:
+                _machine_bounds(s, project_id, audit_id, reps=reps, seed_ids=ids, mode=mode)
             run = AuditService(s).start_run(
-                project_id, audit_id,
-                seed_ids=[str(x) for x in seed_ids] if seed_ids else None,
-                reps=int(body["reps"]) if body.get("reps") else None,
-                budget_usd=float(body["budget_usd"]) if body.get("budget_usd") else None,
-                mode=str(body.get("mode") or "measure"),
+                project_id, audit_id, seed_ids=ids, reps=reps, budget_usd=budget_usd, mode=mode,
+                # So a run a leaked key started can be told apart from a member's click.
+                created_by=f"user:{principal.user_id}" if principal.user_id else "ingest-key",
             )
             return _run_dict(run)
 
@@ -491,10 +559,22 @@ async def get_run(run_id: str, project_id: str = Depends(get_project_id)):
     return out
 
 
-@router.post("/audit-runs/{run_id}/cancel", dependencies=[Depends(require_user)])
-async def cancel_run(run_id: str, project_id: str = Depends(get_project_id)):
+@router.post("/audit-runs/{run_id}/cancel")
+async def cancel_run(run_id: str, principal: Principal = Depends(get_principal)):
+    """Stop a run. A CI job or an MCP agent that started a wrong run must be able to stop it
+    without waiting for a person to notice, so an ingest key may cancel the runs an ingest key
+    started. A cancel cannot be undone and wastes what the run already spent, so a run a person
+    started (or one from before runs recorded who started them) is a person's to stop."""
+    project_id = principal.project_id
+
     def work():
         with SyncSessionLocal() as s:
+            if principal.role is None:
+                run = repo.audit_run_get(s, project_id, run_id)
+                if run is not None and run.created_by != "ingest-key":
+                    raise HTTPException(status_code=403, detail=(
+                        "an ingest key can cancel only runs an ingest key started; "
+                        "a signed-in user cancels this one"))
             run = AuditService(s).cancel_run(project_id, run_id)
             return _run_dict(run) if run else None
 

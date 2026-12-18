@@ -20,6 +20,9 @@ type Evaluator = {
   agreement: number;
   false_pass: number;
   false_fail: number;
+  human_fail: number;
+  human_pass: number;
+  judge_pass: number;
 };
 
 type QueueRow = {

@@ -2,6 +2,7 @@ import { DocLink } from "@/app/components/DocLink";
 import { CopyId } from "@/app/components/CopyId";
 import { LlmKeyPanel } from "@/app/components/LlmKeyPanel";
 import { AssistantModelPanel } from "@/app/components/AssistantModelPanel";
+import { ProjectModelsPanel } from "@/app/components/ProjectModelsPanel";
 import { getMe } from "@/app/lib/auth";
 
 function mask(k: string) {
@@ -41,6 +42,7 @@ export default async function ApiKeysPage() {
       </section>
 
       <LlmKeyPanel />
+      <ProjectModelsPanel />
       <AssistantModelPanel />
 
       <section className="card p-5">

@@ -18,6 +18,8 @@ export type TurnRequest = {
   path: string;
   /** What the current page shares about itself (see `pageContext.ts`); this turn only. */
   context?: unknown;
+  /** The voice model wrote `message`: the server lets this turn confirm no proposed action. */
+  voice?: boolean;
 };
 
 // POST the turn and invoke `onEvent` per frame. Resolves when the stream ends; rejects on a

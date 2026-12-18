@@ -392,6 +392,19 @@ class ProjectMilestone(Base):
     meta: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
+class ProjectModel(Base):
+    """A model a workspace added to its own model list from OpenRouter's catalog (migration
+    0044) — on top of the built-in list (`provider._CURATED_MODELS`), in every model picker.
+    Removing a row never touches what already names the model: a column or audit on it keeps
+    running on it."""
+
+    __tablename__ = "project_models"
+
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), primary_key=True)
+    model_id: Mapped[str] = mapped_column(String(128), primary_key=True)  # an OpenRouter id
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class EvaluationSuiteCase(Base):
     __tablename__ = "evaluation_suite_cases"
 
@@ -945,7 +958,8 @@ class AuditRun(Base):
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
     status: Mapped[str] = mapped_column(String(16), default="RUNNING")  # RUNNING|DONE|CANCELLED
     mode: Mapped[str] = mapped_column(String(16), default="measure")
-    # Explore runs: 0 = first pass, 1 = the deepen pass has been planned (migration 0042).
+    # Explore runs: 0 = first pass, 1 = the deepen pass has been written in, 2 = it is being
+    # written (migration 0042; see `AuditService._deepen`).
     stage: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     config: Mapped[dict] = mapped_column(JSON, default=dict)
     budget_usd: Mapped[float] = mapped_column(Float, default=0.0)

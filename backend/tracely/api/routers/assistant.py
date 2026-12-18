@@ -74,6 +74,9 @@ class ChatBody(BaseModel):
     # What that page chose to share about itself (the alert editor's unsaved rule). Capped so a
     # page can't paste a workspace into every turn.
     context: dict | None = None
+    # Sent by the voice path: the realtime model wrote `message`, so this turn cannot confirm an
+    # action the assistant proposed (`assistant_service.answer_stream`).
+    voice: bool = False
 
     @field_validator("context")
     @classmethod
@@ -128,6 +131,7 @@ async def chat(
         path=body.path,
         context=body.context,
         headers=auth_headers_from(request.headers),
+        spoken=body.voice,
     )
 
     async def gen():

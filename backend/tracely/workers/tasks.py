@@ -585,8 +585,10 @@ def audit_watchdog_task(self) -> dict:
 
     A tick only re-enqueues itself when it returns; a worker killed mid-slice (every deploy) takes
     the chain with it, and the broker would not redeliver for hours. A RUNNING run that has not
-    checkpointed for `AUDIT_STALE_S` gets one fresh tick — harmless if a chain is in fact alive,
-    because the parallel cap is enforced where a rollout is claimed, not here.
+    checkpointed for `AUDIT_STALE_S` gets as many fresh ticks as it may have chains — one would
+    leave the run on a single chain for the rest of its life. Harmless if a chain is in fact alive,
+    because the parallel cap is enforced where a rollout is claimed, not here: a tick that finds
+    nothing to claim ends.
     """
     import time
 
@@ -595,7 +597,8 @@ def audit_watchdog_task(self) -> dict:
     with SyncSessionLocal() as s:
         stale = repositories.audit_runs_stale(s, now=time.time(), stale_s=settings.audit_stale_s)
     for run_id in stale:
-        audit_tick_task.apply_async((run_id,))
+        for _ in range(max(1, settings.audit_max_parallel)):
+            audit_tick_task.apply_async((run_id,))
     if stale:
         log.info("audit_runs_restarted", runs=stale)
     return {"restarted": stale}

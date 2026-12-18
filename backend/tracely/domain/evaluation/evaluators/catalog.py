@@ -38,7 +38,7 @@ INTENTS = [
 # Jev's 32k-token budget are graded by `_FALLBACK` answering the same question under the same
 # label schema, on the templates whose state can grow without bound (`@CURRENT_STEPS`); the
 # others are clipped transcripts/turns that always fit.
-_JEV = {"model": "typesafe/jev-1.13"}
+_JEV = {"model": "typesafe/jev-1.14"}
 _FALLBACK = "openai/gpt-6-luna"
 
 # One turn with its evidence — the state for judges that must check the answer against the tools.

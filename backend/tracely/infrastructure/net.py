@@ -29,6 +29,27 @@ class UnsafeURL(ValueError):
     """The URL is malformed, not http(s), or resolves to a non-public address."""
 
 
+# IPv6 ranges whose last 32 bits ARE an IPv4 address, and which `is_global` judges as IPv6: the
+# NAT64 well-known prefix (RFC 6052), the deprecated IPv4-compatible form and the SIIT
+# IPv4-translated form (RFC 6145). Behind a NAT64 gateway 64:ff9b::a9fe:a9fe is 169.254.169.254.
+# (IPv4-mapped, 6to4 and Teredo are already non-global to `is_global`.)
+_EMBEDS_IPV4 = (
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("::/96"),
+    ipaddress.ip_network("::ffff:0:0:0/96"),
+)
+
+
+def _is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    # `is_global` is False for loopback, private (10/8, 172.16/12, 192.168/16, fc00::/7),
+    # link-local (169.254/16 — cloud metadata), multicast, reserved and unspecified.
+    if not ip.is_global:
+        return False
+    if ip.version == 6 and any(ip in net for net in _EMBEDS_IPV4):
+        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF).is_global
+    return True
+
+
 def assert_public_url(url: str) -> None:
     parts = urlsplit((url or "").strip())
     if parts.scheme not in ("http", "https") or not parts.hostname:
@@ -42,7 +63,5 @@ def assert_public_url(url: str) -> None:
         raise UnsafeURL(f"cannot resolve host {host!r}") from exc
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])
-        # `is_global` is False for loopback, private (10/8, 172.16/12, 192.168/16, fc00::/7),
-        # link-local (169.254/16 — cloud metadata), multicast, reserved and unspecified.
-        if not ip.is_global:
+        if not _is_public(ip):
             raise UnsafeURL(f"{host!r} resolves to a non-public address ({ip})")

@@ -65,7 +65,7 @@ export function LlmKeyPanel() {
   }
 
   return (
-    <section className="card overflow-hidden">
+    <section id="openrouter-key" className="card scroll-mt-6 overflow-hidden">
       <div className="hairline px-4 py-3 text-[13px] font-semibold text-fg">OpenRouter key</div>
       <div className="space-y-4 p-5">
         <p className="text-[13.5px] leading-relaxed text-fg-muted">

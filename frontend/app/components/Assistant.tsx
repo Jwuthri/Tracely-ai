@@ -446,6 +446,7 @@ export function Assistant() {
           attachments: [],
           path: pathname ?? "",
           context: readPageContext(),
+          voice: true,
         },
         (e) => {
           if (e.type === "error") failed = e.detail || "the assistant failed";

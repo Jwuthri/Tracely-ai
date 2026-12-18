@@ -42,7 +42,8 @@ class AnnotationBody(BaseModel):
 @router.get("/calibration")
 async def calibration_summary(principal: Principal = Depends(get_principal)) -> list[dict]:
     """Every evaluator that has produced verdicts, joined with its human-agreement stats (labeled,
-    agreement %, false_pass, false_fail). Unlabeled evaluators show labeled=0."""
+    agreement %, false_pass, false_fail, and their denominators human_fail / human_pass / judge_pass).
+    Unlabeled evaluators show labeled=0."""
     pid = principal.project_id
     catalog = await async_reader.evaluator_catalog(pid)
 

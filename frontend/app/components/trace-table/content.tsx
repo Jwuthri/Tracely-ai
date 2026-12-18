@@ -21,27 +21,24 @@ import {
   asRoleMessage,
   assistantText,
   type ChatMsg,
+  classifyBlock,
   firstText,
   fmtPanelOutput,
-  imageSrc,
   jsonResultLabel,
   lastTurnMessage,
   messageList,
   modelColor,
   msgRole,
+  type Part,
   parseMaybe,
   toMsg,
 } from "./format";
 
+export { classifyBlock };
+
 const HJson = HighlightedJson;
 
 // ── unified content rendering (chat transcripts, multimodal parts, data) ─────────
-type Part =
-  | { kind: "text"; text: string }
-  | { kind: "image"; url?: string; label: string }
-  | { kind: "file"; url?: string; label: string }
-  | { kind: "json"; data: unknown };
-
 function isChatMsg(x: unknown): boolean {
   return !!x && typeof x === "object" && "role" in (x as object);
 }
@@ -51,30 +48,6 @@ function isContentBlock(x: unknown): boolean {
   const o = x as Record<string, unknown>;
   return "type" in o || "text" in o || "image_url" in o || "source" in o;
 }
-export function classifyBlock(b: unknown): Part {
-  if (typeof b === "string") return { kind: "text", text: b };
-  if (b && typeof b === "object") {
-    const o = b as Record<string, unknown>;
-    const type = String(o.type ?? "").toLowerCase();
-    const src = (o.source ?? {}) as Record<string, unknown>;
-    if (type.includes("image") || o.image_url || o.image || src.media_type || (src.type === "base64")) {
-      const url = imageSrc(b);
-      // No src we can render (unknown provider shape, non-http scheme) — show the raw block rather
-      // than a mute "image" chip that hides what actually arrived.
-      if (!url) return { kind: "json", data: b };
-      return { kind: "image", url, label: (src.media_type as string) ?? (o.mime_type as string) ?? "image" };
-    }
-    if (type.includes("file") || type.includes("document") || o.file || o.filename || o.file_id) {
-      const file = (o.file ?? {}) as Record<string, unknown>;
-      const name = (o.filename as string) ?? (file.filename as string) ?? (o.name as string) ?? (o.file_id as string) ?? "file";
-      const furl = (o.url as string) ?? (o.file_url as string) ?? (file.url as string) ?? (src.url as string);
-      return { kind: "file", url: typeof furl === "string" ? furl : undefined, label: String(name) };
-    }
-    if (type.includes("text") || typeof o.text === "string") return { kind: "text", text: String(o.text ?? o.content ?? "") };
-  }
-  return { kind: "json", data: b };
-}
-
 // A compact attachment chip. Deliberately lightweight — it shows an icon + name and NEVER loads
 // the full image inline (a table can hold many of these). When the block carries a url/path the
 // chip is a link that opens the image/document in a new tab.
