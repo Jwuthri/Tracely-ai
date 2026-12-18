@@ -474,6 +474,14 @@ async def get_audit_scan(ctx: Context, run_id: str, scan_id: str) -> dict:
     return await _call(ctx, "GET", f"/api/audit-runs/{run_id}/scans/{scan_id}")
 
 
+@mcp.tool()
+async def cancel_audit_scan(ctx: Context, run_id: str, scan_id: str) -> dict:
+    """Stop a running scan before its next rollout: the answers it already has, and what they
+    cost, are kept. Fails when the scan is not running. Needs a signed-in user's token, as
+    starting one does."""
+    return await _call(ctx, "POST", f"/api/audit-runs/{run_id}/scans/{scan_id}/cancel")
+
+
 class _ASGIHandler:
     """Adapter so Starlette treats the MCP endpoint as a raw ASGI app: a bare function or bound
     method in a `Route` is taken to be `func(request) -> response`, and only a non-function

@@ -1082,6 +1082,23 @@ async def get_scan(run_id: str, scan_id: str, project_id: str = Depends(get_proj
     return out
 
 
+@router.post("/audit-runs/{run_id}/scans/{scan_id}/cancel", dependencies=[Depends(require_user)])
+async def cancel_scan(run_id: str, scan_id: str, project_id: str = Depends(get_project_id)):
+    """Stop a running scan before its next rollout; what it already answered and spent is kept.
+    The principals that may start a scan may stop one: a signed-in person. 409 when it is not
+    running (finished, or cancelled already)."""
+    def work():
+        with SyncSessionLocal() as s:
+            return _scan_dict(AuditScanService(s).cancel(project_id, run_id, scan_id))
+
+    try:
+        return await run_in_threadpool(work)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="scan not found") from None
+    except AuditConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
 @router.get("/audit-rollouts/{rollout_id}")
 async def get_rollout(rollout_id: str, project_id: str = Depends(get_project_id), attempt: int | None = None):
     """One rollout with its full transcript: every branch, the attacker's own side, and each
