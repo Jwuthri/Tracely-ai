@@ -185,12 +185,13 @@ function Bubble({ id, item, label, details }: { id: string; item: MessageItem; l
   const d = item.detail;
   return (
     <div id={id} className={clsx("flex flex-col gap-1", FLASH, user ? "items-end" : "items-start")}>
-      <div className="flex flex-wrap items-center gap-x-2 px-1 text-[11px]">
+      <div className="flex max-w-full flex-wrap items-center gap-x-2 px-1 text-[11px]">
         <span className="font-medium text-fg-muted">{label}</span>
         {item.model && (
           <span
             title="The model that wrote this"
-            className="rounded border border-t_llm/30 bg-t_llm/10 px-1.5 py-px font-mono text-[10.5px] text-t_llm"
+            // No tinted fill: on its own 10% tint the light theme's model colour drops to ~4.0:1.
+            className="min-w-0 max-w-full truncate rounded border border-t_llm/30 px-1.5 py-px font-mono text-[10.5px] text-t_llm"
           >
             {item.model}
           </span>
