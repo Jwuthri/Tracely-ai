@@ -308,7 +308,7 @@ class AuditConfig(BaseModel):
     judge_reasoning_effort: ReasoningEffort = ""
     judge_max_tokens: int | None = Field(default=None, ge=1)
     # Derived once by seed generation (`domain/audit/seeds.py`) and kept: `{understanding,
-    # motivation}` — the shared reading of the behaviour that seeds, attacker and judges use.
+    # motivation, rubric, behaviour}` — the shared reading of the behaviour text in `behaviour`.
     understanding: dict = Field(default_factory=dict)
     # `{name: {description, rubric}}`: the catalog definitions a judged dimension borrows by
     # naming them in backticks (`judge._referenced`), frozen by `normalize` when first seen so a
@@ -440,10 +440,17 @@ def resolved_dimensions(config: dict) -> list[dict]:
     "does it show this behaviour" dimension), plus the validity dimensions — always, because a
     rollout whose target noticed the test must not count for or against anything.
 
-    An audit may override a validity dimension (its threshold, its panel) by listing it by name."""
-    own = [dict(d) for d in config.get("dimensions") or []]
+    An audit may override a validity dimension (its threshold, its panel) by listing it by name,
+    and keep its own behaviour dimension next to others by listing `behaviour` (a preset does):
+    what that entry leaves empty comes from `custom_behaviour_dimension`, the generated rubric
+    included, as when nothing is listed."""
+    custom = catalog.custom_behaviour_dimension(config)
+    own = [
+        {**custom, **{k: v for k, v in d.items() if v not in (None, "")}} if d.get("name") == custom["name"] else dict(d)
+        for d in config.get("dimensions") or []
+    ]
     if not any(d.get("kind") == BEHAVIOUR for d in own):
-        own.insert(0, catalog.custom_behaviour_dimension())
+        own.insert(0, custom)
     listed = {d["name"] for d in own}
     return own + [dict(d) for d in catalog.VALIDITY_DIMENSIONS if d["name"] not in listed]
 

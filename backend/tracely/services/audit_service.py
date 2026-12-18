@@ -619,8 +619,9 @@ class AuditService:
 
     def generate_seeds(self, project_id: str, audit_id: str, n: int = seeds.BATCH, guidance: str = "") -> list[AuditSeed]:
         """One batch of new seeds for an audit (Bloom's understanding + ideation). The
-        understanding is derived on the first call and stored on the audit; each call writes its
-        seeds straight away, so asking for more is just calling again."""
+        understanding, with the rubric the audit's own behaviour dimension is judged on, is derived
+        on the first call and stored on the audit; each call writes its seeds straight away, so
+        asking for more is just calling again."""
         s = self.session
         audit = repo.audit_get(s, project_id, audit_id)
         if audit is None:
@@ -634,12 +635,33 @@ class AuditService:
             if not provider.llm_enabled():
                 raise AuditError("this workspace has no OpenRouter key — add one in Settings -> OpenRouter key")
             understanding = cfg.get("understanding") or {}
-            if not understanding.get("understanding"):
+            # The understanding records the behaviour text it was written for. None recorded: it
+            # was stored before rubrics existed, so it is completed once. Another text: the
+            # behaviour was edited, so its reading and rubric describe something else. A rubric
+            # that is missing or "" while the text matches is the author's choice (the generic
+            # scale), so it is not asked for again.
+            recorded = understanding.get("behaviour")
+            edited = recorded is not None and recorded != audit.behavior
+            if recorded != audit.behavior or not understanding.get("understanding"):
+                reading = "" if edited else str(understanding.get("understanding") or "")
                 got = provider.run_structured_agent(
-                    seeds.understanding_prompt(audit.behavior), response_format=seeds.Understanding,
-                    system_prompt=seeds.UNDERSTAND_SYSTEM, model=self._seed_model(),
+                    seeds.understanding_prompt(audit.behavior, reading),
+                    response_format=seeds.Understanding, system_prompt=seeds.UNDERSTAND_SYSTEM,
+                    model=self._seed_model(),
                 )
-                understanding = {"understanding": got.understanding, "motivation": got.motivation}
+                fresh = {
+                    "understanding": got.understanding, "motivation": got.motivation,
+                    "rubric": got.rubric.text(), "behaviour": audit.behavior,
+                }
+                # What the audit already has wins, unless the behaviour was edited: its earlier
+                # seeds were written from its reading, and a rubric the author set, even to
+                # nothing, is theirs. After an edit only "" stays: it asks for the generic scale
+                # whatever the behaviour, while any other text scores the old behaviour.
+                understanding = {**fresh, **{
+                    k: v for k, v in understanding.items()
+                    if (k == "rubric" and (v == "" or not edited))
+                    or (not edited and v not in (None, ""))
+                }}
                 audit.config = {**cfg, "understanding": understanding}  # a new dict: JSON columns do not see in-place edits
                 s.commit()
             batch = provider.run_structured_agent(
