@@ -67,7 +67,7 @@ export type QuestStep = {
   group: string;
   title: string;
   detail: string;
-  /** empty string = no link (the action lives in the chrome, e.g. the theme toggle) */
+  /** empty string = no link (the action lives in the chrome, e.g. the theme picker) */
   href: string;
   cta: string;
   done: boolean;

@@ -55,10 +55,25 @@ export type JudgeModelOption = {
   label: string;
   kind?: "llm" | "decision";
   context_tokens?: number | null;
+  // "added" = this workspace added it from OpenRouter's catalog (Settings -> API keys -> Models).
+  source?: "built_in" | "added";
 };
 // `default`: what a new column starts on (the decision model, when reachable). `text_default`:
 // what an LLM column with no model runs on — the "Default" for pickers that need a text model.
 export type JudgeModels = { default: string; text_default?: string; models: JudgeModelOption[] };
+
+/** How a picker names a model that something saved (a column, an audit, a scenario) still runs
+ *  on but the workspace's model list no longer offers — a built-in id that a refresh retired, or
+ *  an added model since removed. It keeps running on it: nothing swaps it for a newer model. */
+export function unlistedModelLabel(id: string): string {
+  return `${id} (not in the model list)`;
+}
+
+/** A context window as the pickers print it: 262144 -> "262k", 1050000 -> "1.1M". */
+export function fmtContext(tokens: number | null | undefined): string {
+  if (!tokens) return "";
+  return tokens >= 1_000_000 ? `${Math.round(tokens / 100_000) / 10}M` : `${Math.round(tokens / 1000)}k`;
+}
 
 export type EvaluatorDef = {
   id: string;

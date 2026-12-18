@@ -32,11 +32,11 @@ There are **two** ways the UI talks to the backend, and which one you use depend
 | `app/layout.tsx` | Root layout: `_providers` (auth context) + `Sidebar` + content (`Topbar` + `<main>`) + `CommandPalette`. Loads display/sans/mono fonts. `<main>` is capped at `max-w-[1240px]` (the trace table can break out of this — see Enlarge). |
 | `components/Sidebar.tsx` | Left nav (244px), grouped by the spine: **Observe** (Dashboard, Traces, Trends) · **Triage** (Failure clusters) · **Test** (Regression cases) · **Ship** (CI gates) · **Configure** (Settings) · **Learn** (Documentation, external). Footer shows the project + `prod` env. |
 | `components/DocLink.tsx` | The **Docs ↗** pill next to every page/panel title — deep-links into the docs site's product guide (`DOCS_URL` from `lib/site.ts` + a path such as `/product/trends#cross-metric-analysis`). Add one whenever a new screen or non-obvious panel ships, and a matching section under `docs/pages/product/`. |
-| `components/Topbar.tsx` | Breadcrumbs + the ⌘K trigger + the onboarding-quest launcher + the theme toggle. |
+| `components/Topbar.tsx` | Breadcrumbs + the ⌘K trigger + the onboarding-quest launcher + the theme picker. |
 | `components/CommandPalette.tsx` | ⌘K/Ctrl-K global search → `/api/search`; result types trace / issue / case / gate with keyboard nav. |
 | `components/AccountMenu.tsx` | User avatar menu (top-right) — profile, sign out, links to settings. Renders only in `local`/`clerk` auth modes. |
 | `app/_providers/` | Auth context provider + Clerk dynamic-import wrapper (auth mode is resolved server-side and passed down as a prop). |
-| `app/globals.css` + `tailwind.config.ts` | Theme tokens — `ink` (surfaces), `line` (borders), `fg`/`fg-muted`/`fg-faint` (text), `signal` (cyan accent), `ok/fail/warn/info`, `hilite` (the white-on-dark / ink-on-light tint), span-type colors `t_agent/t_llm/t_tool/…` and `syn-*` (JSON highlighting). Every one is a CSS variable, so the palette has **two themes** (see below). Utilities: `.card`, `.hairline`, `.reveal` (staggered fade-up), `.bg-grid`. |
+| `app/globals.css` + `tailwind.config.ts` | Theme tokens — `ink` (surfaces), `line` (borders), `fg`/`fg-muted`/`fg-faint` (text), `signal` (cyan accent), `ok/fail/warn/info`, `hilite` (the white-on-dark / ink-on-light tint), span-type colors `t_agent/t_llm/t_tool/…` and `syn-*` (JSON highlighting). Every one is a CSS variable, so the palette has **five themes** (see below). Utilities: `.card`, `.hairline`, `.reveal` (staggered fade-up), `.bg-grid`. |
 
 ## Route groups
 
@@ -62,8 +62,8 @@ All are **Server Components** unless noted; each lists the `lib/api.ts` calls it
 | `/` | — | **Public marketing landing page** (`(marketing)/`) — no auth, no app shell. Client component animated with GSAP; all motion behind `gsap.matchMedia("(prefers-reduced-motion: no-preference)")`. |
 | `/dashboard` | — | **Not a page** — `next.config.mjs` 307s it to `/trends` (the landing page), so login, register, invites and the marketing CTAs keep a stable front door. |
 | `/traces` | `getSessions` | `TracesExplorer` (filter + search + date range) wrapping the hierarchical **TraceTable** in list mode. |
-| `/traces/[traceId]` | `getTrace` | Single trace header (spans/latency/**usage totals**, `PromoteButton` if failing) + `SingleTraceView` (Table / Timeline tabs + an Agents drawer). |
-| `/sessions/[threadId]` | `loadConversation` (`lib/conversation.ts`) | A conversation, pre-expanded: builds a `ConvNode` with all turns + spans and renders **TraceTable** in detail mode. `?view=timeline` opens on the waterfall. |
+| `/traces/[traceId]` | `getTrace` | Single trace header (spans/latency/**usage totals**, `PromoteButton` if failing) + `SingleTraceView`: the Conversation \| Detailed switch, and under Detailed the Table / Timeline tabs + an Agents drawer. `?view=` picks the view (see [Conversation view](#conversation-view)). |
+| `/sessions/[threadId]` | `loadConversation` (`lib/conversation.ts`) | A conversation: builds a `ConvNode` with all turns + spans and renders it as a chat (Conversation) or as the pre-expanded **TraceTable** in detail mode (Detailed). `?view=conversation \| detailed \| timeline` picks the view. |
 | `/sessions/[threadId]/replay` | `loadConversation` + client → `/api/session-replay` | Conversation replay — the thread acted out on one scrubable clock: a lane per agent (sub-agents nested), step log following the playhead, containers drawn as hollow envelopes. |
 | `/sessions/[threadId]/fleet` | `loadConversation` + client → `/api/session-replay` | Conv fleet — the same script as a pixel office: a desk per agent, skills at the library, tools at the wall, delegations walking over with speech bubbles, thought clouds while thinking; click a character for its personnel file (declared agent-definition + observed models/tools), or a book on the library / a tool on the wall for its card (declared description, who used it, last result). |
 
@@ -112,8 +112,9 @@ All are **Server Components** unless noted; each lists the `lib/api.ts` calls it
 | Component | Role |
 |---|---|
 | `TracesExplorer.tsx` | `/traces` filter (All/Failing/Multi-turn) + search + `DateRangePicker`, wrapping `TraceTable` (list mode). |
-| `SingleTraceView.tsx` | One trace as tabs: Table (`TraceTable` detail) / Timeline (`Waterfall`), plus an Agents drawer button (evaluations are inline columns now — no Evaluations tab). |
-| `SessionView.tsx` | Conversation-level view wrapping `TraceTable` (detail mode) + the Agents drawer (`AgentsSidePanel`). |
+| `SingleTraceView.tsx` | One trace, two ways: Conversation (`chat-view/ConversationView`) or Detailed — tabs Table (`TraceTable` detail) / Timeline (`Waterfall`), plus an Agents drawer button (evaluations are inline columns now — no Evaluations tab). |
+| `SessionView.tsx` | Conversation-level view: the same switch, with Detailed wrapping `TraceTable` (detail mode) + the Agents drawer (`AgentsSidePanel`). The switch is offered only with `views` (the real conversation page); the share page and eval recordings stay detailed. |
+| `chat-view/` | The Conversation view. `bubbles.ts` is the pure mapping (turn → user bubble, tool lines, assistant bubble, verdict in plain words; tested in `bubbles.test.ts`), `ConversationView.tsx` draws it, `ViewSwitch.tsx` is the segmented control. |
 | `Waterfall.tsx` | Gantt-style span timeline (bars by type, depth-indented, I/O on expand). |
 | `IO.tsx` | Smart input/output renderer (chat arrays → bubbles, objects → JSON, else text). |
 | `JsonView.tsx` | Shared JSON rendering primitives: `HighlightedJson`, `prettyJson`, `Pill`, `FloatingPanel`, `IconBox`, `JsonPill`, `ExpandableText`, `Plain`. Used by the table, timeline, and attributes panel. |
@@ -153,6 +154,23 @@ All are **Server Components** unless noted; each lists the `lib/api.ts` calls it
 | `WipeDataPanel.tsx` | Settings → Data danger zone: type `DELETE` to arm, then `DELETE /api/project/data`; renders the per-table counts that came back. |
 | `PromoteButton` · `RebuildButton` · `RunGateButton` · `ReplayControls` · `ClusterActions` | The write actions (promote a trace, rebuild clusters, run a gate, replay a case, ignore/promote a cluster) — each POSTs an `app/api/*` proxy. |
 
+## Conversation view
+
+A trace or a conversation can be read two ways, picked with the **Conversation | Detailed** switch on `/traces/[traceId]` and `/sessions/[threadId]`:
+
+- **Conversation** — a chat. User and assistant messages are bubbles in order; each tool call is one line (`called search_orders`) that opens to its arguments and result; the verdict sits on the turn it belongs to, in words ("Failed 1 of 3 checks", then each failed check and its reason). Span ids, timings and token counts stay hidden until **Show details**, which also adds "Open this turn in the detailed view" — that switches view and scrolls to the turn's row (`data-turn` on the table's message rows).
+- **Detailed** — the table and the timeline, unchanged.
+
+How it is built:
+
+- **No new fetch, no new endpoint.** The view renders from the `ConvNode` + `FullTurn[]` the detailed view already receives. `chat-view/bubbles.ts` maps them; provider shapes are still read by `trace-table/format.ts` (`classifyBlock` moved there so both views classify a content block the same way).
+- **What a bubble is.** The user side is the LAST user message of the turn's input (an input is often the whole history); the reply is the last assistant message of its output. Tool lines come from `TOOL` spans, or — when a trace recorded none — from the model's `tool_calls` / `tool_use` blocks, paired with the `tool` messages sent back. Reasoning blocks are not shown. A reply that is a JSON document renders as data.
+- **The verdict is the backend's.** `turn.verdict` already follows the one verdict policy; the view only words it. A `FAIL` score on a turn the policy did not fail is an advisory evaluator, shown apart as "flagged, without failing the turn" (the API does not mark a score as advisory, so on a turn that DID fail an advisory `FAIL` is listed with the others). A step that reported an error is shown beside the verdict, never as one: a turn can hit an error, recover and pass, and the page's verdict pill follows the checks. Conversation-level scores get one block at the end.
+- **Odd turns say what they are** instead of rendering blank: only spans and no messages, tool calls and no reply, a message with no reply, one of Tracely's own runs (`tracely.internal.kind` — a banner, and Input/Output instead of User/Assistant). Long text and large JSON open collapsed; images draw inline; audio plays when the trace carries it (or an audit asset reference, through `/api/audit-assets`), and is named when it does not.
+- **Which view opens** (`lib/traceViewMode.ts`, `lib/useTraceView.ts`): the URL's `?view=conversation | detailed | timeline`, then this browser's stored choice (`localStorage["tracely.traceView.mode"]`), then a default. The default is **Detailed for a browser that used Tracely before the switch existed** and **Conversation for a new one**. A click on the switch is remembered. A URL is not — opening a link must not change your own default — and neither is "Open this turn in the detailed view". The address bar always carries the view shown (`history.replaceState`), so a copied link opens the way its sender saw it.
+- **The default is decided once, on the first page load**, by `PIN_DEFAULT_SCRIPT` in the root layout's inline script (next to the theme script, and for the same reason: before React runs). "Used before" means the browser already holds an item the app writes as it is used — the trace table's prefs, the Enlarge toggle, the onboarding quest. Deciding any later does not work: the trace list's table writes its prefs the moment it mounts, so by the time a trace page opens every browser looks like an old one.
+- With no `?view=`, the choice is only known in the browser, so the body renders after mount (one frame) rather than server-rendering one view and swapping it.
+
 ## Key decisions (and why)
 
 1. **Tiny dependency surface.** Only `clsx` beyond Next/React — no UI kit, table lib, or chart lib. The UI stays fast, legible, and fully in our control (the trace table needed bespoke rendering anyway).
@@ -164,13 +182,28 @@ All are **Server Components** unless noted; each lists the `lib/api.ts` calls it
 7. **Cost is derived in-app.** The backend doesn't trace cost, so price comes from a per-model rate table in `usage.ts`; one open question (see the PRD) is whether to compute `cost_details` at ingest instead so it's authoritative everywhere.
 8. **Theme as tokens.** Semantic color tokens (`ink/line/fg/signal/ok/fail/...` + span-type colors) keep the UI consistent and make per-type/per-verdict styling declarative — and because every token is a CSS variable, one attribute repaints the whole app.
 
-## Dark and light
+## Themes
 
-`tailwind.config.ts` names no colour. Each one is `rgb(var(--c-x) / <alpha-value>)`, and the two palettes are two blocks in `app/globals.css`: `:root, [data-theme="dark"]` (the default) and `[data-theme="light"]`. Rules:
+`tailwind.config.ts` names no colour. Each one is `rgb(var(--c-x) / <alpha-value>)`, and every palette is one block in `app/globals.css`: `:root, [data-theme="dark"]` (the default) and one `[data-theme="<name>"]` per other theme. `app/lib/theme.ts` is the registry that names them.
 
-- **Never hardcode a colour in a component.** `bg-white/[0.04]` is a dark-theme assumption — use `bg-hilite/[0.04]`, which is white on dark and ink on light. Raw Tailwind palette classes (`text-cyan-300`) are the same mistake; the JSON viewer uses `text-syn-str` and friends.
-- **Both blocks or neither.** A token defined in one theme and not the other silently inherits the other's value (white-on-white). `app/globals.theme.test.ts` fails the build for it.
-- **The switch is `<html data-theme>`**, written before first paint by the inline script in `app/layout.tsx` and flipped by `components/ThemeToggle.tsx` (localStorage key `tracely-theme`, default dark). A React effect would flash.
-- **A subtree can pin a theme** by setting `data-theme` on a wrapper — that is why the dark block is also keyed on `[data-theme="dark"]`. The marketing page (`app/(marketing)/layout.tsx`) and the Fleet office diorama do exactly that: they are art directed dark and stay dark whatever the app is set to.
-- Light values are picked for **WCAG AA on their own surface** (body text ≥ 7:1, muted text and accents ≥ 4.5:1 on the canvas, the card, and their own 15% tint) — keep that when adding one.
+| Theme | `data-theme` | What it is | Body text | Muted text | `ok` / `fail` / `warn` |
+|---|---|---|---|---|---|
+| Dark | `dark` | The default: near-black, cyan accent. | 16.5 | 7.8 | 10.2 / 7.3 / 11.8 |
+| Light | `light` | Cool off-white canvas, white cards. | 16.5 | 5.9 | 5.1 / 5.1 / 5.3 |
+| Midnight | `midnight` | Dim navy surfaces, softened accents, for long sessions. | 13.9 | 7.5 | 9.4 / 7.0 / 10.5 |
+| Sepia | `sepia` | Warm light: cream canvas, paper cards, brown-black text. | 12.5 | 6.0 | 6.2 / 6.4 / 6.1 |
+| High contrast | `contrast` | Black canvas, white text, borders bright enough to read as borders. | 21.0 | 14.4 | 14.3 / 9.2 / 14.5 |
+| System | (none) | A choice, not a palette: resolves to Dark or Light from `prefers-color-scheme`. | | | |
+
+The numbers are WCAG contrast ratios against the canvas (`ink`); on the card (`ink-800`) each is within 12% of it. `app/globals.theme.test.ts` computes them from the CSS and fails under 7:1 for body text or 4.5:1 (AA) for muted text and the verdict colours, on either surface.
+
+Rules:
+
+- **Never hardcode a colour in a component.** `bg-white/[0.04]` is a dark-theme assumption — use `bg-hilite/[0.04]`, which is white on a dark theme and ink on a light one. Raw Tailwind palette classes (`text-cyan-300`) are the same mistake; the JSON viewer uses `text-syn-str` and friends.
+- **Every block or none.** A token missing from one theme silently inherits the dark value (white-on-white). `app/globals.theme.test.ts` fails the build for it, in every block.
+- **The switch is `<html data-theme>`**, written before first paint by the inline script in `app/layout.tsx` and changed by the menu in `components/ThemePicker.tsx` (localStorage key `tracely-theme`, default dark). A React effect would flash. The script is `THEME_INIT_SCRIPT` from `lib/theme.ts`: it accepts every registered name, resolves `system`, falls back to dark on anything else, and re-applies when the OS scheme or another tab changes it.
+- **`system` is stored, never painted.** localStorage holds `system`; `<html data-theme>` only ever holds a real palette name. So CSS has no `system` block and nothing duplicates the light tokens inside a media query.
+- **A subtree can pin a theme** by setting `data-theme` on a wrapper — that is why the dark block is also keyed on `[data-theme="dark"]`. The marketing page (`app/(marketing)/layout.tsx`) and the Fleet office diorama do exactly that: they are art directed dark and stay dark whatever the app is set to. The picker's swatches use the same mechanism to show each theme's own colours without naming one.
+- **Adding a theme** is three steps: a `[data-theme="<name>"]` block that defines every token and a `color-scheme`, an entry in `THEMES` (`lib/theme.ts`), and its row in the table above. The pre-paint script, the picker and the tests read the registry; a block with no entry, or an entry with no block, fails the test.
+- Values are picked for **WCAG AA on their own surface** (body text ≥ 7:1, muted text and accents ≥ 4.5:1 on the canvas and the card) — keep that when adding one. Midnight, Sepia and High contrast also keep a verdict colour at 4.5:1 on its own 15% tint (`bg-fail/15`); High contrast holds 7:1 for every text step, faint included.
 - `app/`, `middleware.ts` and `tailwind.config.ts` are the only paths volume-mounted into the Docker frontend, which is exactly what a palette change touches — edits show up on :3001 without a rebuild.

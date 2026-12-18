@@ -14,6 +14,9 @@ DESTRUCTIVE = [
     ("PUT", "/api/project/llm-key", {"api_key": "sk-or-leaked"}),
     ("DELETE", "/api/project/llm-key", None),
     ("PUT", "/api/project/assistant-model", {"model": "anthropic/claude-opus-5.5"}),
+    # What a workspace's columns can run (and spend) on is a people decision.
+    ("POST", "/api/project/models", {"model_id": "qwen/qwen3.7-vl"}),
+    ("DELETE", "/api/project/models/qwen/qwen3.7-vl", None),
     ("POST", "/api/project/agents/prune", None),
     ("POST", "/api/project/seed", None),
     ("DELETE", "/api/sessions", {"threads": ["t1"]}),

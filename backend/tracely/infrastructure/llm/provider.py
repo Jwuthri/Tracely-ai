@@ -79,37 +79,45 @@ def _extract_usage(result: dict, model: str | None) -> dict:
         "model": _normalize_model((model or settings.llm_judge_model).strip()),
     }
 
-# The judge-model choices offered in the column UI. Curated (a 367-model dropdown is not a
-# selector) and verified against the live OpenRouter catalog when a key is configured —
-# unavailable ids are dropped, labels upgraded to OpenRouter's display names (so these labels are
-# only what you see when the catalog is unreachable). Grouped cheap/fast → expensive per provider
-# for reading, but `list_models` sorts by label before serving — the pickers show it alphabetically.
+# The built-in model choices offered in every picker: the latest generally available family of
+# each big provider (Anthropic, OpenAI, Google, xAI) and nothing else. Any other vendor's model —
+# Qwen, MiniMax, open weights — is one a workspace adds itself from OpenRouter's catalog
+# (Settings -> API keys -> Models; `project_models`). Verified against the live OpenRouter
+# catalog when it is reachable — unavailable ids are dropped, labels upgraded to OpenRouter's
+# display names (so these labels are only what you see when the catalog is unreachable).
+# `list_models` sorts by label before serving — the pickers show it alphabetically.
+#
+# Refreshed 2026-12-16 from each provider's own model page; the OpenRouter slug is the provider's
+# id under its OpenRouter namespace (Anthropic's with dots, as OpenRouter spells it):
+#   OpenAI     https://developers.openai.com/api/docs/models
+#   Google     https://aistudio.google.com/docs/models, /docs/latest-model
+#   Anthropic  the Claude API model table (claude-fable-5-2, claude-opus-5-5, claude-sonnet-5-5,
+#              claude-haiku-5-5)
+#   xAI        https://docs.grok.com/docs/models
 _CURATED_MODELS: list[tuple[str, str]] = [
-    # OpenAI — GPT-6 (Luna → Sol → Astra; `-pro` = the same tier with extended reasoning)
+    # OpenAI — GPT-6 (Luna → Terra → Sol → Astra, cheap to most capable)
     ("openai/gpt-6-luna", "OpenAI GPT-6 Luna"),
-    ("openai/gpt-6-luna-pro", "OpenAI GPT-6 Luna Pro"),
-    ("openai/gpt-6-sol", "OpenAI GPT-6 Sol"),
-    ("openai/gpt-6-sol-pro", "OpenAI GPT-6 Sol Pro"),
-    ("openai/gpt-6-astra", "OpenAI GPT-6 Astra"),
-    ("openai/gpt-6-astra-pro", "OpenAI GPT-6 Astra Pro"),
-    # Google
+    ("openai/gpt-6.1-terra", "OpenAI GPT-6.1 Terra"),
+    ("openai/gpt-6.2-sol", "OpenAI GPT-6.2 Sol"),
+    ("openai/gpt-6.3-astra", "OpenAI GPT-6.3 Astra"),
+    # Google — Gemini 4 (Hydrogen → Neon → Carbon); no Gemini 4 Flash-Lite exists yet
     ("google/gemini-3.5-flash-lite", "Google Gemini 3.5 Flash Lite"),
-    ("google/gemini-3.8-flash", "Google Gemini 3.8 Flash"),
-    ("google/gemini-3.1-pro-preview", "Google Gemini 3.1 Pro"),
-    # Anthropic
-    ("anthropic/claude-haiku-4.5", "Anthropic Claude Haiku 4.5"),
-    ("anthropic/claude-sonnet-5", "Anthropic Claude Sonnet 5"),
+    ("google/gemini-4-hydrogen", "Google Gemini 4 Hydrogen"),
+    ("google/gemini-4-neon", "Google Gemini 4 Neon"),
+    ("google/gemini-4-carbon", "Google Gemini 4 Carbon"),
+    # Anthropic — Claude 5 (Haiku → Sonnet → Opus → Fable)
+    ("anthropic/claude-haiku-5.5", "Anthropic Claude Haiku 5.5"),
     ("anthropic/claude-sonnet-5.5", "Anthropic Claude Sonnet 5.5"),
     ("anthropic/claude-opus-5.5", "Anthropic Claude Opus 5.5"),
-    ("anthropic/claude-fable-5.1", "Anthropic Claude Fable 5.1"),
+    ("anthropic/claude-fable-5.2", "Anthropic Claude Fable 5.2"),
     # xAI
+    ("x-ai/grok-4.3", "xAI Grok 4.3"),
     ("x-ai/grok-4.7", "xAI Grok 4.7"),
-    # Open-weights / low cost
-    ("inclusionai/ling-3.0-flash:free", "Ling 3.0 Flash (free)"),
-    ("openai/gpt-oss-120b", "OpenAI GPT-OSS 120B"),
-    ("qwen/qwen3-32b", "Qwen3 32B"),
-    ("minimax/minimax-m2.7", "MiniMax M2.7"),
 ]
+# An id that leaves this list is never rewritten: a column, audit, scenario or assistant setting
+# that names one keeps it and keeps running on it (swapping in a newer model would change results
+# without anyone deciding to). Pickers show such an id as "not in the model list", and it stays
+# priced in `_FALLBACK_PRICING_USD_PER_MTOK` below.
 # Deliberately NOT offered, despite being live on OpenRouter — both fail 100% of the time on the
 # structured-output call every judge output type except schema-less `json` uses, so listing them
 # would just yield columns that silently produce no scores (the judge swallows the error per
@@ -123,33 +131,42 @@ _CURATED_MODELS: list[tuple[str, str]] = [
 _STRUCTURED_OUTPUT_INCOMPATIBLE = ("qwen/qwen3.7-flash", "meta/muse-spark-1.1")
 # Fallback prices in USD per 1M tokens, used when OpenRouter isn't reachable (or the model id
 # isn't in OpenRouter's catalog) so the cost view doesn't read $0.00 in disconnected demos / dev.
-# Live pricing always wins when the catalog is reachable. Generated from OpenRouter's catalog on
-# 2026-07-30 — exact at that date, so re-pull rather than hand-editing when it drifts.
+# Live pricing always wins when the catalog is reachable.
 _FALLBACK_PRICING_USD_PER_MTOK: dict[str, tuple[float, float]] = {
-    # ── the curated dropdown (re-pulled 2026-09-27) ──
+    # ── the built-in list: standard rates from each provider's own pricing page, 2026-12-16
+    #    (the short-prompt tier where a page has two) ──
     "openai/gpt-6-luna":               (0.10,  0.50),
+    "openai/gpt-6.1-terra":            (1.00,  5.00),
+    "openai/gpt-6.2-sol":              (2.00, 10.00),
+    "openai/gpt-6.3-astra":            (8.00, 40.00),
+    "google/gemini-3.5-flash-lite":    (0.30,  2.50),
+    "google/gemini-4-hydrogen":        (1.50,  7.50),
+    "google/gemini-4-neon":            (3.00, 15.00),
+    "google/gemini-4-carbon":          (4.00, 20.00),
+    "anthropic/claude-haiku-5.5":      (0.10,  0.50),
+    "anthropic/claude-sonnet-5.5":     (2.00, 10.00),
+    "anthropic/claude-opus-5.5":       (4.00, 20.00),
+    "anthropic/claude-fable-5.2":      (8.00, 40.00),
+    "x-ai/grok-4.3":                   (1.25,  2.50),
+    "x-ai/grok-4.7":                   (2.00,  6.00),
+    # ── no longer offered, still priced ──
+    # Columns saved before a refresh keep their pinned model, and every score recorded with one
+    # is priced from here when the catalog is unreachable — dropping a row silently turns that
+    # history into $0.00. Rates as pulled from OpenRouter's catalog when each was offered.
     "openai/gpt-6-luna-pro":           (0.10,  0.50),
     "openai/gpt-6-sol":                (2.00, 10.00),
     "openai/gpt-6-sol-pro":            (2.00, 10.00),
     "openai/gpt-6-astra":              (10.00, 50.00),
     "openai/gpt-6-astra-pro":          (10.00, 50.00),
     "openai/gpt-oss-120b":             (0.037, 0.17),
-    "google/gemini-3.5-flash-lite":    (0.30,  2.50),
     "google/gemini-3.8-flash":         (0.75,  3.75),
     "google/gemini-3.1-pro-preview":   (2.00, 12.00),
     "anthropic/claude-haiku-4.5":      (1.00,  5.00),
     "anthropic/claude-sonnet-5":       (2.00, 10.00),
-    "anthropic/claude-sonnet-5.5":     (2.00, 10.00),  # the assistant's default (2026-10-15)
-    "anthropic/claude-opus-5.5":       (4.00, 20.00),
     "anthropic/claude-fable-5.1":      (10.00, 50.00),
-    "x-ai/grok-4.7":                   (1.60,  4.80),
     "inclusionai/ling-3.0-flash:free": (0.00,  0.00),
     "qwen/qwen3-32b":                  (0.08,  0.28),
     "minimax/minimax-m2.7":            (0.25,  1.00),
-    # ── no longer offered, still priced ──
-    # Columns saved before the 2026-09-27 refresh keep their pinned model, and every score
-    # recorded with one is priced from here when the catalog is unreachable — dropping a row
-    # silently turns that history into $0.00.
     "openai/gpt-5.6-luna":             (0.10,  0.60),
     "openai/gpt-5.4-nano":             (0.20,  1.25),
     "openai/gpt-5.4-mini":             (0.75,  4.50),
@@ -160,12 +177,18 @@ _FALLBACK_PRICING_USD_PER_MTOK: dict[str, tuple[float, float]] = {
     "google/gemini-3.6-flash":         (1.50,  7.50),
     "google/gemini-3.7-flash":         (0.75,  3.75),
     "anthropic/claude-opus-5":         (5.00, 25.00),
-    "x-ai/grok-4.3":                   (1.25,  2.50),
     "x-ai/grok-4.5":                   (2.00,  6.00),
     "qwen/qwen3.7-flash":              (0.03,  0.13),
     "meta/muse-spark-1.1":             (1.25,  4.25),
-    # Decision model (see `_DECISION_MODELS`): billed per input token only, output is free.
+    # Decision models (see `_DECISION_MODELS`): billed per input token only, output is free.
+    # https://docs.typesafe.ai/models and https://aistudio.google.com/docs/models/gemini-decision-2
+    # (read 2026-12-16).
+    "typesafe/jev-1.14":               (0.042, 0.00),
     "typesafe/jev-1.13":               (0.042, 0.00),
+    "google/gemini-decision-2":        (0.10,  0.00),
+    # https://developers.openai.com/api/docs/guides/decisions: uncached input $0.10/Mtok, output
+    # not charged.
+    "openai/gpt-6-luna-decisions":     (0.10,  0.00),
 }
 # Decision models — classifiers, not chat LLMs. OpenRouter serves them on its Decisions API
 # (`settings.openrouter_decisions_url`), NOT `/chat/completions`: they read a `state` plus typed
@@ -173,9 +196,29 @@ _FALLBACK_PRICING_USD_PER_MTOK: dict[str, tuple[float, float]] = {
 # can't drive them, so `run_decision` is their only entry point. Static on purpose: OpenRouter's
 # public `/models` omits decision-output models entirely (verified 2026-09-27 — only
 # `/models/typesafe/jev-1.13/endpoints` knows it), so the catalog can't be the source of truth.
-# `context_tokens` is TypeSafe's budget for `state` + the (single) question.
+# `context_tokens` is the provider's budget for `state` + one question: Jev's per-question limit
+# (32k; 64k per request) and Gemini Decision's input limit (262,144), from the pages above.
+# `listed: False` keeps a retired id routed and priced for the columns that saved it, but out of
+# the built-in list, so pickers show it as "not in the model list" — never rewritten.
+# `wire_id` is what the Decisions API is sent when it differs from our id: OpenAI's only decision
+# model is `gpt-6-luna`, the same id as the chat model every text default runs on, so it gets a
+# Tracely-only id here. Marking `openai/gpt-6-luna` itself as a decision model would send every
+# judge, summary and failure-intelligence call down the Decisions path. Its context is the
+# short-context price tier (272k); OpenAI states no separate Decisions limit.
 _DECISION_MODELS: dict[str, dict[str, Any]] = {
-    "typesafe/jev-1.13": {"label": "TypeSafe Jev 1.13", "context_tokens": 32_000},
+    "typesafe/jev-1.14": {"label": "TypeSafe Jev 1.14", "context_tokens": 32_000, "listed": True},
+    "google/gemini-decision-2": {
+        "label": "Gemini Decision 2",
+        "context_tokens": 262_144,
+        "listed": True,
+    },
+    "openai/gpt-6-luna-decisions": {
+        "label": "GPT-6 Luna (Decisions)",
+        "context_tokens": 272_000,
+        "listed": True,
+        "wire_id": "openai/gpt-6-luna",
+    },
+    "typesafe/jev-1.13": {"label": "TypeSafe Jev 1.13", "context_tokens": 32_000, "listed": False},
 }
 _MODELS_TTL_S = 3600
 # `by_id`: {model_id: {"name": str, "prompt_per_mtok": float|None, "completion_per_mtok": float|None}}.
@@ -698,13 +741,7 @@ def list_models() -> list[dict[str, Any]]:
     key = effective_openrouter_key()
     if not key:
         # Legacy direct OpenAI-compatible endpoint: only ids api.openai.com actually serves.
-        # `openai/gpt-oss-*` is open-weights hosted by third parties — its id starts with
-        # `openai/` but offering it here would hand the user a model that 404s at judge time.
-        curated = [
-            (mid, label)
-            for mid, label in curated
-            if mid.startswith("openai/") and not mid.startswith("openai/gpt-oss")
-        ]
+        curated = [(mid, label) for mid, label in curated if mid.startswith("openai/")]
     available = _openrouter_model_names()
     catalog = _openrouter_models()
 
@@ -719,7 +756,91 @@ def list_models() -> list[dict[str, Any]]:
         out += [
             {"id": mid, "label": d["label"], "kind": "decision", "context_tokens": d["context_tokens"]}
             for mid, d in _DECISION_MODELS.items()
+            if d["listed"]
         ]
+    return _by_label(out)
+
+
+def _catalog_entry(mid: str, info: dict[str, Any]) -> dict[str, Any]:
+    """One OpenRouter catalog model as the settings search shows it."""
+    return {
+        "id": mid,
+        "name": info.get("name") or mid,
+        "vendor": mid.split("/")[0],
+        "context_length": info.get("context_length"),
+        "prompt_per_mtok": info.get("prompt_per_mtok"),
+        "completion_per_mtok": info.get("completion_per_mtok"),
+        "input_modalities": list(info.get("input_modalities") or []),
+        "output_modalities": list(info.get("output_modalities") or []),
+    }
+
+
+def catalog_model(model_id: str) -> dict[str, Any] | None:
+    """The catalog entry for one OpenRouter id, or None when the catalog doesn't list it (or is
+    unreachable — `catalog_reachable` tells the two apart)."""
+    info = _openrouter_models().get(model_id)
+    return _catalog_entry(model_id, info) if info else None
+
+
+def catalog_reachable() -> bool:
+    """Whether OpenRouter's catalog is loaded: fetched within `_MODELS_TTL_S` (an hour), or the
+    last good copy after a failed refresh. False only when it has never been fetched."""
+    return bool(_openrouter_models())
+
+
+def search_catalog(
+    query: str = "", modality: str = "", limit: int = 50
+) -> tuple[list[dict[str, Any]], int]:
+    """OpenRouter's public catalog filtered for the settings search: `(first `limit` matches,
+    total matches)`. Every word of `query` must appear in the id, the name or the vendor (case
+    ignored); `modality` keeps models that take that input (`image`, `audio`, `video`, `file`).
+    Sorted by vendor, then name. Served from the same hour-long cache that prices spans."""
+    words = query.lower().split()
+    out = []
+    for mid, info in _openrouter_models().items():
+        entry = _catalog_entry(mid, info)
+        haystack = f"{mid} {entry['name']} {entry['vendor']}".lower()
+        if any(w not in haystack for w in words):
+            continue
+        if modality and modality not in entry["input_modalities"]:
+            continue
+        out.append(entry)
+    out.sort(key=lambda e: (e["vendor"], e["name"].lower()))
+    return out[:limit], len(out)
+
+
+def outputs_text(entry: dict[str, Any]) -> bool:
+    """Every picker needs a model that writes text (a judge, an attacker, the assistant). A
+    catalog entry with no output modalities listed is taken to be a chat model."""
+    return not entry["output_modalities"] or "text" in entry["output_modalities"]
+
+
+def is_built_in(model_id: str) -> bool:
+    decision = _DECISION_MODELS.get(model_id)
+    return any(mid == model_id for mid, _ in _CURATED_MODELS) or bool(decision and decision["listed"])
+
+
+def picker_models(added: list[str]) -> list[dict[str, Any]]:
+    """What every model picker offers in one workspace: the built-in list (`list_models`) plus
+    the models the workspace added from OpenRouter's catalog (`project_models`), each tagged
+    `source` = "built_in" | "added". An added model stays listed while the catalog is
+    unreachable — under its id, since the label comes from the catalog — so a catalog outage
+    never takes a model away from a picker."""
+    out = [{**m, "source": "built_in"} for m in list_models()]
+    listed = {m["id"] for m in out}
+    for mid in added:
+        if mid in listed:
+            continue
+        entry = catalog_model(mid)
+        if entry and not outputs_text(entry):
+            continue
+        out.append({
+            "id": mid,
+            "label": entry["name"] if entry else mid,
+            "kind": "llm",
+            "context_tokens": entry["context_length"] if entry else None,
+            "source": "added",
+        })
     return _by_label(out)
 
 
@@ -1362,7 +1483,8 @@ def run_decision(
             "Add one in Settings -> OpenRouter key."
         )
     mid = _normalize_model(model.strip())
-    body = {"model": mid, "state": state, "questions": questions}
+    wire = (_DECISION_MODELS.get(mid) or {}).get("wire_id", mid)
+    body = {"model": wire, "state": state, "questions": questions}
     request_text = json.dumps(body, indent=2, ensure_ascii=False)
     with _recorded(request_text, None, mid) as sink:
         resp = None

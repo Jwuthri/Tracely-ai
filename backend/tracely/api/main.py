@@ -24,6 +24,7 @@ from tracely.api.routers import (
     gate,
     health,
     meta_analysis,
+    models,
     monitors,
     otlp,
     search,
@@ -166,6 +167,7 @@ app.include_router(calibration.router)
 app.include_router(monitors.router)
 app.include_router(share.router)
 app.include_router(admin.router)
+app.include_router(models.router)
 # Always mounted, even for self-hosters: /api/billing/usage answers `billing_enabled: false`
 # rather than 404ing the frontend's unconditional probe; the Stripe endpoints gate themselves.
 app.include_router(billing.router)

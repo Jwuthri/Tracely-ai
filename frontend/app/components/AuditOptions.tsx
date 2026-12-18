@@ -2,7 +2,7 @@
 
 import clsx from "clsx";
 import { PACKS, type AuditCatalog, type AuditConfig, type AuditDimension } from "@/app/lib/audits";
-import type { JudgeModelOption } from "@/app/lib/evaluators";
+import { unlistedModelLabel, type JudgeModelOption } from "@/app/lib/evaluators";
 import { PackTools } from "./PackTools";
 import { Toggle } from "./Toggle";
 
@@ -85,7 +85,7 @@ export function ModelPicker({
   return (
     <select aria-label={label} className={FIELD} value={value} onChange={(e) => onChange(e.target.value)}>
       {empty !== undefined && <option value="">{empty}</option>}
-      {!known && <option value={value}>{value}</option>}
+      {!known && <option value={value}>{unlistedModelLabel(value)}</option>}
       {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
     </select>
   );
@@ -109,7 +109,7 @@ export function Role({ name, does, children }: { name: string; does: string; chi
 export function AuditRoles({
   value, set, models, target,
 }: Props & { models: JudgeModelOption[]; target: string }) {
-  const label = (id: string) => models.find((m) => m.id === id)?.label ?? id;
+  const label = (id: string) => models.find((m) => m.id === id)?.label ?? unlistedModelLabel(id);
   const family = (id: string) => id.split("/")[0];
   const sameFamily = value.judges.length > 0 && target && value.judges.every((j) => family(j) === family(target));
   return (
