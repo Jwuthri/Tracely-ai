@@ -610,12 +610,15 @@ class ClusterMember(Base):
 
 
 class FailureEmbedding(Base):
-    """Cached embedding of a failing run's text (for batch UMAP+HDBSCAN clustering)."""
+    """Cached embedding of a failing run's text (for batch UMAP+HDBSCAN clustering).
+
+    Keyed by (project, trace): trace ids are chosen by the client, so two workspaces can send the
+    same one, and keyed by trace alone the second read the first's vector or took its row."""
 
     __tablename__ = "failure_embeddings"
 
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), primary_key=True)
     trace_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
     agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id"), index=True)
     summary: Mapped[str] = mapped_column(String(4000), default="")
     embedding: Mapped[list[float]] = mapped_column(Vector(settings.embedding_dim))
