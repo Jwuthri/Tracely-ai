@@ -102,3 +102,34 @@ def test_a_pr_with_no_gate_comment_gets_one(monkeypatch):
     gh, calls = _github(monkeypatch, [[{"id": 1, "body": "hi"}]])
     gh.upsert_comment("o/r", 7, f"new gate {cli.MARKER}")
     assert [(m, p) for m, p, _ in calls if m != "GET"] == [("POST", "/repos/o/r/issues/7/comments")]
+
+
+def test_a_body_cut_mid_read_or_not_json_is_also_no_verdict(monkeypatch, capsys):
+    """`IncompleteRead` is an `HTTPException`, a non-JSON 200 a `ValueError`: neither is an
+    `OSError`, and both used to escape as a traceback."""
+    import http.client
+    import json
+
+    for exc in (http.client.IncompleteRead(b"par"), json.JSONDecodeError("Expecting value", "<html>", 0)):
+        def boom(*a, _e=exc, **k):
+            raise _e
+
+        monkeypatch.setattr(cli, "_get_json", boom)
+        assert cli.cmd_replay(_args()) == 2
+
+
+def test_a_github_answer_that_is_not_json_keeps_the_verdict(monkeypatch, capsys):
+    import io
+
+    class _Html(io.BytesIO):
+        length = 6
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(cli.urllib.request, "urlopen", lambda req, **kw: _Html(b"<html>"))
+    assert cli.GitHub("tok")._call("POST", "/repos/o/r/statuses/abc", {"state": "success"}) is None
+    assert "warning: github" in capsys.readouterr().out

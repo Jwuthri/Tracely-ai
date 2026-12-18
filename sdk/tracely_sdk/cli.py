@@ -20,6 +20,7 @@ so it installs with the SDK and runs anywhere CI does.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -69,6 +70,12 @@ EMOJI = {
 # budget entirely (that budget is only checked *between* requests) and the CI job hangs
 # forever with no output and no exit code.
 _HTTP_TIMEOUT_S = 60
+
+# What a request can fail with besides an HTTP status (`HTTPError`, caught first where its body
+# matters): `OSError` covers `URLError`, a refused connection and a read timeout (a bare
+# `TimeoutError`); `HTTPException` a connection dropped mid-body (`IncompleteRead`); `ValueError`
+# a 200 that is not JSON (`TRACELY_API` pointed at the web UI, a proxy's error page).
+_NETWORK_ERRORS = (OSError, http.client.HTTPException, ValueError)
 
 
 def _get_json(url: str, key: str):
@@ -443,7 +450,7 @@ class GitHub:
         except urllib.error.HTTPError as e:
             print(f"github {method} {path} -> {e.code}: {e.read().decode()[:300]}")
             return None
-        except OSError as e:  # URLError, a refused connection, a read timeout
+        except _NETWORK_ERRORS as e:
             # Reporting to GitHub is a side channel: it must never turn the gate's own verdict
             # into a crash (an unreachable GitHub used to make a PASS exit 1 with a traceback).
             print(f"warning: github {method} {path} failed: {getattr(e, 'reason', e)}")
@@ -917,7 +924,7 @@ def cmd_replay(args: argparse.Namespace) -> int:
         detail = e.read().decode()[:200]
         print(f"replay error: {e.code} {detail}{_auth_hint(api, key) if e.code == 401 else ''}")
         return 2
-    except OSError as e:
+    except _NETWORK_ERRORS as e:
         print(f"replay error: cannot reach Tracely at {api}: {getattr(e, 'reason', e)}")
         return 2
     cases = suite.get("cases", [])
@@ -1021,7 +1028,7 @@ def cmd_replay(args: argparse.Namespace) -> int:
         detail = e.read().decode()[:300]
         print(f"replay error: {e.code} {detail}{_auth_hint(api, key) if e.code == 401 else ''}")
         return 2
-    except OSError as e:
+    except _NETWORK_ERRORS as e:
         print(f"replay error: cannot reach Tracely at {api}: {getattr(e, 'reason', e)}")
         return 2
 
