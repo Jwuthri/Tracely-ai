@@ -225,6 +225,13 @@ class ConcurrencyLimiter:
         """The (key, model) pair's current limit."""
         return self._read(self._client, _STATE.format(scope=_scope(key, model))).limit
 
+    def in_use(self, key: str, model: str) -> int:
+        """How many slots of the (key, model) limit are held right now: the leases not yet expired
+        by Redis's clock, counted by the same rule `_try_acquire` admits by."""
+        slots = _SLOTS.format(scope=_scope(key, model))
+        now = _now(self._client)
+        return int(self._client.zcount(slots, f"({now!r}", "+inf"))
+
     def _try_acquire(self, slots: str, state_key: str, lease: str) -> tuple[bool, float]:
         """One attempt at a slot. Returns whether it was taken and Redis's time of the attempt."""
         with self._client.pipeline() as pipe:

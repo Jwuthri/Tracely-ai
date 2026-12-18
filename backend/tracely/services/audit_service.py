@@ -819,16 +819,65 @@ class AuditService:
         busy. Never raises for a model failure; those end up on the rollout."""
         s = self.session
         deadline = time.monotonic() + float(slice_s if slice_s is not None else settings.audit_slice_s)
+        ceiling = max(1, settings.audit_max_parallel)
+        # A chain the limiter keeps from claiming waits this long in the queue and asks again: the
+        # limiter's cooldown, the soonest a cut limit may move again.
+        limited_wait_s = 15.0
+
+        def claim_cap(run: AuditRun) -> tuple[int, int]:
+            """`(cap, live)`: how many rollouts of this run may be held at once, and how many are.
+            With the limiter on, a rollout needs room for `_JUDGE_PARALLEL` calls (the most it makes
+            at once) on its models' (key, model) limits, so the cap follows their headroom —
+            which another run's calls on the same key, or a cut after a 429, lower. Those calls are
+            judge calls, and a rollout still driving holds none yet, so the headroom alone would
+            let every held rollout reach judging together past the judges' limit: the cap also
+            never exceeds what a judge model's whole limit fits."""
+            if not settings.llm_concurrency_enabled:
+                return ceiling, 0
+            import redis
+
+            from tracely.infrastructure.llm.limiter import shared_limiter
+
+            cfg = run.config or {}
+            default = provider.default_model_id()
+            attacker = (cfg.get("attacker_models") or [default])[0]
+            panel = cfg.get("judge_models") or [default]  # as `_judge` reads it
+            # Normalized as the request body carries them, which is what the limit is keyed by.
+            judges = {
+                provider._normalize_model(m)
+                for d in resolved_dimensions(cfg) for m in d.get("models") or panel
+            }
+            drive = {provider._normalize_model(m) for m in (cfg["target"]["model"], attacker)}
+            with provider.use_project_key(run.project_id):
+                key = provider.effective_openrouter_key()
+                if not key:
+                    return ceiling, 0  # no key, no calls: the rollout ends UNGRADED in `_begin`
+                limiter = shared_limiter()
+                try:
+                    limits = {m: limiter.limit(key, m) for m in drive | judges}
+                    headroom = min(max(0, limits[m] - limiter.in_use(key, m)) for m in limits)
+                except redis.RedisError as exc:
+                    log.warning("audit_claim_cap_unavailable", run_id=run_id, error=repr(exc))
+                    return ceiling, 0
+            live = repo.audit_rollouts_live(s, run_id, time.time())
+            fit = min((limits[m] // _JUDGE_PARALLEL for m in judges), default=ceiling)
+            return min(ceiling, max(1, min(fit, live + headroom // _JUDGE_PARALLEL))), live
+
         worked = 0
         while True:
             run = s.get(AuditRun, run_id)
             if run is None or run.status != "RUNNING":
                 return {"more": False, "rollouts": worked}
+            cap, live = claim_cap(run)
             rollout = repo.audit_rollout_claim(
-                s, run_id, lease_s=settings.audit_lease_s, now=time.time(),
-                max_parallel=max(1, settings.audit_max_parallel),
+                s, run_id, lease_s=settings.audit_lease_s, now=time.time(), max_parallel=cap,
             )
             if rollout is None:
+                if cap < ceiling and live >= cap:
+                    # The limiter, not the run, is what is full. Ending here would leave the run
+                    # on fewer chains for the rest of its life once the limit recovers: keep the
+                    # chain, waiting in the queue rather than on a slot or a lease.
+                    return {"more": True, "rollouts": worked, "countdown": limited_wait_s}
                 break
             worked += 1
             run = s.get(AuditRun, run_id)

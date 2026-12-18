@@ -1074,6 +1074,10 @@ def get_chat_model(
             "This workspace has no OpenRouter API key. Add one in Settings -> OpenRouter key to "
             "run LLM evaluations, clustering and scenario gates."
         )
+    if settings.llm_concurrency_enabled:
+        # Each HTTP attempt then holds a slot of the shared (key, model) limit. The async client,
+        # which only `stream_agent` uses, keeps LangChain's own.
+        extra["http_client"] = _limited_model_client()
     if key:
         mid = _normalize_model(name)
         client = _chat_openai_unforced() if _REJECTS_FORCED_TOOL_CHOICE.match(mid) else ChatOpenAI
@@ -1708,11 +1712,166 @@ def _chat_client() -> Any:
         if _http_client is None:
             import httpx
 
-            _http_client = httpx.Client(limits=httpx.Limits(
+            limits = httpx.Limits(
                 max_connections=_CHAT_POOL_CONNECTIONS, max_keepalive_connections=_CHAT_POOL_KEEPALIVE,
                 keepalive_expiry=_CHAT_KEEPALIVE_S,
-            ))
+            )
+            if settings.llm_concurrency_enabled:
+                _http_client = _limited_http_client(limits)
+            else:
+                _http_client = httpx.Client(limits=limits)
         return _http_client
+
+
+# The longest one HTTP attempt waits for a free slot of its (key, model) limit. Past it the attempt
+# fails as an `httpx.PoolTimeout`, which the caller's own retries answer (`_chat_send`, or the
+# OpenAI client's for `get_chat_model`). Short on purpose: the wait is part of the attempt, and
+# `run_chat`'s last attempt must still fit the audit's lease, so it comes out of
+# `_CHAT_LEASE_MARGIN_S`. A limit that stays full then surfaces as `ProviderBusy`, and the audit
+# waits in the queue, holding no lease, instead of on a slot.
+_LIMITER_WAIT_S = 10.0
+
+
+class _LimitedTransport:
+    """An httpx transport that holds one slot of the shared (API key, model) limit
+    (`limiter.ConcurrencyLimiter`) for each HTTP attempt, and reports how the attempt went.
+
+    At the transport, not around `run_chat` or a LangChain call, because a slot must be one
+    attempt: a structured call with its retries can outlive a slot's lease
+    (`Settings.llm_concurrency_lease_ttl_s`), and a retry's back-off must hold no slot. The model
+    comes from the JSON body and the key from the Authorization header, so neither client's
+    callers need to know. The body is read while the slot is held: a completion's time is spent
+    producing it. Duck-typed rather than an `httpx.BaseTransport`, so importing this module still
+    imports no httpx; `httpx.Client` only calls these four methods.
+
+    Redis down at acquire or report fails open: the attempt is sent unbounded and a warning logged.
+    Redis is also the Celery broker, so an outage that long already stops new work."""
+
+    def __init__(self, inner: Any, limiter: Any) -> None:
+        self._inner = inner  # httpx.HTTPTransport
+        self._limiter = limiter  # limiter.ConcurrencyLimiter
+
+    def handle_request(self, request: Any) -> Any:
+        import httpx
+        import redis
+
+        from tracely.infrastructure.llm.limiter import LimiterTimeout
+
+        auth = request.headers.get("authorization", "")
+        key = auth.removeprefix("Bearer ").strip() if auth.startswith("Bearer ") else ""
+        try:
+            body = json.loads(request.content) if request.content else None
+        except (httpx.RequestNotRead, ValueError):
+            body = None
+        model = body.get("model") if isinstance(body, dict) else None
+        if not key or not isinstance(model, str) or not model:
+            # Not a model call on a key (both clients send only chat completions, so nothing
+            # does today): there is no (key, model) limit for it to draw on.
+            return self._inner.handle_request(request)
+        pool = (request.extensions.get("timeout") or {}).get("pool")
+        wait_s = _LIMITER_WAIT_S if pool is None else min(float(pool), _LIMITER_WAIT_S)
+        sent, outcome = False, "transient"
+        try:
+            with contextlib.ExitStack() as held:
+                try:
+                    held.enter_context(self._limiter.acquire(key, model, wait_s))
+                except LimiterTimeout as exc:
+                    raise httpx.PoolTimeout(str(exc), request=request) from exc
+                except redis.RedisError as exc:
+                    log.warning(
+                        "llm_concurrency_unavailable", model=model, step="acquire", error=repr(exc)
+                    )
+                sent = True
+                response = self._inner.handle_request(request)
+                try:
+                    raw = b"".join(response.stream)  # undecoded, as the transport received it
+                finally:
+                    response.close()
+            status = response.status_code
+            outcome = self._outcome(status, response.headers, raw)
+        finally:
+            if sent:  # a transport error stays "transient": neutral, it neither cuts nor counts
+                try:
+                    self._limiter.report(key, model, outcome)
+                except redis.RedisError as exc:
+                    log.warning(
+                        "llm_concurrency_unavailable", model=model, step="report", error=repr(exc)
+                    )
+        # A fresh stream of the same bytes: the client decodes any Content-Encoding itself.
+        return httpx.Response(
+            status,
+            headers=response.headers,
+            stream=httpx.ByteStream(raw),
+            extensions=response.extensions,
+        )
+
+    @staticmethod
+    def _outcome(status: int, headers: Any, raw: bytes) -> str:
+        """What one attempt tells the limiter, read as `_transient_cause` reads it. A rate limit is
+        a 429 in the status line or, from OpenRouter, in a 200 body (`{error: {code: 429}}`). Only a
+        completion is "ok", the one outcome that counts toward growing the limit; every other
+        answer (a 5xx, an error body, no choices, a refusal such as 400 or 402) is "transient",
+        which neither grows nor cuts it."""
+        import httpx
+
+        if status == 429:
+            return "rate_limited"
+        if status >= 400:
+            return "transient"
+        try:
+            # A response of its own, so the client still gets the bytes undecoded.
+            data = httpx.Response(status, headers=headers, content=raw).json()
+        except (ValueError, httpx.DecodingError):
+            return "transient"
+        err = data.get("error") if isinstance(data, dict) else None
+        if isinstance(err, dict) and err.get("code") == 429:
+            return "rate_limited"
+        return "ok" if err is None and isinstance(data, dict) and data.get("choices") else "transient"
+
+    def close(self) -> None:
+        self._inner.close()
+
+    def __enter__(self) -> _LimitedTransport:
+        self._inner.__enter__()
+        return self
+
+    def __exit__(self, *exc_info: Any) -> None:
+        self._inner.__exit__(*exc_info)
+
+
+@functools.cache
+def _limited_model_client() -> Any:
+    """The process-wide client `get_chat_model` hands ChatOpenAI while the limiter is on, created
+    on first use (never before a worker forks). Its own pool rather than `_chat_client`'s: a
+    rollout asks several judges at once, and 16 connections shared with the attacker and target
+    calls would leave an attempt waiting for a socket while it holds a slot."""
+    import httpx
+
+    # httpx's own default pool.
+    return _limited_http_client(httpx.Limits(max_connections=100, max_keepalive_connections=20))
+
+
+def _limited_http_client(limits: Any) -> Any:
+    """An `httpx.Client` whose every route holds a limiter slot per attempt (`_LimitedTransport`),
+    proxied as httpx would proxy it without a transport of ours. httpx reads HTTP(S)_PROXY,
+    ALL_PROXY and NO_PROXY only for a client built without one, so the same map is mounted here:
+    without it, enabling the limiter would send a proxied deployment's calls direct. A NO_PROXY
+    pattern maps to None, which httpx answers with the default (direct) transport."""
+    import httpx
+    from httpx._utils import get_environment_proxies  # the map httpx's own client mounts
+
+    from tracely.infrastructure.llm.limiter import shared_limiter
+
+    limiter = shared_limiter()
+
+    def limited(proxy: str | None) -> _LimitedTransport:
+        return _LimitedTransport(httpx.HTTPTransport(limits=limits, proxy=proxy), limiter)
+
+    mounts = {
+        pattern: None if url is None else limited(url)
+        for pattern, url in get_environment_proxies().items()
+    }
+    return httpx.Client(transport=limited(None), mounts=mounts)
 
 
 def close_chat_client() -> None:

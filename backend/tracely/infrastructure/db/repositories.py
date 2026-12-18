@@ -1017,6 +1017,17 @@ def audit_rollout_claim(
     return None
 
 
+def audit_rollouts_live(s: Session, run_id: str, now: float) -> int:
+    """How many of a run's rollouts a tick holds right now: the count `audit_rollout_claim` checks
+    its cap against. A paused rollout (released with `hold_s`) has no token, so it is not one."""
+    return int(s.execute(
+        select(func.count()).select_from(AuditRollout).where(
+            AuditRollout.run_id == run_id, AuditRollout.phase != "DONE",
+            AuditRollout.lease_token != "", AuditRollout.lease_expires_at > now,
+        )
+    ).scalar_one())
+
+
 def audit_rollout_checkpoint(
     s: Session, rollout_id: str, lease_token: str, *, lease_s: float, now: float,
     release: bool = False, hold_s: float = 0.0, **fields,

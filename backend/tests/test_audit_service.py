@@ -423,6 +423,7 @@ def test_the_watchdog_restarts_every_chain_a_stale_run_may_have(db, world, monke
     db.commit()
     monkeypatch.setattr(engine, "SyncSessionLocal", lambda: Session(db.get_bind()))
     monkeypatch.setattr(settings, "audit_max_parallel", 3)
+    monkeypatch.setattr(settings, "audit_queue", "audits")  # audit-concurrency: chains = the ceiling
     sent: list = []
     monkeypatch.setattr(tasks.audit_tick_task, "apply_async", lambda args: sent.append(args))
     assert tasks.audit_watchdog_task.run() == {"restarted": [run.id]}
