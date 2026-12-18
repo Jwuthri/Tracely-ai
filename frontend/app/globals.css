@@ -10,15 +10,17 @@
      stylesheet loads last would silently win. */
 
   /* ---------------------------------------------------------------------------------------
-     THE PALETTE. Two themes, one set of names — tailwind.config.ts reads every one of these as
+     THE PALETTE. Five themes, one set of names — tailwind.config.ts reads every one of these as
      rgb(var(--c-x) / <alpha-value>), so a component never names a colour, only a role.
      Dark is the default and lives here on :root: a user with no stored preference, and every
      server-rendered first paint, gets the theme the product was designed in. It is repeated on
      [data-theme="dark"] so a NESTED wrapper can pin a subtree to it (the marketing page, the
-     Fleet office) even while the app runs light — :root alone only ever matches <html>.
-     Light overrides below, under [data-theme="light"].
-     Adding a colour means adding it to BOTH blocks — a missing light value silently falls back
-     to the dark one and shows up as, say, white-on-white.
+     Fleet office) even while the app runs another theme — :root alone only ever matches <html>.
+     The others override below, one [data-theme="<name>"] block each: light, contrast, midnight,
+     sepia. The names are registered in app/lib/theme.ts ("system" has no block: it resolves to
+     dark or light before paint).
+     Adding a colour means adding it to EVERY block — a value missing from one theme silently
+     falls back to the dark one and shows up as, say, white-on-white.
      --------------------------------------------------------------------------------------- */
   --c-ink: 9 11 16;
   --c-ink-950: 5 7 12;
@@ -163,6 +165,222 @@
     0 1px 1px 0 rgba(255, 255, 255, 0.9) inset, 0 1px 2px 0 rgba(16, 24, 40, 0.06),
     0 24px 48px -28px rgba(16, 24, 40, 0.35);
   --sh-pop: 0 10px 15px -3px rgba(16, 24, 40, 0.12), 0 20px 40px -12px rgba(16, 24, 40, 0.2);
+
+  color-scheme: light;
+}
+
+/* High contrast. Dark pushed to its limits for low-vision use and bad projectors: a true black
+   canvas, white body text, borders bright enough to be seen as borders (>= 3:1 on the canvas,
+   where the default theme's are decorative), and no aurora. Contrast targets: every text step,
+   faint included, and every accent >= 7:1 (WCAG AAA) on the canvas and on the card. */
+[data-theme="contrast"] {
+  --c-ink: 0 0 0;
+  --c-ink-950: 0 0 0;
+  --c-ink-900: 6 6 8;
+  --c-ink-800: 10 10 13;
+  --c-ink-700: 22 22 28;
+  --c-ink-600: 34 34 43;
+
+  --c-line: 110 118 135;
+  --c-line-soft: 72 78 92;
+  --c-line-bright: 160 168 186;
+
+  --c-fg: 255 255 255;
+  --c-fg-muted: 208 214 226;
+  --c-fg-faint: 160 168 184;
+
+  --c-signal: 80 230 255;
+  --c-signal-soft: 165 245 255;
+  --c-signal-dim: 24 140 170;
+  --c-signal-deep: 8 52 64;
+
+  --c-ok: 74 240 170;
+  --c-ok-dim: 10 60 44;
+  --c-fail: 255 135 150;
+  --c-fail-dim: 84 22 38;
+  --c-warn: 255 210 60;
+  --c-warn-dim: 70 52 8;
+  --c-info: 130 185 255;
+  --c-info-dim: 18 44 90;
+
+  --c-hilite: 255 255 255;
+
+  --c-t-agent: 150 182 255;
+  --c-t-llm: 74 240 170;
+  --c-t-tool: 255 165 90;
+  --c-t-retriever: 208 160 255;
+  --c-t-think: 210 198 255;
+  --c-t-delegate: 100 205 255;
+  --c-t-skill: 255 140 198;
+  --c-t-step: 176 184 200;
+
+  --c-syn-key: 240 150 255;
+  --c-syn-str: 140 240 255;
+  --c-syn-num: 190 168 255;
+  --c-syn-bool: 255 222 100;
+
+  --canvas: #000000;
+  --canvas-aurora: none;
+  --grid-line: rgba(255, 255, 255, 0.07);
+  --blueprint-line: rgba(255, 255, 255, 0.08);
+  --hairline-x: rgba(255, 255, 255, 0.4);
+  --scrollbar: #6e7687;
+  --scrollbar-hover: #a0a8ba;
+  --select-bg: rgba(80, 230, 255, 0.4);
+  --select-fg: #ffffff;
+  --heading-gradient: linear-gradient(180deg, #ffffff 25%, #a5f5ff 100%);
+  --cyan-gradient: linear-gradient(180deg, #a5f5ff 0%, #50e6ff 55%, #188caa 130%);
+
+  --sh-glow: 0 0 0 1px rgba(80, 230, 255, 0.6), 0 8px 30px -8px rgba(80, 230, 255, 0.4);
+  --sh-panel: 0 0 0 1px rgba(255, 255, 255, 0.08) inset, 0 20px 40px -24px rgba(0, 0, 0, 1);
+  --sh-frame: 0 1px 1px 0 rgba(255, 255, 255, 0.25) inset, 0 32px 64px -24px rgba(0, 0, 0, 1);
+  --sh-pop: 0 0 0 1px rgba(255, 255, 255, 0.18), 0 25px 50px -12px rgba(0, 0, 0, 1);
+
+  color-scheme: dark;
+}
+
+/* Midnight. The dim one: navy surfaces instead of near-black and softened accents, for long
+   sessions where the default dark's contrast is tiring. Lower contrast on purpose, but never
+   below AA: body text >= 7:1, muted text and accents >= 4.5:1 on the canvas and on the card. */
+[data-theme="midnight"] {
+  --c-ink: 21 28 43;
+  --c-ink-950: 16 22 35;
+  --c-ink-900: 24 32 49;
+  --c-ink-800: 29 38 57;
+  --c-ink-700: 37 48 71;
+  --c-ink-600: 46 59 86;
+
+  --c-line: 49 62 89;
+  --c-line-soft: 40 51 75;
+  --c-line-bright: 68 84 118;
+
+  --c-fg: 226 232 244;
+  --c-fg-muted: 160 172 196;
+  --c-fg-faint: 118 131 158;
+
+  --c-signal: 94 208 240;
+  --c-signal-soft: 160 232 250;
+  --c-signal-dim: 36 110 140;
+  --c-signal-deep: 24 62 84;
+
+  --c-ok: 94 214 164;
+  --c-ok-dim: 26 66 62;
+  --c-fail: 250 130 148;
+  --c-fail-dim: 76 40 58;
+  --c-warn: 245 196 80;
+  --c-warn-dim: 70 58 36;
+  --c-info: 122 174 250;
+  --c-info-dim: 34 54 96;
+
+  --c-hilite: 226 236 255;
+
+  --c-t-agent: 140 172 255;
+  --c-t-llm: 94 214 164;
+  --c-t-tool: 250 160 88;
+  --c-t-retriever: 198 148 250;
+  --c-t-think: 200 188 252;
+  --c-t-delegate: 94 196 246;
+  --c-t-skill: 244 134 190;
+  --c-t-step: 150 160 182;
+
+  --c-syn-key: 232 138 246;
+  --c-syn-str: 128 226 244;
+  --c-syn-num: 176 154 250;
+  --c-syn-bool: 248 212 104;
+
+  --canvas: #151c2b;
+  --canvas-aurora:
+    radial-gradient(1000px 560px at 8% -10%, rgba(94, 208, 240, 0.06), transparent 60%),
+    radial-gradient(820px 520px at 102% -6%, rgba(140, 172, 255, 0.06), transparent 55%);
+  --grid-line: rgba(200, 215, 255, 0.03);
+  --blueprint-line: rgba(186, 215, 247, 0.045);
+  --hairline-x: rgba(186, 215, 247, 0.18);
+  --scrollbar: #313e59;
+  --scrollbar-hover: #445476;
+  --select-bg: rgba(94, 208, 240, 0.28);
+  --select-fg: #e6fbff;
+  --heading-gradient: linear-gradient(180deg, #eef3fc 25%, #a0e8fa 100%);
+  --cyan-gradient: linear-gradient(180deg, #a0e8fa 0%, #5ed0f0 55%, #246e8c 130%);
+
+  --sh-glow: 0 0 0 1px rgba(94, 208, 240, 0.25), 0 8px 30px -8px rgba(94, 208, 240, 0.3);
+  --sh-panel: 0 1px 0 0 rgba(255, 255, 255, 0.04) inset, 0 20px 40px -24px rgba(6, 10, 20, 0.7);
+  --sh-frame:
+    0 1px 1px 0 rgba(216, 236, 248, 0.14) inset, 0 24px 48px 0 rgba(94, 208, 240, 0.04) inset,
+    0 32px 64px -24px rgba(6, 10, 20, 0.75);
+  --sh-pop: 0 25px 50px -12px rgba(6, 10, 20, 0.7);
+
+  color-scheme: dark;
+}
+
+/* Sepia. The warm light: a cream canvas, paper cards and brown-black text, so a bright room
+   does not mean a blue-white screen. Same contrast targets as Light: body text >= 7:1, muted
+   text and accents >= 4.5:1 on the canvas and on the card. */
+[data-theme="sepia"] {
+  --c-ink: 244 236 220;
+  --c-ink-950: 235 225 205; /* recessed panels: the one step DARKER than the canvas */
+  --c-ink-900: 248 242 229;
+  --c-ink-800: 252 247 237; /* the card surface */
+  --c-ink-700: 240 231 213;
+  --c-ink-600: 231 220 198;
+
+  --c-line: 220 207 181;
+  --c-line-soft: 232 221 199;
+  --c-line-bright: 196 180 149;
+
+  --c-fg: 52 38 24;
+  --c-fg-muted: 104 86 64;
+  --c-fg-faint: 110 94 74;
+
+  --c-signal: 10 102 118;
+  --c-signal-soft: 6 80 94; /* the hover step: deeper on paper, as in Light */
+  --c-signal-dim: 150 196 196;
+  --c-signal-deep: 222 238 230;
+
+  --c-ok: 16 100 52;
+  --c-ok-dim: 216 236 200;
+  --c-fail: 164 28 40;
+  --c-fail-dim: 250 222 212;
+  --c-warn: 136 70 0;
+  --c-warn-dim: 248 228 180;
+  --c-info: 38 86 180;
+  --c-info-dim: 220 226 240;
+
+  --c-hilite: 52 38 24;
+
+  --c-t-agent: 52 92 190;
+  --c-t-llm: 16 104 56;
+  --c-t-tool: 168 82 10;
+  --c-t-retriever: 126 52 186;
+  --c-t-think: 96 72 186;
+  --c-t-delegate: 6 108 150;
+  --c-t-skill: 186 38 110;
+  --c-t-step: 104 94 80;
+
+  --c-syn-key: 150 30 160;
+  --c-syn-str: 16 92 108;
+  --c-syn-num: 100 44 196;
+  --c-syn-bool: 156 74 6;
+
+  --canvas: #f4ecdc;
+  --canvas-aurora:
+    radial-gradient(1000px 560px at 8% -10%, rgba(180, 120, 40, 0.07), transparent 60%),
+    radial-gradient(820px 520px at 102% -6%, rgba(10, 102, 118, 0.05), transparent 55%);
+  --grid-line: rgba(52, 38, 24, 0.05);
+  --blueprint-line: rgba(52, 38, 24, 0.055);
+  --hairline-x: rgba(52, 38, 24, 0.16);
+  --scrollbar: #cdbd9c;
+  --scrollbar-hover: #b3a07a;
+  --select-bg: rgba(10, 102, 118, 0.22);
+  --select-fg: #06313a;
+  --heading-gradient: linear-gradient(180deg, #342618 25%, #0a6676 100%);
+  --cyan-gradient: linear-gradient(180deg, #06505e 0%, #0a6676 55%, #3aa5b5 130%);
+
+  --sh-glow: 0 0 0 1px rgba(10, 102, 118, 0.3), 0 8px 24px -10px rgba(10, 102, 118, 0.35);
+  --sh-panel: 0 1px 0 0 rgba(255, 252, 244, 0.8) inset, 0 12px 28px -20px rgba(52, 38, 24, 0.45);
+  --sh-frame:
+    0 1px 1px 0 rgba(255, 252, 244, 0.9) inset, 0 1px 2px 0 rgba(52, 38, 24, 0.07),
+    0 24px 48px -28px rgba(52, 38, 24, 0.35);
+  --sh-pop: 0 10px 15px -3px rgba(52, 38, 24, 0.12), 0 20px 40px -12px rgba(52, 38, 24, 0.22);
 
   color-scheme: light;
 }
