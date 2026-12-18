@@ -398,7 +398,7 @@ def test_incomplete_decision_keeps_reported_usage_without_a_verdict(
 
     [r] = _judge().run(_ctx([_span()]), dict(MULTILABEL))
 
-    assert (r.string_value, r.verdict, r.graded, r.error) == ("Error", "", False, True)
+    assert (r.string_value, r.verdict, r.graded, r.error) == ("Error", "ERROR", False, True)
     assert len(fake.requests) == 1
     [step] = rec.steps
     assert "unanswered" in step.error
@@ -428,6 +428,7 @@ def test_incomplete_decision_keeps_reported_usage_without_a_verdict(
         lambda client, table, cols, rows: ch_rows.extend(dict(zip(cols, row)) for row in rows),
     )
     monkeypatch.setattr(pg.ScoreWriter, "_write", lambda self, rows: pg_rows.extend(rows))
+    monkeypatch.setattr(ch.ScoreWriter, "_graded_ids", lambda self, project_id, ids: set())
     ch.ScoreWriter(client=object()).write_eval_scores("p", "t1", "run-1", [r])
     pg.ScoreWriter().write_eval_scores("p", "t1", "run-1", [r])
     metadata = (
@@ -442,7 +443,7 @@ def test_incomplete_decision_keeps_reported_usage_without_a_verdict(
     )
     assert ch_rows[0]["metadata"] == json.loads(pg_rows[0]["metadata"]) == metadata
     assert ch_rows[0]["id"] == pg_rows[0]["id"]
-    assert ch_rows[0]["verdict"] == pg_rows[0]["verdict"] == ""
+    assert ch_rows[0]["verdict"] == pg_rows[0]["verdict"] == "ERROR"
 
     events = [
         event
