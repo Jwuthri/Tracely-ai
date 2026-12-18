@@ -36,6 +36,10 @@ def api_path(template: str, *ids: object) -> str:
     `/` (Starlette decodes `%2F` before routing, so `x/run` still reaches `…/x/run`) nor a whole
     `.`/`..` segment (the client collapses those) — so those are refused outright.
     """
+    if template.count("{}") != len(ids):
+        # `str.format` drops extra arguments, and a template with no ids would go out with a
+        # literal `{}`: either way the call would quietly hit another route than intended.
+        raise ValueError(f"{template!r} takes {template.count('{}')} id(s), got {len(ids)}")
     return template.format(*(_segment(i) for i in ids))
 
 
@@ -75,8 +79,7 @@ async def api_call(
     """
     from tracely.api.main import app  # late: main imports the MCP server to mount it
 
-    if path_ids:
-        path = api_path(path, *path_ids)
+    path = api_path(path, *path_ids)
     _assert_plain_path(path)
 
     async with httpx.AsyncClient(

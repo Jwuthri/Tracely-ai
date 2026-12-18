@@ -421,6 +421,12 @@ def test_api_path_encodes_each_id_as_one_segment():
     for bad in ("..", ".", "", "a/b"):
         with pytest.raises(ValueError):
             api_path("/api/cases/{}", bad)
+    # Every `{}` takes exactly one id: `str.format` would drop a surplus one without a word.
+    with pytest.raises(ValueError, match="takes 0 id"):
+        api_path("/api/traces", "abc")
+    with pytest.raises(ValueError, match="takes 1 id"):
+        api_path("/api/traces/{}")
+    assert api_path("/api/traces") == "/api/traces"
 
 
 async def test_a_path_interpolated_by_hand_still_cannot_traverse():
