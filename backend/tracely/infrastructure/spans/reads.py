@@ -800,15 +800,16 @@ async def daily_trace_failures(
     return [{"date": str(d), "traces": _int(t), "failures": _int(f)} for d, t, f in rows]
 
 
-async def trace_failure_totals(project_id: str, advisory: Sequence[str] = ()) -> tuple[int, int]:
-    total = await aquery_rows(
-        f"SELECT count(*) FROM traces WHERE project_id = :p AND {_REAL}", {"p": project_id}
+async def trace_failure_totals(
+    project_id: str, days: int, advisory: Sequence[str] = ()
+) -> tuple[int, int]:
+    """See the ClickHouse twin: windowed as `daily_trace_failures` is."""
+    rows = await aquery_rows(
+        f"SELECT count(*), count(*) FILTER (WHERE trace_id IN ({_FAILING})) "
+        f"FROM traces WHERE project_id = :p AND ts_min >= {_days_ago()} AND {_REAL}",
+        {"p": project_id, "d": days, "adv": list(advisory)},
     )
-    fails = await aquery_rows(
-        f"SELECT count(DISTINCT trace_id) FROM ({_FAILING}) f",
-        {"p": project_id, "adv": list(advisory)},
-    )
-    return (_int(total[0][0]) if total else 0), (_int(fails[0][0]) if fails else 0)
+    return (_int(rows[0][0]), _int(rows[0][1])) if rows else (0, 0)
 
 
 # ── ops ───────────────────────────────────────────────────────────────────────

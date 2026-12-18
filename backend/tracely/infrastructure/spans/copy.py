@@ -170,7 +170,9 @@ async def verify_project(project_id: str, samples: int = 25) -> list[str]:
     p = project_id
     await check("stats_counts", ch_reads.stats_counts(p), pg_reads.stats_counts(p))
     await check(
-        "trace_failure_totals", ch_reads.trace_failure_totals(p), pg_reads.trace_failure_totals(p)
+        "trace_failure_totals",
+        ch_reads.trace_failure_totals(p, 30),
+        pg_reads.trace_failure_totals(p, 30),
     )
     await check(
         "traces_in_window", ch_reads.traces_in_window(p, 7), pg_reads.traces_in_window(p, 7)

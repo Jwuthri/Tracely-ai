@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from sqlalchemy import delete, desc, func, or_, select, update
@@ -1172,12 +1172,18 @@ def registry_counts(s: Session, project_id: str) -> dict:
     return {"agents": int(agents), "cases": int(cases), "open_clusters": int(open_clusters)}
 
 
-def gate_cluster_trends(s: Session, project_id: str) -> dict:
-    """The Postgres side of /api/trends: gate pass-rate + per-day outcomes, cluster counts,
-    case count, and the MTTR proxy (cluster first-seen → promoted regression case)."""
+def gate_cluster_trends(s: Session, project_id: str, days: int) -> dict:
+    """The Postgres side of /api/trends: gate pass-rate + per-day outcomes over the last `days`,
+    plus the state "now" — open/resolved cluster counts, case count, and the MTTR proxy (cluster
+    first-seen → promoted regression case), which are not windowed."""
     from collections import defaultdict
 
-    gates = list(s.execute(select(GateRun).where(GateRun.project_id == project_id)).scalars())
+    since = datetime.now(UTC) - timedelta(days=days)
+    gates = list(
+        s.execute(
+            select(GateRun).where(GateRun.project_id == project_id, GateRun.created_at >= since)
+        ).scalars()
+    )
     gate_total = len(gates)
     gate_passed = sum(1 for g in gates if g.status == "PASS")
     by_day: dict[str, list[int]] = defaultdict(lambda: [0, 0])  # [passed, failed]

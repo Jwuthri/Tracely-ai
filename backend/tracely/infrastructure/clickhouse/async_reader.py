@@ -1238,24 +1238,25 @@ async def daily_trace_failures(
     return [{"date": str(d), "traces": int(t), "failures": int(f)} for d, t, f in rows]
 
 
-async def trace_failure_totals(project_id: str, advisory: Sequence[str] = ()) -> tuple[int, int]:
-    """(total traces, total traces with an online EVAL FAIL on a non-advisory evaluator)."""
+async def trace_failure_totals(
+    project_id: str, days: int, advisory: Sequence[str] = ()
+) -> tuple[int, int]:
+    """(traces, traces with an online EVAL FAIL on a non-advisory evaluator) over the last `days`,
+    windowed exactly as `daily_trace_failures` is, so the summary matches the chart above it and
+    failures <= traces."""
     client = await get_async_client()
-
-    async def _scalar(sql: str, extra: dict | None = None) -> int:
-        r = (await client.query(sql, parameters={"p": project_id, **(extra or {})})).result_rows
-        return int(r[0][0]) if r and r[0][0] is not None else 0
-
-    total = await _scalar(
-        "SELECT uniqExact(trace_id) FROM events FINAL "
-        "WHERE project_id = {p:String} AND internal_kind = ''"
-    )
-    failures = await _scalar(
-        "SELECT uniqExact(trace_id) FROM scores FINAL WHERE project_id = {p:String} "
-        f"AND {_ONLINE} AND verdict = 'FAIL' AND name NOT IN {{adv:Array(String)}}",
-        {"adv": list(advisory)},
-    )
-    return total, failures
+    rows = (
+        await client.query(
+            "SELECT uniqExact(trace_id), uniqExactIf(trace_id, trace_id IN ("
+            "  SELECT trace_id FROM scores FINAL WHERE project_id = {p:String} "
+            f"  AND {_ONLINE} AND verdict = 'FAIL' AND name NOT IN {{adv:Array(String)}})) "
+            "FROM events FINAL "
+            "WHERE project_id = {p:String} AND start_time >= subtractDays(now(), {d:UInt32}) "
+            "AND internal_kind = ''",
+            parameters={"p": project_id, "d": days, "adv": list(advisory)},
+        )
+    ).result_rows
+    return (int(rows[0][0]), int(rows[0][1])) if rows else (0, 0)
 
 
 # ── ops ───────────────────────────────────────────────────────────────────────

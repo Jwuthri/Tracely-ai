@@ -202,6 +202,15 @@ async def test_readers_apply_the_verdict_policy_and_hide_internal_runs(store):
     assert ops["summary"]["traces"] == 2 and ops["models"][0]["model"] == "m"
 
 
+async def test_trend_totals_cover_only_the_window(store):
+    from tracely.infrastructure.spans import reads, writer
+
+    _seed(store)
+    writer.insert_events([_span("T9", "o", input="old", start_time=NOW - timedelta(days=30))])
+    assert await reads.trace_failure_totals(P, 14) == (2, 1)
+    assert await reads.trace_failure_totals(P, 60) == (3, 1)
+
+
 def test_deletes_keep_the_rollup_in_step(store):
     from tracely.infrastructure.spans import pg_deletes, writer
     from tracely.infrastructure.spans.score_writer import ScoreWriter
