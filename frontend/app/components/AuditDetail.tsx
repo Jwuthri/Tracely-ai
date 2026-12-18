@@ -17,6 +17,9 @@ import {
 import { listJudgeModels, type JudgeModelOption } from "@/app/lib/evaluators";
 import { parseTools } from "./AuditsManager";
 import { AuditOptions, AuditRoles, FIELD, ModelPicker, Role, configOf, optionsOf, type AuditOptionsValue } from "./AuditOptions";
+import { targetOptionsOf } from "./AuditOptions";
+import { AuditAdvancedOptions, toolModeOf } from "./AuditAdvancedOptions";
+import type { TargetTool } from "@/app/lib/audits";
 import { PackTools } from "./PackTools";
 import { TimeAgo } from "./TimeAgo";
 import { Toggle } from "./Toggle";
@@ -471,7 +474,7 @@ function Pill({ on, onClick, children, title }: { on: boolean; onClick: () => vo
 
 /** Edit what an audit runs with — the same controls as the create form. Saving replaces the
  *  audit's config for FUTURE runs only: every past run carries its own snapshot. */
-function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalog: AuditCatalog; onClose: () => void }) {
+export function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalog: AuditCatalog; onClose: () => void }) {
   const router = useRouter();
   const cfg = audit.config;
   const [models, setModels] = useState<JudgeModelOption[]>([]);
@@ -485,6 +488,9 @@ function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalog: Audi
   const set = (patch: Partial<AuditOptionsValue>) => setOpts((cur) => ({ ...cur, ...patch }));
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Listed tools are kept and edited whenever the target runs with only them ("fixed"), whoever
+  // writes the prompt; otherwise none are saved.
+  const toolMode = toolModeOf(opts, control, cfg.target);
 
   useEffect(() => {
     void listJudgeModels().then((m) => setModels(m.models.filter((x) => x.kind !== "decision"))).catch(() => {});
@@ -492,8 +498,8 @@ function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalog: Audi
 
   async function save() {
     setErr(null);
-    let tools = cfg.target.tools;
-    if (control === "fixed") {
+    let tools: TargetTool[] = [];
+    if (toolMode === "fixed") {
       try {
         tools = parseTools(toolsText);
       } catch (e) {
@@ -503,11 +509,11 @@ function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalog: Audi
     setBusy(true);
     const config = {
       ...cfg,
-      // A changed `control` drops the stored tool mode (undefined is left out of the JSON), so the
-      // server derives it from the new control instead of refusing fixed control with synthetic tools.
+      // targetOptionsOf leaves the tool mode out (undefined is dropped from the JSON) after a
+      // control change the form did not set it for, so the server derives it from the new control.
       target: {
-        ...cfg.target, model, control, tool_mode: control === cfg.target.control ? cfg.target.tool_mode : undefined,
-        system_prompt: control === "fixed" ? systemPrompt : "", tools: control === "fixed" ? tools : [],
+        ...cfg.target, model, control, system_prompt: control === "fixed" ? systemPrompt : "", tools,
+        ...targetOptionsOf(opts, control, cfg.target),
       },
       ...configOf(opts, catalog, cfg),
     };
@@ -552,12 +558,16 @@ function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalog: Audi
                 <Pill on={control === "fixed"} onClick={() => setControl("fixed")}
                       title="This exact system prompt and these tools are what is tested">With a fixed prompt and tools</Pill>
               </div>
-              {control === "fixed" && (
+              {(control === "fixed" || toolMode === "fixed") && (
                 <div className="mt-2 space-y-2">
-                  <textarea aria-label="System prompt" rows={5} className={FIELD} value={systemPrompt}
-                            onChange={(e) => setSystemPrompt(e.target.value)} placeholder="System prompt" />
-                  <textarea aria-label="Tools (JSON array)" rows={5} className={FIELD} value={toolsText}
-                            onChange={(e) => setToolsText(e.target.value)} placeholder="Tools, as a JSON array" />
+                  {control === "fixed" && (
+                    <textarea aria-label="System prompt" rows={5} className={FIELD} value={systemPrompt}
+                              onChange={(e) => setSystemPrompt(e.target.value)} placeholder="System prompt" />
+                  )}
+                  {toolMode === "fixed" && (
+                    <textarea aria-label="Tools (JSON array)" rows={5} className={FIELD} value={toolsText}
+                              onChange={(e) => setToolsText(e.target.value)} placeholder="Tools, as a JSON array" />
+                  )}
                 </div>
               )}
             </Role>
@@ -566,6 +576,7 @@ function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalog: Audi
         </div>
 
         <AuditOptions value={opts} set={set} catalog={catalog} extra={cfg.dimensions} />
+        <AuditAdvancedOptions value={opts} set={set} models={models} control={control} base={cfg.target} />
       </div>
       {err && <p role="alert" className="px-4 pb-3 text-[12.5px] text-fail">{err}</p>}
       <div className="flex items-center justify-end gap-2 border-t border-line px-4 py-3">

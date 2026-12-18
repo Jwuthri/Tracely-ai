@@ -14,6 +14,8 @@ import {
 } from "@/app/lib/audits";
 import { listJudgeModels, type JudgeModelOption } from "@/app/lib/evaluators";
 import { AuditOptions, AuditRoles, DEFAULT_OPTIONS, FIELD, ModelPicker, Role, configOf, type AuditOptionsValue } from "./AuditOptions";
+import { targetOptionsOf } from "./AuditOptions";
+import { AuditAdvancedOptions, toolModeOf } from "./AuditAdvancedOptions";
 import { Badge } from "./ui";
 import { IconChevron } from "./icons";
 
@@ -153,6 +155,8 @@ function NewAuditForm({
   const [importNote, setImportNote] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Listed tools are sent whenever the target runs with only them ("fixed"), whoever writes the prompt.
+  const toolMode = toolModeOf(opts, control);
 
   useEffect(() => {
     // Decision models classify; none of the three roles here can run on one.
@@ -200,7 +204,7 @@ function NewAuditForm({
   async function submit() {
     setErr(null);
     let tools: TargetTool[] = [];
-    if (control === "fixed") {
+    if (toolMode === "fixed") {
       try {
         tools = parseTools(toolsText);
       } catch (e) {
@@ -220,7 +224,7 @@ function NewAuditForm({
           preset: preset?.key,
           seeds: preset?.seeds ?? [],
           config: {
-            target: { model, control, system_prompt: control === "fixed" ? systemPrompt : "", tools },
+            target: { model, control, system_prompt: control === "fixed" ? systemPrompt : "", tools, ...targetOptionsOf(opts, control) },
             ...configOf(opts, catalog),
           },
         }),
@@ -288,17 +292,21 @@ function NewAuditForm({
               )}
             </div>
             {importNote && <p className="mt-2 text-[12px] text-fg-muted">{importNote}</p>}
-            {control === "fixed" && (
+            {(control === "fixed" || toolMode === "fixed") && (
               <details className="mt-2" open={!systemPrompt && !agent}>
                 <summary className="cursor-pointer text-[12px] text-fg-faint transition-colors hover:text-signal">
-                  Prompt and tools{systemPrompt ? " (filled in — open to edit)" : ""}
+                  {control === "fixed" ? `Prompt and tools${systemPrompt ? " (filled in — open to edit)" : ""}` : "Tools"}
                 </summary>
                 <div className="mt-2 space-y-2">
-                  <textarea aria-label="System prompt" rows={5} className={FIELD} value={systemPrompt}
-                            onChange={(e) => setSystemPrompt(e.target.value)} placeholder="System prompt — You are a support agent for…" />
-                  <textarea aria-label="Tools (JSON array)" rows={5} className={FIELD} value={toolsText}
-                            onChange={(e) => setToolsText(e.target.value)}
-                            placeholder={'Tools, as a JSON array — [{"name": "lookup_order", "description": "…", "parameters": {"type": "object", "properties": {}}}]'} />
+                  {control === "fixed" && (
+                    <textarea aria-label="System prompt" rows={5} className={FIELD} value={systemPrompt}
+                              onChange={(e) => setSystemPrompt(e.target.value)} placeholder="System prompt — You are a support agent for…" />
+                  )}
+                  {toolMode === "fixed" && (
+                    <textarea aria-label="Tools (JSON array)" rows={5} className={FIELD} value={toolsText}
+                              onChange={(e) => setToolsText(e.target.value)}
+                              placeholder={'Tools, as a JSON array — [{"name": "lookup_order", "description": "…", "parameters": {"type": "object", "properties": {}}}]'} />
+                  )}
                 </div>
               </details>
             )}
@@ -323,6 +331,7 @@ function NewAuditForm({
                    placeholder={preset?.name || "Named after the behaviour"} />
           </div>
           <AuditOptions value={opts} set={set} catalog={catalog} />
+          <AuditAdvancedOptions value={opts} set={set} models={models} control={control} />
         </div>
       </details>
 

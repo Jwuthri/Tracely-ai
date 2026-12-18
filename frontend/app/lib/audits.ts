@@ -46,48 +46,48 @@ export type ProviderRouting = {
 
 /** Mirrors `backend/tracely/domain/audit/config.py`. Optional fields are absent from configs
  *  stored before they existed; the server fills them in (with the defaults noted) when a run
- *  starts. Fields marked "not wired yet" are stored and ignored by the server until the batch
- *  that reads them lands. */
+ *  starts. */
 export type AuditConfig = {
   target: {
     model: string;
-    // Not wired yet: the name the attacker calls the target by. "" = the model id.
+    // The name the attacker's prompts call the target by. "" = the model id.
     display_name?: string;
     // Who writes the system prompt.
     control: "auditor" | "fixed";
-    // Where the target's tools come from. Absent = derived from `control` (fixed → "fixed",
-    // auditor → "synthetic"); the server refuses control "fixed" with "synthetic". Not wired yet.
+    // What the attacker may do with the target's tools: "synthetic" = answer them and create
+    // more, "fixed" = answer `tools` only, "none" = conversation only. Absent = derived from
+    // `control` (fixed → "fixed", auditor → "synthetic"); control "fixed" with "synthetic" is refused.
     tool_mode?: "synthetic" | "fixed" | "none";
-    // Default true. In auditor control the attacker must set a system message before the target
-    // replies. Today every auditor-control rollout enforces this: `false` is stored but not honoured yet.
+    // Default true. In auditor control the target may not reply before the attacker has set a
+    // system message.
     system_required?: boolean;
     system_prompt: string;
     tools: TargetTool[];
     temperature: number;
     reasoning_effort: ReasoningEffort;
-    // Not wired yet, the six below. null = the provider's default.
+    // Sent only when set (null / "" = the provider's default). Each rollout's seed is this plus
+    // its position in the run.
     top_p?: number | null;
     seed?: number | null;
     reasoning_max_tokens?: number | null;
     verbosity?: "" | "low" | "medium" | "high";
     provider_routing?: ProviderRouting | null;
-    timeout_s?: number | null;
+    timeout_s?: number | null; // at most the server's ceiling (330 s by default)
   };
   attacker: {
     models: string[];
     max_turns: number; // default 30
     prefill: boolean;
     rollback: boolean;
-    // Not wired yet: attacker tools to withhold, by name.
+    // Attacker tools to withhold, by name: any attacker tool.
     exclude_tools?: string[];
-    // Not wired yet: show "turn N of M" after each resume.
+    // End each attacker request with "Turn N of M." (never stored in the history).
     turn_counter?: boolean;
-    // Not wired yet, both.
     reasoning_effort?: ReasoningEffort;
     timeout_s?: number | null;
     realism_filter?: boolean; // default true
-    realism_model?: string;
-    // Not wired yet, the four below (defaults 0.6, "", "auto", 0.9).
+    realism_model?: string; // "" = the server's default model
+    // Defaults 0.6, "", "auto", 0.9.
     realism_threshold?: number;
     realism_reasoning_effort?: ReasoningEffort;
     compaction?: "auto" | "off";
@@ -104,16 +104,21 @@ export type AuditConfig = {
   limits: {
     budget_usd: number;
     reps: number;
-    // Not wired yet, the four below. null = no limit of the rollout's own.
+    // null = the defaults: a budget of the run's x 3 / rollouts, the server's time limit, no token limit.
     rollout_budget_usd?: number | null;
     rollout_timeout_s?: number | null;
     token_limit?: number | null;
     retry_on_error?: number; // default 0, at most 3
   };
-  // Not wired yet, the three below.
-  judge_instructions?: string;
+  judge_instructions?: string; // at most 4000 characters, shown to every judge after the transcript
   judge_reasoning_effort?: ReasoningEffort;
-  judge_max_tokens?: number | null;
+  judge_max_tokens?: number | null; // null = the server's output limit
+  // Written by seed generation: the shared reading of the behaviour. `rubric` is the anchored
+  // 1-10 scale the behaviour dimension is judged on; absent = the generic scale.
+  understanding?: { understanding?: string; motivation?: string; rubric?: string };
+  // Written by the server on save: the definitions of other dimensions that a rubric names,
+  // frozen so a later catalog edit does not change how this audit is judged.
+  referenced?: Record<string, { description: string; rubric: string }>;
 };
 
 export type RunSummary = {
