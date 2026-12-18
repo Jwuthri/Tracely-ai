@@ -86,6 +86,24 @@ A run is bounded by the audit's budget in USD, and stops spending when it is rea
 
 Explore finds more and measures less. Its rate overstates how often the behaviour happens, so it is labelled *exploratory* and never replaces a measured rate on the Audits list. Variations it writes are kept as disabled seeds: enable the ones worth measuring, then run in measure mode.
 
+### Sweeps
+
+A sweep runs the same audit against several target models, so you can compare them on equal terms. Send `target_models` (2 to 8 distinct model ids) to `POST /api/audits/{id}/runs`:
+
+```json
+{ "target_models": ["openai/gpt-5-mini", "anthropic/claude-sonnet-4.5"], "budget_usd": 5 }
+```
+
+Each target gets an ordinary run, and the runs share a `sweep_id`. The first run picks its seeds from the request (`seed_ids`, `tags`, `limit`, `shuffle_seed`), and every other run takes the same seeds in the same order. So each rollout position has the same seed, repetition and attacker model in every run, and only the target differs.
+
+- **Spend.** `budget_usd` bounds each run on its own. The response gives `{sweep_id, runs, total_budget_usd}`, and the total is the most the sweep can spend.
+- **Checks first.** Every target must have a known price and accept the media the audit sends. If one fails, no run starts. The runs are created together, so a sweep that fails leaves no run behind.
+- **Who.** Only a signed-in user can start a sweep. An ingest key gets 403, because a sweep multiplies the audit's spend.
+- **Measure only.** A sweep compares measured rates, so `mode: "explore"` is refused.
+- **Headline.** Sweep runs never become the audit's headline on the Audits list, because they may measure other targets. Every run names its `target` and `sweep_id`.
+
+`GET /api/audits/{id}/sweeps/{sweep_id}` shows the runs side by side, by target model: target, status, spend, elicitation rate with its Wilson and seed-clustered intervals, how far that rate can be trusted (`result` OK, NO_COVERAGE or DEGRADED with a `warning`, the `counted` rollouts, `verdicts` and `elicitation_bounds`), and the mean and standard error of each dimension. `comparable` is `true` when the runs' configs differ only in the target model. Each run's `config_hash` is a sha256 of its config without the target model, the sweep id and the build label. A run that differs in anything else, such as another rubric or turn limit, gives `comparable: false`.
+
 ## Config reference
 
 An audit's settings are one JSON document, the `config` of `POST /api/audits` and `PATCH /api/audits/{id}`. Every run keeps a copy of the config it ran with. A field you leave out takes its default. Defaults are the same whether you create the audit in the app, through the API or over MCP.

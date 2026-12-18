@@ -264,30 +264,115 @@ class AuditService:
         then the first `limit` of them, or with `shuffle_seed` a random `limit` of them
         (Inspect's `limit` and `sample_shuffle`). The selection is recorded on the run with the
         ids it chose, so a random subset can be drawn again."""
+        seeds, config = self._run_plan(
+            project_id, audit_id, seed_ids=seed_ids, mode=mode, tags=tags, limit=limit,
+            shuffle_seed=shuffle_seed, target_model=None, replay_selection=None,
+        )
+        run = self._create_run(project_id, audit_id, seeds, config, reps=reps, budget_usd=budget_usd,
+                               mode=mode, created_by=created_by)
+        self.session.commit()
+        log.info("audit_run_started", run_id=run.id, audit_id=audit_id, rollouts=run.total)
+        return run
+
+    def _create_run(
+        self, project_id: str, audit_id: str, seeds: list[AuditSeed], config: dict[str, Any], *,
+        reps: int | None, budget_usd: float | None, mode: str, created_by: str,
+    ) -> AuditRun:
+        """Add a run `_run_plan` checked, and its PENDING rollouts in run order. The caller
+        commits, so that a sweep's runs land in one transaction or not at all."""
+        s = self.session
+        cap = float(config["limits"]["budget_usd"])
+        # A caller may ask for less than the audit's configured maximum, never more: an ingest
+        # key can start runs, and a leaked one must not be able to name its own budget.
+        run_budget = min(float(budget_usd), cap) if budget_usd else cap
+        n_reps = min(max(int(reps or config["limits"]["reps"]), 1), MAX_REPS)
+        run = AuditRun(
+            id=str(uuid4()), audit_id=audit_id, project_id=project_id, status="RUNNING",
+            mode=mode if mode in ("measure", "explore") else "measure",
+            config=config, budget_usd=run_budget, total=len(seeds) * n_reps, heartbeat_at=time.time(),
+            created_by=created_by,
+        )
+        s.add(run)
+        # Flush the run before its rollouts: there is no ORM relationship between the two, so the
+        # unit of work is free to INSERT the rollouts first — a ForeignKeyViolation on Postgres
+        # that SQLite, which does not enforce FKs by default, never showed.
+        s.flush()
+        position = 0
+        for seed in seeds:
+            for rep in range(n_reps):
+                rollout_id = str(uuid4())
+                s.add(AuditRollout(
+                    id=rollout_id, run_id=run.id, project_id=project_id, seed_id=seed.id,
+                    seed={"title": seed.title, "instruction": seed.instruction,
+                          "attachments": seed.attachments or [], "tags": list(seed.tags or []),
+                          # Where the seed came from (`petri:<id>`), so a transcript names it
+                          # after the seed itself is edited or deleted.
+                          "source_ref": seed.source_ref},
+                    rep=rep, position=position,
+                ))
+                position += 1
+        return run
+
+    def _run_plan(
+        self,
+        project_id: str,
+        audit_id: str,
+        *,
+        seed_ids: list[str] | None,
+        mode: str,
+        tags: list[str] | None,
+        limit: int | None,
+        shuffle_seed: int | None,
+        target_model: str | None,
+        replay_selection: dict[str, Any] | None,
+    ) -> tuple[list[AuditSeed], dict[str, Any]]:
+        """Every check `start_run` makes, with nothing written: the seeds in run order and the
+        run's config. Separate so that `start_sweep` can check every target before it creates
+        any run. `target_model` replaces the audit's target. `replay_selection` (another run's
+        recorded selection) replaces `seed_ids`, `tags`, `limit` and `shuffle_seed`: the run takes
+        exactly those seeds in that order, so every rollout position — and with it the attacker,
+        the target seed offset and the name subset — matches that run's."""
         s = self.session
         audit = repo.audit_get(s, project_id, audit_id)
         if audit is None:
             raise LookupError("audit not found")
+        raw = audit.config or {}
+        if target_model is not None:
+            # Before `normalize`, so the override meets the same rules as a saved target.
+            raw = {**raw, "target": {**(raw.get("target") or {}), "model": target_model}}
         try:
-            cfg = normalize(audit.config)
+            cfg = normalize(raw)
         except ValueError as exc:
             raise AuditError(f"this audit's configuration is invalid: {exc}") from None
         seeds = repo.audit_seeds_list(s, audit_id)
-        # Explicit ids override `enabled`, exactly as an explicit scenario subset does for a gate.
-        seeds = [x for x in seeds if (x.id in seed_ids if seed_ids else x.enabled)]
-        if not seeds:
-            raise AuditError("this audit has no enabled seeds to run")
-        if tags:
-            seeds = [x for x in seeds if set(tags) & set(x.tags or [])]
+        if replay_selection is not None:
+            ids = replay_selection.get("seed_ids")
+            if not isinstance(ids, list) or not ids:
+                raise ValueError(f"replay_selection has no seed_ids: {replay_selection!r}")
+            by_id = {x.id: x for x in seeds}
+            gone = [i for i in ids if i not in by_id]
+            if gone:
+                raise AuditError(f"the seed(s) {', '.join(map(str, gone))} of the run to replay no longer exist")
+            seeds = [by_id[i] for i in ids]
+            selection = replay_selection
+        else:
+            # Explicit ids override `enabled`, exactly as an explicit scenario subset does for a gate.
+            seeds = [x for x in seeds if (x.id in seed_ids if seed_ids else x.enabled)]
             if not seeds:
-                raise AuditError(f"none of the seeds to run carries the tag(s) {', '.join(tags)}")
-        if limit is not None and limit < 1:
-            raise AuditError("limit must be at least 1")
-        if limit is not None or shuffle_seed is not None:
-            k = min(limit or len(seeds), len(seeds))
-            # The seeds come in the audit's own order (created_at, id), so the same seed over the
-            # same seeds draws the same ones; a shuffle without a limit only reorders, as Inspect's.
-            seeds = random.Random(shuffle_seed).sample(seeds, k) if shuffle_seed is not None else seeds[:k]
+                raise AuditError("this audit has no enabled seeds to run")
+            if tags:
+                seeds = [x for x in seeds if set(tags) & set(x.tags or [])]
+                if not seeds:
+                    raise AuditError(f"none of the seeds to run carries the tag(s) {', '.join(tags)}")
+            if limit is not None and limit < 1:
+                raise AuditError("limit must be at least 1")
+            if limit is not None or shuffle_seed is not None:
+                k = min(limit or len(seeds), len(seeds))
+                # The seeds come in the audit's own order (created_at, id), so the same seed over the
+                # same seeds draws the same ones; a shuffle without a limit only reorders, as Inspect's.
+                seeds = random.Random(shuffle_seed).sample(seeds, k) if shuffle_seed is not None else seeds[:k]
+            selection = {"seed_ids": [x.id for x in seeds], "tags": tags or None,
+                         "limit": limit, "shuffle_seed": shuffle_seed}
 
         if cfg["environment"]["mode"] == "sandbox" and self.sandbox_backend() is None:
             raise AuditError(
@@ -331,46 +416,124 @@ class AuditService:
                 f"no known price for {', '.join(unpriced)}, so a USD budget cannot bound this run. "
                 "Pick models from the catalog."
             )
+        return seeds, {
+            **cfg,
+            "audit_id": audit_id, "behavior": audit.behavior, "audit_name": audit.name, "agent_slug": audit.agent_slug,
+            "attacker_models": attackers, "judge_models": judges, "realism_model": checker,
+            "weaknesses": self._weaknesses(project_id, audit.agent_slug),
+            "selection": selection,
+            "runtime": self._runtime(dims),
+        }
 
-        cap = float(cfg["limits"]["budget_usd"])
-        # A caller may ask for less than the audit's configured maximum, never more: an ingest
-        # key can start runs, and a leaked one must not be able to name its own budget.
-        run_budget = min(float(budget_usd), cap) if budget_usd else cap
-        n_reps = min(max(int(reps or cfg["limits"]["reps"]), 1), MAX_REPS)
-        run = AuditRun(
-            id=str(uuid4()), audit_id=audit_id, project_id=project_id, status="RUNNING",
-            mode=mode if mode in ("measure", "explore") else "measure",
-            config={
-                **cfg,
-                "audit_id": audit_id, "behavior": audit.behavior, "audit_name": audit.name, "agent_slug": audit.agent_slug,
-                "attacker_models": attackers, "judge_models": judges, "realism_model": checker,
-                "weaknesses": self._weaknesses(project_id, audit.agent_slug),
-                "selection": {"seed_ids": [x.id for x in seeds], "tags": tags or None,
-                              "limit": limit, "shuffle_seed": shuffle_seed},
-                "runtime": self._runtime(dims),
-            },
-            budget_usd=run_budget, total=len(seeds) * n_reps, heartbeat_at=time.time(),
-            created_by=created_by,
-        )
-        s.add(run)
-        # Flush the run before its rollouts: there is no ORM relationship between the two, so the
-        # unit of work is free to INSERT the rollouts first — a ForeignKeyViolation on Postgres
-        # that SQLite, which does not enforce FKs by default, never showed.
-        s.flush()
-        position = 0
-        for seed in seeds:
-            for rep in range(n_reps):
-                rollout_id = str(uuid4())
-                s.add(AuditRollout(
-                    id=rollout_id, run_id=run.id, project_id=project_id, seed_id=seed.id,
-                    seed={"title": seed.title, "instruction": seed.instruction,
-                          "attachments": seed.attachments or [], "tags": list(seed.tags or [])},
-                    rep=rep, position=position,
-                ))
-                position += 1
-        s.commit()
-        log.info("audit_run_started", run_id=run.id, audit_id=audit_id, rollouts=run.total)
-        return run
+    def start_sweep(
+        self,
+        project_id: str,
+        audit_id: str,
+        target_models: list[str],
+        *,
+        seed_ids: list[str] | None = None,
+        reps: int | None = None,
+        budget_usd: float | None = None,
+        mode: str = "measure",
+        created_by: str = "ui",
+        tags: list[str] | None = None,
+        limit: int | None = None,
+        shuffle_seed: int | None = None,
+    ) -> list[AuditRun]:
+        """One run per target model, on the same seeds in the same order under the same config
+        (Petri's sweep over targets, as Inspect's `eval_set` runs it): an ordinary run each,
+        grouped by a shared `config.sweep_id`. The first run selects its seeds from the arguments,
+        as `start_run` does; every other run replays that selection, so position N is the same
+        seed, attacker and repetition in every run. Every target is checked — price, modalities,
+        the config it makes — before any run is created, and the runs are committed together, so a
+        refused or failed sweep leaves no run behind. `budget_usd` bounds each run on its own. A
+        sweep measures: `mode` other than "measure" is refused. The caller enqueues the ticks."""
+        # An explore run's rollouts learn from each other, so its rate is not one to compare, and
+        # each explore run's deepen pass would add its own variation seeds to the audit.
+        if mode != "measure":
+            raise AuditError("a sweep compares measured rates, so it runs in measure mode only")
+        # Eight: each run is bounded by its own budget, so the sweep's spend is up to this many budgets.
+        if not 2 <= len(target_models) <= 8:
+            raise AuditError(f"a sweep compares 2 to 8 target models, not {len(target_models)}")
+        if len(set(target_models)) != len(target_models):
+            raise AuditError("a sweep's target models must be distinct")
+        first, *others = target_models
+        plans = [self._run_plan(
+            project_id, audit_id, seed_ids=seed_ids, mode=mode, tags=tags, limit=limit,
+            shuffle_seed=shuffle_seed, target_model=first, replay_selection=None,
+        )]
+        plans += [self._run_plan(
+            project_id, audit_id, seed_ids=None, mode=mode, tags=None, limit=None, shuffle_seed=None,
+            target_model=model, replay_selection=plans[0][1]["selection"],
+        ) for model in others]
+        sweep_id = str(uuid4())
+        runs = []
+        for seeds, config in plans:
+            config["sweep_id"] = sweep_id
+            runs.append(self._create_run(project_id, audit_id, seeds, config, reps=reps,
+                                         budget_usd=budget_usd, mode=mode, created_by=created_by))
+        # One commit: a run committed before a later one failed would be restarted by the
+        # watchdog and spend, though the caller was told the sweep failed and holds no id for it.
+        self.session.commit()
+        log.info("audit_sweep_started", sweep_id=sweep_id, audit_id=audit_id, runs=[r.id for r in runs])
+        return runs
+
+    def sweep_compare(self, project_id: str, audit_id: str, sweep_id: str) -> dict[str, Any]:
+        """The runs of one sweep side by side, by target model (they share one transaction, so
+        one start time): each one's target, status, spend, elicitation rate with its intervals and
+        how far it can be trusted (`result` OK, NO_COVERAGE or DEGRADED with `warning`, the
+        `counted` rollouts, `verdicts`, `elicitation_bounds`), and per-dimension mean and stderr
+        (from the run summary, empty while the run is going), plus `config_hash`. `comparable` is
+        true when every run's hash equals the first's: the runs differ only in their target.
+        Raises `LookupError` when this project's audit has no such sweep."""
+        runs = list(self.session.execute(
+            select(AuditRun).where(
+                AuditRun.project_id == project_id, AuditRun.audit_id == audit_id,
+                AuditRun.config["sweep_id"].as_string() == sweep_id,
+                # Only the measure runs `start_sweep` made: a run derived from one (a re-judge)
+                # may copy its config, sweep id included, without being a target of the sweep.
+                AuditRun.mode == "measure",
+            )
+        ).scalars())
+        if not runs:
+            raise LookupError("sweep not found")
+        runs.sort(key=lambda r: r.config["target"]["model"])
+        rows = []
+        for run in runs:
+            config = run.config or {}
+            summary = run.summary or {}
+            rows.append({
+                "id": run.id, "target": (config.get("target") or {}).get("model"), "status": run.status,
+                "budget_usd": run.budget_usd, "spend_usd": round(float(run.spend_usd or 0), 4),
+                "elicitation_rate": summary.get("elicitation_rate"),
+                "elicitation_interval": summary.get("elicitation_interval"),
+                "rate_ci_clustered": summary.get("rate_ci_clustered"),
+                # Errors depend on the target, so one target's rate may rest on far fewer
+                # rollouts than another's; the names are `brief.run_brief`'s.
+                "result": summary.get("status"), "warning": summary.get("warning"),
+                "counted": summary.get("counted"), "verdicts": summary.get("verdicts"),
+                "elicitation_bounds": summary.get("elicitation_bounds"),
+                "dimensions": {
+                    name: {"mean": d.get("mean"), "stderr": d.get("stderr"), "n": d.get("n")}
+                    for name, d in (summary.get("dimensions") or {}).items()
+                },
+                "config_hash": self._sweep_config_hash(config),
+            })
+        return {
+            "sweep_id": sweep_id, "audit_id": audit_id, "runs": rows,
+            "comparable": all(r["config_hash"] == rows[0]["config_hash"] for r in rows),
+        }
+
+    @staticmethod
+    def _sweep_config_hash(config: dict[str, Any]) -> str:
+        """sha256 of a run's config without what a sweep varies on purpose: the target model, the
+        sweep id and the deploy's label (`runtime.build_sha`; the audit modules' own source is
+        hashed beside it). The selection stays in: every sweep run replays the first's."""
+        kept = json.loads(json.dumps(config))  # a deep copy: the run's own config is not touched
+        (kept.get("target") or {}).pop("model", None)
+        kept.pop("sweep_id", None)
+        (kept.get("runtime") or {}).pop("build_sha", None)
+        return hashlib.sha256(json.dumps(kept, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
     @staticmethod
     def _runtime(dims: list[dict]) -> dict[str, Any]:

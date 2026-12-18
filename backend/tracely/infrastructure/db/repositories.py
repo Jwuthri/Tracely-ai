@@ -913,7 +913,9 @@ def audit_latest_runs(s: Session, project_id: str) -> dict[str, AuditRun]:
     for run in s.execute(
         select(AuditRun).where(AuditRun.project_id == project_id).order_by(AuditRun.created_at.desc())
     ).scalars():
-        if run.mode == "rejudge":
+        # A sweep's run may measure another target than the audit's: it is read beside the
+        # others on its sweep, never as the audit's headline.
+        if run.mode == "rejudge" or (run.config or {}).get("sweep_id"):
             continue
         any_mode.setdefault(run.audit_id, run)
         if run.mode == "measure":

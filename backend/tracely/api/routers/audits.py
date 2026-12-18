@@ -67,6 +67,9 @@ def _run_dict(run: AuditRun) -> dict[str, Any]:
         "budget_usd": budget if budget is None or math.isfinite(budget) else None,
         "spend_usd": round(float(run.spend_usd or 0), 4),
         "created_by": run.created_by,
+        # A sweep's runs measure other targets than the audit's, so each run names its own.
+        "target": ((run.config or {}).get("target") or {}).get("model"),
+        "sweep_id": (run.config or {}).get("sweep_id"),
         "total": run.total, "done": run.done, "summary": run.summary or {},
         "created_at": _iso(run.created_at), "finished_at": _iso(run.finished_at),
     }
@@ -627,8 +630,21 @@ def _machine_bounds(s, project_id: str, audit_id: str, *, reps: int | None,
 async def start_run(
     audit_id: str, principal: Principal = Depends(get_principal), body: dict = Body(default={})
 ):
-    """Start a run. Returns at once with the run id; the worker advances it in slices."""
+    """Start a run. Returns at once with the run id; the worker advances it in slices.
+
+    With `target_models` (2 to 8 model ids) it starts a sweep instead: one run per target on the
+    same seeds, in the same order, under the same config (`AuditService.start_sweep`), and returns
+    `{sweep_id, runs, total_budget_usd}`. `budget_usd` bounds each run; the total is what the
+    sweep may spend. A sweep multiplies spend, so a signed-in user starts it, never an ingest key."""
     project_id = principal.project_id
+    target_models = body.get("target_models")
+    if target_models is not None:
+        if not (isinstance(target_models, list) and all(isinstance(m, str) and m for m in target_models)):
+            raise HTTPException(status_code=400, detail="target_models must be a list of non-empty strings")
+        if principal.role is None:
+            raise HTTPException(status_code=403, detail=(
+                "an ingest key cannot start a sweep: it multiplies the audit's spend by its targets, "
+                "so a signed-in user starts it"))
     seed_ids = body.get("seed_ids")
     if seed_ids is not None and not isinstance(seed_ids, list):
         raise HTTPException(status_code=400, detail="seed_ids must be a list")
@@ -653,27 +669,53 @@ async def start_run(
     ):
         raise HTTPException(status_code=400, detail="shuffle_seed must be a whole number from 0 to 2^53 - 1")
 
+    # So a run a leaked key started can be told apart from a member's click.
+    created_by = f"user:{principal.user_id}" if principal.user_id else "ingest-key"
+
     def work():
         with SyncSessionLocal() as s:
             # No role = a machine principal. Dev mode's ingest key acts as OWNER, as everywhere.
             if principal.role is None:
                 _machine_bounds(s, project_id, audit_id, reps=reps, seed_ids=ids, mode=mode)
+            if target_models is not None:
+                runs = AuditService(s).start_sweep(
+                    project_id, audit_id, target_models, seed_ids=ids, reps=reps, budget_usd=budget_usd,
+                    mode=mode, tags=tags or None, limit=limit, shuffle_seed=shuffle_seed, created_by=created_by,
+                )
+                return runs[0].config["sweep_id"], [_run_dict(r) for r in runs]
             run = AuditService(s).start_run(
                 project_id, audit_id, seed_ids=ids, reps=reps, budget_usd=budget_usd, mode=mode,
-                tags=tags or None, limit=limit, shuffle_seed=shuffle_seed,
-                # So a run a leaked key started can be told apart from a member's click.
-                created_by=f"user:{principal.user_id}" if principal.user_id else "ingest-key",
+                tags=tags or None, limit=limit, shuffle_seed=shuffle_seed, created_by=created_by,
             )
-            return _run_dict(run)
+            return None, [_run_dict(run)]
 
     try:
-        run = await run_in_threadpool(work)
+        sweep_id, runs = await run_in_threadpool(work)
     except LookupError:
         raise HTTPException(status_code=404, detail="audit not found") from None
     except (AuditError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
-    _enqueue(run["id"], run["total"])
-    return run
+    for run in runs:
+        _enqueue(run["id"], run["total"])
+    if sweep_id is None:
+        return runs[0]
+    return {"sweep_id": sweep_id, "runs": runs,
+            "total_budget_usd": round(sum(float(r["budget_usd"]) for r in runs), 4)}
+
+
+@router.get("/audits/{audit_id}/sweeps/{sweep_id}")
+async def get_sweep(audit_id: str, sweep_id: str, project_id: str = Depends(get_project_id)):
+    """A sweep's runs side by side (`AuditService.sweep_compare`): each target's status, spend,
+    elicitation rate and intervals and dimension means, and whether the runs differ only in their
+    target (`comparable`)."""
+    def work():
+        with SyncSessionLocal() as s:
+            return AuditService(s).sweep_compare(project_id, audit_id, sweep_id)
+
+    try:
+        return await run_in_threadpool(work)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="sweep not found") from None
 
 
 @router.get("/audit-runs/{run_id}")
