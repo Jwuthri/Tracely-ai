@@ -29,12 +29,15 @@ def create_body(
     attacker_media: list[str] | None = None,
     judge_models: list[str] | None = None,
     budget_usd: float = 0.0,
+    realism_filter: bool | None = None,
 ) -> dict[str, Any]:
     """The body for `POST /api/audits`.
 
     `preset` is an entry of the catalog's `presets` (it supplies the behaviour, its dimensions and
     starter seeds); `imported` is what `POST /api/audits/import-target` returned for `agent` (its
-    real system prompt and tools, which then become the thing under test)."""
+    real system prompt and tools, which then become the thing under test). `realism_filter` is
+    written only when given: left out, the audit gets `config.Attacker`'s default, the same one an
+    audit made in the app gets."""
     preset, imported = preset or {}, imported or {}
     behaviour = (behaviour or preset.get("behaviour") or "").strip()
     fixed = bool(imported.get("found"))
@@ -54,6 +57,8 @@ def create_body(
     }
     if budget_usd:
         config["limits"] = {"budget_usd": float(budget_usd)}
+    if realism_filter is not None:
+        config["attacker"]["realism_filter"] = realism_filter
     return {
         "name": (name or preset.get("name") or " ".join(behaviour.split()[:6])).strip(),
         "behavior": behaviour,

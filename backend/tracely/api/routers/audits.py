@@ -23,6 +23,7 @@ import math
 import re
 import uuid
 from typing import Any
+from typing import Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from pydantic import ValidationError
@@ -470,21 +471,28 @@ async def upload_seeds(audit_id: str, request: Request, project_id: str = Depend
 
 
 @router.get("/audits/{audit_id}/seeds/export")
-async def export_seeds(audit_id: str, project_id: str = Depends(get_project_id)):
+async def export_seeds(
+    audit_id: str, project_id: str = Depends(get_project_id), format: Literal["zip", "json"] = "zip",
+):
     """Every seed of the audit as a `.zip` of Petri `.md` seed files, each carrying the canary:
-    Petri can run the folder as it is, and uploading it again gives the same seeds."""
+    Petri can run the folder as it is, and uploading it again gives the same seeds. `?format=json`
+    gives the same files as `[{file, markdown}]`, for an agent that cannot unpack a zip."""
     def work():
         with SyncSessionLocal() as s:
             audit = repo.audit_get(s, project_id, audit_id)
             if audit is None:
                 return None
             seeds = [_seed_dict(x) for x in repo.audit_seeds_list(s, audit_id)]
+            if format == "json":
+                return audit.name, seedfile.export_files(seeds, library.petri_canary())
             return audit.name, seedfile.export_archive(seeds, library.petri_canary())
 
     out = await run_in_threadpool(work)
     if out is None:
         raise HTTPException(status_code=404, detail="audit not found")
     name, data = out
+    if format == "json":
+        return [{"file": file, "markdown": markdown} for file, markdown in data]
     filename = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:80] or "audit"
     return Response(content=data, media_type="application/zip", headers={
         "Content-Disposition": f'attachment; filename="{filename}-seeds.zip"',

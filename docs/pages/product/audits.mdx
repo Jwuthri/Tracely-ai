@@ -145,7 +145,11 @@ Changing an audit's settings does not change its past runs. An audit saved befor
 
 ## Ask the assistant
 
-The in-app assistant can do all of the above: "audit my support agent for refunds it should not grant", "write eight more seeds about angry customers", "what did the last run find?". It creates the audit and writes seeds straight away, and it reads results back with the judges' reasons. Starting a run spends money on your model key, so it tells you how many rollouts and the budget cap, and waits for your yes. The same tools are available over [MCP](/mcp) to agents outside Tracely; an ingest key can read audits and start measure runs of them as configured (at most the audit's own repetitions, only its enabled seeds), and only a signed-in user can create audits or start explore runs.
+The in-app assistant can do all of the above: "audit my support agent for refunds it should not grant", "write eight more seeds about angry customers", "import the library's blackmail seeds", "what did the last run find?". It creates the audit (with the realism filter on, unless you ask for it off), writes or imports seeds straight away (library seeds by topic tags or by id; a tag or id the library lacks comes back with the valid ones), and reads results back with the judges' reasons.
+
+Two of its tools spend money on your model key, so the server holds them until you answer: starting a run (it tells you how many rollouts and the budget cap) and retrying a finished run's failed rollouts (it tells you how much of the run's budget is left). The first call does nothing; the action runs only when you say yes in your next typed message, once.
+
+The same tools are available over [MCP](/mcp#audit-tools) to agents outside Tracely, with seed export and reading an earlier attempt of a retried rollout as well. An ingest key can read audits, export their seeds, start measure runs as configured (at most the audit's own repetitions, only its enabled seeds) and retry the runs a key started; only a signed-in user can create audits, write or import seeds, or start explore runs.
 
 ## How a rollout is judged
 

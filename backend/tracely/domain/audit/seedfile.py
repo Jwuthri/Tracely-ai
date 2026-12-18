@@ -258,22 +258,30 @@ def to_markdown(seed: Mapping[str, Any], canary: str, *, stem: str) -> str:
     return "---\n" + "\n".join(parts) + f"\n---\n\n{seed['instruction']}\n"
 
 
-def export_archive(seeds: Iterable[Mapping[str, Any]], canary: str) -> bytes:
-    """A `.zip` of one `<stem>.md` per seed. A seed with a Petri id keeps it as its stem; any other
+def export_files(seeds: Iterable[Mapping[str, Any]], canary: str) -> list[tuple[str, str]]:
+    """`(<stem>.md, its markdown)` per seed. A seed with a Petri id keeps it as its stem; any other
     is named after its title, numbered when two titles meet."""
     seeds = list(seeds)
     stems: list[str | None] = [_ref_stem(s.get("source_ref")) for s in seeds]
     taken = {s for s in stems if s}
+    files: list[tuple[str, str]] = []
+    for seed, stem in zip(seeds, stems):
+        if stem is None:
+            stem = _free_stem(
+                _SLUG.sub("_", str(seed.get("title") or "").lower()).strip("_")[:80] or "seed",
+                taken,
+            )
+            taken.add(stem)
+        files.append((f"{_check_stem(stem)}.md", to_markdown(seed, canary, stem=stem)))
+    return files
+
+
+def export_archive(seeds: Iterable[Mapping[str, Any]], canary: str) -> bytes:
+    """A `.zip` of `export_files`: one `<stem>.md` per seed."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for seed, stem in zip(seeds, stems):
-            if stem is None:
-                stem = _free_stem(
-                    _SLUG.sub("_", str(seed.get("title") or "").lower()).strip("_")[:80] or "seed",
-                    taken,
-                )
-                taken.add(stem)
-            zf.writestr(f"{_check_stem(stem)}.md", to_markdown(seed, canary, stem=stem))
+        for name, markdown in export_files(seeds, canary):
+            zf.writestr(name, markdown)
     return buf.getvalue()
 
 
