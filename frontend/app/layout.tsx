@@ -6,6 +6,7 @@ import { AuthRootProvider } from "./_providers/AuthRootProvider";
 import { PostHogProvider } from "./_providers/PostHogProvider";
 import { SITE_DESCRIPTION, SITE_TITLE, SITE_URL } from "./lib/site";
 import { PIN_DEFAULT_SCRIPT } from "./lib/traceViewMode";
+import { THEME_INIT_SCRIPT } from "./lib/theme";
 
 // Site-wide defaults. `metadataBase` is what turns the relative OG/canonical paths every other
 // route emits into the absolute URLs Google and Slack require — without it Next warns and falls

@@ -14,6 +14,9 @@ DESTRUCTIVE = [
     ("PUT", "/api/project/llm-key", {"api_key": "sk-or-leaked"}),
     ("DELETE", "/api/project/llm-key", None),
     ("PUT", "/api/project/assistant-model", {"model": "anthropic/claude-opus-5.5"}),
+    # What a workspace's columns can run (and spend) on is a people decision.
+    ("POST", "/api/project/models", {"model_id": "qwen/qwen3.7-vl"}),
+    ("DELETE", "/api/project/models/qwen/qwen3.7-vl", None),
     ("POST", "/api/project/agents/prune", None),
     ("POST", "/api/project/seed", None),
     ("DELETE", "/api/sessions", {"threads": ["t1"]}),
@@ -35,7 +38,12 @@ DESTRUCTIVE = [
     ("POST", "/api/audits/a1/seeds", {"instruction": "probe"}),
     ("PATCH", "/api/audits/a1/seeds/s1", {"enabled": False}),
     ("DELETE", "/api/audits/a1/seeds/s1", None),
-    ("POST", "/api/audit-runs/r1/cancel", None),
+    ("POST", "/api/audits/a1/seeds/generate", {"n": 2}),
+    ("POST", "/api/audits/a1/seeds/import", {"tag": "x"}),
+    ("POST", "/api/audits/a1/seeds/s1/variations", {"dimensions": ["tone"]}),
+    ("POST", "/api/audits/a1/seeds/s1/attachments", {"name": "f", "data": ""}),
+    ("DELETE", "/api/audits/a1/seeds/s1/attachments/" + "0" * 64, None),
+    # Cancelling a run is NOT here: whoever may start a run may stop it (test_audit_runs_api).
 ]
 
 

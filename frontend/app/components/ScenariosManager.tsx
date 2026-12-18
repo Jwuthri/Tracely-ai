@@ -4,7 +4,7 @@ import clsx from "clsx";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import type { AgentRow, Scenario, ScenarioTurn } from "@/app/lib/api";
-import { listJudgeModels, type JudgeModelOption } from "@/app/lib/evaluators";
+import { listJudgeModels, unlistedModelLabel, type JudgeModelOption } from "@/app/lib/evaluators";
 import { AgentPicker } from "./AgentPicker";
 import { EndpointPanel } from "./EndpointPanel";
 import { TurnEditor, emptyTurn } from "./TurnEditor";
@@ -472,7 +472,7 @@ function ScenarioForm({
                     carries — keep it selectable so editing a scenario can't silently retarget
                     the attacker. */}
                 {attackerModel && !models.some((m) => m.id === attackerModel) && (
-                  <option value={attackerModel}>{attackerModel}</option>
+                  <option value={attackerModel}>{unlistedModelLabel(attackerModel)}</option>
                 )}
               </select>
             </div>

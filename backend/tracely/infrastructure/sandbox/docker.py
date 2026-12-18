@@ -13,6 +13,8 @@ sandbox outlives a crashed Tracely by at most its lifetime with nobody having to
 
 from __future__ import annotations
 
+import dataclasses
+import socket
 from typing import Any
 
 from tracely.infrastructure.sandbox.base import (
@@ -41,21 +43,56 @@ def container_kwargs(spec: SandboxSpec) -> dict[str, Any]:
         **({"network": spec.network} if spec.network else {"network_mode": "none"}),
         "cap_drop": ["ALL"],
         "security_opt": ["no-new-privileges"],
-        "user": spec.user,
-        "working_dir": spec.home,
+        # PID 1 (docker-init, then `sleep`) runs as `nobody`, not as the user the commands run as
+        # (every exec names its own user). As that user, `kill -9 -1` or `pkill sleep` ended the
+        # container mid-rollout, and /proc/1/environ — which carries the image's ENV, because
+        # `environment=` below only ADDS to it — was readable. Numeric, so it needs no passwd
+        # entry in whatever image SANDBOX_IMAGE names; `/` because nobody may not enter the home.
+        "user": "65534:65534",
+        "working_dir": "/",
         "hostname": spec.hostname,
         "mem_limit": spec.memory,
         "nano_cpus": int(spec.cpus * 1_000_000_000),
         "pids_limit": spec.pids,
-        # Nothing inherited: the image's own ENV would otherwise name how it was built.
+        **({"storage_opt": {"size": spec.disk}} if spec.disk else {}),
         "environment": {"HOME": spec.home, "USER": spec.user, "LANG": "C.UTF-8"},
         "labels": {**spec.labels, LABEL_OWNER: spec.owner, LABEL_ROLLOUT: spec.rollout_id},
     }
 
 
+# The label Compose puts on every container of a project.
+_COMPOSE_PROJECT = "com.docker.compose.project"
+
+
 class DockerBackend:
     def __init__(self, client: Any = None) -> None:
         self._client = client
+        self._project: str | None = None  # this process's compose project ("" = none); resolved once
+
+    def _owner(self, owner: str) -> str:
+        """The owner label, scoped to the compose project this worker runs in. The reaper
+        destroys every sandbox with its label whose rollout is not in ITS database, and every
+        compose stack has the same DATABASE_URL (so the same derived `sandbox_owner`): two stacks
+        on one daemon reaped each other's live sandboxes. Scoping only ever narrows what a stack
+        reaps; a box another stack made still ends at its lifetime cap."""
+        if self._project is None:
+            self._project = self._own_compose_project()
+        return f"{owner}.{self._project}" if self._project else owner
+
+    def _own_compose_project(self) -> str:
+        """The compose project of the container this process runs in, by its hostname — Docker
+        names a container's host after its id unless told otherwise. "" outside a container, or
+        when the hostname is not this container's id (a `hostname:` override)."""
+        from docker.errors import APIError, NotFound
+
+        hostname = socket.gethostname()
+        try:
+            container = self.client.containers.get(hostname)
+        except (NotFound, APIError):
+            return ""
+        if not container.id.startswith(hostname):
+            return ""  # a container NAMED like this host, not this container
+        return (container.labels or {}).get(_COMPOSE_PROJECT, "")
 
     @property
     def client(self):
@@ -87,6 +124,7 @@ class DockerBackend:
             raise SandboxError(str(exc)) from exc
 
     def create(self, spec: SandboxSpec) -> str:
+        spec = dataclasses.replace(spec, owner=self._owner(spec.owner))
         return self._call(self.client.containers.run, **container_kwargs(spec)).id
 
     def exec(self, ref, argv, *, user, workdir, env) -> ExecResult:
@@ -120,5 +158,5 @@ class DockerBackend:
             pass  # already gone, or mid-removal by its own auto-remove
 
     def list(self, owner):
-        found = self.client.containers.list(all=True, filters={"label": f"{LABEL_OWNER}={owner}"})
+        found = self.client.containers.list(all=True, filters={"label": f"{LABEL_OWNER}={self._owner(owner)}"})
         return [{"ref": c.id, "rollout_id": (c.labels or {}).get(LABEL_ROLLOUT, "")} for c in found]

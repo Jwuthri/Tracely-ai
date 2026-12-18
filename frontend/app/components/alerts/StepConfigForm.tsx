@@ -1,5 +1,6 @@
 "use client";
 
+import { unlistedModelLabel } from "@/app/lib/evaluators";
 import clsx from "clsx";
 import {
   STEP_META,
@@ -307,7 +308,7 @@ function LlmFields({
           <option value="">workspace default</option>
           {options.map((m) => (
             <option key={m} value={m}>
-              {m}
+              {modelOptions.includes(m) ? m : unlistedModelLabel(m)}
             </option>
           ))}
         </select>

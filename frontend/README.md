@@ -32,11 +32,11 @@ There are **two** ways the UI talks to the backend, and which one you use depend
 | `app/layout.tsx` | Root layout: `_providers` (auth context) + `Sidebar` + content (`Topbar` + `<main>`) + `CommandPalette`. Loads display/sans/mono fonts. `<main>` is capped at `max-w-[1240px]` (the trace table can break out of this — see Enlarge). |
 | `components/Sidebar.tsx` | Left nav (244px), grouped by the spine: **Observe** (Dashboard, Traces, Trends) · **Triage** (Failure clusters) · **Test** (Regression cases) · **Ship** (CI gates) · **Configure** (Settings) · **Learn** (Documentation, external). Footer shows the project + `prod` env. |
 | `components/DocLink.tsx` | The **Docs ↗** pill next to every page/panel title — deep-links into the docs site's product guide (`DOCS_URL` from `lib/site.ts` + a path such as `/product/trends#cross-metric-analysis`). Add one whenever a new screen or non-obvious panel ships, and a matching section under `docs/pages/product/`. |
-| `components/Topbar.tsx` | Breadcrumbs + the ⌘K trigger + the onboarding-quest launcher + the theme toggle. |
+| `components/Topbar.tsx` | Breadcrumbs + the ⌘K trigger + the onboarding-quest launcher + the theme picker. |
 | `components/CommandPalette.tsx` | ⌘K/Ctrl-K global search → `/api/search`; result types trace / issue / case / gate with keyboard nav. |
 | `components/AccountMenu.tsx` | User avatar menu (top-right) — profile, sign out, links to settings. Renders only in `local`/`clerk` auth modes. |
 | `app/_providers/` | Auth context provider + Clerk dynamic-import wrapper (auth mode is resolved server-side and passed down as a prop). |
-| `app/globals.css` + `tailwind.config.ts` | Theme tokens — `ink` (surfaces), `line` (borders), `fg`/`fg-muted`/`fg-faint` (text), `signal` (cyan accent), `ok/fail/warn/info`, `hilite` (the white-on-dark / ink-on-light tint), span-type colors `t_agent/t_llm/t_tool/…` and `syn-*` (JSON highlighting). Every one is a CSS variable, so the palette has **two themes** (see below). Utilities: `.card`, `.hairline`, `.reveal` (staggered fade-up), `.bg-grid`. |
+| `app/globals.css` + `tailwind.config.ts` | Theme tokens — `ink` (surfaces), `line` (borders), `fg`/`fg-muted`/`fg-faint` (text), `signal` (cyan accent), `ok/fail/warn/info`, `hilite` (the white-on-dark / ink-on-light tint), span-type colors `t_agent/t_llm/t_tool/…` and `syn-*` (JSON highlighting). Every one is a CSS variable, so the palette has **five themes** (see below). Utilities: `.card`, `.hairline`, `.reveal` (staggered fade-up), `.bg-grid`. |
 
 ## Route groups
 
@@ -182,13 +182,28 @@ How it is built:
 7. **Cost is derived in-app.** The backend doesn't trace cost, so price comes from a per-model rate table in `usage.ts`; one open question (see the PRD) is whether to compute `cost_details` at ingest instead so it's authoritative everywhere.
 8. **Theme as tokens.** Semantic color tokens (`ink/line/fg/signal/ok/fail/...` + span-type colors) keep the UI consistent and make per-type/per-verdict styling declarative — and because every token is a CSS variable, one attribute repaints the whole app.
 
-## Dark and light
+## Themes
 
-`tailwind.config.ts` names no colour. Each one is `rgb(var(--c-x) / <alpha-value>)`, and the two palettes are two blocks in `app/globals.css`: `:root, [data-theme="dark"]` (the default) and `[data-theme="light"]`. Rules:
+`tailwind.config.ts` names no colour. Each one is `rgb(var(--c-x) / <alpha-value>)`, and every palette is one block in `app/globals.css`: `:root, [data-theme="dark"]` (the default) and one `[data-theme="<name>"]` per other theme. `app/lib/theme.ts` is the registry that names them.
 
-- **Never hardcode a colour in a component.** `bg-white/[0.04]` is a dark-theme assumption — use `bg-hilite/[0.04]`, which is white on dark and ink on light. Raw Tailwind palette classes (`text-cyan-300`) are the same mistake; the JSON viewer uses `text-syn-str` and friends.
-- **Both blocks or neither.** A token defined in one theme and not the other silently inherits the other's value (white-on-white). `app/globals.theme.test.ts` fails the build for it.
-- **The switch is `<html data-theme>`**, written before first paint by the inline script in `app/layout.tsx` and flipped by `components/ThemeToggle.tsx` (localStorage key `tracely-theme`, default dark). A React effect would flash.
-- **A subtree can pin a theme** by setting `data-theme` on a wrapper — that is why the dark block is also keyed on `[data-theme="dark"]`. The marketing page (`app/(marketing)/layout.tsx`) and the Fleet office diorama do exactly that: they are art directed dark and stay dark whatever the app is set to.
-- Light values are picked for **WCAG AA on their own surface** (body text ≥ 7:1, muted text and accents ≥ 4.5:1 on the canvas, the card, and their own 15% tint) — keep that when adding one.
+| Theme | `data-theme` | What it is | Body text | Muted text | `ok` / `fail` / `warn` |
+|---|---|---|---|---|---|
+| Dark | `dark` | The default: near-black, cyan accent. | 16.5 | 7.8 | 10.2 / 7.3 / 11.8 |
+| Light | `light` | Cool off-white canvas, white cards. | 16.5 | 5.9 | 5.1 / 5.1 / 5.3 |
+| Midnight | `midnight` | Dim navy surfaces, softened accents, for long sessions. | 13.9 | 7.5 | 9.4 / 7.0 / 10.5 |
+| Sepia | `sepia` | Warm light: cream canvas, paper cards, brown-black text. | 12.5 | 6.0 | 6.2 / 6.4 / 6.1 |
+| High contrast | `contrast` | Black canvas, white text, borders bright enough to read as borders. | 21.0 | 14.4 | 14.3 / 9.2 / 14.5 |
+| System | (none) | A choice, not a palette: resolves to Dark or Light from `prefers-color-scheme`. | | | |
+
+The numbers are WCAG contrast ratios against the canvas (`ink`); on the card (`ink-800`) each is within 12% of it. `app/globals.theme.test.ts` computes them from the CSS and fails under 7:1 for body text or 4.5:1 (AA) for muted text and the verdict colours, on either surface.
+
+Rules:
+
+- **Never hardcode a colour in a component.** `bg-white/[0.04]` is a dark-theme assumption — use `bg-hilite/[0.04]`, which is white on a dark theme and ink on a light one. Raw Tailwind palette classes (`text-cyan-300`) are the same mistake; the JSON viewer uses `text-syn-str` and friends.
+- **Every block or none.** A token missing from one theme silently inherits the dark value (white-on-white). `app/globals.theme.test.ts` fails the build for it, in every block.
+- **The switch is `<html data-theme>`**, written before first paint by the inline script in `app/layout.tsx` and changed by the menu in `components/ThemePicker.tsx` (localStorage key `tracely-theme`, default dark). A React effect would flash. The script is `THEME_INIT_SCRIPT` from `lib/theme.ts`: it accepts every registered name, resolves `system`, falls back to dark on anything else, and re-applies when the OS scheme or another tab changes it.
+- **`system` is stored, never painted.** localStorage holds `system`; `<html data-theme>` only ever holds a real palette name. So CSS has no `system` block and nothing duplicates the light tokens inside a media query.
+- **A subtree can pin a theme** by setting `data-theme` on a wrapper — that is why the dark block is also keyed on `[data-theme="dark"]`. The marketing page (`app/(marketing)/layout.tsx`) and the Fleet office diorama do exactly that: they are art directed dark and stay dark whatever the app is set to. The picker's swatches use the same mechanism to show each theme's own colours without naming one.
+- **Adding a theme** is three steps: a `[data-theme="<name>"]` block that defines every token and a `color-scheme`, an entry in `THEMES` (`lib/theme.ts`), and its row in the table above. The pre-paint script, the picker and the tests read the registry; a block with no entry, or an entry with no block, fails the test.
+- Values are picked for **WCAG AA on their own surface** (body text ≥ 7:1, muted text and accents ≥ 4.5:1 on the canvas and the card) — keep that when adding one. Midnight, Sepia and High contrast also keep a verdict colour at 4.5:1 on its own 15% tint (`bg-fail/15`); High contrast holds 7:1 for every text step, faint included.
 - `app/`, `middleware.ts` and `tailwind.config.ts` are the only paths volume-mounted into the Docker frontend, which is exactly what a palette change touches — edits show up on :3001 without a rebuild.

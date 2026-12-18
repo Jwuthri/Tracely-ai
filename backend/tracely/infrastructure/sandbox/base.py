@@ -51,6 +51,8 @@ class SandboxSpec:
     memory: str = "1g"
     cpus: float = 1.0
     pids: int = 256
+    # Cap on the writable layer ("" = none; see `settings.sandbox_disk` for why it is opt-in).
+    disk: str = ""
     labels: dict[str, str] = field(default_factory=dict)
 
 

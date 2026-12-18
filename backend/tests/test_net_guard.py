@@ -68,3 +68,25 @@ def test_self_host_default_allows_localhost(monkeypatch):
     monkeypatch.setattr(settings, "tracely_env", "prod")
     with pytest.raises(UnsafeURL):
         assert_public_url("http://localhost:9000/chat")
+
+
+@pytest.mark.parametrize("ip", [
+    "64:ff9b::a9fe:a9fe", "64:ff9b::7f00:1", "64:ff9b::ac12:4", "::127.0.0.1", "::ffff:0:a9fe:a9fe",
+])
+def test_rejects_an_internal_ipv4_address_inside_an_ipv6_one(strict, monkeypatch, ip):
+    """`is_global` is True for the NAT64 form of an address (64:ff9b::/96), the old
+    IPv4-compatible form (::a.b.c.d) and the SIIT IPv4-translated form (::ffff:0:a.b.c.d). On an
+    IPv6-only network with NAT64, a host whose only record is 64:ff9b::a9fe:a9fe reaches the cloud
+    metadata service at 169.254.169.254."""
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, *a, **kw: [
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", (ip, port, 0, 0))
+    ])
+    with pytest.raises(UnsafeURL):
+        assert_public_url("http://agent.example.com/")
+
+
+def test_accepts_the_nat64_form_of_a_public_address(strict, monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, *a, **kw: [
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("64:ff9b::808:808", port, 0, 0))
+    ])
+    assert_public_url("https://agent.example.com/")

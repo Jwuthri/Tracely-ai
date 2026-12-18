@@ -51,6 +51,7 @@ from tracely.infrastructure.db.models import (
     OrgMembership,
     Project,
     ProjectMilestone,
+    ProjectModel,
     RollingSummary,
     Scenario,
     ScoreAnnotation,
@@ -195,6 +196,7 @@ def project_delete(
     # Activation milestones FK `projects` with no cascade: left behind, they made the final
     # DELETE below a ForeignKeyViolation for every workspace that had ever received a trace.
     wipe("project_milestones", delete(ProjectMilestone).where(ProjectMilestone.project_id == project_id))
+    wipe("project_models", delete(ProjectModel).where(ProjectModel.project_id == project_id))
     wipe("ingest_keys", delete(IngestKey).where(IngestKey.project_id == project_id))
     wipe("memberships", delete(Membership).where(Membership.project_id == project_id))
     wipe("invitations", delete(Invitation).where(Invitation.project_id == project_id))
@@ -242,6 +244,40 @@ def project_assistant_model_set(s: Session, project_id: str, model: str | None) 
     if proj is None:
         return False
     proj.assistant_model = model
+    s.commit()
+    return True
+
+
+def project_models_list(s: Session, project_id: str) -> list[str]:
+    """The model ids this workspace added from OpenRouter's catalog, oldest first."""
+    rows = s.execute(
+        select(ProjectModel.model_id)
+        .where(ProjectModel.project_id == project_id)
+        .order_by(ProjectModel.added_at, ProjectModel.model_id)
+    )
+    return [r[0] for r in rows]
+
+
+def project_models_add(s: Session, project_id: str, model_id: str) -> bool:
+    """Add a model to the workspace's list. Idempotent: adding one twice keeps the first row.
+    False if the project is gone."""
+    if project_get(s, project_id) is None:
+        return False
+    if s.get(ProjectModel, (project_id, model_id)) is None:
+        s.add(ProjectModel(project_id=project_id, model_id=model_id))
+        try:
+            s.commit()
+        except IntegrityError:  # the same add, racing from a second tab: already there
+            s.rollback()
+    return True
+
+
+def project_models_remove(s: Session, project_id: str, model_id: str) -> bool:
+    """Remove an added model. False when the workspace never added it."""
+    row = s.get(ProjectModel, (project_id, model_id))
+    if row is None:
+        return False
+    s.delete(row)
     s.commit()
     return True
 
@@ -971,14 +1007,17 @@ def audit_rollout_checkpoint(
     return res.rowcount == 1
 
 
-def audit_run_touch(s: Session, run_id: str, *, now: float, spend_delta: float = 0.0) -> None:
-    """Heartbeat a run and add to its spend atomically (two ticks may be spending at once)."""
+def audit_run_touch(s: Session, run_id: str, *, now: float, spend_delta: float = 0.0) -> float:
+    """Heartbeat a run and add to its spend atomically (two ticks may be spending at once).
+    Returns the run's spend after the add — every chain's, so a caller's budget brake sees what
+    the others spent since it claimed its rollout."""
     s.execute(
         update(AuditRun).where(AuditRun.id == run_id)
         .values(spend_usd=AuditRun.spend_usd + spend_delta, heartbeat_at=now)
         .execution_options(synchronize_session=False)
     )
     s.commit()
+    return float(s.execute(select(AuditRun.spend_usd).where(AuditRun.id == run_id)).scalar_one_or_none() or 0.0)
 
 
 def audit_runs_stale(s: Session, *, now: float, stale_s: float) -> list[str]:
