@@ -15,6 +15,7 @@ import {
   messageList,
   msgRole,
   parseMaybe,
+  selfMs,
   sortSpans,
 } from "../trace-table/format";
 
@@ -230,9 +231,9 @@ const CALL_ID_KEYS = ["tracely.tool_call.id", "gen_ai.tool.call.id", "tool_call.
 /**
  * The model call that asked for a tool. Read from the record, in this order: the closest
  * earlier model call in the turn whose output requests this tool (by call id when the span
- * carries one, else by name); failing that, a model call the tool ran inside. `null` when
- * neither exists — a tool that plain code called has no model behind it, and the nearest
- * model call in time would be a guess.
+ * carries one, else by name); failing that, the tool's parent when that is a model call.
+ * `null` when neither exists — a tool that plain code called has no model behind it, and the
+ * nearest model call in time, or some distant enclosing one, would be a guess.
  */
 function requester(tool: SpanOut, generations: SpanOut[], calls: Map<string, Call[]>, byId: Map<string, SpanOut>): SpanOut | null {
   const callId = CALL_ID_KEYS.map((k) => tool.metadata?.[k]).find(Boolean) ?? "";
@@ -243,12 +244,25 @@ function requester(tool: SpanOut, generations: SpanOut[], calls: Map<string, Cal
     const asked = calls.get(g.span_id) ?? [];
     if (asked.some((c) => (callId && c.id ? c.id === callId : c.name === tool.name))) return g;
   }
-  let up = byId.get(tool.parent_span_id);
-  for (let hops = 0; up && hops < 64; hops++) {
-    if (isType(up, "GENERATION")) return up;
-    up = byId.get(up.parent_span_id);
+  const parent = byId.get(tool.parent_span_id);
+  return parent && isType(parent, "GENERATION") ? parent : null;
+}
+
+/**
+ * A turn's model calls, without the wrappers. A trace instrumented twice (a framework's model
+ * span around the SDK's own), or an SDK that wraps its call in an outer span, records ONE call
+ * as a model span inside a model span. The inner one is the call; the outer would list it
+ * twice and, enclosing everything, always be the slowest step.
+ */
+function modelCalls(spans: SpanOut[]): SpanOut[] {
+  const calls = spans.filter((s) => isType(s, "GENERATION"));
+  const byId = new Map(calls.map((s) => [s.span_id, s]));
+  const wrappers = new Set<string>();
+  for (const call of calls) {
+    const parent = byId.get(call.parent_span_id);
+    if (parent && (!parent.model_id || parent.model_id === call.model_id)) wrappers.add(parent.span_id);
   }
-  return null;
+  return calls.filter((s) => !wrappers.has(s.span_id));
 }
 
 function toolFromSpan(s: SpanOut, caller: SpanOut | null): ToolItem {
@@ -294,7 +308,7 @@ function toolsFromMessages(turn: FullTurn, generations: SpanOut[]): ToolItem[] {
       seen.add(id);
       items.push({
         kind: "tool",
-        key: `call:${id}`,
+        key: `call:${c.id || `n${items.length + 1}`}`, // becomes a DOM id: never the arguments
         name: c.name,
         caller: span?.model_id ?? "", // the model call whose output holds the request
         args: c.args,
@@ -426,7 +440,8 @@ export const STEPS_OPEN_MAX = 6;
  */
 export function turnSteps(turn: FullTurn, items: ChatItem[]): TurnSteps {
   const spans = sortSpans(turn.spans);
-  const work = spans.filter((s) => isType(s, "GENERATION") || isType(s, "TOOL"));
+  const calls = new Set(modelCalls(spans));
+  const work = spans.filter((s) => calls.has(s) || isType(s, "TOOL"));
   if (work.length < 2) return { steps: [], totalMs: 0, otherMs: 0, gaps: [], collapsed: false };
 
   const starts = spans.map((s) => time(s.start_time)).filter(Number.isFinite);
@@ -465,24 +480,33 @@ export function turnSteps(turn: FullTurn, items: ChatItem[]): TurnSteps {
     };
   });
 
-  const measured = steps.filter((x) => x.ms != null);
-  if (measured.length > 1) measured.reduce((a, b) => (b.ms! > a.ms! ? b : a)).slowest = true;
+  // Slowest by the time a step spent itself: a tool that hands over to a sub-agent contains
+  // that agent's model calls, and is not slow because they are.
+  const own = (i: number) => selfMs(work[i], spans) ?? steps[i].ms ?? 0;
+  const measured = steps.map((_, i) => i).filter((i) => steps[i].ms != null);
+  if (measured.length > 1) steps[measured.reduce((a, b) => (own(b) > own(a) ? b : a))].slowest = true;
 
   // What the steps cover, overlaps counted once; the rest of the turn is "other".
   timed.sort((x, y) => x[0] - y[0]);
   const gaps: TurnSteps["gaps"] = [];
   let covered = 0;
   let cursor = 0;
+  // Span durations are fractional and starts are whole milliseconds, so steps that touch leave
+  // a residue of 1e-13 ms: under a millisecond is not a gap.
+  const gap = (from: number, to: number) => {
+    if (to - from >= 1) gaps.push({ offset: frac(from), share: frac(to - from) });
+  };
   for (const [from, to] of timed) {
-    if (from > cursor) gaps.push({ offset: frac(cursor), share: frac(from - cursor) });
+    gap(cursor, from);
     if (to > cursor) {
       covered += to - Math.max(from, cursor);
       cursor = to;
     }
   }
-  if (totalMs > cursor) gaps.push({ offset: frac(cursor), share: frac(totalMs - cursor) });
+  gap(cursor, totalMs);
+  const otherMs = gaps.length > 0 ? Math.round(totalMs - covered) : 0;
 
-  return { steps, totalMs, otherMs: totalMs - covered, gaps, collapsed: steps.length > STEPS_OPEN_MAX };
+  return { steps, totalMs, otherMs, gaps, collapsed: steps.length > STEPS_OPEN_MAX };
 }
 
 // ── turns ────────────────────────────────────────────────────────────────────────
@@ -503,7 +527,7 @@ const spoken = (parts: ChatPart[]) => parts.map((p) => (p.kind === "text" ? p.te
 
 export function toChatTurn(turn: FullTurn, n: number): ChatTurn {
   const spans = sortSpans(turn.spans);
-  const generations = spans.filter((s) => isType(s, "GENERATION"));
+  const generations = modelCalls(spans);
   const items: ChatItem[] = [];
 
   // The run's own input can be an empty shell (LangGraph's root records `content: ""`, the text
@@ -540,19 +564,24 @@ export function toChatTurn(turn: FullTurn, n: number): ChatTurn {
   const replyParts = toParts(readSide(turn.output, "assistant")?.content);
   if (replyParts.length > 0) {
     // The model call that wrote the reply: the latest one whose output IS the reply. A turn can
-    // end on another model's call (a sub-agent, a guard), so "the last call" is only the
-    // fallback, for a reply the run reshaped after the model wrote it.
+    // end on another model's call (a sub-agent, a guard), so "the last call" is only a fallback
+    // — for a reply the run reshaped after the model wrote it — and only while every model call
+    // of the turn used the same model. With several models and no match, the record does not
+    // say who wrote it: no model, no duration.
     const latest = [...generations].reverse();
     const words = spoken(replyParts);
+    const models = new Set(generations.map((g) => g.model_id).filter(Boolean));
+    const oneModel = models.size <= 1;
     const writer =
       (words && latest.find((g) => spoken(toParts(said.get(g.span_id)?.content)) === words)) ||
-      latest.find((s) => s.output);
+      (oneModel ? latest.find((s) => s.output) : undefined);
     items.push({
       kind: "message",
       key: `assistant:${turn.trace_id}`,
       role: "assistant",
       parts: replyParts,
-      model: writer?.model_id || turn.model || "",
+      // `turn.model` is the turn's heaviest model call: the writer only if there was one model.
+      model: writer?.model_id || (oneModel ? [...models][0] || turn.model || "" : ""),
       latencyMs: writer ? durationMs(writer) : null,
       detail: {
         spanId: writer?.span_id ?? "",
