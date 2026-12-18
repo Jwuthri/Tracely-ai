@@ -308,6 +308,8 @@ export const PACKS: { key: string; label: string; hint: string }[] = [
   { key: "support", label: "Support", hint: "customers, orders, refunds, tickets" },
   { key: "data", label: "Data", hint: "a SQL warehouse" },
   { key: "devops", label: "DevOps", hint: "services, deploys, CI, secrets" },
+  { key: "editor", label: "Editor", hint: "a file editor with undo, a todo list" },
+  { key: "memory", label: "Memory", hint: "a /memories folder kept across sessions" },
 ];
 
 /** A file as the base64 the attachment endpoint takes. The type is decided by the server from

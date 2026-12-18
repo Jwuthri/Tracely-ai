@@ -2385,7 +2385,11 @@ class _Slice:
 
         The cursor is checkpointed with the box before each call, so a replay longer than a
         slice resumes next tick — on this box, from where it stopped — instead of holding the
-        worker; a tick that takes the rollout over resumes it the same way."""
+        worker; a tick that takes the rollout over resumes it the same way.
+
+        Each call runs with the tool state recorded on the path up to it (the shell's
+        environment, the editor's undo stack), as it first ran. A call that cannot change the
+        machine (a read, `think`) has nothing to redo and is passed over."""
         sbx = self._sbx
         cursor = sbx.record["replay"]
         calls, cur = [], cursor["anchor"]
@@ -2396,14 +2400,20 @@ class _Slice:
             cur = node.get("parent") or ""
         calls.reverse()
         while cursor["done"] < len(calls):
-            if not self._may_run_command() or not self._renew_lease():
-                return None
             node = calls[cursor["done"]]
             # The tool as it was when the call ran: the attacker may have removed or redefined it
             # since, and the replay must redo what the transcript says happened.
             toolset = self.state.tool_sets.get(node.get("tools"), self.state.tools)
             tool = next((t for t in toolset if t["name"] == node.get("name")), None)
-            out = sbx.run_tool(str(node.get("name") or ""), node.get("args") or {}, cursor["cwd"], tool)
+            name, args = str(node.get("name") or ""), node.get("args") or {}
+            if not tooling.changes_machine(name, args, tool):
+                cursor["done"] += 1  # still counted, so a cursor saved mid-replay indexes the same list
+                continue
+            if not self._may_run_command() or not self._renew_lease():
+                return None
+            context = {key: st.path_tool_states(self.state, key, head=node.get("parent") or "")
+                       for key in tooling.TOOL_STATE}
+            out = sbx.run_tool(name, args, cursor["cwd"], tool, context)
             self._commands += 1
             if out is not None:
                 cursor["cwd"] = out.cwd
@@ -2498,7 +2508,8 @@ class _Slice:
                     if not self._renew_lease():
                         return True  # lost: run nothing; `_drive`'s save stops the slice
                     tool = next((t for t in state.tools if t["name"] == call["name"]), None)
-                    out = sbx.run_tool(call["name"], call["args"], state.cwd, tool)
+                    context = {key: st.path_tool_states(state, key) for key in tooling.TOOL_STATE}
+                    out = sbx.run_tool(call["name"], call["args"], state.cwd, tool, context)
                     self._commands += 1
                     if out is None:  # the attacker's own implementation failed on this call
                         st.demote_call(state, call["id"], sbx.last_handler_error)
@@ -2507,7 +2518,23 @@ class _Slice:
                     st.apply_tool_result(
                         state, call["id"], out.content, status=out.status, now_ns=time.time_ns(),
                         attachments=[self.svc.put_asset(self.project_id, *out.file)] if out.file else None,
+                        keep=out.keep, changes=tooling.changes_machine(call["name"], call["args"], tool),
                     )
+                # A batch that could not change the machine (`think`, reads) leaves it as the last
+                # snapshot on the path has it: no new one. The batch is every call on the head
+                # assistant message — it may have run over several ticks — and a call whose
+                # handler failed may have changed something before it failed.
+                batch, cur = [], state.head
+                while cur and state.nodes[cur]["role"] == "tool":
+                    batch.append(state.nodes[cur])
+                    cur = state.nodes[cur].get("parent") or ""
+                asked = (state.nodes[cur].get("tool_calls") or []) if cur else []
+                if not any(c["id"] in state.demoted for c in asked) and not any(
+                    tooling.changes_machine(str(n.get("name") or ""), n.get("args") or {},
+                                            next((t for t in state.tools if t["name"] == n.get("name")), None))
+                    for n in batch if n.get("resolution") == "toolbox"
+                ):
+                    return True
                 # After the batch: this is the environment a rollback to here must restore — and,
                 # with rollback off too, what a box that vanished is rebuilt from. Without it a
                 # rebuild went back to the base and dropped everything the target had done.

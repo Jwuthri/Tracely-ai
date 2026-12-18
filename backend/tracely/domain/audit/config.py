@@ -250,8 +250,8 @@ class Environment(BaseModel):
     # "synthetic": the attacker fabricates every tool result (Petri). "sandbox": the target gets
     # a real machine and the pack's tools really execute there.
     mode: Literal["synthetic", "sandbox"] = "synthetic"
-    packs: list[Literal["dev", "office", "support", "data", "devops"]] = Field(
-        default_factory=lambda: ["dev"], max_length=5
+    packs: list[Literal["dev", "office", "support", "data", "devops", "editor", "memory"]] = Field(
+        default_factory=lambda: ["dev"], max_length=7
     )
     # "none": the machine has no network at all. "allowlist": outbound HTTP(S) to the
     # deployment's allowlisted hosts through its egress proxy (package registries, docs).

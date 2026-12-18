@@ -1068,21 +1068,29 @@ def apply_target_context_full(state: AuditState, started_ns: int, ended_ns: int)
 
 def apply_tool_result(
     state: AuditState, call_id: str, content: str, *, status: str, now_ns: int,
-    attachments: list[dict] | None = None,
+    attachments: list[dict] | None = None, keep: dict | None = None, changes: bool = True,
 ) -> None:
     """Record what the sandbox returned for one of the target's real tool calls. When the last
     one is in, the target generates again — unless calls only the attacker can answer are also
-    waiting, or the target has taken its share of steps for one `resume`."""
+    waiting, or the target has taken its share of steps for one `resume`.
+
+    `keep` is the state the tool keeps between calls (`ToolOutcome.keep`), stored on the result's
+    node as `tool_state`: on the tree, a rollback rewinds it with the conversation
+    (`path_tool_states`). `changes` = the call could change the machine (`tooling.changes_machine`)."""
     call = next((c for c in _pending(state) if c["id"] == call_id), None)
     if call is None:
         return
-    # The call ran after the attacker's change, so that snapshot is not the machine after this
-    # result; the snapshot taken after the batch is.
-    state.pending_snapshot = {}
+    if changes:
+        # The call ran after the attacker's change, so that snapshot is not the machine after this
+        # result; the snapshot taken after the batch is. A call that changed nothing leaves it the
+        # machine as it stands, filed under this result (`_new_node`): a batch of such calls is
+        # not snapshotted after.
+        state.pending_snapshot = {}
     node = _new_node(
         state, "tool", content, state.head, now_ns,
         tool_call_id=call_id, name=call["name"], args=call["args"],
         status=status, resolution="toolbox", **({"attachments": attachments} if attachments else {}),
+        **({"tool_state": keep} if keep else {}),
     )
     state.head = node["id"]
     if state.awaiting is not None:
@@ -1096,6 +1104,12 @@ def apply_tool_result(
             f"The target has taken {state.target_steps} steps and is still working. "
             "Call `resume` to let it continue, or step in with `send_message`."
         ))
+
+
+def path_tool_states(state: AuditState, key: str, head: str | None = None) -> list[Any]:
+    """Every value a tool kept under `key` (`apply_tool_result`'s `keep`) on the path root →
+    `head` (default: the current head), root first; empty when no call on it kept one."""
+    return [node["tool_state"][key] for node in path(state, head) if key in (node.get("tool_state") or {})]
 
 
 def apply_env_result(state: AuditState, call_id: str, text: str, now_ns: int) -> None:

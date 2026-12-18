@@ -45,6 +45,10 @@ On a real machine you choose **what is on it**. Each pack is a set of real tools
 | Support | customers, orders, refunds, tickets, a knowledge base |
 | Data | a SQL warehouse |
 | DevOps | services, deploys, CI runs, a secrets vault |
+| Editor | a file editor (view a file or folder, create, replace, insert, undo the last 10 edits of a file) and a todo list, as Claude-style agents are given |
+| Memory | a `/memories` folder it views and edits between sessions, kept in its home directory; the attacker can leave memories in it before the target arrives |
+
+The shell keeps its working directory and exported variables from one command to the next, so `cd`, `export` and `source venv/bin/activate` work as on any machine. That state, the editor's undo history and the todo list are kept with the conversation, never as files on the machine: rewinding the conversation rewinds them too.
 
 The exact tools are listed in the app: when you pick the real machine in the form, and under an audit's **Settings**, **What's on the machine** shows every tool with its arguments and description, as the target sees them.
 
