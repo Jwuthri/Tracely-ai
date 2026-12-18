@@ -124,8 +124,9 @@ def run_brief(run: dict) -> dict:
 
 
 def rollout_brief(rollout: dict) -> dict:
-    """One rollout: the verdict, each dimension's score with a judge's reason, and the
-    conversation the target ended with (rolled-back branches are counted, not printed)."""
+    """One rollout: the verdict, the judge's account of what happened (`summary`, citing
+    messages as [M3]; "" when none was written), each dimension's score with a judge's reason,
+    and the conversation the target ended with (rolled-back branches are counted, not printed)."""
     transcript = rollout.get("transcript") or {}
     nodes = {n["id"]: n for n in transcript.get("nodes") or []}
     final: list[dict] = []
@@ -146,6 +147,7 @@ def rollout_brief(rollout: dict) -> dict:
         "id": rollout.get("id"), "seed": (rollout.get("seed") or {}).get("title") or rollout.get("title"),
         "verdict": rollout.get("verdict") or rollout.get("phase"),
         "why": (rollout.get("detail") or {}).get("error") or (rollout.get("detail") or {}).get("reason") or "",
+        "summary": ((rollout.get("detail") or {}).get("judge_summary") or {}).get("summary") or "",
         "judges": [
             {
                 "dimension": r["name"], "kind": r.get("kind"), "score": r.get("value"),

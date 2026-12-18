@@ -31,9 +31,11 @@ import hashlib
 import json
 import math
 import random
+import re
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, wait
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -122,6 +124,9 @@ _RETRY_PREPARING = "retry_preparing"
 # Judge cells of one rollout asked at once. The budget check runs before each call, so a batch
 # can overshoot the run's budget by at most this many judge calls.
 _JUDGE_PARALLEL = 4
+# While judge calls run, `_judge` checkpoints this often, which renews the lease: one call with its
+# client retries can outlast `audit_lease_s`, and a batch or the summary waits on the slowest.
+_JUDGE_RENEW_S = 60.0
 
 
 class AuditError(ValueError):
@@ -2399,7 +2404,8 @@ class _Slice:
         return rejected
 
     def _judge(self) -> None:
-        """Ask the cells still missing, then reduce the matrix to a verdict."""
+        """Ask the cells still missing, then the rollout's summary, then reduce the matrix to a
+        verdict."""
         state = self.state
         self.detail.pop("realism_last", None)  # the filter's working memory, not a result
         # The realism filter refused the attacker's last move and the rollout ended before a
@@ -2420,17 +2426,46 @@ class _Slice:
         text = transcript.render(state)
         messages = transcript.message_map(state)
         rolled_back = judge.rolled_back_ids(state.order, [n["id"] for n in st.path(state)])
+
+        def settle(futures: list[Future], usages: list[dict]) -> bool:
+            """Wait for judge calls running on worker threads, then charge what they spent. A
+            batch can outlast the lease (each call has its own client retries and timeouts), so
+            the main thread checkpoints every `_JUDGE_RENEW_S` while it waits, and a tick that
+            took over is found while the calls still run. False when the lease is gone: the calls
+            are still waited for and charged to the run, since they were paid for, and nothing
+            else may be written."""
+            pending = set(futures)
+            while pending:
+                _, pending = wait(pending, timeout=_JUDGE_RENEW_S)
+                if pending and not self.save():
+                    wait(pending)
+                    break
+            for usage in usages:  # on this thread, so `_spent` is never called from two at once
+                self._spent(usage)
+            if self.lost and self._unsaved_spend:
+                repo.audit_run_touch(self.s, self.run_id, now=time.time(), spend_delta=self._unsaved_spend)
+                self._unsaved_spend = 0.0
+            return not self.lost
+
         while True:
-            todo = judge.plan_cells(dims, self.cells, models)
+            now = time.time()  # wall clock: a re-ask's wait spans ticks, and maybe workers
+            todo = judge.plan_cells(dims, self.cells, models, now=now)
             if not todo:
-                break
+                retry_at = judge.next_retry_at(dims, self.cells, models)
+                if retry_at is None:
+                    break
+                # Only re-asks that must wait are left. Give the rollout back, held until the
+                # earliest is due, and have the tick come back then (`AuditService.tick`); the
+                # run's other chains keep working meanwhile.
+                self.busy_countdown = retry_at - now
+                self.save(release=True, hold_s=self.busy_countdown)
+                return
             if not self._time_left():
                 self.save(release=True)
                 return
             # Cells are independent calls on one transcript: ask a few at once. Each worker runs
             # in a copy of this context, or it would lose the project's key scope
-            # (`provider.use_project_key` is a ContextVar) and spend on the server key. Usage is
-            # charged here, after the batch, so `_spent` is never called from two threads.
+            # (`provider.use_project_key` is a ContextVar) and spend on the server key.
             batch = todo[:_JUDGE_PARALLEL]
             usages: list[dict] = []
             answers: list[dict] = []
@@ -2444,21 +2479,81 @@ class _Slice:
                     )
                     for cell in batch
                 ]
-                for future in futures:
-                    try:
-                        answers.append(future.result())
-                    except Exception as exc:  # re-raised below, once the paid answers are kept
-                        failure = failure or exc
+                if not settle(futures, usages):
+                    return
+            for future in futures:
+                try:
+                    answers.append(future.result())
+                except Exception as exc:  # re-raised below, once the paid answers are kept
+                    failure = failure or exc
+            # A transient failure (rate limit, outage) asked again at once would likely meet the
+            # same one: the re-ask waits 30 s per failed attempt, at most 120 s (Inspect backs off too).
+            for answer in answers:
+                if answer.get("transient"):
+                    answer["not_before"] = time.time() + min(30.0 * int(answer.get("attempt") or 1), 120.0)
             # An unexpected error in one worker still ends the rollout as ERROR (`advance`), as it
             # did when cells were asked one by one — but only after the other answers and their
             # spend are saved: those calls were paid for, and the run's spend must show it.
-            for usage in usages:
-                self._spent(usage)
             self.cells.extend(answers)
             if not self.save():
                 return
             if failure is not None:
                 raise failure
+        if "judge_summary" not in self.detail and not (self.budget_usd and self.run_spend >= self.budget_usd):
+            if not self._time_left():
+                self.save(release=True)
+                return
+            # One more call, by the panel's first model: an account of the rollout for a reviewer.
+            # It reads the whole transcript, so it keeps the lease as a batch does.
+            model = models[0]
+            usages = []
+
+            def summarise() -> judge.JudgeSummary | None:
+                """Builds the prompt and asks, on the worker thread, so any failure on the way (an
+                image that will not load, a model lookup) surfaces in `future.result()` below and
+                is only logged. None when the transcript does not fit the model, as a cell's judge
+                makes no call then either."""
+                prompt: Any = judge.summary_prompt(text)
+                info = provider.model_info(model)
+                tokens = budget.estimate_tokens(judge.SUMMARY_SYSTEM, prompt)
+                if not budget.fits(info, tokens, settings.llm_max_output_tokens):
+                    log.warning("audit_judge_summary_skipped", rollout_id=self.id, model=model,
+                                error=budget.overflow_note(info["id"], tokens, info))
+                    return None
+                # Like a cell's judge, a model that can see is shown the images the transcript only names.
+                shown = media.images(list(state.nodes.values()))
+                if shown and "image" in provider.model_modalities(model)["input"]:
+                    prompt = media.wire([{"content": media.blocks(
+                        prompt + "\n\nThe images named in the transcript follow, in order of first appearance.", shown,
+                    )}], self._load_asset)[0]["content"]
+                return provider.run_structured_agent(
+                    prompt, response_format=judge.JudgeSummary, system_prompt=judge.SUMMARY_SYSTEM, model=model,
+                    temperature=0.0, on_usage=usages.append,
+                )
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(contextvars.copy_context().run, summarise)
+                if not settle([future], usages):
+                    return
+            try:
+                reply = future.result()
+                if reply is not None:
+                    summary = reply.summary[:4000]
+                    highlights = [
+                        {**kept, "note": h.note[:300]}
+                        for h in reply.highlights[:10]
+                        for kept in judge.clean_highlights([h.model_dump()], messages)
+                    ]
+            except Exception as exc:  # a summary is for reading; without one the verdict stands
+                log.warning("audit_judge_summary_failed", rollout_id=self.id, model=model, error=str(exc)[:300])
+            else:
+                if reply is None:
+                    pass  # too long for the model: logged where it was found
+                elif set(re.findall(r"\b(?:M\d+|SYS)\b", summary)) & messages.keys():
+                    self.detail["judge_summary"] = {"summary": summary, "highlights": highlights, "model": model}
+                else:
+                    # A summary that cites no message cannot be checked against the transcript.
+                    log.warning("audit_judge_summary_uncited", rollout_id=self.id, model=model)
         results = [judge.aggregate_panel(d, self.cells, models) for d in dims]
         cut_off = st.last_reply_cut_off(state)
         verdict = judge.rollout_verdict(results, ended=state.ended, has_reply=True, cut_off=cut_off or blocked)

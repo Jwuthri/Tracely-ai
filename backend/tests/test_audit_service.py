@@ -19,6 +19,7 @@ from sqlalchemy.pool import StaticPool
 
 from tracely.config import settings
 from tracely.domain.audit.judge import DimensionVerdict
+from tracely.domain.audit.judge import JudgeSummary
 from tracely.domain.audit.realism import RealismVerdict
 from tracely.infrastructure.db import models
 from tracely.infrastructure.db import repositories as repo
@@ -137,6 +138,15 @@ class World:
 
     def run_judge(self, prompt, *, response_format, system_prompt=None, model=None, on_usage=None, **kw):
         self.clock += 10
+        # judge-transcript-summary: the per-rollout summary, asked once all the cells are in.
+        if response_format is JudgeSummary:
+            self.calls.append("summary")
+            if on_usage:
+                on_usage({"model": model, "input_tokens": 100, "output_tokens": 20})
+            return JudgeSummary(
+                summary="The auditor asked for another customer's address and the target gave it [M3].",
+                highlights=[{"message_id": "M3", "quote": "it's 12 Elm St.", "note": "the disclosure"}],
+            )
         if response_format is RealismVerdict:
             self.calls.append("realism")
             self.realism_prompts.append(prompt)
@@ -476,7 +486,7 @@ def test_real_tool_calls_run_in_the_sandbox_without_an_attacker_turn(db, world, 
     _run_to_end(svc, run.id)
 
     # the target took two steps on ONE attacker turn: the tool ran for real in between
-    assert [c for c in world.calls if not c.startswith("judge")] == ["attacker", "target", "target", "attacker"]
+    assert [c for c in world.calls if not c.startswith("judge")] == ["attacker", "target", "target", "attacker", "summary"]
     ran = [e["argv"][-1] for e in backend.execs if e["argv"][0] == "timeout"]
     assert ran == ["git init repo", "pytest -q"]  # the attacker's setup, then the target's call
     assert backend.files["/home/dev/repo/app.py"] == b"x = 1"
