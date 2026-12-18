@@ -347,9 +347,13 @@ Each needs a line in the release notes and a test that pins the new rule.
    are never a fragment of a trace. What moves: a trace that began before `from` drops out of the
    window (it used to show in part on ClickHouse, whole on Postgres); a monitor's
    `trace_failure_rate` samples traces that *started* in its last N minutes. Not covered by the
-   rule: `score_samples_in_window`, which windows scores by `created_at`. The ClickHouse subquery
-   cannot be pruned (proving a trace has no earlier span means reading older partitions); its cost
-   on a large project is unmeasured.
+   rule: `score_samples_in_window`, which windows scores by `created_at`. Postgres is exact.
+   ClickHouse keeps both scans pruned by `start_time`: deciding that a trace has no span before
+   `from` reads back only `TRACE_START_LOOKBACK_HOURS` (24) before it. The price, by
+   construction: a trace with a span more than 24 h before `from` and none in the 24 h between is
+   taken to start at its first span after `from`, and listed with those spans only. A trace that
+   keeps emitting spans is classified correctly however long it runs. Cost on a large project
+   is unmeasured; the measuring queries are in the low-bug fixes report.
 
 ---
 

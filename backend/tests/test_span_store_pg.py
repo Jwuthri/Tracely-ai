@@ -226,9 +226,18 @@ async def test_a_trace_belongs_to_the_window_it_started_in(store):
     since = (NOW - timedelta(days=4)).isoformat()
     rows = await reads.sessions_overview(P, 50, 0, from_ts=since)
     t8 = next(r for r in rows if r["thread"] == "T8")
-    assert t8["tokens"] == 7
+    assert t8["tokens"] == 7  # inside the window: whole, its later span included
     recent = (NOW - timedelta(days=1)).isoformat()
+    # straddles `from`: it started before the window, so it is not in it
     assert "T8" not in {r["thread"] for r in await reads.sessions_overview(P, 50, 0, from_ts=recent)}
+    # straddles `to`: T1 starts before it and its GENERATION after it — still listed whole
+    # (15 tokens); T2, the thread's second turn, starts a minute later and is outside.
+    until = (NOW + timedelta(milliseconds=5)).isoformat()
+    c = next(
+        r for r in await reads.sessions_overview(P, 50, 0, from_ts=recent, to_ts=until)
+        if r["thread"] == "C"
+    )
+    assert (c["turns"], c["tokens"]) == (1, 15)
 
 
 def test_deletes_keep_the_rollup_in_step(store):

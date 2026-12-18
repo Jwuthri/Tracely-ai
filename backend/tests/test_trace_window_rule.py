@@ -1,11 +1,13 @@
-"""One time-window rule in both span stores (design doc 14 §5): a trace belongs to the window its
-FIRST span started in, and everything it shows is the whole trace.
+"""One time-window rule in both span stores (design doc 14 §5, change 9): a trace belongs to the
+window its FIRST span started in, and everything it shows is the whole trace.
 
 Before, ClickHouse kept a trace when any span started in the window and totalled only those spans
 (a trace straddling the start showed partial turns, tokens and cost; one crossing midnight counted
 on two days), while Postgres kept a trace that merely overlapped the window (`ts_max >= from`).
-The SQL is checked against fakes here — no ClickHouse or Postgres on this machine — and on real
-Postgres in test_span_store_pg."""
+
+No ClickHouse or Postgres runs on this machine, so the SQL each read sends is checked against
+fakes, one test per read and store. The behaviour on rows — a trace straddling `from`, one
+straddling `to`, one inside — is pinned on real Postgres in test_span_store_pg (skipped here)."""
 
 from __future__ import annotations
 
@@ -16,6 +18,8 @@ import pytest
 
 from tracely.infrastructure.clickhouse import async_reader as ch
 from tracely.infrastructure.spans import reads as pg
+
+LOOKBACK = f"toIntervalHour({ch.TRACE_START_LOOKBACK_HOURS})"
 
 
 class _CH:
@@ -55,47 +59,102 @@ def pg_sql(monkeypatch):
     return seen
 
 
-_TRACE_START = "GROUP BY trace_id HAVING min(start_time) >="
+def _assert_started_in(sql: str, lo: str) -> None:
+    """The `_started_in` shape: outer prune at `lo`, trace start decided over a bounded look-back,
+    and Tracely's own runs still excluded."""
+    assert f"AND start_time >= {lo} AND trace_id IN (SELECT trace_id FROM events FINAL" in sql
+    assert f"start_time >= ({lo}) - {LOOKBACK}" in sql
+    assert f"HAVING min(start_time) >= {lo}" in sql
+    assert "internal_kind = ''" in sql  # `_REAL` untouched
 
 
-async def test_clickhouse_windowed_reads_key_on_the_traces_first_span(ch_sql):
+# ── ClickHouse, one read at a time ───────────────────────────────────────────
+
+
+async def test_ch_traces_in_window(ch_sql):
     await ch.traces_in_window("p", 7)
-    await ch.trace_failure_samples_in_window("p", 15, [])
+    _assert_started_in(ch_sql[0], "now() - toIntervalDay({d:UInt32})")
+
+
+async def test_ch_monitor_failure_samples(ch_sql):
+    await ch.trace_failure_samples_in_window("p", 15, ["adv"])
+    _assert_started_in(ch_sql[0], "now() - toIntervalMinute({w:UInt32})")
+    assert "name NOT IN {adv:Array(String)}" in ch_sql[0]  # verdict policy untouched
+
+
+async def test_ch_daily_chart_dates_a_trace_once(ch_sql):
     await ch.daily_trace_failures("p", 14)
+    _assert_started_in(ch_sql[0], "subtractDays(now(), {d:UInt32})")
+    assert "toDate(min(start_time)) AS d" in ch_sql[0]
+
+
+async def test_ch_trend_totals(ch_sql):
     await ch.trace_failure_totals("p", 14)
+    _assert_started_in(ch_sql[0], "subtractDays(now(), {d:UInt32})")
+
+
+async def test_ch_ops_metrics_all_three_scans(ch_sql):
     await ch.ops_metrics("p", 14)
-    assert len(ch_sql) == 7
+    assert len(ch_sql) == 3  # daily, per model, slowest spans
     for sql in ch_sql:
-        assert _TRACE_START in sql, sql[:120]
-    # a trace is dated once, by its first span, not once per span's day
-    assert "toDate(min(start_time)) AS d" in ch_sql[2]
+        _assert_started_in(sql, "subtractDays(now(), {d:UInt32})")
 
 
-async def test_clickhouse_traces_list_shows_whole_traces(ch_sql):
+async def test_ch_traces_list_shows_whole_traces(ch_sql):
     await ch.sessions_overview("p", 10, 0, from_ts="2026-01-01", to_ts="2026-01-02", count_only=True)
     sql = ch_sql[0]
-    assert "HAVING min(start_time) >= parseDateTimeBestEffort({from:String}) AND " \
-           "min(start_time) < parseDateTimeBestEffort({to:String})" in sql
-    # the trace's later spans are NOT cut at `to`: its row is the whole trace
-    assert "AND start_time < parseDateTimeBestEffort" not in sql
-    ch_sql.clear()
+    _assert_started_in(sql, "parseDateTimeBestEffort({from:String})")
+    assert "AND min(start_time) < parseDateTimeBestEffort({to:String})" in sql
+    # The trace's own spans are not cut at `to` (only the subquery deciding its START is).
+    outer = sql.split("trace_id IN (SELECT trace_id FROM events FINAL")[0]
+    assert "start_time < parseDateTimeBestEffort({to:String})" not in outer
+
+
+async def test_ch_traces_list_with_only_an_end(ch_sql):
     await ch.sessions_overview("p", 10, 0, to_ts="2026-01-02", count_only=True)
-    assert "HAVING min(start_time) < parseDateTimeBestEffort({to:String})" in ch_sql[0]
+    sql = ch_sql[0]
+    assert "HAVING min(start_time) < parseDateTimeBestEffort({to:String})" in sql
+    assert LOOKBACK not in sql  # nothing before an absent `from` to look back from
 
 
-async def test_postgres_windowed_reads_key_on_ts_min(pg_sql):
+# ── Postgres, one read at a time ─────────────────────────────────────────────
+
+
+async def test_pg_traces_in_window(pg_sql):
     await pg.traces_in_window("p", 7)
-    await pg.trace_failure_samples_in_window("p", 15, [])
+    assert "ts_min >= now() - make_interval(days => :d)" in pg_sql[0]
+
+
+async def test_pg_monitor_failure_samples(pg_sql):
+    await pg.trace_failure_samples_in_window("p", 15, ["adv"])
+    assert "ts_min >= now() - make_interval(mins => :w)" in pg_sql[0]
+    assert "name <> ALL(:adv)" in pg_sql[0]  # verdict policy untouched
+    assert "internal_kind = ''" in pg_sql[0]  # `_REAL` untouched
+
+
+async def test_pg_traces_list(pg_sql):
     await pg.sessions_overview("p", 10, 0, from_ts="2026-01-01", to_ts="2026-01-02", count_only=True)
+    assert "tr.ts_min >= CAST(CAST(:from AS text) AS timestamptz)" in pg_sql[0]
+    assert "tr.ts_min < CAST(CAST(:to AS text) AS timestamptz)" in pg_sql[0]
+
+
+async def test_pg_ops_metrics_span_reads_take_whole_started_traces(pg_sql):
     await pg.ops_metrics("p", 14)
-    assert "ts_min >= now()" in pg_sql[0]
-    assert "ts_min >= now()" in pg_sql[1]
-    assert "tr.ts_min >= CAST(CAST(:from AS text) AS timestamptz)" in pg_sql[2]
-    # span-level ops reads take the spans of the traces that STARTED in the window
-    for sql in pg_sql[-2:]:
-        assert "trace_id IN (SELECT trace_id FROM traces t WHERE t.project_id = :p AND t.ts_min >=" in sql
+    assert "ts_min >= now() - make_interval(days => :d)" in pg_sql[0]  # daily (unchanged)
+    for sql in pg_sql[1:]:  # per model, slowest spans
+        assert (
+            "trace_id IN (SELECT trace_id FROM traces t WHERE t.project_id = :p "
+            "AND t.ts_min >= now() - make_interval(days => :d))" in sql
+        )
+
+
+async def test_pg_daily_and_totals_were_already_on_ts_min(pg_sql):
+    """Kept on the rule (they passed before this change too: Postgres dated these by `ts_min`)."""
+    await pg.daily_trace_failures("p", 14)
+    await pg.trace_failure_totals("p", 14)
+    assert all("ts_min >= now() - make_interval(days => :d)" in sql for sql in pg_sql)
 
 
 def test_no_postgres_read_windows_on_the_trace_end():
-    src = (Path(pg.__file__)).read_text()
+    src = Path(pg.__file__).read_text()
     assert not re.search(r"ts_max\s*>=", src), "a window on ts_max is the old overlap rule"

@@ -57,6 +57,18 @@ _SCORE_COLS = (
 _REAL = "internal_kind = ''"
 
 
+# How far before a window's start `_started_in` looks for a trace's earlier spans. Deciding that a
+# trace STARTED in the window means proving it has no span before `from`; reading every older
+# partition for that (up to the 90-day TTL) is what this bound avoids. The consequence, by
+# construction: a trace with a span more than this long before `from`, and NO span in the hours
+# between, is taken to start at its first span after `from` and listed with those spans only.
+# A trace that keeps emitting spans is classified correctly however long it runs — only a silent
+# gap longer than the bound misleads it. Each conversation turn is its own trace, so a gap of a day
+# inside one trace is rare. The Postgres store is exact (`traces.ts_min`); the copy verifier sees
+# the difference only for such traces.
+TRACE_START_LOOKBACK_HOURS = 24
+
+
 def _started_in(lo: str | None, hi: str | None = None) -> str:
     """` AND …` keeping only the spans of traces whose FIRST span started in `[lo, hi)`.
 
@@ -65,19 +77,24 @@ def _started_in(lo: str | None, hi: str | None = None) -> str:
     per span instead, a trace straddling `lo` was listed with only its later spans' turns, tokens
     and cost, and one crossing midnight was counted on two days.
 
-    `start_time >= lo` is a valid partition prune (no span of such a trace starts earlier). The
-    subquery is not pruned — deciding that a trace has no span before `lo` means reading its older
-    ones — so it reads the project's `trace_id`/`start_time`/`is_deleted` columns across every
-    partition, under FINAL like every events read. Its cost on a large project is unmeasured.
-    `hi` bounds only the trace's start: its later spans may run past the window."""
-    bounds = [f"min(start_time) >= {lo}"] if lo else []
-    bounds += [f"min(start_time) < {hi}"] if hi else []
+    Both scans stay pruned by `start_time` (partitions and the `toStartOfMinute(start_time)` sort
+    key). The outer `start_time >= lo` is exact: no span of such a trace starts earlier. The
+    subquery reads from `TRACE_START_LOOKBACK_HOURS` before `lo` (see that constant for what the
+    bound gives up) up to `hi`: a trace whose first span is before `hi` has a span before `hi`, so
+    that bound is exact. `hi` bounds only the trace's start: its later spans may run past it."""
+    scan, having = "", []
+    if lo:
+        scan += f" AND start_time >= ({lo}) - toIntervalHour({TRACE_START_LOOKBACK_HOURS})"
+        having.append(f"min(start_time) >= {lo}")
+    if hi:
+        scan += f" AND start_time < {hi}"
+        having.append(f"min(start_time) < {hi}")
     prune = f" AND start_time >= {lo}" if lo else ""
     return (
-        f"{prune} AND trace_id IN (SELECT trace_id FROM events FINAL "
-        f"WHERE project_id = {{p:String}} AND is_deleted = 0 "
-        f"GROUP BY trace_id HAVING {' AND '.join(bounds)})"
+        f"{prune} AND trace_id IN (SELECT trace_id FROM events FINAL WHERE project_id = {{p:String}} AND is_deleted = 0"
+        f"{scan} GROUP BY trace_id HAVING {' AND '.join(having)})"
     )
+
 
 # A TRACE's agent — the SQL twin of `domain.traces.spans.root_span`, and what the traces list's
 # conversation-level Agent column, the per-agent reads below and every agent-scoped feature key off.
