@@ -1097,12 +1097,16 @@ def scenario_delete(s: Session, project_id: str, scenario_id: str) -> bool:
 
 
 def search_registry(s: Session, project_id: str, q: str) -> list[dict]:
-    """Issues, cases, and gates matching the query — pre-shaped for the ⌘K palette."""
-    like = f"%{q}%"
+    """Issues, cases, and gates matching the query — pre-shaped for the ⌘K palette. A substring
+    match: the `%` and `_` a person types are literal (`50%` is not "starts with 50"), as in the
+    span-store search."""
+    like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     rows: list[dict] = []
     for cl in s.execute(
         select(FailureCluster)
-        .where(FailureCluster.project_id == project_id, FailureCluster.label.ilike(like))
+        .where(
+            FailureCluster.project_id == project_id, FailureCluster.label.ilike(like, escape="\\")
+        )
         .limit(6)
     ).scalars():
         rows.append(
@@ -1115,7 +1119,9 @@ def search_registry(s: Session, project_id: str, q: str) -> list[dict]:
         )
     for c in s.execute(
         select(EvaluationCase)
-        .where(EvaluationCase.project_id == project_id, EvaluationCase.title.ilike(like))
+        .where(
+            EvaluationCase.project_id == project_id, EvaluationCase.title.ilike(like, escape="\\")
+        )
         .limit(6)
     ).scalars():
         rows.append(
@@ -1128,7 +1134,9 @@ def search_registry(s: Session, project_id: str, q: str) -> list[dict]:
         )
     for g in s.execute(
         select(GateRun)
-        .where(GateRun.project_id == project_id, GateRun.git_ref.ilike(like))
+        .where(
+            GateRun.project_id == project_id, GateRun.git_ref.ilike(like, escape="\\")
+        )
         .order_by(desc(GateRun.created_at))
         .limit(4)
     ).scalars():
