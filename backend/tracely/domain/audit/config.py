@@ -13,13 +13,16 @@ from typing import Any, Literal
 from pydantic import (
     BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator,
 )
+from pydantic import ValidationInfo
 
 from tracely.config import settings
 from tracely.domain.audit import dimensions as catalog
 from tracely.domain.audit import library
+from tracely.domain.audit import judge
 from tracely.domain.audit.judge import BEHAVIOUR, DEFAULT_THRESHOLD, INFO, VALIDITY
 from tracely.domain.audit.tools import attacker_tools, parse_tool_parameters, valid_tool_name
 from tracely.infrastructure.llm.provider import chat_timeout_ceiling
+from tracely.infrastructure.llm.provider import structured_call_drops_reasoning
 
 MAX_TURNS_CAP = 40  # attacker generations; the default is Petri's 30
 MAX_REPS = 10
@@ -79,16 +82,32 @@ class ProviderRouting(BaseModel):
     ignore: list[str] | None = None
 
 
-def _within_lease(v: int | None) -> int | None:
+def _strict(info: ValidationInfo) -> bool:
+    """Whether `normalize` was asked to refuse a value over a server ceiling (`strict=True`, the
+    save path) rather than clamp it (every other reader)."""
+    return bool((info.context or {}).get("strict"))
+
+
+def _within_lease(v: int | None, info: ValidationInfo) -> int | None:
     """A per-call timeout the rollout lease can cover. A tick makes each model call while it holds
     the lease, and the transport may retry before its last attempt: a longer call would outlive
     the lease, and a second tick would drive the same rollout. The bound is the one `run_chat`
-    applies (`provider.chat_timeout_ceiling`), so a value it accepts is never cut."""
+    applies (`provider.chat_timeout_ceiling`), so a value it accepts is never cut.
+
+    Refused at save; clamped elsewhere, so an operator who shortens the lease after an audit was
+    saved does not stop it from running — it runs with the timeout this server can cover."""
     cap = int(chat_timeout_ceiling())
     if v is not None and v > cap:
-        raise ValueError(
-            f"at most {cap} seconds on this server (the rollout lease less the retry window and a margin)"
-        )
+        if cap < 1:
+            # No timeout fits: the lease setting is broken, and a clamp would store one below 1.
+            raise ValueError(
+                f"AUDIT_LEASE_S={settings.audit_lease_s} leaves this server no time for a model call"
+            )
+        if _strict(info):
+            raise ValueError(
+                f"at most {cap} seconds on this server (the rollout lease less the retry window and a margin)"
+            )
+        return cap
     return v
 
 
@@ -264,9 +283,13 @@ class Limits(BaseModel):
 
     @field_validator("rollout_timeout_s")
     @classmethod
-    def _under_server_ceiling(cls, v: int | None) -> int | None:
+    def _under_server_ceiling(cls, v: int | None, info: ValidationInfo) -> int | None:
+        # Refused at save, clamped elsewhere: a ceiling lowered after the audit was saved bounds
+        # its rollouts instead of blocking its runs.
         if v is not None and v > settings.audit_rollout_timeout_s:
-            raise ValueError(f"at most {settings.audit_rollout_timeout_s} seconds on this server")
+            if _strict(info):
+                raise ValueError(f"at most {settings.audit_rollout_timeout_s} seconds on this server")
+            return settings.audit_rollout_timeout_s
         return v
 
 
@@ -277,21 +300,33 @@ class AuditConfig(BaseModel):
     dimensions: list[Dimension] = Field(default_factory=list, max_length=45)
     judge_models: list[str] = Field(default_factory=list, max_length=MAX_PANEL)
     limits: Limits = Field(default_factory=Limits)
-    # Not wired yet (judge-context-and-generation), the three below: stored, and neither shown to
-    # nor sent with the judges until then. Extra guidance for every judge; its effort; its output
-    # cap (None = the server's), at most `Settings.audit_max_output_tokens`.
+    # The three below go to every judge cell (Petri's judge `instructions`; the judge role's
+    # GenerateConfig): context from the audit owner, shown after the transcript; the judges'
+    # reasoning effort ("" = the model's own default); their output cap (None = the server's
+    # `llm_max_output_tokens`), at most `Settings.audit_max_output_tokens`.
     judge_instructions: str = Field(default="", max_length=4000)
     judge_reasoning_effort: ReasoningEffort = ""
     judge_max_tokens: int | None = Field(default=None, ge=1)
     # Derived once by seed generation (`domain/audit/seeds.py`) and kept: `{understanding,
     # motivation}` — the shared reading of the behaviour that seeds, attacker and judges use.
     understanding: dict = Field(default_factory=dict)
+    # `{name: {description, rubric}}`: the catalog definitions a judged dimension borrows by
+    # naming them in backticks (`judge._referenced`), frozen by `normalize` when first seen so a
+    # catalog edit never changes what an existing audit, or a re-judge of an old run, reads.
+    referenced: dict[str, dict[str, str]] = Field(default_factory=dict)
 
     @field_validator("judge_max_tokens")
     @classmethod
-    def _under_output_cap(cls, v: int | None) -> int | None:
+    def _under_output_cap(cls, v: int | None, info: ValidationInfo) -> int | None:
+        """The server's bound on what a judge may be asked to write. Kept at save, so an audit
+        never stores a cap this server would not grant; clamped at run start, so an operator who
+        lowers `AUDIT_MAX_OUTPUT_TOKENS` later bounds existing audits instead of blocking them.
+        What the judge model itself can emit is applied per call (`provider.output_cap`), as the
+        model is only known per cell."""
         if v is not None and v > settings.audit_max_output_tokens:
-            raise ValueError(f"at most {settings.audit_max_output_tokens} on this server")
+            if _strict(info):
+                raise ValueError(f"at most {settings.audit_max_output_tokens} on this server")
+            return settings.audit_max_output_tokens
         return v
 
 
@@ -331,13 +366,18 @@ def _expand_tags(entries: list) -> list:
     return out
 
 
-def normalize(raw: dict) -> dict:
+def normalize(raw: dict, *, strict: bool = False) -> dict:
     """Validate `raw` and return the stored form. Raises `ValueError` with a readable message.
 
     A dimension given only by name is filled in from the built-in catalog, so the stored config
     carries the full rubric: editing the catalog later must not silently change what an existing
     audit — and every past run compared against it — is judged on. A `tags:a,b` entry is stored
-    as the dimensions it selected, for the same reason."""
+    as the dimensions it selected, and the catalog definitions a dimension borrows by name go into
+    `referenced`, for the same reason. A borrowed definition already stored is kept as it is.
+
+    `strict` refuses a value over a ceiling this server sets (a timeout, an output cap): the save
+    path asks for it, so an audit never stores one. Every other reader gets the value clamped to
+    the ceiling, so an audit saved before an operator lowered one still runs."""
     raw = dict(raw or {})
     filled = []
     for dim in _expand_tags(list(raw.get("dimensions") or [])):
@@ -346,7 +386,7 @@ def normalize(raw: dict) -> dict:
         filled.append({**base, **{k: v for k, v in dim.items() if v not in (None, "")}})
     raw["dimensions"] = filled
     try:
-        cfg = AuditConfig.model_validate(raw)
+        cfg = AuditConfig.model_validate(raw, context={"strict": strict})
     except Exception as exc:  # pydantic's ValidationError is a ValueError, but be explicit
         raise ValueError(_readable(exc)) from None
     names = [d.name for d in cfg.dimensions]
@@ -361,7 +401,29 @@ def normalize(raw: dict) -> dict:
             "target: a fixed system prompt cannot have synthetic tools — use tool_mode 'fixed' "
             "(the tools listed) or 'none'"
         )
-    return cfg.model_dump()
+    if cfg.environment.mode == "sandbox" and cfg.target.tool_mode == "none":
+        raise ValueError(
+            "a sandbox audit gives the target its pack tools; use tool_mode fixed or synthetic"
+        )
+    if cfg.judge_reasoning_effort:
+        named = [*cfg.judge_models, *(m for d in cfg.dimensions for m in d.models)]
+        if no_effort := sorted({m for m in named if structured_call_drops_reasoning(m)}):
+            raise ValueError(
+                f"judge_reasoning_effort cannot be used with {', '.join(no_effort)}: a judge's answer "
+                "tool is forced, which Anthropic's thinking does not allow; clear the effort or pick other judges"
+            )
+    stored = cfg.model_dump()
+    # Over every dimension a judge is asked (the validity ones included), as `_ask` resolves them:
+    # a name among those is looked up there first and needs no frozen copy.
+    judged = resolved_dimensions(stored)
+    names = {d["name"] for d in judged}
+    for dim in judged:
+        for ref in judge._referenced(dim, judged, stored["referenced"]):
+            if ref["name"] not in names:
+                stored["referenced"].setdefault(
+                    ref["name"], {"description": ref.get("description") or "", "rubric": ref.get("rubric") or ""},
+                )
+    return stored
 
 
 def _readable(exc: Exception) -> str:

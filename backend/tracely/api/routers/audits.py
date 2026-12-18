@@ -117,7 +117,9 @@ def _config_or_400(raw: Any) -> dict:
     if not isinstance(raw, dict):
         raise HTTPException(status_code=400, detail="config must be an object")
     try:
-        return normalize(raw)
+        # Strict: a value over this server's ceilings is refused here, never stored; readers of a
+        # stored config clamp one that a later, lower ceiling put over.
+        return normalize(raw, strict=True)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 

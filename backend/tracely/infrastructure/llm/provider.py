@@ -897,6 +897,18 @@ _REJECTS_FORCED_TOOL_CHOICE = re.compile(
 _FIXED_SAMPLING = re.compile(
     r"^anthropic/claude-(?:(?:fable|mythos)-5|opus-5|opus-4\.[78]|sonnet-5|haiku-5)(?:$|[.:-])"
 )
+
+
+def structured_call_drops_reasoning(model: str) -> bool:
+    """Whether a reasoning effort cannot reach `model` through `run_structured_agent`. Its answer
+    tool is forced there, and Anthropic documents that extended thinking rejects a forced
+    `tool_choice` (a 400) while adaptive thinking skips thinking on a forced turn: the effort is
+    either an error or ignored. The models above that reject forcing are called unforced, so
+    they can reason."""
+    mid = _normalize_model(model.strip())
+    return mid.startswith("anthropic/") and not _REJECTS_FORCED_TOOL_CHOICE.match(mid)
+
+
 # What asks for the structured answer where the tool cannot be forced.
 _ANSWER_WITH_THE_TOOL = (
     "Give your answer by calling the one tool you have, exactly once, with your complete answer "
@@ -1357,8 +1369,11 @@ def run_structured_agent(
     pydantic instance; raises on transport/validation errors (callers decide whether a failed
     grade is skipped or surfaced), `ModelRefusal` when the model declines to answer (see
     `is_transient` for which errors are worth asking again). `on_usage` (optional) receives this
-    call's token usage. `reasoning_effort` and `max_tokens` go to `get_chat_model` (no caller
-    sets them yet: the audit's per-role judge generation settings will).
+    call's token usage. `reasoning_effort` and `max_tokens` go to `get_chat_model` (the audit's
+    judges set them from their config). A `max_tokens` above the default buys a per-attempt
+    timeout scaled to it, as `run_chat` scales its own, up to the lease's `chat_timeout_ceiling`
+    and never below `_CHAT_MODEL_TIMEOUT_S`: the fixed timeout would cut a long answer before its
+    cap is reached.
 
     `chat_id` continues a durable conversation instead of asking a fresh question: the rubric and
     every earlier item→verdict pair are already on that thread, so only `prompt` goes over the
@@ -1375,8 +1390,12 @@ def run_structured_agent(
         system_prompt = f"{system_prompt}\n\n{_ANSWER_WITH_THE_TOOL}" if system_prompt else _ANSWER_WITH_THE_TOOL
     checkpointer = _checkpointer_for(chat_id)
     guard = _structured_answer_guard()(model or settings.llm_judge_model)
+    timeout_s = _CHAT_MODEL_TIMEOUT_S
+    if max_tokens is not None:
+        scaled = _CHAT_TIMEOUT_BASE_S + max_tokens / _CHAT_TOKENS_PER_S
+        timeout_s = max(_CHAT_MODEL_TIMEOUT_S, min(scaled, chat_timeout_ceiling()))
     agent = create_agent(
-        get_chat_model(model, temperature, reasoning_effort, max_tokens=max_tokens),
+        get_chat_model(model, temperature, reasoning_effort, max_tokens=max_tokens, timeout_s=timeout_s),
         tools=[],
         system_prompt=system_prompt,
         response_format=response_format,

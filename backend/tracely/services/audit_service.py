@@ -2485,14 +2485,39 @@ class _Slice:
         run's state but changes none of it; usage goes to `on_usage`."""
         if self.budget_usd and self.run_spend >= self.budget_usd:
             return {**cell, "score": None, "error": "the run's budget ran out before this judge was asked"}
+        # The date the rollout started, as the attacker was told it, so a re-judge reads the same
+        # date; one with no recorded start is judged on today's.
+        started = self.detail.get("started_at")
+        today = datetime.fromtimestamp(started, UTC) if started else datetime.now(UTC)
         prompt: Any = judge.judge_prompt(
             text, dim, str(self.cfg.get("behavior") or ""), seed=str(self.seed.get("instruction") or ""),
             rolled_back=rolled_back, dimensions=resolved_dimensions(self.cfg),
+            instructions=str(self.cfg.get("judge_instructions") or ""), today=today.strftime("%Y-%m-%d"),
+            frozen=self.cfg.get("referenced"),
         )
         info = provider.model_info(cell["model"])
         tokens = budget.estimate_tokens(judge.JUDGE_SYSTEM, prompt)
-        if not budget.fits(info, tokens, settings.llm_max_output_tokens):
-            return {**cell, "score": None, "error": budget.overflow_note(info["id"], tokens, info)}
+        # A run config stored before the judge settings existed has none: the server's cap and
+        # the model's own effort, as every judge had then.
+        wanted = int(self.cfg.get("judge_max_tokens") or settings.llm_max_output_tokens)
+        cap = provider.output_cap(cell["model"], wanted)
+        if not budget.fits(info, tokens, cap):
+            if not budget.fits(info, tokens):
+                return {**cell, "score": None, "error": budget.overflow_note(info["id"], tokens, info)}
+            # The transcript fits; the output the judge is allowed does not fit beside it.
+            return {**cell, "score": None, "error": (
+                f"The transcript (over {budget.k(tokens)} tokens) and the judge's output cap of "
+                f"{budget.k(cap)} do not fit the {budget.k(info['context_tokens'])} context of "
+                f"{info['id']}. Lower judge_max_tokens or pick a judge with a longer context."
+            )}
+        effort = self.cfg.get("judge_reasoning_effort") or None
+        if effort and provider.structured_call_drops_reasoning(cell["model"]):
+            # `normalize` refuses this for the models an audit names; a default judge or a
+            # re-judge panel reaches here. Not asked: the call would fail or ignore the effort.
+            return {**cell, "score": None, "error": (
+                f"{cell['model']} cannot judge with judge_reasoning_effort: its answer tool is "
+                "forced, which Anthropic's thinking does not allow. Clear the effort or pick another judge."
+            )}
         try:
             # A judge that can see is shown the images the transcript only names; one that cannot
             # reads the markers. Audio is always read as its words.
@@ -2507,6 +2532,8 @@ class _Slice:
                 # The first look is deterministic; repeat samples must be allowed to differ, or
                 # asking again only buys the same answer three times.
                 temperature=0.0 if cell["sample"] == 0 else 0.7,
+                reasoning_effort=effort,
+                max_tokens=cap,
                 on_usage=on_usage,
             )
         except provider.ModelRefusal as exc:
