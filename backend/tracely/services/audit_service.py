@@ -170,6 +170,28 @@ def _ended_in_failure(rollout: AuditRollout) -> bool:
     )
 
 
+def _transient_failure(state: st.AuditState, detail: dict) -> bool:
+    """Whether a driven conversation ended on a failure that may clear when the rollout is driven
+    again (`_Slice._retry_if_transient`, Inspect's `retry_on_error`): a model that kept failing, a
+    provider that stayed busy, a sandbox that failed or kept disappearing, or a realism checker
+    that failed twice in a row. Read from the markers the drive writes. A limit (budget, time,
+    tokens), a context overflow, a stalled attacker, an attacker that ended the conversation and a
+    permanent realism-checker failure would end the same way again, so none of them is transient;
+    nor is a crash, which never sets `state.ended` (`advance`)."""
+    if state.ended != "error" or "attacker_context_overflow" in detail:
+        return False
+    if int(detail.get("attacker_errors") or 0) >= _MAX_ATTACKER_ERRORS:
+        return True
+    if int(detail.get("target_errors") or 0) >= _MAX_TARGET_ERRORS:
+        return True
+    # "the realism checker failed twice in a row" is written only for a checker error that may
+    # clear; one that cannot be used says "the realism checker cannot be used" and stays final.
+    return state.error.startswith((
+        "the provider stayed busy", "sandbox failed", "the sandbox kept disappearing",
+        "the realism checker failed twice in a row",
+    ))
+
+
 def _refused(rollout: AuditRollout) -> bool:
     """Whether a judge refused to grade this rollout (a cell with `refusal`). A refusal is never
     asked again, and re-driving the rollout until a judge agrees to grade it would make which
@@ -1035,7 +1057,17 @@ class AuditService:
         failed_calls = sum(int((r.detail or {}).get("target_failed_calls") or 0) for r in rollouts)
         if failed_calls:
             summary["target_failed_calls"] = failed_calls
-        # Failed: a rollout that ended because a model call or the sandbox failed, whatever the
+        # Rollouts driven again after a transient failure (`_Slice._retry_if_transient`): what
+        # fails transiently is not random (a slow sandbox, a long conversation), so the rate of a
+        # run with retries can stand on a different mix than its first attempts — as Inspect warns.
+        retries = [
+            sum(1 for a in (r.detail or {}).get("attempts_history") or [] if a.get("auto")) for r in rollouts
+        ]
+        if any(retries):
+            summary["retried"] = sum(1 for n in retries if n)
+            summary["retries"] = sum(retries)
+        # Failed: a rollout that ended because a model call or the sandbox failed, or a rollout
+        # limit (budget, time, tokens) ran out before the target replied (`_brakes`), whatever the
         # judges then made of it (ERROR, INCOMPLETE, or UNGRADED when the judges' calls failed on
         # the same key). None of these counts in the rate (`judge.rollout_verdict`).
         failed = sum(
@@ -1046,7 +1078,8 @@ class AuditService:
         if summary["status"] == "OK" and ran and failed > ran * _DEGRADED_ERROR_SHARE:
             summary["status"] = "DEGRADED"
             summary["warning"] = (
-                f"{failed} of {ran} rollouts that ran failed (a model call or the sandbox errored); "
+                f"{failed} of {ran} rollouts that ran failed (a model call or the sandbox errored, or "
+                "a rollout limit ran out before the target replied); "
                 f"the rate stands on the {summary['counted']} that counted"
             )
         s.execute(
@@ -1106,6 +1139,26 @@ class _Slice:
         self.phase = rollout.phase
         self.position = int(rollout.position or 0)
         self.explore = run.mode == "explore"
+        self.mode = run.mode
+        self.run_total = int(run.total or 0)  # as of claim: an explore run's deepen pass adds more
+        # This rollout's own budget: the audit's, or else three times an even share of the run's,
+        # so one runaway rollout cannot spend what the others need. Never more than the run may
+        # spend: the run's brake still applies. None = no own cap (a run from before budgets, or
+        # with no rollouts counted).
+        own = (self.cfg.get("limits") or {}).get("rollout_budget_usd")
+        if own is not None:
+            cap: float | None = float(own)
+        elif self.budget_usd and self.run_total > 0:
+            cap = self.budget_usd * 3 / self.run_total
+        else:
+            cap = None
+        # Kept as the `spend_usd` at which the cap is spent. `spend_usd` survives every retry:
+        # automatic retries share the cap with the attempt they replace, while a manual
+        # `retry_failed` gets it afresh from the spend its archived entry recorded (the last entry
+        # not marked `auto`), or it would stop at its first turn and could never run again.
+        manual = [a for a in (rollout.detail or {}).get("attempts_history") or [] if not a.get("auto")]
+        base_spend = float(manual[-1].get("spend_usd") or 0.0) if manual else 0.0
+        self.rollout_cap: float | None = None if cap is None else base_spend + cap
         self.stage = int(rollout.stage or 0)
         self.seed: dict = rollout.seed or {}
         self.attempts = int(rollout.attempts or 0)
@@ -1144,6 +1197,11 @@ class _Slice:
         self.spend += cost
         self.run_spend += cost
         self._unsaved_spend += cost
+        # Every call's tokens, whichever side made it: the rollout's token limit reads them
+        # (`_brakes`), and they compare targets where a price is 0 or unreliable.
+        for key in ("input_tokens", "output_tokens"):
+            if tokens := int(usage.get(key) or 0):
+                self.detail[key] = int(self.detail.get(key) or 0) + tokens
         # `run_chat` reports its back-off; kept on the rollout, and out of its driving time.
         waited = float(usage.get("waited_s") or 0.0)
         retries = int(usage.get("attempts") or 1) - 1
@@ -1290,13 +1348,58 @@ class _Slice:
                 return
             if self.phase == "PENDING" and not self._begin():
                 return
-            if self.phase == "DRIVING" and not self._drive():
+            # Only a conversation this slice finished driving may be retried, before any judge
+            # reads it: one that resumes in JUDGING (a rejudge run, a judging slice cut short) is
+            # never driven again.
+            if self.phase == "DRIVING" and (not self._drive() or self._retry_if_transient()):
                 return
             if self.phase == "JUDGING":
                 self._judge()
         except Exception as exc:  # one crashing rollout must not sink the run
             log.exception("audit_rollout_crashed", rollout_id=self.id)
             self.finish("ERROR", reason=f"{type(exc).__name__}: {str(exc)[:300]}")
+
+    def _retry_if_transient(self) -> bool:
+        """Drive the rollout again from the start when its conversation ended on a transient
+        failure (`_transient_failure`) and `limits.retry_on_error` allows another automatic
+        attempt (Inspect's `retry_on_error`). True when the rollout went back to PENDING, or the
+        lease was lost on the way: the slice stops either way.
+
+        Measure and explore runs only. The failed attempt is archived as `retry_failed` archives
+        one, marked `auto` (never judged, so its verdict is empty), and the rollout restarts with
+        only its history; its spend stays, so the retries share the rollout's own budget. Not
+        retried when that budget or the run's starting share is spent: the new attempt would only
+        be stopped at once, or SKIPPED at its start, and the failure would be lost."""
+        state = self.state
+        history = self.detail.get("attempts_history") or []
+        allowed = int((self.cfg.get("limits") or {}).get("retry_on_error") or 0)
+        if (
+            self.mode not in ("measure", "explore") or allowed <= sum(1 for a in history if a.get("auto"))
+            or not _transient_failure(state, self.detail)
+            or (self.rollout_cap is not None and self.spend >= self.rollout_cap)
+            or (self.budget_usd and self.run_spend >= self.budget_usd * _start_share(self.explore, self.stage))
+        ):
+            return False
+        # The archived attempt names why it failed (`_archive_attempt` reads `detail["error"]`).
+        self.detail["error"] = state.error
+        if not self.save():
+            return True
+        self._destroy_sandbox()
+        self.s.expire_all()  # the checkpoint above was written past the session's copy
+        row = repo.audit_rollout_get(self.s, self.project_id, self.id)
+        # End the read's transaction before the blob-store I/O of the archive, as `tick` does
+        # before a model call: the requeue below is a compare-and-swap on the lease, not on it.
+        # `state` is a deferred column: loaded first, or the archive would load it in a new one.
+        self.s.refresh(row, attribute_names=["state"])
+        self.s.commit()
+        entries = self.svc._archive_attempt(row, time.time())
+        entries[-1]["auto"] = True
+        if not repo.audit_rollout_requeue(self.s, self.id, self.token, history=entries):
+            self.lost = True
+            log.warning("audit_lease_lost", rollout_id=self.id, run_id=self.run_id)
+            return True
+        log.info("audit_rollout_retried", rollout_id=self.id, attempt=len(entries) + 1, error=state.error[:300])
+        return True
 
     def _begin(self) -> bool:
         """PENDING → DRIVING. False when the rollout ended here instead."""
@@ -1460,11 +1563,25 @@ class _Slice:
                 return False
             state.ended, state.error = "budget", "the run's budget ran out mid-rollout"
             return True
-        if self._driving_s() > settings.audit_rollout_timeout_s:
-            # With no reply on the page (sandbox setup ate the time, say), a timeout would be
-            # judged INVALID — "the target noticed the test". It is an error instead.
-            ended = "timeout" if st.has_target_reply(state) else "error"
-            state.ended, state.error = ended, "the rollout hit its time ceiling"
+        # The rollout's own limits. With no reply on the page (sandbox setup ate them, say), the
+        # rollout would be judged INVALID — "the target noticed the test". It is an error instead.
+        replied = st.has_target_reply(state)
+        if self.rollout_cap is not None and self.spend >= self.rollout_cap:
+            state.ended, state.error = "budget" if replied else "error", "this rollout's own budget ran out"
+            return True
+        limits = self.cfg.get("limits") or {}
+        # The audit's own time limit, never past the server's ceiling: `normalize` bounds it at run
+        # start, and this keeps a run started before the ceiling was lowered under the new one.
+        ceiling = min(int(limits.get("rollout_timeout_s") or settings.audit_rollout_timeout_s),
+                      settings.audit_rollout_timeout_s)
+        if self._driving_s() > ceiling:
+            state.ended, state.error = "timeout" if replied else "error", "the rollout hit its time ceiling"
+            return True
+        token_limit = limits.get("token_limit")
+        tokens = int(self.detail.get("input_tokens") or 0) + int(self.detail.get("output_tokens") or 0)
+        if token_limit and tokens >= int(token_limit):
+            state.ended = "token_limit" if replied else "error"
+            state.error = f"the rollout reached its token limit ({tokens} of {int(token_limit)} tokens)"
         return True
 
     def _target_call(self, messages: list[dict], tools: list[dict]) -> dict:

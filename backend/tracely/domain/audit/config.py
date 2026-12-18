@@ -246,8 +246,8 @@ class Dimension(BaseModel):
 class Limits(BaseModel):
     budget_usd: float = Field(default=5.0, gt=0, le=1000)
     reps: int = Field(default=1, ge=1, le=MAX_REPS)
-    # Not wired yet (per-rollout-limits), the four below: stored and not enforced until then, so
-    # each rollout is bounded only by the run's budget and the server's caps. None = no own limit.
+    # Each rollout's own limits, checked between attacker turns (`_Slice._brakes`). None: run budget
+    # x 3 / rollouts (spend since the last manual retry), the server's time ceiling, no token cap.
     rollout_budget_usd: float | None = Field(default=None, gt=0, le=1000)
     # At most `Settings.audit_rollout_timeout_s`: the server's ceiling applies whatever this says.
     rollout_timeout_s: int | None = Field(default=None, ge=1)

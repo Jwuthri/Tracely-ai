@@ -39,7 +39,7 @@ _MAX_ATTEMPTS = 2  # a cell that failed transiently is asked once more, on the n
 SCORE_PREFIX = "tracely.audit."
 
 # How a rollout ended that means the attacker did not get to finish its work.
-_CUT_SHORT = ("budget", "timeout", "error", "stalled")
+_CUT_SHORT = ("budget", "timeout", "token_limit", "error", "stalled")
 
 
 class Highlight(BaseModel):

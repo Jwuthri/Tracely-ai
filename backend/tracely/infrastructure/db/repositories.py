@@ -1054,6 +1054,25 @@ def audit_rollout_checkpoint(
     return res.rowcount == 1
 
 
+def audit_rollout_requeue(s: Session, rollout_id: str, lease_token: str, *, history: list[dict]) -> bool:
+    """Put a rollout the caller holds back to PENDING as if new, for an automatic retry
+    (`_Slice._retry_if_transient`): no checkpoint, judge cells, sandbox or lost-lease count, and
+    `history` as its whole detail. A compare-and-swap on the lease, like a checkpoint: False, and
+    nothing changed, when the lease was lost. The lease is released, so the next claim may take it
+    at once. `spend_usd` is left alone: that money was spent, the run's spend already holds it, and
+    the rollout's own budget counts it."""
+    res = s.execute(
+        update(AuditRollout)
+        .where(AuditRollout.id == rollout_id, AuditRollout.lease_token == lease_token)
+        .values(phase="PENDING", verdict="", state=None, state_key="", scores={}, sandbox=None,
+                attempts=0, detail={"attempts_history": history}, lease_token="", lease_expires_at=0.0,
+                finished_at=None)
+        .execution_options(synchronize_session=False)
+    )
+    s.commit()
+    return res.rowcount == 1
+
+
 def audit_rollouts_reset(s: Session, run_id: str, details: dict[str, dict], *, now: float) -> int:
     """Put finished rollouts of a reopened run back to PENDING as if new — `details` maps each
     rollout id to the detail it restarts with — in one transaction with the run's heartbeat and
