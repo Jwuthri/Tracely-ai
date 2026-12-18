@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { saveUiPref } from "./uiPrefs";
 
 // Single source of truth for the "hidden span types" preference — shared between the trace
 // table, the timeline, and the fleet/replay views so one filter applies everywhere.
@@ -108,18 +109,10 @@ export function useHiddenTypes(): {
   const saveAsWorkspaceDefault = useCallback(() => {
     const current = [...(readLocal() ?? workspace)];
     // Read-merge-write: ui_prefs holds other keys too (the assistant's voice choice), and the
-    // backend PUT replaces the whole dict.
-    fetch("/api/project/ui-prefs", { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : { prefs: {} }))
-      .then((d) =>
-        fetch("/api/project/ui-prefs", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ prefs: { ...(d?.prefs ?? {}), hiddenTypes: current } }),
-        }),
-      )
-      .then((r) => { if (r.ok) setWorkspace(new Set(current)); })
-      .catch(() => {});
+    // backend PUT replaces the whole dict — so nothing is written when that read fails.
+    void saveUiPref("hiddenTypes", current).then((ok) => {
+      if (ok) setWorkspace(new Set(current));
+    });
     writeLocal(null);
     setLocal(null);
   }, [workspace]);
