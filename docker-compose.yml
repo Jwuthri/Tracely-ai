@@ -5,8 +5,10 @@
 
 x-app-env: &app-env
   TRACELY_ENV: docker
-  # The commit the images were built from, recorded on every audit run. Taken from the host
-  # shell (e.g. BUILD_SHA=$(git rev-parse HEAD)); blank = unknown.
+  # The commit of the code the containers run, recorded on every audit run. Taken from the host
+  # shell at `up` (BUILD_SHA=$(git rev-parse HEAD) docker compose up); blank = unknown. A runtime
+  # value, not a build arg: the services run the live ./backend, ./workers and ./sdk mounts, so the
+  # commit an image was built from stops describing the running code after the next `git pull`.
   BUILD_SHA: ${BUILD_SHA:-}
   DATABASE_URL: postgresql+asyncpg://tracely:tracely@postgres:5432/tracely
   ALEMBIC_DATABASE_URL: postgresql+psycopg://tracely:tracely@postgres:5432/tracely

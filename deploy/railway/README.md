@@ -132,6 +132,12 @@ to its `RAILWAY_PRIVATE_DOMAIN` (HTTP port 8123, not the 9000 native port), then
   never picks the AAAA record and hangs for undici's 10s `UND_ERR_CONNECT_TIMEOUT`. Symptom of getting
   this wrong: SSR pages fail *intermittently* (per-connection coin flip) while the client-side proxy
   routes look fine. The ClickHouse/MinIO templates already bind both.
+- **BUILD_SHA comes from the build, not a variable.** Every audit run records the commit its backend
+  image was built from. `Dockerfile.backend` declares `ARG RAILWAY_GIT_COMMIT_SHA`, which is how a
+  Railway-provided variable reaches a Docker build, and bakes it into the image as `BUILD_SHA`.
+  Railway sets it only for deploys triggered from GitHub; a `railway up` from a laptop records a
+  blank (unknown) commit. `backend.json` and `worker.json` need nothing for it, and do not set
+  `BUILD_SHA` as a service variable: it would replace the image's value.
 - **PORT.** Railway injects `$PORT`; the start commands honor it. We pin `PORT=8000` on backend so the
   frontend can reach it privately at a known port (`TRACELY_API=http://${{backend.RAILWAY_PRIVATE_DOMAIN}}:${{backend.PORT}}`).
 - **Private vs public.** Service-to-service uses `http://<svc>.railway.internal` (already encrypted —

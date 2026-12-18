@@ -61,6 +61,11 @@ dependencies = [
   # allowlist instead of eval(). Both are user input from the browser, so neither runs unsandboxed.
   "jinja2>=3.1",
   "simpleeval>=1.0",
+  # Imported directly but only pinned transitively before: PyYAML parses seed files
+  # (domain/audit/seedfile.py), python-multipart backs FastAPI's File/UploadFile form parsing
+  # (assistant and audit uploads). Floors are the versions already locked.
+  "pyyaml>=6.0.3",
+  "python-multipart>=0.0.32",
 ]
 
 [build-system]

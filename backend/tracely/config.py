@@ -16,7 +16,8 @@ class Settings(BaseSettings):
     tracely_env: str = "dev"
     # The commit this deployment was built from. Recorded on every audit run
     # (`AuditService._runtime`) so two runs can be told apart by code version. Blank = unknown.
-    # No image build or deploy manifest sets it yet: the operator must pass BUILD_SHA.
+    # Baked into the image by Dockerfile.backend: the BUILD_SHA build arg (redeploy.sh), else
+    # Railway's RAILWAY_GIT_COMMIT_SHA, else Coolify's SOURCE_COMMIT. Dev compose sets it at `up`.
     build_sha: str = ""
 
     # Postgres
