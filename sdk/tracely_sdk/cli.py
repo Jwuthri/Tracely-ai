@@ -464,16 +464,31 @@ class GitHub:
             },
         )
 
+    def _find_comment(self, repo: str, pr: int, marker: str) -> tuple[bool, dict | None]:
+        """`(readable, comment)`: our earlier comment (keyed by the hidden marker), read page by
+        page — the first 100 alone missed it on a busy PR. `readable` is False when a page could
+        not be read: then nobody knows whether a comment exists."""
+        page = 1
+        while True:
+            batch = self._call(
+                "GET", f"/repos/{repo}/issues/{pr}/comments?per_page=100&page={page}"
+            )
+            if not isinstance(batch, list):
+                return False, None
+            for c in batch:
+                if isinstance(c, dict) and marker in (c.get("body") or ""):
+                    return True, c
+            if len(batch) < 100:
+                return True, None
+            page += 1
+
     def upsert_comment(self, repo: str, pr: int, body: str, marker: str = MARKER):
         # update our previous comment in place (keyed by the hidden marker) instead of spamming
-        existing = (
-            []
-            if self.dry_run
-            else (self._call("GET", f"/repos/{repo}/issues/{pr}/comments?per_page=100") or [])
-        )
-        prior = next(
-            (c for c in existing if isinstance(c, dict) and marker in (c.get("body") or "")), None
-        )
+        readable, prior = (True, None) if self.dry_run else self._find_comment(repo, pr, marker)
+        if not readable:
+            print("warning: could not read the PR's comments; not posting a gate comment "
+                  "(it could duplicate one already there)")
+            return
         if prior:
             self._call("PATCH", f"/repos/{repo}/issues/comments/{prior['id']}", {"body": body})
         else:

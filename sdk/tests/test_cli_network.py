@@ -61,3 +61,44 @@ def test_an_unreachable_github_keeps_the_gates_verdict(monkeypatch, capsys):
     monkeypatch.setattr(cli.urllib.request, "urlopen", _refused)
     assert cli.cmd_gate(_args(github=True, no_github=False, token="tok")) == 0
     assert "warning: github" in capsys.readouterr().out
+
+
+# ── the PR comment is found, not duplicated ───────────────────────────────────
+
+
+def _github(monkeypatch, pages):
+    """A GitHub whose comment list is `pages` (None = that page could not be read)."""
+    calls: list[tuple[str, str, dict | None]] = []
+
+    def fake_call(self, method, path, body=None):
+        calls.append((method, path, body))
+        if method == "GET":
+            page = int(path.rsplit("page=", 1)[1])
+            return pages[page - 1] if page <= len(pages) else []
+        return {}
+
+    monkeypatch.setattr(cli.GitHub, "_call", fake_call)
+    return cli.GitHub("tok"), calls
+
+
+def test_the_gate_comment_is_found_past_the_first_hundred(monkeypatch):
+    page1 = [{"id": i, "body": "lgtm"} for i in range(100)]
+    page2 = [{"id": 999, "body": f"old gate {cli.MARKER}"}]
+    gh, calls = _github(monkeypatch, [page1, page2])
+    gh.upsert_comment("o/r", 7, f"new gate {cli.MARKER}")
+    writes = [(m, p) for m, p, _ in calls if m != "GET"]
+    assert writes == [("PATCH", "/repos/o/r/issues/comments/999")]
+
+
+def test_an_unreadable_comment_list_posts_nothing(monkeypatch, capsys):
+    """Unknown is not "no prior comment": posting would add a duplicate on every run."""
+    gh, calls = _github(monkeypatch, [[{"id": i, "body": "x"} for i in range(100)], None])
+    gh.upsert_comment("o/r", 7, f"new gate {cli.MARKER}")
+    assert [m for m, _, _ in calls if m != "GET"] == []
+    assert "not posting" in capsys.readouterr().out
+
+
+def test_a_pr_with_no_gate_comment_gets_one(monkeypatch):
+    gh, calls = _github(monkeypatch, [[{"id": 1, "body": "hi"}]])
+    gh.upsert_comment("o/r", 7, f"new gate {cli.MARKER}")
+    assert [(m, p) for m, p, _ in calls if m != "GET"] == [("POST", "/repos/o/r/issues/7/comments")]
