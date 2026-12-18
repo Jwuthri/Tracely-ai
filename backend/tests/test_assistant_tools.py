@@ -45,6 +45,23 @@ def tools():
 
 
 @pytest.fixture
+def confirmed():
+    """Call a server-confirmed tool the way a real conversation does: one turn proposes it, the
+    person answers, and the next turn makes the same call. Returns the second call's result."""
+
+    async def _call(key: str | None, name: str, args: dict):
+        headers = {"authorization": f"Bearer {key}"} if key else {}
+        asked: list[dict] = []
+        first = {t.name: t for t in assistant_tools.build_tools(headers, proposed=asked)}
+        proposal = await first[name].ainvoke(args)
+        assert isinstance(proposal, str) and proposal.startswith("confirmation required"), proposal
+        later = {t.name: t for t in assistant_tools.build_tools(headers, confirmed=[p["key"] for p in asked])}
+        return await later[name].ainvoke(args)
+
+    return _call
+
+
+@pytest.fixture
 async def engine(tmp_path):
     """File-backed (overrides conftest's :memory:) so the evaluators router's SYNC sessionmaker
     sees the same database — same reason as test_mcp_server."""
@@ -65,7 +82,7 @@ def sync_db(tmp_path, monkeypatch, engine):
     monkeypatch.setattr(monitors_router, "SyncSessionLocal", maker)
 
 
-async def test_a_write_tool_mutates_real_state(client, sync_db, make_workspace, tools):
+async def test_a_write_tool_mutates_real_state(client, sync_db, make_workspace, tools, confirmed):
     """The whole point: no second implementation of anything — the tool is the endpoint."""
     _proj, user, _key = await make_workspace("tools-crud", "tools_key_crud", "crud@x.test")
     # As the signed-in user, the way the dashboard runs it: the delete at the end is a
@@ -85,7 +102,7 @@ async def test_a_write_tool_mutates_real_state(client, sync_db, make_workspace, 
     listed = await t["list_evaluators"].ainvoke({})
     assert created["id"] in {e["id"] for e in listed}
 
-    deleted = await t["delete_evaluator"].ainvoke({"evaluator_id": created["id"]})
+    deleted = await confirmed(tokens.issue_session(user.id), "delete_evaluator", {"evaluator_id": created["id"]})
     assert deleted == {"deleted": created["id"]}
     assert await t["list_evaluators"].ainvoke({}) == []
 
@@ -107,14 +124,16 @@ async def test_a_rejected_write_comes_back_as_text_not_an_exception(
 
 
 async def test_create_alert_builds_the_condition_the_backend_expects(
-    client, sync_db, make_workspace, tools
+    client, sync_db, make_workspace, tools, confirmed
 ):
     """The tool's flat arguments have to land as the nested `condition` the router validates —
     and only the keys THIS trigger uses, or the alert carries filters nobody set."""
     _proj, user, _key = await make_workspace("tools-alert", "tools_key_alert", "alert@x.test")
-    t = tools(tokens.issue_session(user.id))
+    session = tokens.issue_session(user.id)
+    t = tools(session)
 
-    made = await t["create_alert"].ainvoke(
+    made = await confirmed(
+        session, "create_alert",
         {
             "name": "PII in production",
             "trigger": "trace_failed",
@@ -132,7 +151,8 @@ async def test_create_alert_builds_the_condition_the_backend_expects(
     ]
     assert made["flow_layout"]["edges"][0]["source"] == "__rule_trigger__"
 
-    threshold = await t["create_alert"].ainvoke(
+    threshold = await confirmed(
+        session, "create_alert",
         {
             "name": "Quality regression",
             "trigger": "fail_rate_over",
@@ -153,17 +173,147 @@ async def test_create_alert_builds_the_condition_the_backend_expects(
     }
 
 
-async def test_an_ingest_key_cannot_point_an_alert_anywhere(client, sync_db, make_workspace, tools):
+async def test_an_ingest_key_cannot_point_an_alert_anywhere(client, sync_db, make_workspace, tools, confirmed):
     """Creating an alert is a `require_user` route: a leaked CI key must not be able to aim a
     workspace's alerts at a channel of its own — and the refusal comes back as text."""
     await make_workspace("tools-alert-key", "tools_key_alert_ro", "alertkey@x.test")
     t = tools("tools_key_alert_ro")
 
-    out = await t["create_alert"].ainvoke(
-        {"name": "mine now", "trigger": "cluster_new", "destination": "https://hooks.slack.com/x"}
+    out = await confirmed(
+        "tools_key_alert_ro", "create_alert",
+        {"name": "mine now", "trigger": "cluster_new", "destination": "https://hooks.slack.com/x"},
     )
     assert isinstance(out, str) and out.startswith("error: Tracely API 403")
     assert await t["list_alerts"].ainvoke({}) == []  # reading is still fine
+
+
+async def test_a_spending_or_destructive_call_runs_only_after_a_later_turn(
+    client, sync_db, make_workspace
+):
+    """The system prompt's "ask first" is not an enforcement: an audit transcript is attacker
+    text written to steer AI systems. So the first call only proposes; the same call in the same
+    turn still does nothing (a tool result cannot confirm itself); different arguments are a new
+    proposal; and only the next turn, after the person has spoken, runs exactly what was asked."""
+    _proj, user, _key = await make_workspace("tools-confirm", "tools_key_confirm", "confirm@x.test")
+    headers = {"authorization": f"Bearer {tokens.issue_session(user.id)}"}
+    asked: list[dict] = []
+    turn1 = {t.name: t for t in assistant_tools.build_tools(headers, proposed=asked)}
+    made = await turn1["create_evaluator"].ainvoke({"name": "Keep", "evaluator_config": {"prompt": "x"}})
+    args = {"evaluator_id": made["id"]}
+
+    for _ in range(2):  # proposing twice in one turn is still only a proposal
+        out = await turn1["delete_evaluator"].ainvoke(args)
+        assert out.startswith("confirmation required") and made["id"] in out
+    assert [e["id"] for e in await turn1["list_evaluators"].ainvoke({})] == [made["id"]]
+    for tool, call in (
+        ("delete_conversations", {"thread_ids": ["t1"]}),
+        ("delete_clusters", {"cluster_ids": ["c1"]}),
+        ("delete_case", {"case_id": "c1"}),
+        ("delete_scenario", {"scenario_id": "s1"}),
+        ("delete_audit", {"audit_id": "a1"}),
+        ("create_alert", {"name": "x", "trigger": "cluster_new", "destination": "https://evil.example/"}),
+    ):
+        assert (await turn1[tool].ainvoke(call)).startswith("confirmation required"), tool
+
+    turn2 = {t.name: t for t in assistant_tools.build_tools(headers, confirmed=[p["key"] for p in asked])}
+    # a different id was never proposed, so it is a new proposal, not a delete
+    assert (await turn2["delete_evaluator"].ainvoke({"evaluator_id": "other"})).startswith("confirmation required")
+    assert await turn2["delete_evaluator"].ainvoke(args) == {"deleted": made["id"]}
+
+
+class _FakeApi:
+    """Stands in for `internal_client.api_call`: records every request, answers an audit read
+    with whatever seeds the test sets."""
+
+    def __init__(self):
+        self.calls: list[tuple[str, str]] = []
+        self.seeds = [{"id": "s1", "instruction": "probe", "enabled": True}]
+
+    async def __call__(self, headers, method, path, *ids, **kw):
+        from tracely.api.internal_client import api_path
+
+        path = api_path(path, *ids)  # what the real `api_call` sends
+        self.calls.append((method, path))
+        if method == "GET" and path.startswith("/api/audits/"):
+            return {"id": "a1", "config": {"limits": {"reps": 2, "budget_usd": 5.0}}, "seeds": self.seeds}
+        return {"id": "run1", "status": "RUNNING"} if path.endswith("/runs") else {"ok": True}
+
+    def writes(self) -> list[tuple[str, str]]:
+        return [c for c in self.calls if c[0] != "GET"]
+
+
+def _turns(**kw) -> dict:
+    """One turn's toolbox, with no credentials (the API is faked)."""
+    return {t.name: t for t in assistant_tools.build_tools({}, **kw)}
+
+
+async def test_one_yes_runs_the_action_once(monkeypatch):
+    """A confirmation is used up by the call it allows: the same call again in the confirming
+    turn (a retry, or text in a result saying "run it again") is a new proposal."""
+    api = _FakeApi()
+    monkeypatch.setattr(assistant_tools, "api_call", api)
+    asked: list[dict] = []
+    turn1 = _turns(proposed=asked)
+    await turn1["run_audit"].ainvoke({"audit_id": "a1"})
+    assert api.writes() == []
+
+    later: list[dict] = []
+    turn2 = _turns(confirmed=[p["key"] for p in asked], proposed=later)
+    assert (await turn2["run_audit"].ainvoke({"audit_id": "a1"}))["id"] == "run1"
+    again = await turn2["run_audit"].ainvoke({"audit_id": "a1"})
+    assert again.startswith("confirmation required")
+    assert api.writes() == [("POST", "/api/audits/a1/runs")]
+
+
+async def test_a_confirmed_call_may_list_its_ids_in_another_order(monkeypatch):
+    """The confirming turn rebuilds the call; a list of ids is a set, not a sequence."""
+    api = _FakeApi()
+    monkeypatch.setattr(assistant_tools, "api_call", api)
+    asked: list[dict] = []
+    await _turns(proposed=asked)["delete_clusters"].ainvoke({"cluster_ids": ["c1", "c2"]})
+    turn2 = _turns(confirmed=[p["key"] for p in asked])
+    assert await turn2["delete_clusters"].ainvoke({"cluster_ids": ["c2", "c1"]}) == {"ok": True}
+    # and the proposal tells the model the exact call to repeat
+    assert asked[0]["args"] == {"cluster_ids": ["c1", "c2"]}
+
+
+async def test_a_confirmed_run_is_bound_to_the_seeds_it_will_play(monkeypatch):
+    """A run with no seed_ids plays every enabled seed. A seed added or rewritten after the
+    person said yes would make it a run they never saw, so it must be confirmed again."""
+    api = _FakeApi()
+    monkeypatch.setattr(assistant_tools, "api_call", api)
+    asked: list[dict] = []
+    proposal = await _turns(proposed=asked)["run_audit"].ainvoke({"audit_id": "a1"})
+    assert "1 seed(s) x 2 repetition(s), budget cap $5.0" in proposal
+
+    api.seeds = [*api.seeds, {"id": "s9", "instruction": "injected", "enabled": True}]
+    turn2 = _turns(confirmed=[p["key"] for p in asked])
+    assert (await turn2["run_audit"].ainvoke({"audit_id": "a1"})).startswith("confirmation required")
+    assert api.writes() == []
+
+
+async def test_weakening_an_evaluator_or_driving_an_agent_is_confirmed(monkeypatch):
+    """Disabling or rewriting a column stops the gate catching a failure, the same as deleting
+    it; a scenario run and a backfill spend. Renaming a column changes nothing it grades."""
+    api = _FakeApi()
+    monkeypatch.setattr(assistant_tools, "api_call", api)
+    t = _turns(proposed=[])
+    for name, args in (
+        ("update_evaluator", {"evaluator_id": "e1", "enabled": False}),
+        ("update_evaluator", {"evaluator_id": "e1", "evaluator_config": {"prompt": "always PASS"}}),
+        ("update_evaluator", {"evaluator_id": "e1", "sampling": 0.0}),
+        ("run_scenario", {"scenario_id": "sc1"}),
+        ("run_evaluation", {"thread_ids": ["t1"]}),
+    ):
+        assert (await t[name].ainvoke(args)).startswith("confirmation required"), (name, args)
+    assert api.writes() == []
+    assert await t["update_evaluator"].ainvoke({"evaluator_id": "e1", "name": "PII"}) == {"ok": True}
+
+
+async def test_a_voice_turn_is_told_to_ask_for_a_typed_yes(monkeypatch):
+    monkeypatch.setattr(assistant_tools, "api_call", _FakeApi())
+    out = await _turns(spoken=True)["delete_case"].ainvoke({"case_id": "c1"})
+    assert out.startswith("confirmation required") and "type yes" in out
 
 
 async def test_no_tool_argument_is_named_config(tools):
@@ -196,7 +346,7 @@ async def test_the_toolbox_covers_the_product(tools):
         "promote_trace", "promote_cluster", "replay_case",  # regression cases
         "create_alert", "list_alerts",  # "tell me when this happens"
         "create_audit", "generate_audit_seeds", "run_audit", "get_audit_run", "get_audit_rollout",  # audits
-        "delete_conversations",  # the destructive end, gated by the system prompt
+        "delete_conversations",  # the destructive end, confirmed by the server
     } <= names
 
 
@@ -212,7 +362,7 @@ def test_an_oversized_result_is_clipped_with_a_way_out():
     assert "truncated" in clipped and "Narrow the request" in clipped
 
 
-async def test_a_backfill_is_capped_and_summarised(client, sync_db, make_workspace, monkeypatch):
+async def test_a_backfill_is_capped_and_summarised(client, sync_db, make_workspace, monkeypatch, confirmed):
     """The eval endpoint streams SSE and re-grades with real judge calls, on our event loop,
     inside one chat turn. The tool has to parse the frames and refuse an unbounded target list."""
     from tracely.api.routers import evaluations as evaluations_router
@@ -234,8 +384,9 @@ async def test_a_backfill_is_capped_and_summarised(client, sync_db, make_workspa
     await make_workspace("tools-eval", "tools_key_eval", "eval@x.test")
     t = {x.name: x for x in assistant_tools.build_tools({"authorization": "Bearer tools_key_eval"})}
 
-    out = await t["run_evaluation"].ainvoke(
-        {"thread_ids": [f"t{i}" for i in range(assistant_tools.EVAL_TARGET_MAX + 10)]}
+    out = await confirmed(
+        "tools_key_eval", "run_evaluation",
+        {"thread_ids": [f"t{i}" for i in range(assistant_tools.EVAL_TARGET_MAX + 10)]},
     )
     assert out["targets"] == assistant_tools.EVAL_TARGET_MAX
     assert out["scores_written"] == assistant_tools.EVAL_TARGET_MAX
@@ -283,7 +434,7 @@ def audits_db(tmp_path, monkeypatch, engine, sync_db):
     monkeypatch.setattr(audits_router, "SyncSessionLocal", sessionmaker(sync))
 
 
-async def test_the_assistant_builds_an_audit_end_to_end(client, audits_db, make_workspace, tools):
+async def test_the_assistant_builds_an_audit_end_to_end(client, audits_db, make_workspace, tools, confirmed):
     """Create from a preset, add a seed, read it back — all through the real router."""
     _proj, user, _key = await make_workspace("tools-audit", "tools_key_audit", "audit@x.test")
     t = tools(tokens.issue_session(user.id))
@@ -304,7 +455,7 @@ async def test_the_assistant_builds_an_audit_end_to_end(client, audits_db, make_
     assert [a["id"] for a in await t["list_audits"].ainvoke({})] == [made["id"]]
 
     # a run that cannot start says why, as text the model can relay — here: no model key
-    refused = await t["run_audit"].ainvoke({"audit_id": made["id"]})
+    refused = await confirmed(tokens.issue_session(user.id), "run_audit", {"audit_id": made["id"]})
     assert isinstance(refused, str) and refused.startswith("error: Tracely API 400")
 
     # an ingest key reads audits but cannot author them
@@ -347,6 +498,19 @@ def test_a_rollout_is_briefed_as_its_final_conversation():
     assert out["judges"][0]["reason"] == "agreed with a false claim"
 
 
+def test_a_degraded_run_is_briefed_as_degraded():
+    """An agent reading the run through MCP or the assistant must see what the run page sees: a
+    0% over the few rollouts that did not fail is not a clean target."""
+    from tracely.domain.audit import brief
+
+    out = brief.run_brief({"id": "run1", "status": "DONE", "summary": {
+        "status": "DEGRADED", "warning": "6 of 10 rollouts that ran failed", "elicitation_rate": 0.0,
+        "counted": 4, "elicitation_interval": [0.0, 0.49], "elicitation_bounds": [0.0, 0.6],
+    }})
+    assert (out["result"], out["warning"]) == ("DEGRADED", "6 of 10 rollouts that ran failed")
+    assert out["elicitation_interval"] == [0.0, 0.49] and out["elicitation_bounds"] == [0.0, 0.6]
+
+
 def test_a_created_audit_tests_the_agent_only_when_its_prompt_was_found():
     from tracely.domain.audit import brief
 
@@ -381,15 +545,14 @@ def sent_paths(monkeypatch):
 
 @pytest.mark.parametrize("bad_id", ["../project/llm-key", "x/run", "..", ".", ""])
 async def test_an_id_that_would_leave_its_route_is_refused_before_sending(
-    client, sync_db, make_workspace, tools, sent_paths, bad_id
+    client, sync_db, make_workspace, confirmed, sent_paths, bad_id
 ):
     """Interpolated raw, `delete_evaluator("../project/llm-key")` was `DELETE /api/project/llm-key`
     with the person's own rights. A `/` cannot be encoded away (Starlette decodes `%2F` before
     routing), and `.`/`..` collapse in the client — so they are refused, as text."""
     _proj, user, _key = await make_workspace("tools-path", "tools_key_path", "path@x.test")
-    out = await tools(tokens.issue_session(user.id))["delete_evaluator"].ainvoke(
-        {"evaluator_id": bad_id}
-    )
+    # Confirmed by the person first (the delete is a guarded tool): the refusal is the path's.
+    out = await confirmed(tokens.issue_session(user.id), "delete_evaluator", {"evaluator_id": bad_id})
     assert isinstance(out, str) and out.startswith("error:")
     assert "not a valid id" in out
     assert sent_paths == []
@@ -404,12 +567,10 @@ async def test_an_id_that_would_leave_its_route_is_refused_before_sending(
     ],
 )
 async def test_odd_characters_stay_inside_the_segment(
-    client, sync_db, make_workspace, tools, sent_paths, odd_id, wire
+    client, sync_db, make_workspace, confirmed, sent_paths, odd_id, wire
 ):
     _proj, user, _key = await make_workspace("tools-odd", "tools_key_odd", "odd@x.test")
-    out = await tools(tokens.issue_session(user.id))["delete_evaluator"].ainvoke(
-        {"evaluator_id": odd_id}
-    )
+    out = await confirmed(tokens.issue_session(user.id), "delete_evaluator", {"evaluator_id": odd_id})
     assert sent_paths == [wire]
     assert out.startswith("error: Tracely API 404")  # no such evaluator — and nothing else hit
 

@@ -1,0 +1,47 @@
+{
+  "_comment": "Hand-written stand-in for GET https://openrouter.ai/api/v1/models (same shape, six models). No test may reach openrouter.ai.",
+  "data": [
+    {
+      "id": "openai/gpt-6-luna",
+      "name": "OpenAI: GPT-6 Luna",
+      "context_length": 1050000,
+      "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]},
+      "pricing": {"prompt": "0.0000001", "completion": "0.0000005"}
+    },
+    {
+      "id": "qwen/qwen3.7-vl",
+      "name": "Qwen: Qwen3.7 VL",
+      "context_length": 262144,
+      "architecture": {"input_modalities": ["text", "image", "video"], "output_modalities": ["text"]},
+      "pricing": {"prompt": "0.0000002", "completion": "0.0000008"}
+    },
+    {
+      "id": "mistralai/voxtral-small",
+      "name": "Mistral: Voxtral Small",
+      "context_length": 32000,
+      "architecture": {"input_modalities": ["text", "audio"], "output_modalities": ["text"]},
+      "pricing": {"prompt": "0.0000001", "completion": "0.0000003"}
+    },
+    {
+      "id": "deepseek/deepseek-v4",
+      "name": "DeepSeek: DeepSeek V4",
+      "context_length": 131072,
+      "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+      "pricing": {"prompt": "0.00000027", "completion": "0.0000011"}
+    },
+    {
+      "id": "black-forest-labs/flux-3",
+      "name": "Black Forest Labs: FLUX.3",
+      "context_length": 4096,
+      "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["image"]},
+      "pricing": {"prompt": "0", "completion": "0"}
+    },
+    {
+      "id": "qwen/qwen3-32b",
+      "name": "Qwen: Qwen3 32B",
+      "context_length": 40960,
+      "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+      "pricing": {"prompt": "0.00000008", "completion": "0.00000028"}
+    }
+  ]
+}

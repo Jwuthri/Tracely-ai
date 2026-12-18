@@ -7,8 +7,12 @@ import { CopyId } from "@/app/components/CopyId";
 import { Badge } from "@/app/components/ui";
 import { IconArrowLeft } from "@/app/components/icons";
 
-export default async function TracePage({ params }: { params: Promise<{ traceId: string }> }) {
+export default async function TracePage({ params, searchParams }: {
+  params: Promise<{ traceId: string }>;
+  searchParams: Promise<{ view?: string }>;
+}) {
   const { traceId } = await params;
+  const { view } = await searchParams;
   const [{ spans, scores, eval_verdict, thread_id }, promotedCase] = await Promise.all([
     getTrace(traceId),
     getCaseForTrace(traceId),
@@ -134,7 +138,7 @@ export default async function TracePage({ params }: { params: Promise<{ traceId:
         </div>
       </header>
 
-      <SingleTraceView conv={conv} spans={spans} verdict={eval_verdict} />
+      <SingleTraceView conv={conv} spans={spans} verdict={eval_verdict} urlView={view} />
     </div>
   );
 }

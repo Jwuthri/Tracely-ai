@@ -39,7 +39,6 @@ from tracely.infrastructure.llm import provider
 from tracely.infrastructure.llm.provider import (
     default_model_id,
     estimate_cost_usd_cents,
-    list_models,
     llm_enabled,
 )
 
@@ -143,7 +142,7 @@ def _validate_models(output_type: str, config: dict[str, Any]) -> None:
             raise HTTPException(
                 status_code=400,
                 detail=(
-                    f"output_type {output_type} needs a decision model (e.g. typesafe/jev-1.13); "
+                    f"output_type {output_type} needs a decision model (e.g. typesafe/jev-1.14); "
                     f"{model} is an LLM — use score/number/boolean/text/json with it"
                 ),
             )
@@ -307,12 +306,15 @@ async def list_evaluators(project_id: str = Depends(get_project_id)) -> list[dic
 
 @router.get("/evaluators/models")
 async def list_judge_models(project_id: str = Depends(get_project_id)) -> dict:
-    """The curated judge-model choices for the Add Column form (verified against OpenRouter
-    when reachable) plus the project default used when a column doesn't pick one."""
+    """Every model picker's list — the built-in models (verified against OpenRouter when
+    reachable) plus the ones this workspace added (`project_models`) — and the project default
+    used when a column doesn't pick one."""
 
     def work():
+        with SyncSessionLocal() as s:
+            added = repo.project_models_list(s, project_id)
         with provider.use_project_key(project_id):
-            return list_models()
+            return provider.picker_models(added)
 
     models = await run_in_threadpool(work)
     def defaults():

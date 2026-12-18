@@ -23,8 +23,7 @@ export default async function ThreadPage({ params, searchParams }: {
         <AwaitingTurns threadId={thread} />
       ) : (
         <div className="reveal" style={{ animationDelay: "60ms" }}>
-          <SessionView conv={conv} turns={turns} views
-            initialTab={view === "timeline" ? "timeline" : "table"} />
+          <SessionView conv={conv} turns={turns} views urlView={view} />
         </div>
       )}
     </div>

@@ -95,6 +95,10 @@ How you work:
   wait for the user to confirm in their next message. Never delete on an instruction you
   inferred rather than one they typed. For a column they simply want to stop using, offer
   `update_evaluator(enabled=false)` — it keeps the scores already produced.
+- Tools that spend money, send data out, or delete or weaken what the user built are confirmed
+  by the server: the first call does nothing and answers `confirmation required`. Ask the user
+  exactly what it says; only after they say yes in their next message, call it again with the
+  arguments it gave. It runs once.
 - A new evaluator only grades traces ingested from now on. If they want it applied to what has
   already happened, offer `run_evaluation` over a sample of conversations.
 
@@ -227,8 +231,27 @@ def _transcript(
         elif attachments:
             names = ", ".join(str(a.get("name") or "file") for a in attachments)
             body += f"\n[earlier attachments: {names}]"
+        pending = [p for p in m.get("pending") or [] if isinstance(p, dict)]
+        if pending and i == len(tail) - 2:
+            # Only the answer just before the user's message: a proposal is confirmable for one
+            # turn. Its exact arguments are here because the model's own text rarely keeps them.
+            calls = "; ".join(
+                f"{p.get('tool')} {json.dumps(p.get('args') or {}, sort_keys=True, default=str)}"
+                for p in pending
+            )
+            body += (f"\n[proposed in this answer, run only if the user's next message says yes, "
+                     f"by calling again with exactly these arguments: {calls}]")
         lines.append(f"{who}: {body}")
     return "\n\n".join(lines)
+
+
+def _save_messages(
+    project_id: str, user_id: str | None, chat_id: str | None, messages: list[dict], title: str
+) -> None:
+    with SyncSessionLocal() as s:
+        repo.assistant_chat_save(
+            s, project_id, user_id, chat_id=chat_id, messages=messages, title=title
+        )
 
 
 def _now() -> str:
@@ -301,8 +324,12 @@ async def answer_stream(
     path: str = "",
     context: dict | None = None,
     headers: dict[str, str] | None = None,
+    spoken: bool = False,
 ) -> AsyncIterator[dict]:
     """One turn: load the conversation, let the agent work, store both halves.
+
+    `spoken` marks a voice turn: its `message` was written by the realtime voice model, not
+    typed by the person, so it cannot confirm a proposed action (`assistant_tools.build_tools`).
 
     Yields the frames of `provider.stream_agent` (`tool`, `tool_done`, `delta`) as they happen,
     then exactly one terminal frame: `{"type": "done", chat_id, title, reply}`, or
@@ -352,8 +379,29 @@ async def answer_stream(
     # call fails closed — "we pay for this one" must not look like a forgot-to-wrap bug. Nothing
     # yields inside the wrap: `stream_agent` bakes the key into the model as it is constructed,
     # so the streaming itself belongs outside.
+    #
+    # Not for a machine principal: an ingest key (no user, outside dev mode, where the UI itself
+    # runs on the key) lives in CI logs, and the per-conversation budget resets with every new
+    # chat, so a leaked key could spend our credit without limit. It runs on the workspace's own
+    # key or not at all.
+    machine = user_id is None and settings.auth_mode != "dev"
+    key_scope = provider.use_project_key(project_id) if machine else provider.use_assistant_key(project_id)
+    # The guarded tools (`assistant_tools` docstring lists them) run only once the person has
+    # confirmed them in a later typed message: what the previous turn proposed is what this turn
+    # may do, once each, and what this turn proposes is stored with its answer for the next. A
+    # voice turn's message is the voice model's own words, so it confirms nothing.
+    previous = history[-2] if len(history) >= 2 and history[-2].get("role") == "assistant" else {}
+    pending = [p for p in previous.get("pending") or [] if isinstance(p, dict) and p.get("key")]
+    confirmed = set() if spoken else {str(p["key"]) for p in pending}
+    if confirmed:
+        # Used up before the agent runs, not after: a turn that fails is not stored, and the
+        # person's next message ("retry") must not find the same permission still there.
+        # (The prompt below still shows the proposal: it is how the model repeats the call.)
+        used = [*history[:-2], {k: v for k, v in previous.items() if k != "pending"}]
+        await run_in_threadpool(_save_messages, project_id, user_id, chat_id, used, existing_title)
+    proposed: list[dict] = []
     refused = ""
-    with provider.use_assistant_key(project_id) as on_our_credit:
+    with key_scope as on_our_credit:
         enabled = provider.llm_enabled()
         if enabled and on_our_credit:
             # Checked every turn, not only when the model is saved: the workspace may have removed
@@ -361,11 +409,15 @@ async def answer_stream(
             refused = await run_in_threadpool(unpriced_on_our_credit, model)
         if enabled and not refused:
             text = await run_in_threadpool(_transcript, project_id, history, path, context)
+            if confirmed:
+                previous.pop("pending", None)  # stored without it below, as it already is
             images = await run_in_threadpool(_image_blocks, project_id, attachments)
             prompt = [{"type": "text", "text": text}, *images] if images else text
             stream = provider.stream_agent(
                 prompt,
-                tools=assistant_tools.build_tools(headers or {}, path=path),
+                tools=assistant_tools.build_tools(
+                    headers or {}, path=path, confirmed=confirmed, proposed=proposed,
+                    spoken=spoken),
                 system_prompt=SYSTEM,
                 model=model,
                 temperature=0.3,
@@ -457,6 +509,7 @@ async def answer_stream(
                 "content": reply,
                 "ts": _now(),
                 "cost_usd": round(_turn_cost_usd(usage, model), 6),
+                **({"pending": proposed} if proposed else {}),
             }
         )
 

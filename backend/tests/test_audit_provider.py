@@ -1,4 +1,5 @@
-"""`provider.run_chat` — the raw chat call both sides of an audit use. Faked at `httpx.post`.
+"""`provider.run_chat` — the raw chat call both sides of an audit use. Faked at the transport of
+its pooled HTTP client.
 
 It exists because `create_agent` owns the loop and runs the tools, and neither the target (whose
 tools must NEVER run) nor the attacker (whose tools only mutate audit state) can live with that —
@@ -6,6 +7,8 @@ and because the LangChain client drops the provider's reasoning text.
 """
 
 from __future__ import annotations
+
+import json
 
 import httpx
 import pytest
@@ -19,8 +22,8 @@ class _Chat:
         self.responses = list(responses)
         self.requests: list[dict] = []
 
-    def __call__(self, url, *, headers, json, timeout):  # noqa: A002
-        self.requests.append({"url": url, "headers": headers, "json": json})
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append({"url": str(request.url), "headers": request.headers, "json": json.loads(request.content)})
         return self.responses.pop(0) if len(self.responses) > 1 else self.responses[0]
 
 
@@ -38,7 +41,7 @@ def chat(monkeypatch):
 
     def install(*responses):
         fake = _Chat(*responses)
-        monkeypatch.setattr(httpx, "post", fake)
+        monkeypatch.setattr(provider, "_http_client", httpx.Client(transport=httpx.MockTransport(fake)))
         return fake
 
     return install
@@ -113,3 +116,47 @@ def test_run_chat_raises_context_overflow_as_its_own_type(chat):
     chat(httpx.Response(400, json={"error": {"message": "maximum context length is 8000 tokens"}}))
     with pytest.raises(provider.ContextOverflowError):
         provider.run_chat([{"role": "user", "content": "x" * 10}])
+
+
+def test_run_chat_sends_the_output_cap_it_is_given_and_reports_why_it_stopped(chat):
+    cut = httpx.Response(200, json={
+        "choices": [{"message": {"role": "assistant", "content": ""}, "finish_reason": "length"}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 16},
+    })
+    fake = chat(cut)
+    out = provider.run_chat([{"role": "user", "content": "hi"}], model="openai/m", max_output_tokens=16)
+    assert fake.requests[0]["json"]["max_tokens"] == 16
+    assert out["finish_reason"] == "length" and out["content"] == ""
+
+
+def test_output_cap_reads_the_limit_from_the_catalogs_top_provider(monkeypatch):
+    """The limit comes from OpenRouter's /models body. Lost in parsing, every audit reply falls
+    back to the judges' 4096-token cap and is cut off again."""
+    body = {"data": [
+        {"id": "openai/big", "top_provider": {"max_completion_tokens": 128_000}},
+        {"id": "openai/small", "top_provider": {"max_completion_tokens": 2_048}},
+        {"id": "openai/unlisted", "top_provider": {"max_completion_tokens": None}},
+    ]}
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: httpx.Response(200, json=body, request=httpx.Request("GET", url)))
+    monkeypatch.setattr(provider, "_models_cache", {"ts": 0.0, "by_id": None})
+    assert provider.output_cap("openai/big", 16_384) == 16_384
+    assert provider.output_cap("openai/small", 16_384) == 2_048
+    assert provider.output_cap("openai/unlisted", 16_384) == settings.llm_max_output_tokens
+
+
+def test_output_cap_never_exceeds_what_the_catalog_says_the_model_can_emit(monkeypatch):
+    monkeypatch.setattr(provider, "_openrouter_models", lambda: {
+        "openai/big": {"max_output_tokens": 128_000},
+        "openai/small": {"max_output_tokens": 2_048},
+        "openai/no-limit-listed": {"max_output_tokens": None},
+    })
+    assert provider.output_cap("openai/big", 16_384) == 16_384
+    assert provider.output_cap("openai/small", 16_384) == 2_048
+    # No known limit: the cap every call has without this, never a guess.
+    assert provider.output_cap("openai/no-limit-listed", 16_384) == settings.llm_max_output_tokens
+    assert provider.output_cap("vendor/unknown", 16_384) == settings.llm_max_output_tokens
+    # …and never more than was asked for, known limit or not.
+    assert provider.output_cap("vendor/unknown", 1_000) == 1_000
+    assert provider.output_cap("openai/big", 1_000) == 1_000
+    # A routing variant the catalog does not list takes its model's limit.
+    assert provider.output_cap("openai/small:nitro", 16_384) == 2_048

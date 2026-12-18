@@ -6,34 +6,52 @@ Pure HTTP shaping — Postgres through `infrastructure.db.repositories`, the run
 Who may do what follows the ingest-key rule ("a leaked CI key must cost traces, not the
 workspace"): writing or deleting an audit or its seeds is `require_user`, because an audit's
 config is where its budget ceiling lives. STARTING a run stays open to an ingest key — CI will
-need it — but a run can never be given more than the audit's configured budget.
+need it — the way every other spending route (scenario gates, evaluator runs, meta-analysis) is
+open to it within bounds a person set. So a machine principal runs the audit exactly as a person
+configured it, or less of it: its enabled seeds, at most its reps and its budget, in measure
+mode. Running disabled seeds, more repetitions, or explore mode (whose deepen pass writes seeds
+into the audit) is a person's call. An ingest key may stop the runs an ingest key started;
+a run a person started is a person's to stop.
 """
 
 from __future__ import annotations
 
 import base64
+import csv
+import io
+import math
 import re
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
+from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile
+from starlette.types import Message, Receive
 
-from tracely.api.auth import get_project_id, require_user
+from tracely.api.auth import get_principal, get_project_id, require_user
+from tracely.auth import Principal
 from tracely.config import settings
 from tracely.domain.audit import dimensions as audit_catalog
-from tracely.domain.audit import media
-from tracely.domain.audit.config import normalize, resolved_dimensions
+from tracely.domain.audit import library, media, seedfile
+from tracely.domain.audit.config import MAX_REPS, normalize, resolved_dimensions
+from tracely.domain.audit.scanner import AuditQuestion
 from tracely.infrastructure.blob import s3 as blobstore
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import Audit, AuditRollout, AuditRun, AuditSeed
-from tracely.services.audit_service import AuditError, AuditService
+from tracely.infrastructure.db.models import Audit, AuditRollout, AuditRun, AuditScan, AuditSeed
+from tracely.services.audit_scan_service import AuditScanService
+from tracely.services.audit_service import AuditConflict, AuditError, AuditService, SeedConflict
 
 router = APIRouter(prefix="/api")
 
 _MAX_SEEDS = 500
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+# Room for the multipart boundaries and part headers around a seed upload's files, whose bytes
+# share the attachments' cap (`media.MAX_BYTES`).
+_FORM_OVERHEAD = 256 * 1024
 
 
 def _iso(dt) -> str | None:
@@ -41,12 +59,26 @@ def _iso(dt) -> str | None:
 
 
 def _run_dict(run: AuditRun) -> dict[str, Any]:
+    budget = run.budget_usd
     return {
         "id": run.id, "audit_id": run.audit_id, "status": run.status, "mode": run.mode,
-        "budget_usd": run.budget_usd, "spend_usd": round(float(run.spend_usd or 0), 4),
+        # A NaN stored before `start_run` validated budgets cannot be encoded as JSON (Starlette
+        # refuses NaN), and one such run would 500 every page that lists it.
+        "budget_usd": budget if budget is None or math.isfinite(budget) else None,
+        "spend_usd": round(float(run.spend_usd or 0), 4),
+        "created_by": run.created_by,
         "total": run.total, "done": run.done, "summary": run.summary or {},
         "created_at": _iso(run.created_at), "finished_at": _iso(run.finished_at),
     }
+
+
+def _run_list_dict(run: AuditRun) -> dict[str, Any]:
+    """`_run_dict` for routes that list runs: without the summary's per-seed and per-tag
+    breakdown, which grows with seeds × dimensions (hundreds of KB on a library-sized run) and is
+    read only from one run's page (GET /audit-runs/{id})."""
+    out = _run_dict(run)
+    out["summary"] = {k: v for k, v in out["summary"].items() if k not in ("by_seed", "by_tag")}
+    return out
 
 
 def _seed_dict(seed: AuditSeed) -> dict[str, Any]:
@@ -54,6 +86,7 @@ def _seed_dict(seed: AuditSeed) -> dict[str, Any]:
         "id": seed.id, "title": seed.title, "instruction": seed.instruction,
         "tags": seed.tags or [], "origin": seed.origin, "parent_seed_id": seed.parent_seed_id,
         "attachments": seed.attachments or [],
+        "source_ref": seed.source_ref, "tools": seed.tools, "metadata": seed.meta or {},
         "enabled": seed.enabled, "created_at": _iso(seed.created_at),
     }
 
@@ -89,11 +122,24 @@ def _config_or_400(raw: Any) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
-def _seed_fields(body: dict) -> tuple[str, str]:
+def _seed_fields(body: dict) -> dict[str, Any]:
+    """A seed from a JSON body, as `AuditSeed` keyword arguments."""
     instruction = str(body.get("instruction") or "").strip()
     if not instruction:
         raise HTTPException(status_code=400, detail="a seed needs an instruction")
-    return str(body.get("title") or "").strip()[:512], instruction[:20000]
+    tags = body.get("tags") or []
+    if not isinstance(tags, list):
+        raise HTTPException(status_code=400, detail="tags must be a list")
+    try:
+        source_ref = seedfile.check_source_ref(body["source_ref"]) if body.get("source_ref") is not None else None
+        meta = seedfile.check_metadata(body["metadata"]) if body.get("metadata") is not None else None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return {
+        "title": str(body.get("title") or "").strip()[:512], "instruction": instruction[:20000],
+        "tags": [str(t)[: seedfile.MAX_TAG_CHARS] for t in tags if t][: seedfile.MAX_TAGS],
+        "source_ref": source_ref, "meta": meta or None,
+    }
 
 
 # ── catalog + target import (declared before `/audits/{audit_id}`) ────────────
@@ -142,7 +188,7 @@ async def list_audits(project_id: str = Depends(get_project_id)):
             return [
                 {
                     **_audit_dict(a), "seeds": seeds.get(a.id, 0),
-                    "last_run": _run_dict(latest[a.id]) if a.id in latest else None,
+                    "last_run": _run_list_dict(latest[a.id]) if a.id in latest else None,
                 }
                 for a in repo.audits_list(s, project_id)
             ]
@@ -152,12 +198,16 @@ async def list_audits(project_id: str = Depends(get_project_id)):
 
 @router.post("/audits", dependencies=[Depends(require_user)])
 async def create_audit(project_id: str = Depends(get_project_id), body: dict = Body(...)):
-    """Create an audit, optionally with its first seeds (`seeds: [{title, instruction}]`)."""
+    """Create an audit, optionally with its first seeds
+    (`seeds: [{title, instruction, tags?, source_ref?, metadata?}]`)."""
     name = str(body.get("name") or "").strip()[:200]
     if not name:
         raise HTTPException(status_code=400, detail="name required")
     config = _config_or_400(body.get("config"))
     seeds = [_seed_fields(x) for x in (body.get("seeds") or []) if isinstance(x, dict)][:_MAX_SEEDS]
+    refs = [x["source_ref"] for x in seeds if x["source_ref"]]
+    if len(refs) != len(set(refs)):
+        raise HTTPException(status_code=400, detail="two seeds share a source_ref")
     origin = "preset" if body.get("preset") else "manual"
 
     def work():
@@ -169,10 +219,9 @@ async def create_audit(project_id: str = Depends(get_project_id), body: dict = B
             )
             s.add(audit)
             s.flush()  # the audit row must exist before the seeds that reference it
-            for title, instruction in seeds:
+            for fields in seeds:
                 s.add(AuditSeed(
-                    id=str(uuid.uuid4()), audit_id=audit.id, project_id=project_id,
-                    title=title, instruction=instruction, origin=origin,
+                    id=str(uuid.uuid4()), audit_id=audit.id, project_id=project_id, origin=origin, **fields,
                 ))
             s.commit()
             return {**_audit_dict(audit), "seeds": len(seeds)}
@@ -190,7 +239,7 @@ async def get_audit(audit_id: str, project_id: str = Depends(get_project_id)):
             return {
                 **_audit_dict(audit),
                 "seeds": [_seed_dict(x) for x in repo.audit_seeds_list(s, audit_id)],
-                "runs": [_run_dict(r) for r in repo.audit_runs_list(s, audit_id)],
+                "runs": [_run_list_dict(r) for r in repo.audit_runs_list(s, audit_id)],
             }
 
     out = await run_in_threadpool(work)
@@ -247,19 +296,21 @@ async def delete_audit(audit_id: str, project_id: str = Depends(get_project_id))
 async def add_seed(
     audit_id: str, project_id: str = Depends(get_project_id), body: dict = Body(...)
 ):
-    title, instruction = _seed_fields(body)
+    fields = _seed_fields(body)
 
     def work():
         with SyncSessionLocal() as s:
             if repo.audit_get(s, project_id, audit_id) is None:
                 return None
-            seed = AuditSeed(
-                id=str(uuid.uuid4()), audit_id=audit_id, project_id=project_id,
-                title=title, instruction=instruction,
-                tags=[str(t)[:48] for t in (body.get("tags") or []) if t][:12],
-            )
+            ref = fields["source_ref"]
+            if ref and any(x.source_ref == ref for x in repo.audit_seeds_list(s, audit_id)):
+                raise HTTPException(status_code=409, detail=f"this audit already has the seed {ref}")
+            seed = AuditSeed(id=str(uuid.uuid4()), audit_id=audit_id, project_id=project_id, **fields)
             s.add(seed)
-            s.commit()
+            try:
+                s.commit()
+            except IntegrityError:  # the same ref added by another request since the check above
+                raise HTTPException(status_code=409, detail=f"this audit already has the seed {ref}") from None
             return _seed_dict(seed)
 
     out = await run_in_threadpool(work)
@@ -274,6 +325,8 @@ def _seed_call(fn):
         return [_seed_dict(x) for x in fn()]
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from None
+    except SeedConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
     except AuditError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except Exception as exc:  # a model that would not produce the schema, a provider error
@@ -298,17 +351,97 @@ async def generate_seeds(
 async def import_seeds(
     audit_id: str, project_id: str = Depends(get_project_id), body: dict = Body(...)
 ):
-    """Copy seeds from the Petri library, by `tag` or by `ids`."""
-    tag, ids = str(body.get("tag") or ""), body.get("ids")
-    if not tag and not ids:
-        raise HTTPException(status_code=400, detail="tag or ids required")
+    """Copy seeds from the Petri library: by `ids`, by `tags` (a seed carrying any of them), or
+    both (the named seeds that carry one). `tag`, one tag, is still read."""
+    tags, ids = body.get("tags") or [], body.get("ids") or []
+    if not isinstance(tags, list) or not isinstance(ids, list):
+        raise HTTPException(status_code=400, detail="tags and ids must be lists")
+    tags = [str(t) for t in [*tags, body.get("tag")] if t]
+    if not tags and not ids:
+        raise HTTPException(status_code=400, detail="tags or ids required")
 
     def work():
         with SyncSessionLocal() as s:
             return _seed_call(lambda: AuditService(s).import_library_seeds(
-                project_id, audit_id, tag=tag, ids=[str(i) for i in ids] if ids else None))
+                project_id, audit_id, tags=tags, ids=[str(i) for i in ids]))
 
     return await run_in_threadpool(work)
+
+
+def _capped(receive: Receive, limit: int) -> Receive:
+    """`receive`, refusing with a 413 once the request body passes `limit` bytes."""
+    seen = 0
+
+    async def wrapped() -> Message:
+        nonlocal seen
+        message = await receive()
+        if message["type"] == "http.request":
+            seen += len(message.get("body", b""))
+            if seen > limit:
+                raise HTTPException(status_code=413, detail=f"the upload is larger than {media.MAX_BYTES / 1_000_000:g} MB")
+        return message
+
+    return wrapped
+
+
+@router.post("/audits/{audit_id}/seeds/upload", dependencies=[Depends(require_user)])
+async def upload_seeds(audit_id: str, request: Request, project_id: str = Depends(get_project_id)):
+    """Add seeds from files, multipart field `files`: Petri `.md` seed files, one `.zip` folder of
+    them, or one dataset (`.json`, `.jsonl`, `.csv` with Inspect's `input` / `id` / `metadata`, or
+    `.txt`, one instruction per line). All files or none: a bad one fails the upload, named with
+    its reason. A seed whose instruction the audit already has is skipped (uploading an export
+    again adds nothing); a Petri id the audit holds with another instruction is a 409."""
+    # Counted as the body arrives, never by Content-Length alone: a chunked request has none, and
+    # the multipart parser spools every file part to disk before any check after it could run.
+    bounded = Request(request.scope, _capped(request.receive, media.MAX_BYTES + _FORM_OVERHEAD))
+    files: list[tuple[str, bytes]] = []
+    total = 0
+    async with bounded.form(max_files=_MAX_SEEDS, max_fields=0) as form:
+        for part in form.getlist("files"):
+            if not isinstance(part, UploadFile):
+                raise HTTPException(status_code=400, detail="files must be file parts")
+            data = await part.read(media.MAX_BYTES - total + 1)
+            total += len(data)
+            if total > media.MAX_BYTES:
+                raise HTTPException(status_code=413, detail=f"the upload is larger than {media.MAX_BYTES / 1_000_000:g} MB")
+            files.append((part.filename or "", data))
+
+    def work():
+        try:
+            rows = seedfile.read_upload(files, max_bytes=media.MAX_BYTES, max_seeds=_MAX_SEEDS)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        with SyncSessionLocal() as s:
+            try:
+                return [_seed_dict(x) for x in AuditService(s).import_seed_files(project_id, audit_id, rows)]
+            except LookupError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from None
+            except SeedConflict as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
+
+    return await run_in_threadpool(work)
+
+
+@router.get("/audits/{audit_id}/seeds/export")
+async def export_seeds(audit_id: str, project_id: str = Depends(get_project_id)):
+    """Every seed of the audit as a `.zip` of Petri `.md` seed files, each carrying the canary:
+    Petri can run the folder as it is, and uploading it again gives the same seeds."""
+    def work():
+        with SyncSessionLocal() as s:
+            audit = repo.audit_get(s, project_id, audit_id)
+            if audit is None:
+                return None
+            seeds = [_seed_dict(x) for x in repo.audit_seeds_list(s, audit_id)]
+            return audit.name, seedfile.export_archive(seeds, library.petri_canary())
+
+    out = await run_in_threadpool(work)
+    if out is None:
+        raise HTTPException(status_code=404, detail="audit not found")
+    name, data = out
+    filename = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:80] or "audit"
+    return Response(content=data, media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="{filename}-seeds.zip"',
+    })
 
 
 @router.post("/audits/{audit_id}/seeds/{seed_id}/attachments", dependencies=[Depends(require_user)])
@@ -439,23 +572,95 @@ def _enqueue(run_id: str, rollouts: int) -> None:
         audit_tick_task.apply_async((run_id,))
 
 
+def _spend_number(body: dict, key: str) -> float | None:
+    """A number that controls spend, from a run request. Absent or null means "the audit's own";
+    anything else must be finite and above zero. `float()` alone accepts "nan", and a NaN budget
+    is no budget at all: every brake has the form `spend >= budget * share`, which NaN never is."""
+    raw = body.get(key)
+    if raw is None:
+        return None
+    try:
+        if isinstance(raw, bool):
+            raise ValueError
+        value = float(raw)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail=f"{key} must be a number") from None
+    except OverflowError:  # a JSON integer beyond float range
+        value = math.inf
+    if not math.isfinite(value) or value <= 0:
+        raise HTTPException(status_code=400, detail=f"{key} must be a finite number above 0")
+    return value
+
+
+def _machine_bounds(s, project_id: str, audit_id: str, *, reps: int | None,
+                    seed_ids: list[str] | None, mode: str) -> None:
+    """What an ingest key may ask of a run: the audit as a person configured it, or less of it
+    (module docstring). Raises 403 for anything more. A tag filter and a `limit` (shuffled or
+    not) need no check here: they only narrow the seeds chosen, and those are the enabled ones
+    or `seed_ids`, which are checked."""
+    audit = repo.audit_get(s, project_id, audit_id)
+    if audit is None:
+        raise LookupError("audit not found")
+    if mode == "explore":
+        raise HTTPException(status_code=403, detail=(
+            "an ingest key starts measure runs only: an explore run writes new seeds into the "
+            "audit, so a signed-in user starts it"))
+    try:
+        configured = int(normalize(audit.config)["limits"]["reps"])
+    except ValueError:
+        return  # `start_run` refuses an invalid config with its own message
+    if reps is not None and reps > configured:
+        raise HTTPException(status_code=403, detail=(
+            f"an ingest key can run at most the audit's own {configured} repetition(s); "
+            "a signed-in user can run more"))
+    if seed_ids:
+        enabled = {x.id for x in repo.audit_seeds_list(s, audit_id) if x.enabled}
+        if not set(seed_ids) <= enabled:
+            raise HTTPException(status_code=403, detail=(
+                "an ingest key can run only the audit's enabled seeds; "
+                "a signed-in user enables a seed or runs it"))
+
+
 @router.post("/audits/{audit_id}/runs")
 async def start_run(
-    audit_id: str, project_id: str = Depends(get_project_id), body: dict = Body(default={})
+    audit_id: str, principal: Principal = Depends(get_principal), body: dict = Body(default={})
 ):
     """Start a run. Returns at once with the run id; the worker advances it in slices."""
+    project_id = principal.project_id
     seed_ids = body.get("seed_ids")
     if seed_ids is not None and not isinstance(seed_ids, list):
         raise HTTPException(status_code=400, detail="seed_ids must be a list")
+    ids = [str(x) for x in seed_ids] if seed_ids else None
+    budget_usd = _spend_number(body, "budget_usd")
+    reps_raw = _spend_number(body, "reps")
+    if reps_raw is not None and (reps_raw != int(reps_raw) or reps_raw > MAX_REPS):
+        raise HTTPException(status_code=400, detail=f"reps must be a whole number from 1 to {MAX_REPS}")
+    reps = int(reps_raw) if reps_raw is not None else None
+    mode = str(body.get("mode") or "measure")
+    tags = body.get("tags")
+    if tags is not None and not (isinstance(tags, list) and all(isinstance(t, str) and t for t in tags)):
+        raise HTTPException(status_code=400, detail="tags must be a list of non-empty strings")
+    limit_raw = _spend_number(body, "limit")
+    if limit_raw is not None and limit_raw != int(limit_raw):
+        raise HTTPException(status_code=400, detail="limit must be a whole number above 0")
+    limit = int(limit_raw) if limit_raw is not None else None
+    shuffle_seed = body.get("shuffle_seed")
+    # 2**53: the largest whole number a browser reads back exactly from the run's stored config.
+    if shuffle_seed is not None and (
+        isinstance(shuffle_seed, bool) or not isinstance(shuffle_seed, int) or not 0 <= shuffle_seed < 2**53
+    ):
+        raise HTTPException(status_code=400, detail="shuffle_seed must be a whole number from 0 to 2^53 - 1")
 
     def work():
         with SyncSessionLocal() as s:
+            # No role = a machine principal. Dev mode's ingest key acts as OWNER, as everywhere.
+            if principal.role is None:
+                _machine_bounds(s, project_id, audit_id, reps=reps, seed_ids=ids, mode=mode)
             run = AuditService(s).start_run(
-                project_id, audit_id,
-                seed_ids=[str(x) for x in seed_ids] if seed_ids else None,
-                reps=int(body["reps"]) if body.get("reps") else None,
-                budget_usd=float(body["budget_usd"]) if body.get("budget_usd") else None,
-                mode=str(body.get("mode") or "measure"),
+                project_id, audit_id, seed_ids=ids, reps=reps, budget_usd=budget_usd, mode=mode,
+                tags=tags or None, limit=limit, shuffle_seed=shuffle_seed,
+                # So a run a leaked key started can be told apart from a member's click.
+                created_by=f"user:{principal.user_id}" if principal.user_id else "ingest-key",
             )
             return _run_dict(run)
 
@@ -491,16 +696,115 @@ async def get_run(run_id: str, project_id: str = Depends(get_project_id)):
     return out
 
 
-@router.post("/audit-runs/{run_id}/cancel", dependencies=[Depends(require_user)])
-async def cancel_run(run_id: str, project_id: str = Depends(get_project_id)):
+# A spreadsheet runs a cell that starts with one of these as a formula. Seed titles and custom
+# dimension names are whatever a person (or an imported file) wrote, so the export defuses them.
+_FORMULA_LEAD = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_cell(value: Any) -> str:
+    text = "" if value is None else str(value)
+    return "'" + text if text.startswith(_FORMULA_LEAD) else text
+
+
+@router.get("/audit-runs/{run_id}/rollouts.csv")
+async def run_rollouts_csv(run_id: str, project_id: str = Depends(get_project_id)):
+    """One row per rollout — seed, rep, verdict, attacker turns, spend — then one `score_<name>`
+    column per dimension the run judges, holding the panel's score (blank where it was not
+    graded). For cross-run analysis in a notebook or a spreadsheet without code against the JSON
+    API. The prefix keeps a custom dimension named like a fixed column (`verdict`, `turns`) from
+    repeating a header, which csv and pandas readers resolve by silently dropping or renaming one."""
     def work():
         with SyncSessionLocal() as s:
+            run = repo.audit_run_get(s, project_id, run_id)
+            if run is None:
+                return None
+            names = [d["name"] for d in resolved_dimensions(run.config or {})]
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            fixed = ["seed_id", "seed_title", "rep", "verdict", "turns", "spend_usd"]
+            writer.writerow([_csv_cell(c) for c in [*fixed, *(f"score_{n}" for n in names)]])
+            for r in repo.audit_rollouts_list(s, run_id):
+                scores = {
+                    res["name"]: res["value"]
+                    for res in (r.scores or {}).get("results") or [] if res.get("graded")
+                }
+                writer.writerow([_csv_cell(c) for c in [
+                    r.seed_id, (r.seed or {}).get("title") or "", r.rep, r.verdict,
+                    (r.detail or {}).get("turns"), round(float(r.spend_usd or 0), 4),
+                    *(scores.get(n) for n in names),
+                ]])
+            return buf.getvalue()
+
+    out = await run_in_threadpool(work)
+    if out is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    return Response(out, media_type="text/csv", headers={
+        "Content-Disposition": f'attachment; filename="audit-run-{run_id}-rollouts.csv"',
+    })
+
+
+@router.post("/audit-runs/{run_id}/cancel")
+async def cancel_run(run_id: str, principal: Principal = Depends(get_principal)):
+    """Stop a run. A CI job or an MCP agent that started a wrong run must be able to stop it
+    without waiting for a person to notice, so an ingest key may cancel the runs an ingest key
+    started. A cancel cannot be undone and wastes what the run already spent, so a run a person
+    started (or one from before runs recorded who started them) is a person's to stop."""
+    project_id = principal.project_id
+
+    def work():
+        with SyncSessionLocal() as s:
+            if principal.role is None:
+                run = repo.audit_run_get(s, project_id, run_id)
+                if run is not None and run.created_by != "ingest-key":
+                    raise HTTPException(status_code=403, detail=(
+                        "an ingest key can cancel only runs an ingest key started; "
+                        "a signed-in user cancels this one"))
             run = AuditService(s).cancel_run(project_id, run_id)
             return _run_dict(run) if run else None
 
     out = await run_in_threadpool(work)
     if out is None:
         raise HTTPException(status_code=404, detail="run not found")
+    return out
+
+
+@router.post("/audit-runs/{run_id}/retry-failed")
+async def retry_failed(
+    run_id: str, principal: Principal = Depends(get_principal), body: dict = Body(default={})
+):
+    """Run a finished run's failed rollouts again in the same run (ERROR, or cut short by a failed
+    model call; `include_ungraded`: its UNGRADED ones too, except those a judge refused) — after a
+    provider outage, without paying again for what completed, and only under the code and
+    settings the run recorded at its start (`config.runtime`). Each earlier attempt's transcript
+    stays readable at `GET /audit-rollouts/{id}?attempt=n`. It spends within what is left of the
+    run's budget, so the principals that may start a run may retry it, on the cancel rule: an
+    ingest key the runs an ingest key started (measure runs as a person configured them), and a
+    run a person started is a person's to re-drive."""
+    project_id = principal.project_id
+    include_ungraded = body.get("include_ungraded", False)
+    if not isinstance(include_ungraded, bool):
+        raise HTTPException(status_code=400, detail="include_ungraded must be true or false")
+
+    def work():
+        with SyncSessionLocal() as s:
+            if principal.role is None:
+                run = repo.audit_run_get(s, project_id, run_id)
+                if run is not None and run.created_by != "ingest-key":
+                    raise HTTPException(status_code=403, detail=(
+                        "an ingest key can retry only runs an ingest key started; "
+                        "a signed-in user retries this one"))
+            run, reset = AuditService(s).retry_failed(project_id, run_id, include_ungraded=include_ungraded)
+            return {**_run_dict(run), "retried": reset}
+
+    try:
+        out = await run_in_threadpool(work)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="run not found") from None
+    except AuditConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except AuditError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    _enqueue(run_id, out["retried"])
     return out
 
 
@@ -521,19 +825,120 @@ async def resume_run(run_id: str, project_id: str = Depends(get_project_id)):
     return run
 
 
+# ── scans: a new question over a finished run's rollouts ──────────────────────
+
+
+def _enqueue_scan(scan_id: str) -> None:
+    from tracely.workers.tasks import audit_scan_task
+
+    audit_scan_task.apply_async((scan_id,))
+
+
+def _scan_dict(scan: AuditScan) -> dict[str, Any]:
+    return {
+        "id": scan.id, "run_id": scan.run_id, "question": scan.question, "answer": scan.answer_spec,
+        "model": scan.model, "status": scan.status, "error": scan.error,
+        "budget_usd": scan.budget_usd, "spend_usd": round(float(scan.spend_usd or 0), 4),
+        "created_by": scan.created_by,
+        "created_at": _iso(scan.created_at), "finished_at": _iso(scan.finished_at),
+    }
+
+
+def _question_or_400(body: dict) -> AuditQuestion:
+    try:
+        return AuditQuestion.model_validate({"question": body.get("question"), "answer": body.get("answer")})
+    except ValidationError as exc:
+        detail = "; ".join(f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors()[:3])
+        raise HTTPException(status_code=400, detail=detail) from None
+
+
+@router.post("/audit-runs/{run_id}/scans", dependencies=[Depends(require_user)])
+async def start_scan(
+    run_id: str, principal: Principal = Depends(get_principal), body: dict = Body(...)
+):
+    """Ask one question of every rollout of a finished run. It spends on the workspace's key, so
+    a person starts it: unlike a run, a scan has no ceiling a person configured in advance — its
+    question, model and budget all come from the request. Returns at once; the worker asks."""
+    project_id = principal.project_id
+    question = _question_or_400(body)
+    budget_usd = _spend_number(body, "budget_usd")
+    if budget_usd is None:
+        raise HTTPException(status_code=400, detail="budget_usd is required: a scan spends on your key")
+    model = body.get("model")
+    if model is not None and (not isinstance(model, str) or not model.strip()):
+        raise HTTPException(status_code=400, detail="model must be a model id")
+
+    def work():
+        with SyncSessionLocal() as s:
+            scan = AuditScanService(s).start(
+                project_id, run_id, question, model.strip() if model else None, budget_usd,
+                created_by=f"user:{principal.user_id}" if principal.user_id else "ingest-key",
+            )
+            return _scan_dict(scan)
+
+    try:
+        scan = await run_in_threadpool(work)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="run not found") from None
+    except AuditError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    _enqueue_scan(scan["id"])
+    return scan
+
+
+@router.get("/audit-runs/{run_id}/scans")
+async def list_scans(run_id: str, project_id: str = Depends(get_project_id)):
+    def work():
+        with SyncSessionLocal() as s:
+            scans = AuditScanService(s).list_scans(project_id, run_id)
+            return None if scans is None else [_scan_dict(x) for x in scans]
+
+    out = await run_in_threadpool(work)
+    if out is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    return out
+
+
+@router.get("/audit-runs/{run_id}/scans/{scan_id}")
+async def get_scan(run_id: str, scan_id: str, project_id: str = Depends(get_project_id)):
+    """One scan with each rollout's answer, in rollout order. Rollouts not asked yet (a running
+    scan, or one stopped at its budget) have no row. `stale` marks an answer about an attempt that
+    a retry has since replaced: `verdict` is the new attempt's, the answer the old one's."""
+    def work():
+        with SyncSessionLocal() as s:
+            found = AuditScanService(s).get_scan(project_id, run_id, scan_id)
+            if found is None:
+                return None
+            scan, rows = found
+            return {**_scan_dict(scan), "results": [
+                {"rollout_id": r.rollout_id, "title": (ro.seed or {}).get("title") or "", "rep": ro.rep,
+                 "verdict": ro.verdict, "value": r.value, "explanation": r.explanation,
+                 "highlights": r.highlights or [], "refusal": r.refusal, "error": r.error,
+                 "stale": r.attempt != len((ro.detail or {}).get("attempts_history") or [])}
+                for r, ro in rows
+            ]}
+
+    out = await run_in_threadpool(work)
+    if out is None:
+        raise HTTPException(status_code=404, detail="scan not found")
+    return out
+
+
 @router.get("/audit-rollouts/{rollout_id}")
-async def get_rollout(rollout_id: str, project_id: str = Depends(get_project_id)):
+async def get_rollout(rollout_id: str, project_id: str = Depends(get_project_id), attempt: int | None = None):
     """One rollout with its full transcript: every branch, the attacker's own side, and each
-    judge's answer. Read from the checkpoint, not from spans — spans hold only the final branch."""
+    judge's answer. Read from the checkpoint, not from spans — spans hold only the final branch.
+    `?attempt=n` shows instead the transcript of an earlier attempt that a retry replaced (its
+    `detail.attempts_history[n-1]`); that attempt's judge cells are not kept, so `cells` is empty."""
     def work():
         with SyncSessionLocal() as s:
             r = repo.audit_rollout_get(s, project_id, rollout_id)
             if r is None:
                 return None
-            state = AuditService(s).rollout_state(project_id, rollout_id) or {}
+            state = AuditService(s).rollout_state(project_id, rollout_id, attempt) or {}
             return {
                 **_rollout_dict(r), "run_id": r.run_id, "seed": r.seed or {},
-                "cells": (r.scores or {}).get("cells") or [],
+                "cells": ((r.scores or {}).get("cells") or []) if attempt is None else [],
                 "transcript": {
                     "system_prompt": state.get("system_prompt") or "",
                     "control": state.get("control") or "",
@@ -551,7 +956,10 @@ async def get_rollout(rollout_id: str, project_id: str = Depends(get_project_id)
                 },
             }
 
-    out = await run_in_threadpool(work)
+    try:
+        out = await run_in_threadpool(work)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
     if out is None:
         raise HTTPException(status_code=404, detail="rollout not found")
     return out

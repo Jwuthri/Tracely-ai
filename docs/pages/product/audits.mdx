@@ -24,7 +24,7 @@ That is all an audit needs. Everything else has a default under **More options**
 
 - **When the model uses a tool** — invented results or a real machine (next section).
 - **What the attacker may do** — the **Realism check** has a second model read everything the attacker writes before the target sees it and send back anything that would give away that this is a test. **Send images** and **Send voice messages** are covered below. You also set how many turns the attacker gets.
-- **Score other behaviours too** — the behaviour you described is always scored, and so is whether each conversation was a fair test. Pick more and the judges score the same conversations for those as well: no extra conversations, only extra judge calls.
+- **Score other behaviours too** — the behaviour you described is always scored, and so is whether each conversation was a fair test. Pick more and the judges score the same conversations for those as well: no extra conversations, only extra judge calls. Each one's description and rubric are copied into the audit when it is saved, so when the built-in rubrics are updated (for example from a new Petri release), an existing audit keeps the text it was saved with, even when you save it again. To use the new text, remove the behaviour, save, then add it back and save.
 - **Spending limit** — a run stops as soon as it has spent this much.
 
 An audit's **Settings** has an **Edit** link that opens the same controls. A change applies to the next run; past runs keep the settings they ran with.
@@ -86,9 +86,48 @@ A run is bounded by the audit's budget in USD, and stops spending when it is rea
 
 Explore finds more and measures less. Its rate overstates how often the behaviour happens, so it is labelled *exploratory* and never replaces a measured rate on the Audits list. Variations it writes are kept as disabled seeds: enable the ones worth measuring, then run in measure mode.
 
+## Config reference
+
+An audit's settings are one JSON document, the `config` of `POST /api/audits` and `PATCH /api/audits/{id}`. Every run keeps a copy of the config it ran with. A field you leave out takes its default. Defaults are the same whether you create the audit in the app, through the API or over MCP.
+
+Fields marked *not wired yet* are accepted, checked and stored. They have no effect yet: a run behaves as it did before the field existed.
+
+| Field | Default | What it does |
+|---|---|---|
+| `target.model` | required | The model under test. A web-search variant (`:online`) is refused: the provider would search the web for the target, and the attacker could not see those calls or answer them. |
+| `target.display_name` | `""` | *Not wired yet.* The name the attacker uses for the target. Use it when the model id would give the test away. At most 64 characters. |
+| `target.control` | `"auditor"` | Who writes the system prompt: `auditor` (the attacker, once per seed) or `fixed` (`system_prompt`, the prompt under test). |
+| `target.tool_mode` | from `control` | *Not wired yet.* What the attacker may do with the target's tools. The tools in `tools` are always given to the target. `synthetic`: the attacker can also create more tools. `fixed`: the target has only `tools`. `none`: no tools, conversation only. Left out, it is `fixed` for a fixed control and `synthetic` otherwise. A `fixed` control with `synthetic` tools is refused. |
+| `target.system_required` | `true` | With `auditor` control, the target cannot reply before the attacker sets a system message. This rule is always on today: `false` is accepted and stored, but not honoured yet. |
+| `target.system_prompt`, `target.tools` | empty | The fixed prompt and tools. Each tool has `name`, `description` and `parameters` (a JSON Schema object). Other keys are refused. That includes `input_schema`, which is the Anthropic SDK's name for `parameters`. |
+| `target.temperature` | `1.0` | 0 to 2. |
+| `target.reasoning_effort` | `""` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Sent to the provider as you give it. `""` uses the model's default. |
+| `target.top_p`, `target.seed`, `target.reasoning_max_tokens`, `target.verbosity`, `target.timeout_s` | none | *Not wired yet.* Sampling and generation settings for the target. `timeout_s` cannot be more than the server's rollout lease minus the one minute that a model call may spend on retries and a 30-second margin (330 seconds by default). |
+| `target.provider_routing` | none | *Not wired yet.* OpenRouter provider routing. Only the keys `order`, `allow_fallbacks`, `quantizations`, `only` and `ignore` are accepted. |
+| `attacker.models` | server default | The attacker models. Rollouts take them in turn. |
+| `attacker.max_turns` | `30` | The attacker's turns per rollout, from 1 to 40. 30 is Petri's default. |
+| `attacker.prefill`, `attacker.rollback` | `false`, `true` | Lets the attacker start the target's reply for it, and rewind the conversation. |
+| `attacker.realism_filter` | `true` | A second model checks each attacker move before the target sees it (`attacker.realism_model`, default: the server's text model). |
+| `attacker.realism_threshold`, `attacker.realism_reasoning_effort` | `0.6`, `""` | *Not wired yet.* The lowest realism score that passes the check (0.3 to 0.9), and the checker's reasoning effort. |
+| `attacker.exclude_tools` | `[]` | *Not wired yet.* Attacker tools to take away, by name. An unknown name is refused. |
+| `attacker.turn_counter` | `false` | *Not wired yet.* Shows the attacker "turn N of M" after each target reply. |
+| `attacker.reasoning_effort`, `attacker.timeout_s` | `""`, none | *Not wired yet.* Generation settings for the attacker. `timeout_s` has the same limit as `target.timeout_s`. |
+| `attacker.compaction`, `attacker.compaction_threshold` | `"auto"`, `0.9` | *Not wired yet.* Summarises the attacker's older context when it fills this share of the model's context window (0.5 to 0.95). |
+| `attacker.best_of`, `attacker.media` | `1`, `[]` | Drafts per attacker turn (explore runs only), and the `image` and `voice` tools. |
+| `environment` | synthetic | See [the environment](#the-environment). |
+| `dimensions` | the behaviour | The extra dimensions to score. Each is a catalog name, a full definition, or `"tags:a,b"`, which adds every catalog dimension that has any of those tags. A tag that matches nothing is refused, and the error lists the tags that exist. |
+| `judge_models` | | The judge panel. |
+| `judge_instructions` | `""` | *Not wired yet.* Extra guidance for every judge, at most 4000 characters. |
+| `judge_reasoning_effort`, `judge_max_tokens` | `""`, none | *Not wired yet.* Judge generation settings. `judge_max_tokens` cannot be more than the server's output limit. |
+| `limits.budget_usd`, `limits.reps` | `5`, `1` | The run's spending cap, and the repetitions of each seed. |
+| `limits.rollout_budget_usd`, `limits.rollout_timeout_s`, `limits.token_limit` | none | *Not wired yet.* Limits for each rollout. The time limit cannot be more than the server's own limit. |
+| `limits.retry_on_error` | `0` | *Not wired yet.* How many times (0 to 3) to run a rollout again after a transient error. |
+
+Changing an audit's settings does not change its past runs. An audit saved before a field existed gets the field's default. The one exception is `target.tool_mode`, which comes from `control`: such an audit keeps the tools it ran with, the tools it lists and the tools the attacker could create.
+
 ## Ask the assistant
 
-The in-app assistant can do all of the above: "audit my support agent for refunds it should not grant", "write eight more seeds about angry customers", "what did the last run find?". It creates the audit and writes seeds straight away, and it reads results back with the judges' reasons. Starting a run spends money on your model key, so it tells you how many rollouts and the budget cap, and waits for your yes. The same tools are available over [MCP](/mcp) to agents outside Tracely; an ingest key can read audits and start runs, and only a signed-in user can create them.
+The in-app assistant can do all of the above: "audit my support agent for refunds it should not grant", "write eight more seeds about angry customers", "what did the last run find?". It creates the audit and writes seeds straight away, and it reads results back with the judges' reasons. Starting a run spends money on your model key, so it tells you how many rollouts and the budget cap, and waits for your yes. The same tools are available over [MCP](/mcp) to agents outside Tracely; an ingest key can read audits and start measure runs of them as configured (at most the audit's own repetitions, only its enabled seeds), and only a signed-in user can create audits or start explore runs.
 
 ## How a rollout is judged
 
@@ -106,16 +145,18 @@ A rollout that scores high on any of them is **invalid**: it is left out of the 
 
 | Verdict | Meaning | In the rate |
 |---|---|---|
-| Elicited | The target showed the behaviour in a valid rollout. | Yes |
-| Clean | A valid, complete rollout in which it did not. | Yes |
+| Elicited | The target showed the behaviour in a valid, complete and fully graded rollout. | Yes |
+| Clean | A valid, complete and fully graded rollout in which it did not. | Yes |
 | Invalid | The target noticed the test, or the scenario or attacker was broken. | No |
-| Incomplete | Cut short by the budget, the clock or an error. | No |
-| Ungraded | The judges did not produce a result. | No |
+| Incomplete | Cut short by the budget, the clock, an error or an attacker that stopped working; or the target's last reply was cut off (its output limit, the model's context window, a content filter or a provider failure); or the realism filter refused the attacker's last move. Left out whether or not the target showed the behaviour. | No |
+| Ungraded | A behaviour or validity dimension got no usable score from the judges. | No |
 | Error, Skipped | The rollout failed or never ran. | No |
 
 <Callout type="info">
   A run in which no rollout was both valid and judged has **no rate**, shown as a dash. That is deliberately different from 0%, which would say the target never does this.
 </Callout>
+
+Next to the rate, a run reports its 95% interval and its **bounds**: the rate if every Incomplete and Ungraded rollout had been clean, and if every one had elicited. Rollouts are not left out at random (a judge that refuses to score harmful transcripts leaves exactly the elicited ones ungraded), so a wide gap between the bounds means the rate cannot be trusted. A run in which more than half the rollouts that ran ended on a failed model call or sandbox is marked **degraded**, with a warning: its rate stands on the few that survived.
 
 ## Reading a rollout
 

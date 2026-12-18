@@ -7,8 +7,8 @@ Safe on existing rows: `trace_id` was the primary key, so every (project_id, tra
 already unique. The composite key leads with `project_id`, which also serves the per-project
 reads and deletes.
 
-Revision ID: 0044
-Revises: 0043
+Revision ID: 0047
+Revises: 0046
 Create Date: 2026-12-17
 """
 
@@ -18,8 +18,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0044"
-down_revision: str | None = "0043"
+revision: str = "0047"
+down_revision: str | None = "0046"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -102,6 +102,8 @@ function AuditRow({ audit }: { audit: Audit }) {
   );
 }
 
+const TOOL_KEYS = ["name", "description", "parameters"];
+
 export function parseTools(text: string): TargetTool[] {
   const raw = text.trim();
   if (!raw) return [];
@@ -110,8 +112,16 @@ export function parseTools(text: string): TargetTool[] {
   return parsed.map((t) => {
     // Accept both the flat shape and OpenAI's `{type: "function", function: {...}}` wrapper —
     // whichever the user pasted from their own code.
-    const fn = (t && typeof t === "object" && "function" in t ? (t as { function: unknown }).function : t) as Partial<TargetTool>;
+    const wrapped = Boolean(t && typeof t === "object" && "function" in t);
+    const fn = (wrapped ? (t as { function: unknown }).function : t) as Partial<TargetTool>;
     if (!fn?.name) throw new Error("Every tool needs a name.");
+    // Any other key is refused, as the server does: a misspelled schema key dropped here would
+    // hand the target a tool that takes no arguments. OpenAI's `strict` only asks the provider to
+    // hold the model to the schema, so dropping it keeps the tool's arguments.
+    const allowed = wrapped ? [...TOOL_KEYS, "strict"] : TOOL_KEYS;
+    const unknown = Object.keys(fn).filter((k) => !allowed.includes(k)).sort();
+    if ("input_schema" in fn) throw new Error(`Tool ${String(fn.name)}: use \`parameters\`, not \`input_schema\` (the Anthropic spelling).`);
+    if (unknown.length) throw new Error(`Tool ${String(fn.name)}: unknown keys ${unknown.join(", ")}; allowed: ${TOOL_KEYS.join(", ")}.`);
     return {
       name: String(fn.name),
       description: String(fn.description ?? ""),

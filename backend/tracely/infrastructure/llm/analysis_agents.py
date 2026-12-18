@@ -37,18 +37,15 @@ class Consolidation(BaseModel):
     issues: list[IssueGroup]
 
 
-def _create(response_format):
-    from langchain.agents import create_agent  # LangChain v1
+def _ask(msg: str, response_format):
+    # Through `run_structured_agent`, like every structured call: its guard stops a reply that
+    # carries no answer instead of asking again up to LangGraph's 10,007-step recursion limit.
+    from tracely.infrastructure.llm.provider import run_structured_agent
 
-    from tracely.infrastructure.llm.provider import get_chat_model
-
-    return create_agent(
-        get_chat_model(settings.agent_model), tools=[], response_format=response_format
-    )
+    return run_structured_agent(msg, response_format=response_format, model=settings.agent_model)
 
 
 def analyze_cluster(traces_text: str) -> ClusterAnalysis:
-    agent = _create(ClusterAnalysis)
     msg = (
         "You are a senior AI engineer triaging agent failures. The traces below were grouped "
         "together by an embedding clusterer. Identify the SHARED root-cause failure mode, then "
@@ -64,12 +61,10 @@ def analyze_cluster(traces_text: str) -> ClusterAnalysis:
         "- proposed_fix: one concrete fix that matches the actual mechanism.\n"
         "- trace_summaries: one short factual sentence per trace.\n\n" + traces_text
     )
-    res = agent.invoke({"messages": [{"role": "user", "content": msg}]})
-    return res["structured_response"]
+    return _ask(msg, ClusterAnalysis)
 
 
 def consolidate(briefs: list[dict]) -> Consolidation:
-    agent = _create(Consolidation)
     listing = "\n".join(
         f"[{b['index']}] ({b.get('taxonomy', '')}) {b['title']}: {b['description']}" for b in briefs
     )
@@ -83,5 +78,4 @@ def consolidate(briefs: list[dict]) -> Consolidation:
         "Every cluster index must belong to exactly one issue.\n\n"
         "Clusters:\n" + listing
     )
-    res = agent.invoke({"messages": [{"role": "user", "content": msg}]})
-    return res["structured_response"]
+    return _ask(msg, Consolidation)

@@ -234,6 +234,93 @@ async def test_a_workspace_without_a_key_is_answered_on_ours(db, monkeypatch):
     assert seen["key"] == "sk-ours"
 
 
+async def test_an_ingest_key_never_spends_our_key(db, monkeypatch):
+    """The per-conversation budget resets with every new chat, so a leaked CI key that could
+    reach our key could spend it without limit. A machine principal runs on the workspace's own
+    key or not at all — except in dev mode, where the dashboard itself runs on the key."""
+    monkeypatch.setattr(provider.settings, "openrouter_api_key", "sk-ours")
+    monkeypatch.setattr(provider, "_encrypted_key_for", lambda _p: None)
+    seen: dict = {}
+    monkeypatch.setattr(
+        svc.provider, "stream_agent",
+        lambda prompt, **kw: (
+            seen.update(key=provider.effective_openrouter_key())
+            or _stream({"type": "final", "text": "ok", "usage": {}})
+        ),
+    )
+    assert await turn("p1", None, chat_id=None, message="hi") == {"type": "disabled"}
+    assert seen == {}
+
+    monkeypatch.setattr(svc.settings, "auth_mode", "dev")
+    assert (await turn("p1", None, chat_id=None, message="hi"))["reply"] == "ok"
+    assert seen["key"] == "sk-ours"
+
+
+async def test_a_proposed_action_is_confirmable_only_in_the_next_turn(db, model, monkeypatch):
+    """What a turn's guarded tools proposed is stored with its answer, shown to the next turn
+    with its exact arguments, and is what the NEXT turn may run — after the person has sent a
+    message. It does not carry further."""
+    seen: list[set] = []
+    proposal = {"key": "k-a1", "tool": "run_audit", "args": {"audit_id": "a1", "seed_ids": ["u1", "u2"]}}
+
+    def spy(headers, path="", *, confirmed, proposed, spoken):
+        seen.append(set(confirmed))
+        if len(seen) == 1:
+            proposed.append(proposal)
+        return []
+
+    monkeypatch.setattr(svc.assistant_tools, "build_tools", spy)
+    first = await turn("p1", "u1", chat_id=None, message="run audit a1")
+    await turn("p1", "u1", chat_id=first["chat_id"], message="yes")
+    # the confirming turn's prompt carries the call to repeat, ids included
+    assert 'run_audit {"audit_id": "a1", "seed_ids": ["u1", "u2"]}' in model["prompt"]
+    await turn("p1", "u1", chat_id=first["chat_id"], message="and again")
+    assert seen == [set(), {"k-a1"}, set()]
+    with svc.SyncSessionLocal() as s:
+        stored = svc.repo.assistant_chat_get(s, "p1", "u1", first["chat_id"]).messages
+    assert [m.get("pending") for m in stored if m["role"] == "assistant"] == [None, None, None]
+
+
+async def test_a_confirmation_is_used_up_even_by_a_turn_that_fails(db, model, monkeypatch):
+    """A failed turn is not stored. If the confirmation lived only in the stored proposal, the
+    person's "retry" after a turn that started the run and then failed would start it again."""
+    seen: list[set] = []
+
+    def spy(headers, path="", *, confirmed, proposed, spoken):
+        seen.append(set(confirmed))
+        if len(seen) == 1:
+            proposed.append({"key": "k-a1", "tool": "run_audit", "args": {"audit_id": "a1"}})
+        return []
+
+    monkeypatch.setattr(svc.assistant_tools, "build_tools", spy)
+    first = await turn("p1", "u1", chat_id=None, message="run audit a1")
+    monkeypatch.setattr(svc.provider, "stream_agent",
+                        lambda prompt, **kw: _stream({"type": "final", "text": "", "usage": {}}))
+    with pytest.raises(RuntimeError):
+        await turn("p1", "u1", chat_id=first["chat_id"], message="yes")
+    monkeypatch.setattr(svc.provider, "stream_agent",
+                        lambda prompt, **kw: _stream({"type": "final", "text": "ok", "usage": {}}))
+    await turn("p1", "u1", chat_id=first["chat_id"], message="retry")
+    assert seen == [set(), {"k-a1"}, set()]
+
+
+async def test_a_voice_turn_confirms_nothing_and_a_typed_yes_still_can(db, model, monkeypatch):
+    """In voice mode the realtime model writes every message, so its "yes" is not the person's.
+    A proposal the voice turn makes is still stored, for the person to confirm by typing."""
+    seen: list[tuple[set, bool]] = []
+
+    def spy(headers, path="", *, confirmed, proposed, spoken):
+        seen.append((set(confirmed), spoken))
+        proposed.append({"key": "k-a1", "tool": "run_audit", "args": {"audit_id": "a1"}})
+        return []
+
+    monkeypatch.setattr(svc.assistant_tools, "build_tools", spy)
+    first = await turn("p1", "u1", chat_id=None, message="run audit a1")
+    await turn("p1", "u1", chat_id=first["chat_id"], message="yes, go ahead", spoken=True)
+    await turn("p1", "u1", chat_id=first["chat_id"], message="yes")
+    assert seen == [(set(), False), (set(), True), ({"k-a1"}, False)]
+
+
 async def test_without_our_key_the_assistant_runs_on_the_workspaces_own(db, monkeypatch):
     """A self-host sets no server key. Rather than a dead widget in every workspace, the model
     runs on the key that workspace brought — the same one its evaluators already spend."""
@@ -396,6 +483,26 @@ async def test_the_endpoint_streams_frames_and_terminates(client, make_workspace
     assert '"type": "tool"' in frames[0]
     assert '"reply": "hi"' in frames[1]
     assert frames[-1] == "[DONE]"
+
+
+async def test_the_voice_path_marks_its_turns_as_spoken(client, make_workspace, monkeypatch):
+    """The widget sends `voice: true` for a question the realtime model wrote; that is what
+    stops the voice model confirming an action on the person's behalf."""
+    from tracely.api.routers import assistant as router
+
+    seen: list[bool] = []
+
+    def stub(*a, spoken=False, **k):
+        seen.append(spoken)
+        return _stream({"type": "done", "chat_id": "c1", "title": "t", "reply": "hi"})
+
+    monkeypatch.setattr(router.assistant_service, "answer_stream", stub)
+    await make_workspace("voice", "voice_key", "voice@x.test")
+    for body in ({"message": "yes"}, {"message": "yes", "voice": True}):
+        r = await client.post("/api/assistant/chat", json=body,
+                              headers={"Authorization": "Bearer voice_key"})
+        assert r.status_code == 200
+    assert seen == [False, True]
 
 
 async def test_a_dying_turn_is_a_frame_not_a_500(client, make_workspace, monkeypatch):

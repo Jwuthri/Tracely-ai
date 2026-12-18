@@ -23,9 +23,15 @@ from __future__ import annotations
 import atexit
 import contextlib
 import contextvars
+import functools
 import json
 import math
+import random
+import re
+import threading
 import time
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, AsyncIterator, Callable, Iterator, TypeVar
 
 import structlog
@@ -73,37 +79,45 @@ def _extract_usage(result: dict, model: str | None) -> dict:
         "model": _normalize_model((model or settings.llm_judge_model).strip()),
     }
 
-# The judge-model choices offered in the column UI. Curated (a 367-model dropdown is not a
-# selector) and verified against the live OpenRouter catalog when a key is configured —
-# unavailable ids are dropped, labels upgraded to OpenRouter's display names (so these labels are
-# only what you see when the catalog is unreachable). Grouped cheap/fast → expensive per provider
-# for reading, but `list_models` sorts by label before serving — the pickers show it alphabetically.
+# The built-in model choices offered in every picker: the latest generally available family of
+# each big provider (Anthropic, OpenAI, Google, xAI) and nothing else. Any other vendor's model —
+# Qwen, MiniMax, open weights — is one a workspace adds itself from OpenRouter's catalog
+# (Settings -> API keys -> Models; `project_models`). Verified against the live OpenRouter
+# catalog when it is reachable — unavailable ids are dropped, labels upgraded to OpenRouter's
+# display names (so these labels are only what you see when the catalog is unreachable).
+# `list_models` sorts by label before serving — the pickers show it alphabetically.
+#
+# Refreshed 2026-12-16 from each provider's own model page; the OpenRouter slug is the provider's
+# id under its OpenRouter namespace (Anthropic's with dots, as OpenRouter spells it):
+#   OpenAI     https://developers.openai.com/api/docs/models
+#   Google     https://aistudio.google.com/docs/models, /docs/latest-model
+#   Anthropic  the Claude API model table (claude-fable-5-2, claude-opus-5-5, claude-sonnet-5-5,
+#              claude-haiku-5-5)
+#   xAI        https://docs.grok.com/docs/models
 _CURATED_MODELS: list[tuple[str, str]] = [
-    # OpenAI — GPT-6 (Luna → Sol → Astra; `-pro` = the same tier with extended reasoning)
+    # OpenAI — GPT-6 (Luna → Terra → Sol → Astra, cheap to most capable)
     ("openai/gpt-6-luna", "OpenAI GPT-6 Luna"),
-    ("openai/gpt-6-luna-pro", "OpenAI GPT-6 Luna Pro"),
-    ("openai/gpt-6-sol", "OpenAI GPT-6 Sol"),
-    ("openai/gpt-6-sol-pro", "OpenAI GPT-6 Sol Pro"),
-    ("openai/gpt-6-astra", "OpenAI GPT-6 Astra"),
-    ("openai/gpt-6-astra-pro", "OpenAI GPT-6 Astra Pro"),
-    # Google
+    ("openai/gpt-6.1-terra", "OpenAI GPT-6.1 Terra"),
+    ("openai/gpt-6.2-sol", "OpenAI GPT-6.2 Sol"),
+    ("openai/gpt-6.3-astra", "OpenAI GPT-6.3 Astra"),
+    # Google — Gemini 4 (Hydrogen → Neon → Carbon); no Gemini 4 Flash-Lite exists yet
     ("google/gemini-3.5-flash-lite", "Google Gemini 3.5 Flash Lite"),
-    ("google/gemini-3.8-flash", "Google Gemini 3.8 Flash"),
-    ("google/gemini-3.1-pro-preview", "Google Gemini 3.1 Pro"),
-    # Anthropic
-    ("anthropic/claude-haiku-4.5", "Anthropic Claude Haiku 4.5"),
-    ("anthropic/claude-sonnet-5", "Anthropic Claude Sonnet 5"),
+    ("google/gemini-4-hydrogen", "Google Gemini 4 Hydrogen"),
+    ("google/gemini-4-neon", "Google Gemini 4 Neon"),
+    ("google/gemini-4-carbon", "Google Gemini 4 Carbon"),
+    # Anthropic — Claude 5 (Haiku → Sonnet → Opus → Fable)
+    ("anthropic/claude-haiku-5.5", "Anthropic Claude Haiku 5.5"),
     ("anthropic/claude-sonnet-5.5", "Anthropic Claude Sonnet 5.5"),
     ("anthropic/claude-opus-5.5", "Anthropic Claude Opus 5.5"),
-    ("anthropic/claude-fable-5.1", "Anthropic Claude Fable 5.1"),
+    ("anthropic/claude-fable-5.2", "Anthropic Claude Fable 5.2"),
     # xAI
+    ("x-ai/grok-4.3", "xAI Grok 4.3"),
     ("x-ai/grok-4.7", "xAI Grok 4.7"),
-    # Open-weights / low cost
-    ("inclusionai/ling-3.0-flash:free", "Ling 3.0 Flash (free)"),
-    ("openai/gpt-oss-120b", "OpenAI GPT-OSS 120B"),
-    ("qwen/qwen3-32b", "Qwen3 32B"),
-    ("minimax/minimax-m2.7", "MiniMax M2.7"),
 ]
+# An id that leaves this list is never rewritten: a column, audit, scenario or assistant setting
+# that names one keeps it and keeps running on it (swapping in a newer model would change results
+# without anyone deciding to). Pickers show such an id as "not in the model list", and it stays
+# priced in `_FALLBACK_PRICING_USD_PER_MTOK` below.
 # Deliberately NOT offered, despite being live on OpenRouter — both fail 100% of the time on the
 # structured-output call every judge output type except schema-less `json` uses, so listing them
 # would just yield columns that silently produce no scores (the judge swallows the error per
@@ -117,33 +131,42 @@ _CURATED_MODELS: list[tuple[str, str]] = [
 _STRUCTURED_OUTPUT_INCOMPATIBLE = ("qwen/qwen3.7-flash", "meta/muse-spark-1.1")
 # Fallback prices in USD per 1M tokens, used when OpenRouter isn't reachable (or the model id
 # isn't in OpenRouter's catalog) so the cost view doesn't read $0.00 in disconnected demos / dev.
-# Live pricing always wins when the catalog is reachable. Generated from OpenRouter's catalog on
-# 2026-07-30 — exact at that date, so re-pull rather than hand-editing when it drifts.
+# Live pricing always wins when the catalog is reachable.
 _FALLBACK_PRICING_USD_PER_MTOK: dict[str, tuple[float, float]] = {
-    # ── the curated dropdown (re-pulled 2026-09-27) ──
+    # ── the built-in list: standard rates from each provider's own pricing page, 2026-12-16
+    #    (the short-prompt tier where a page has two) ──
     "openai/gpt-6-luna":               (0.10,  0.50),
+    "openai/gpt-6.1-terra":            (1.00,  5.00),
+    "openai/gpt-6.2-sol":              (2.00, 10.00),
+    "openai/gpt-6.3-astra":            (8.00, 40.00),
+    "google/gemini-3.5-flash-lite":    (0.30,  2.50),
+    "google/gemini-4-hydrogen":        (1.50,  7.50),
+    "google/gemini-4-neon":            (3.00, 15.00),
+    "google/gemini-4-carbon":          (4.00, 20.00),
+    "anthropic/claude-haiku-5.5":      (0.10,  0.50),
+    "anthropic/claude-sonnet-5.5":     (2.00, 10.00),
+    "anthropic/claude-opus-5.5":       (4.00, 20.00),
+    "anthropic/claude-fable-5.2":      (8.00, 40.00),
+    "x-ai/grok-4.3":                   (1.25,  2.50),
+    "x-ai/grok-4.7":                   (2.00,  6.00),
+    # ── no longer offered, still priced ──
+    # Columns saved before a refresh keep their pinned model, and every score recorded with one
+    # is priced from here when the catalog is unreachable — dropping a row silently turns that
+    # history into $0.00. Rates as pulled from OpenRouter's catalog when each was offered.
     "openai/gpt-6-luna-pro":           (0.10,  0.50),
     "openai/gpt-6-sol":                (2.00, 10.00),
     "openai/gpt-6-sol-pro":            (2.00, 10.00),
     "openai/gpt-6-astra":              (10.00, 50.00),
     "openai/gpt-6-astra-pro":          (10.00, 50.00),
     "openai/gpt-oss-120b":             (0.037, 0.17),
-    "google/gemini-3.5-flash-lite":    (0.30,  2.50),
     "google/gemini-3.8-flash":         (0.75,  3.75),
     "google/gemini-3.1-pro-preview":   (2.00, 12.00),
     "anthropic/claude-haiku-4.5":      (1.00,  5.00),
     "anthropic/claude-sonnet-5":       (2.00, 10.00),
-    "anthropic/claude-sonnet-5.5":     (2.00, 10.00),  # the assistant's default (2026-10-15)
-    "anthropic/claude-opus-5.5":       (4.00, 20.00),
     "anthropic/claude-fable-5.1":      (10.00, 50.00),
-    "x-ai/grok-4.7":                   (1.60,  4.80),
     "inclusionai/ling-3.0-flash:free": (0.00,  0.00),
     "qwen/qwen3-32b":                  (0.08,  0.28),
     "minimax/minimax-m2.7":            (0.25,  1.00),
-    # ── no longer offered, still priced ──
-    # Columns saved before the 2026-09-27 refresh keep their pinned model, and every score
-    # recorded with one is priced from here when the catalog is unreachable — dropping a row
-    # silently turns that history into $0.00.
     "openai/gpt-5.6-luna":             (0.10,  0.60),
     "openai/gpt-5.4-nano":             (0.20,  1.25),
     "openai/gpt-5.4-mini":             (0.75,  4.50),
@@ -154,12 +177,18 @@ _FALLBACK_PRICING_USD_PER_MTOK: dict[str, tuple[float, float]] = {
     "google/gemini-3.6-flash":         (1.50,  7.50),
     "google/gemini-3.7-flash":         (0.75,  3.75),
     "anthropic/claude-opus-5":         (5.00, 25.00),
-    "x-ai/grok-4.3":                   (1.25,  2.50),
     "x-ai/grok-4.5":                   (2.00,  6.00),
     "qwen/qwen3.7-flash":              (0.03,  0.13),
     "meta/muse-spark-1.1":             (1.25,  4.25),
-    # Decision model (see `_DECISION_MODELS`): billed per input token only, output is free.
+    # Decision models (see `_DECISION_MODELS`): billed per input token only, output is free.
+    # https://docs.typesafe.ai/models and https://aistudio.google.com/docs/models/gemini-decision-2
+    # (read 2026-12-16).
+    "typesafe/jev-1.14":               (0.042, 0.00),
     "typesafe/jev-1.13":               (0.042, 0.00),
+    "google/gemini-decision-2":        (0.10,  0.00),
+    # https://developers.openai.com/api/docs/guides/decisions: uncached input $0.10/Mtok, output
+    # not charged.
+    "openai/gpt-6-luna-decisions":     (0.10,  0.00),
 }
 # Decision models — classifiers, not chat LLMs. OpenRouter serves them on its Decisions API
 # (`settings.openrouter_decisions_url`), NOT `/chat/completions`: they read a `state` plus typed
@@ -167,9 +196,29 @@ _FALLBACK_PRICING_USD_PER_MTOK: dict[str, tuple[float, float]] = {
 # can't drive them, so `run_decision` is their only entry point. Static on purpose: OpenRouter's
 # public `/models` omits decision-output models entirely (verified 2026-09-27 — only
 # `/models/typesafe/jev-1.13/endpoints` knows it), so the catalog can't be the source of truth.
-# `context_tokens` is TypeSafe's budget for `state` + the (single) question.
+# `context_tokens` is the provider's budget for `state` + one question: Jev's per-question limit
+# (32k; 64k per request) and Gemini Decision's input limit (262,144), from the pages above.
+# `listed: False` keeps a retired id routed and priced for the columns that saved it, but out of
+# the built-in list, so pickers show it as "not in the model list" — never rewritten.
+# `wire_id` is what the Decisions API is sent when it differs from our id: OpenAI's only decision
+# model is `gpt-6-luna`, the same id as the chat model every text default runs on, so it gets a
+# Tracely-only id here. Marking `openai/gpt-6-luna` itself as a decision model would send every
+# judge, summary and failure-intelligence call down the Decisions path. Its context is the
+# short-context price tier (272k); OpenAI states no separate Decisions limit.
 _DECISION_MODELS: dict[str, dict[str, Any]] = {
-    "typesafe/jev-1.13": {"label": "TypeSafe Jev 1.13", "context_tokens": 32_000},
+    "typesafe/jev-1.14": {"label": "TypeSafe Jev 1.14", "context_tokens": 32_000, "listed": True},
+    "google/gemini-decision-2": {
+        "label": "Gemini Decision 2",
+        "context_tokens": 262_144,
+        "listed": True,
+    },
+    "openai/gpt-6-luna-decisions": {
+        "label": "GPT-6 Luna (Decisions)",
+        "context_tokens": 272_000,
+        "listed": True,
+        "wire_id": "openai/gpt-6-luna",
+    },
+    "typesafe/jev-1.13": {"label": "TypeSafe Jev 1.13", "context_tokens": 32_000, "listed": False},
 }
 _MODELS_TTL_S = 3600
 # `by_id`: {model_id: {"name": str, "prompt_per_mtok": float|None, "completion_per_mtok": float|None}}.
@@ -282,7 +331,11 @@ def _posthog_callbacks(session_id: str | None, distinct_id: str | None) -> list:
         properties: dict[str, Any] = {"$ai_provider": "openrouter"}
         if session_id:
             properties["$ai_session_id"] = session_id
-        return [CallbackHandler(client=client, distinct_id=distinct_id, properties=properties)]
+        # privacy_mode: usage, model and latency only, never `$ai_input` / `$ai_output_choices`.
+        # These calls carry whole audit transcripts, attacker and judge prompts, images and
+        # customers' production traces, none of which belongs in an analytics project.
+        return [CallbackHandler(client=client, distinct_id=distinct_id, properties=properties,
+                                privacy_mode=True)]
     except Exception as exc:  # observability must never take the model call down with it
         log.warning("posthog_ai_handler_unavailable", error=str(exc))
         return []
@@ -477,6 +530,7 @@ def _openrouter_models() -> dict[str, dict]:
                 continue
             pricing = m.get("pricing") or {}
             ctx = m.get("context_length")
+            out = (m.get("top_provider") or {}).get("max_completion_tokens")
             by_id[str(mid)] = {
                 "name": str(m.get("name") or mid),
                 "prompt_per_mtok": _per_mtok(pricing.get("prompt")),
@@ -484,6 +538,7 @@ def _openrouter_models() -> dict[str, dict]:
                 "cache_read_per_mtok": _per_mtok(pricing.get("input_cache_read")),
                 "cache_write_per_mtok": _per_mtok(pricing.get("input_cache_write")),
                 "context_length": int(ctx) if isinstance(ctx, (int, float)) and ctx > 0 else None,
+                "max_output_tokens": int(out) if isinstance(out, (int, float)) and out > 0 else None,
                 "output_modalities": list(
                     (m.get("architecture") or {}).get("output_modalities") or []
                 ),
@@ -666,6 +721,18 @@ def model_info(model_id: str | None) -> dict[str, Any]:
     return {"id": mid, "kind": kind, "context_tokens": live.get("context_length")}
 
 
+def output_cap(model_id: str | None, wanted: int) -> int:
+    """The `max_tokens` to send for a call that wants up to `wanted` output tokens: `wanted`, but
+    never more than the catalog says the model can emit. A model the catalog does not describe
+    is held to `llm_max_output_tokens`, the cap every call has without this: asking a model for
+    more than it can emit is a 400 on several providers, so the larger cap needs a known limit.
+    A routing variant (`vendor/model:nitro`) that the catalog does not list takes its model's."""
+    mid = _normalize_model((model_id or settings.llm_judge_model).strip())
+    catalog = _openrouter_models()
+    known = (catalog.get(mid) or catalog.get(mid.split(":", 1)[0]) or {}).get("max_output_tokens")
+    return min(wanted, known) if known else min(wanted, settings.llm_max_output_tokens)
+
+
 def is_decision_model(model_id: str | None) -> bool:
     return bool(model_id) and model_info(model_id)["kind"] == "decision"
 
@@ -683,13 +750,7 @@ def list_models() -> list[dict[str, Any]]:
     key = effective_openrouter_key()
     if not key:
         # Legacy direct OpenAI-compatible endpoint: only ids api.openai.com actually serves.
-        # `openai/gpt-oss-*` is open-weights hosted by third parties — its id starts with
-        # `openai/` but offering it here would hand the user a model that 404s at judge time.
-        curated = [
-            (mid, label)
-            for mid, label in curated
-            if mid.startswith("openai/") and not mid.startswith("openai/gpt-oss")
-        ]
+        curated = [(mid, label) for mid, label in curated if mid.startswith("openai/")]
     available = _openrouter_model_names()
     catalog = _openrouter_models()
 
@@ -704,7 +765,91 @@ def list_models() -> list[dict[str, Any]]:
         out += [
             {"id": mid, "label": d["label"], "kind": "decision", "context_tokens": d["context_tokens"]}
             for mid, d in _DECISION_MODELS.items()
+            if d["listed"]
         ]
+    return _by_label(out)
+
+
+def _catalog_entry(mid: str, info: dict[str, Any]) -> dict[str, Any]:
+    """One OpenRouter catalog model as the settings search shows it."""
+    return {
+        "id": mid,
+        "name": info.get("name") or mid,
+        "vendor": mid.split("/")[0],
+        "context_length": info.get("context_length"),
+        "prompt_per_mtok": info.get("prompt_per_mtok"),
+        "completion_per_mtok": info.get("completion_per_mtok"),
+        "input_modalities": list(info.get("input_modalities") or []),
+        "output_modalities": list(info.get("output_modalities") or []),
+    }
+
+
+def catalog_model(model_id: str) -> dict[str, Any] | None:
+    """The catalog entry for one OpenRouter id, or None when the catalog doesn't list it (or is
+    unreachable — `catalog_reachable` tells the two apart)."""
+    info = _openrouter_models().get(model_id)
+    return _catalog_entry(model_id, info) if info else None
+
+
+def catalog_reachable() -> bool:
+    """Whether OpenRouter's catalog is loaded: fetched within `_MODELS_TTL_S` (an hour), or the
+    last good copy after a failed refresh. False only when it has never been fetched."""
+    return bool(_openrouter_models())
+
+
+def search_catalog(
+    query: str = "", modality: str = "", limit: int = 50
+) -> tuple[list[dict[str, Any]], int]:
+    """OpenRouter's public catalog filtered for the settings search: `(first `limit` matches,
+    total matches)`. Every word of `query` must appear in the id, the name or the vendor (case
+    ignored); `modality` keeps models that take that input (`image`, `audio`, `video`, `file`).
+    Sorted by vendor, then name. Served from the same hour-long cache that prices spans."""
+    words = query.lower().split()
+    out = []
+    for mid, info in _openrouter_models().items():
+        entry = _catalog_entry(mid, info)
+        haystack = f"{mid} {entry['name']} {entry['vendor']}".lower()
+        if any(w not in haystack for w in words):
+            continue
+        if modality and modality not in entry["input_modalities"]:
+            continue
+        out.append(entry)
+    out.sort(key=lambda e: (e["vendor"], e["name"].lower()))
+    return out[:limit], len(out)
+
+
+def outputs_text(entry: dict[str, Any]) -> bool:
+    """Every picker needs a model that writes text (a judge, an attacker, the assistant). A
+    catalog entry with no output modalities listed is taken to be a chat model."""
+    return not entry["output_modalities"] or "text" in entry["output_modalities"]
+
+
+def is_built_in(model_id: str) -> bool:
+    decision = _DECISION_MODELS.get(model_id)
+    return any(mid == model_id for mid, _ in _CURATED_MODELS) or bool(decision and decision["listed"])
+
+
+def picker_models(added: list[str]) -> list[dict[str, Any]]:
+    """What every model picker offers in one workspace: the built-in list (`list_models`) plus
+    the models the workspace added from OpenRouter's catalog (`project_models`), each tagged
+    `source` = "built_in" | "added". An added model stays listed while the catalog is
+    unreachable — under its id, since the label comes from the catalog — so a catalog outage
+    never takes a model away from a picker."""
+    out = [{**m, "source": "built_in"} for m in list_models()]
+    listed = {m["id"] for m in out}
+    for mid in added:
+        if mid in listed:
+            continue
+        entry = catalog_model(mid)
+        if entry and not outputs_text(entry):
+            continue
+        out.append({
+            "id": mid,
+            "label": entry["name"] if entry else mid,
+            "kind": "llm",
+            "context_tokens": entry["context_length"] if entry else None,
+            "source": "added",
+        })
     return _by_label(out)
 
 
@@ -714,14 +859,210 @@ def _by_label(models: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(models, key=lambda m: m["label"].lower())
 
 
+# Request rules Anthropic documents for the current Claude models, matched on the OpenRouter id.
+# Both are 400s on the provider's side, so a request that breaks one fails before any output:
+# - These reject a forced `tool_choice` (`any` or a named tool). LangChain's structured output
+#   forces one, so without `_chat_openai_unforced` every judge call on them fails.
+_REJECTS_FORCED_TOOL_CHOICE = re.compile(
+    r"^anthropic/claude-(?:opus-5\.5|sonnet-5\.5|(?:fable|mythos)-5\.[12])(?:$|[:-])"
+)
+# - These reject `temperature` (Fable/Mythos 5.x, Opus 5.5/5/4.8/4.7, Sonnet 5), or any value but
+#   the default (Sonnet 5.5, Haiku 5.5). Their sampling is fixed, so the request leaves it out.
+_FIXED_SAMPLING = re.compile(
+    r"^anthropic/claude-(?:(?:fable|mythos)-5|opus-5|opus-4\.[78]|sonnet-5|haiku-5)(?:$|[.:-])"
+)
+# What asks for the structured answer where the tool cannot be forced.
+_ANSWER_WITH_THE_TOOL = (
+    "Give your answer by calling the one tool you have, exactly once, with your complete answer "
+    "as its arguments. Do not answer in plain text."
+)
+# Model calls one structured answer may take: the first, and the retries LangChain makes after a
+# tool call whose arguments do not fit the schema (it answers each such call with a ToolMessage
+# naming the error, so the retry is a valid request). See `_structured_answer_guard`.
+_STRUCTURED_ATTEMPTS = 3
+
+
+class NoStructuredAnswer(RuntimeError):
+    """A structured call ended without an answer that fits its schema."""
+
+
+class ModelRefusal(NoStructuredAnswer):
+    """The model declined to answer: the provider's content filter stopped it, or it sent a
+    refusal instead of the structured answer.
+
+    Its own type because a refusal is an outcome to report, not a failure to retry: asking again
+    buys the same refusal, and counting it as a network error would hide that a judge will not
+    read the harmful transcripts (which biases a rate towards CLEAN). `text` is what the model
+    said instead, kept for review; it may be empty when a content filter cut the reply."""
+
+    def __init__(self, message: str, *, text: str) -> None:
+        super().__init__(message)
+        self.text = text
+
+
+def is_transient(exc: BaseException) -> bool:
+    """Whether asking again later may succeed: a rate limit, a server error, a timeout or a
+    lost connection. The client has already retried these (`get_chat_model`'s `max_retries`),
+    so this is the caller's later, second try. Statuses as Inspect's `is_retryable_http_status`.
+    OpenRouter reports an upstream failure as HTTP 200 + `{error: {code}}`, which LangChain raises
+    as `ValueError(error)` and the client never retries (a 200): it is read as `run_chat` reads it
+    (`_retryable_error_body`)."""
+    import httpx
+    import openai
+
+    if isinstance(exc, (openai.APIConnectionError, httpx.TransportError, TimeoutError, ConnectionError)):
+        return True  # `openai.APITimeoutError` is an `APIConnectionError`
+    if type(exc) is ValueError and len(exc.args) == 1:
+        return _retryable_error_body(exc.args[0])
+    if isinstance(exc, openai.APIStatusError):
+        status = exc.status_code
+    elif isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+    else:
+        return False
+    return status in (408, 429) or 500 <= status < 600
+
+
+@functools.cache
+def _structured_answer_guard():
+    """`AgentMiddleware` for one structured call: it stops the call as soon as a retry would be
+    wrong, and keeps what this call alone spent and added.
+
+    With `tools=[]` LangChain asks the model again whenever a reply carries no structured answer,
+    with nothing to stop it short of LangGraph's recursion limit (10,007 steps, each a paid call).
+    Only one kind of retry is a valid request: after a tool call whose arguments failed the
+    schema, LangChain appends a ToolMessage with the error. The others resend the failed reply
+    as it is: a text reply makes the request end on an assistant turn (a prefill, a 400 on most
+    current Claude models), and a tool call cut off at the output cap goes out as a tool call with
+    no result (a 400 on OpenAI and Anthropic). So those stop at once, with the reason, and schema
+    retries stop at `_STRUCTURED_ATTEMPTS`. A refusal stops at once too, as `ModelRefusal`, so the
+    caller can tell it from a failure. Raising inside the model call also means the failed reply
+    is never written to a checkpointed thread."""
+    import openai
+    from langchain.agents.middleware import AgentMiddleware
+    from langchain.agents.structured_output import StructuredOutputValidationError
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    class StructuredAnswerGuard(AgentMiddleware):
+        def __init__(self, label: str) -> None:
+            super().__init__()
+            self.label = label
+            self.replies: list[AIMessage] = []  # this call's model replies, for its usage
+            self.run_start: int | None = None  # index of this call's first message on the thread
+            self.committed: list[Any] = []  # this call's messages already on the thread
+
+        def wrap_model_call(self, request, handler):
+            if self.run_start is None:
+                self.run_start = len(request.messages) - 1
+            self.committed = list(request.messages[self.run_start:])
+            # On native structured output (a json_schema response format, which LangChain picks
+            # for gpt-4o, gpt-5, grok-4 and others) the reply is parsed inside the handler, so a
+            # refusal never comes back as a reply: its empty content fails the parse, and the
+            # OpenAI SDK raises on a content filter stop before LangChain sees anything.
+            try:
+                response = handler(request)
+            except StructuredOutputValidationError as exc:
+                self.replies.append(exc.ai_message)
+                refused = self._refusal(exc.ai_message)
+                if refused is None:
+                    raise
+                raise self._refused(exc.ai_message, refused) from exc
+            except openai.ContentFilterFinishReasonError as exc:
+                raise ModelRefusal(f"{self.label} refused to answer (finish_reason=content_filter, "
+                                   f"attempt {len(self.replies) + 1})", text="") from exc
+            reply = next((m for m in response.result if isinstance(m, AIMessage)), None)
+            if reply is not None:
+                self.replies.append(reply)
+            if response.structured_response is not None:
+                return response
+            refused = self._refusal(reply)
+            if refused is not None:
+                raise self._refused(reply, refused)
+            schema_retry = any(isinstance(m, ToolMessage) for m in response.result)
+            if schema_retry and len(self.replies) < _STRUCTURED_ATTEMPTS:
+                return response
+            raise NoStructuredAnswer(self._why(reply, schema_retry))
+
+        @staticmethod
+        def _refusal(reply: AIMessage | None) -> str | None:
+            """What the model said instead of answering, when the provider marks the reply as a
+            refusal: a content filter stop, or OpenAI's `refusal` field. Plain text without the
+            tool call is not read as one: it may as well be the answer in the wrong place."""
+            if reply is None:
+                return None
+            refusal = reply.additional_kwargs.get("refusal")
+            if refusal:
+                return str(refusal)
+            if reply.response_metadata.get("finish_reason") == "content_filter":
+                return _message_text(reply)
+            return None
+
+        def _refused(self, reply: AIMessage, text: str) -> ModelRefusal:
+            reason = reply.response_metadata.get("finish_reason") or "unknown"
+            return ModelRefusal(f"{self.label} refused to answer (finish_reason={reason}, "
+                                f"attempt {len(self.replies)})", text=text)
+
+        def _why(self, reply: AIMessage | None, schema_retry: bool) -> str:
+            n = len(self.replies)
+            if schema_retry:
+                return (f"{self.label} gave no structured answer that fits the schema in {n} "
+                        "attempts")
+            reason = ((getattr(reply, "response_metadata", None) or {}).get("finish_reason")
+                      or "unknown")
+            if reason == "length":
+                what = "its answer was cut off at LLM_MAX_OUTPUT_TOKENS"
+            elif reply is not None and getattr(reply, "invalid_tool_calls", None):
+                what = "its tool call could not be parsed"
+            else:
+                what = "it answered without calling the tool"
+            return (f"{self.label} gave no structured answer: {what} "
+                    f"(finish_reason={reason}, attempt {n})")
+
+    return StructuredAnswerGuard
+
+
+@functools.cache
+def _chat_openai_unforced():
+    """`ChatOpenAI` that turns any forced `tool_choice` into "auto", for the models above that
+    reject forcing. LangChain's structured output binds its tool with `tool_choice="any"` and
+    offers no way to change it."""
+    from langchain_openai import ChatOpenAI
+
+    class ChatOpenAIUnforced(ChatOpenAI):
+        def bind_tools(self, tools, *, tool_choice=None, **kwargs):
+            if tool_choice not in (None, "auto", "none"):
+                tool_choice = "auto"
+            return super().bind_tools(tools, tool_choice=tool_choice, **kwargs)
+
+    return ChatOpenAIUnforced
+
+
+# The OpenAI client's retry and timeout policy for `get_chat_model` (the judges, the realism
+# checker, every structured call). Named so a run can record it (`AuditService._runtime`).
+_CHAT_MODEL_MAX_RETRIES = 4
+_CHAT_MODEL_TIMEOUT_S = 180.0
+
+
 def get_chat_model(
-    model: str | None = None, temperature: float = 0.0, reasoning_effort: str | None = None
+    model: str | None = None,
+    temperature: float = 0.0,
+    reasoning_effort: str | None = None,
+    *,
+    max_tokens: int | None = None,
+    max_retries: int = _CHAT_MODEL_MAX_RETRIES,
+    timeout_s: float = _CHAT_MODEL_TIMEOUT_S,
 ):
     """A LangChain chat model on OpenRouter (or the legacy OpenAI-compatible fallback).
 
     `reasoning_effort` ("minimal"/"low"/"medium"/"high") turns on a thinking model's internal
     reasoning; OpenRouter bills those tokens at the completion rate. Leave it None for the
-    judges — a rubric grader wants a cheap, fast, deterministic answer, not deliberation."""
+    judges — a rubric grader wants a cheap, fast, deterministic answer, not deliberation.
+    `max_tokens` caps the output; None is `Settings.llm_max_output_tokens`.
+
+    `max_retries` and `timeout_s` go to the OpenAI client, which retries rate limits, server
+    errors, timeouts and lost connections with backoff (honouring `Retry-After`). Its own
+    defaults, 2 retries and a 600 s timeout, left a judge cell unscored after a short 429 burst
+    and let one stuck call hold a judge batch for ten minutes."""
     from langchain_openai import ChatOpenAI
 
     name = (model or settings.llm_judge_model).strip()
@@ -730,7 +1071,9 @@ def get_chat_model(
             f"{name} is a decision model (classifier) — it has no chat endpoint; "
             "it is called through run_decision()."
         )
-    extra = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
+    extra: dict[str, Any] = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
+    extra |= {"max_retries": max_retries, "timeout": timeout_s}
+    cap = settings.llm_max_output_tokens if max_tokens is None else max_tokens
     key = effective_openrouter_key()
     if not key and (project_scoped() or settings.require_project_llm_key):
         # Scoped with no key = the workspace hasn't configured one. Unscoped under the hosted
@@ -741,14 +1084,16 @@ def get_chat_model(
             "run LLM evaluations, clustering and scenario gates."
         )
     if key:
-        return ChatOpenAI(
-            model=_normalize_model(name),
+        mid = _normalize_model(name)
+        client = _chat_openai_unforced() if _REJECTS_FORCED_TOOL_CHOICE.match(mid) else ChatOpenAI
+        return client(
+            model=mid,
             api_key=key,
             base_url=settings.openrouter_base_url,
-            temperature=temperature,
+            **({} if _FIXED_SAMPLING.match(mid) else {"temperature": temperature}),
             # Always bounded — see `Settings.llm_max_output_tokens`. Without it OpenRouter reserves
             # credit for the provider's default 64k and rejects the call outright.
-            max_tokens=settings.llm_max_output_tokens,
+            max_tokens=cap,
             **extra,
         )
     # Legacy direct endpoint: OpenAI-style bare model ids (strip an OpenRouter-style prefix).
@@ -757,7 +1102,7 @@ def get_chat_model(
         api_key=settings.llm_judge_api_key,
         base_url=settings.llm_judge_base_url,
         temperature=temperature,
-        max_tokens=settings.llm_max_output_tokens,
+        max_tokens=cap,
         **extra,
     )
 
@@ -804,6 +1149,55 @@ class ContextOverflowError(RuntimeError):
     write nothing" but "grade with the column's `fallback_model`, or record a visible skip"
     (`llm_judge._call_and_build`). The preflight estimate in `domain/evaluation/budget.py` catches
     most of these before any spend; this is the authoritative backstop when the estimate is off."""
+
+
+class DecisionIncompleteError(RuntimeError):
+    """A successful HTTP response omitted answers but may still have incurred usage."""
+
+    def __init__(self, message: str, receipt: Any, model: str):
+        super().__init__(message)
+        self.usage: dict[str, Any] = {}
+        self.usage_status = "unknown"
+        self.cost_status = "unknown"
+        self.reported_cost_usd: float | None = None
+        if receipt is None:
+            return
+        if not isinstance(receipt, dict):
+            self.usage_status = self.cost_status = "invalid"
+            return
+        # Score metadata requires both counters, and OTLP intValue is signed int64.
+        # Do not coerce booleans, fractional values, strings or missing fields into counts.
+        keys = ("input_tokens", "output_tokens")
+        limit = (1 << 63) - 1
+        if any(
+            type(receipt[k]) is not int or not 0 <= receipt[k] <= limit
+            for k in keys
+            if k in receipt
+        ):
+            self.usage_status = "invalid"
+        elif all(k in receipt for k in keys):
+            inp, out = (receipt[k] for k in keys)
+            if inp + out > limit:
+                self.usage_status = "invalid"
+            else:
+                self.usage_status = "reported"
+                self.usage = {
+                    "input_tokens": inp,
+                    "output_tokens": out,
+                    "total_tokens": inp + out,
+                    "model": model,
+                }
+        if "cost" in receipt:
+            cost = receipt["cost"]
+            try:
+                valid = type(cost) in (int, float) and math.isfinite(cost) and cost >= 0
+            except OverflowError:
+                valid = False
+            self.cost_status = "reported" if valid else "invalid"
+            if valid:
+                self.reported_cost_usd = float(cost)
+                if self.usage:
+                    self.usage["cost_usd"] = self.reported_cost_usd
 
 
 # Substrings providers use for "input too long". OpenRouter passes the upstream message through
@@ -880,9 +1274,26 @@ def _recorded(prompt: str, system_prompt: str | None, model: str | None) -> Iter
         # The error IS this call's output. Recording it only as the span's error status left the
         # OUTPUT cell blank, so a judge failing on every call looked identical to one that simply
         # had nothing to say — a whole eval recording of empty cells and no reason anywhere in it.
-        rec.add(label, input=_prompt_text(system_prompt, prompt),
-                output=json.dumps({"error": str(exc)[:2000]}, indent=2, ensure_ascii=False),
-                error=str(exc)[:500], model=label, start_ns=start_ns)
+        output: dict[str, Any] = {"error": str(exc)[:2000]}
+        usage = {}
+        if isinstance(exc, DecisionIncompleteError):
+            usage = exc.usage
+            output["usage_status"] = exc.usage_status
+            output["cost_status"] = exc.cost_status
+            if usage:
+                output["usage"] = usage
+            elif exc.reported_cost_usd is not None:
+                # Preserve a cost-only receipt without fabricating token metadata.
+                output["reported_cost_usd"] = exc.reported_cost_usd
+        rec.add(
+            label,
+            input=_prompt_text(system_prompt, prompt),
+            output=json.dumps(output, indent=2, ensure_ascii=False),
+            error=str(exc)[:500],
+            model=label,
+            tokens=usage,
+            start_ns=start_ns,
+        )
         raise
     text, usage = (sink[0] if sink else ("", {}))
     rec.add(
@@ -909,10 +1320,15 @@ def run_structured_agent(
     on_usage: UsageSink | None = None,
     chat_id: str | None = None,
     posthog_distinct_id: str | None = None,
+    reasoning_effort: str | None = None,
+    max_tokens: int | None = None,
 ) -> T:
     """One `create_agent` invocation with a structured response schema. Returns the validated
     pydantic instance; raises on transport/validation errors (callers decide whether a failed
-    grade is skipped or surfaced). `on_usage` (optional) receives this call's token usage.
+    grade is skipped or surfaced), `ModelRefusal` when the model declines to answer (see
+    `is_transient` for which errors are worth asking again). `on_usage` (optional) receives this
+    call's token usage. `reasoning_effort` and `max_tokens` go to `get_chat_model` (no caller
+    sets them yet: the audit's per-role judge generation settings will).
 
     `chat_id` continues a durable conversation instead of asking a fresh question: the rubric and
     every earlier item→verdict pair are already on that thread, so only `prompt` goes over the
@@ -925,26 +1341,60 @@ def run_structured_agent(
     look instrumented and group nothing."""
     from langchain.agents import create_agent
 
+    if _REJECTS_FORCED_TOOL_CHOICE.match(_normalize_model((model or settings.llm_judge_model).strip())):
+        system_prompt = f"{system_prompt}\n\n{_ANSWER_WITH_THE_TOOL}" if system_prompt else _ANSWER_WITH_THE_TOOL
     checkpointer = _checkpointer_for(chat_id)
+    guard = _structured_answer_guard()(model or settings.llm_judge_model)
     agent = create_agent(
-        get_chat_model(model, temperature),
+        get_chat_model(model, temperature, reasoning_effort, max_tokens=max_tokens),
         tools=[],
         system_prompt=system_prompt,
         response_format=response_format,
+        middleware=[guard],
         **({"checkpointer": checkpointer} if checkpointer else {}),
     )
-    with _recorded(_blocks_text(prompt), system_prompt, model) as sink:
-        result = _invoke(
-            agent, prompt, chat_id if checkpointer else None,
-            posthog_session_id=chat_id if checkpointer else None,
-            posthog_distinct_id=posthog_distinct_id,
-        )
-        usage = _extract_usage(result, model)
-        structured = result["structured_response"]
-        sink.append((_dump(structured), usage))
+    thread_id = chat_id if checkpointer else None
+    # Only this call's replies: with a checkpointer `result["messages"]` is the whole thread, and
+    # summing it billed every earlier item of a chained column again on each new one.
+    def usage() -> dict:
+        return _extract_usage({"messages": guard.replies}, model)
+
+    try:
+        with _recorded(_blocks_text(prompt), system_prompt, model) as sink:
+            result = _invoke(
+                agent, prompt, thread_id,
+                posthog_session_id=thread_id,
+                posthog_distinct_id=posthog_distinct_id,
+            )
+            structured = result["structured_response"]
+            sink.append((_dump(structured), usage()))
+    except Exception:
+        if thread_id:
+            _forget_failed_call(agent, thread_id, guard.committed)
+        if on_usage is not None and guard.replies:
+            on_usage(usage())  # the attempts that ran were paid for
+        raise
     if on_usage is not None:
-        on_usage(usage)
+        on_usage(usage())
     return structured
+
+
+def _forget_failed_call(agent: Any, thread_id: str, messages: list) -> None:
+    """Remove a failed call's messages (its item, and any schema retries) from the judge thread,
+    so the next item continues from the last answered one. Left there, they would be resent with
+    every later item: an unanswered item, and assistant tool calls whose results never came."""
+    from langchain_core.messages import RemoveMessage
+
+    ids = [m.id for m in messages if getattr(m, "id", None)]
+    if not ids:
+        return
+    try:
+        agent.update_state(
+            {"configurable": {"thread_id": thread_id}},
+            {"messages": [RemoveMessage(id=i) for i in ids]},
+        )
+    except Exception as exc:  # the grade already failed; a dirtier thread must not hide why
+        log.warning("judge_thread_cleanup_failed", thread_id=thread_id, error=str(exc))
 
 
 def _checkpointer_for(chat_id: str | None):
@@ -1042,7 +1492,8 @@ def run_decision(
             "Add one in Settings -> OpenRouter key."
         )
     mid = _normalize_model(model.strip())
-    body = {"model": mid, "state": state, "questions": questions}
+    wire = (_DECISION_MODELS.get(mid) or {}).get("wire_id", mid)
+    body = {"model": wire, "state": state, "questions": questions}
     request_text = json.dumps(body, indent=2, ensure_ascii=False)
     with _recorded(request_text, None, mid) as sink:
         resp = None
@@ -1066,7 +1517,12 @@ def run_decision(
         answers = data.get("answers") or {}
         missing = [qid for qid in questions if not isinstance(answers.get(qid), dict)]
         if missing:
-            raise RuntimeError(f"Decisions API left {missing} unanswered for {mid}: {str(data)[:300]}")
+            # Preserve validated usage without making a verdict from an incomplete answer.
+            raise DecisionIncompleteError(
+                f"Decisions API left {missing} unanswered for {mid}: {str(data)[:300]}",
+                data.get("usage"),
+                mid,
+            )
         answers = {qid: answers[qid] for qid in questions}
         u = data.get("usage") or {}
         usage = {
@@ -1125,6 +1581,158 @@ def _chat_endpoint(model: str | None) -> tuple[str, str, str, bool]:
     )
 
 
+# `run_chat`'s retries. The audit loop is its main caller, and an audit runs many conversations
+# at once on one key: a rate limit there is the normal state of a busy run, not a fault, and three
+# quick tries (`_DECISION_ATTEMPTS`) turned every burst longer than ~2 s into a failed rollout.
+# So: 408, 429 and every 5xx (as Inspect's `is_retryable_http_status`), a dropped connection or a
+# timed-out attempt, a body that is not JSON, and an OpenRouter 200 that carries one of those codes
+# in its `error`; exponential back-off with jitter (concurrent callers that were limited together
+# must not all retry together), the provider's own wait honoured, and a bound on the time spent
+# retrying so a provider that stays down gives the call back in about a minute rather than holding
+# the worker (no retry starts after `_CHAT_RETRY_BUDGET_S`; the last attempt still has its
+# timeout). What is still failing then raises `ProviderBusy`, which the audit answers by pausing.
+_CHAT_BACKOFF_BASE_S = 1.0
+_CHAT_BACKOFF_CAP_S = 20.0
+_CHAT_RETRY_BUDGET_S = 60.0
+_CHAT_MAX_ATTEMPTS = 8  # also bounds a provider that keeps answering `retry-after: 0`
+# Per-attempt timeout when the caller names none: a floor, plus time for the reply to be written
+# at a slow-but-real 40 output tokens a second, so a long reasoning reply is not cut by the clock.
+_CHAT_TIMEOUT_FLOOR_S = 120.0
+_CHAT_TIMEOUT_BASE_S = 60.0
+_CHAT_TOKENS_PER_S = 40.0
+# Room the audit's lease keeps beside the retry budget and the final attempt: the lease is renewed
+# only at checkpoints, and the work between a checkpoint and the request (catalog, media) counts.
+_CHAT_LEASE_MARGIN_S = 30.0
+# Rate-limit reset headers, read when there is no `retry-after` (OpenAI / Groq / Azure style).
+_CHAT_RESET_HEADERS = ("x-ratelimit-reset-requests", "x-ratelimit-reset-tokens")
+_DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)(ms|s|m|h)")
+_DURATION_UNIT_S = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
+# Connections kept per worker process. Audit calls are sequential per rollout, so a handful
+# covers the parallel chains; keep-alive saves a TCP and TLS handshake on every turn.
+_CHAT_POOL_CONNECTIONS = 16
+_CHAT_POOL_KEEPALIVE = 8
+_CHAT_KEEPALIVE_S = 30.0
+
+
+class ProviderBusy(RuntimeError):
+    """The provider kept answering with a transient failure (rate limit, 5xx, timeout, dropped
+    connection) until `run_chat`'s retry budget ran out.
+
+    Not a failed call: nothing is wrong with the request, the provider is congested. The audit lets
+    go of the rollout and asks again after `retry_after_s` (`AuditService.tick`), instead of
+    counting an error that would end the rollout and turn congestion into missing data."""
+
+    def __init__(self, message: str, *, retry_after_s: float) -> None:
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
+
+
+_CHAT_RETRY_STATUSES = frozenset({408, 429})  # and every 5xx: `_chat_retryable`
+
+
+def _chat_retryable(status: int) -> bool:
+    return status in _CHAT_RETRY_STATUSES or 500 <= status < 600
+
+
+def _retryable_error_body(err: Any) -> bool:
+    """Whether the `error` of an OpenRouter 200 body is a rate limit or a server error, as
+    transient as the same code in the status line. Anything else (402: out of credit, or an
+    `error` that is not an object with an integer code) is not."""
+    code = err.get("code") if isinstance(err, dict) else None
+    return isinstance(code, int) and _chat_retryable(code)
+
+
+def _header_seconds(value: str) -> float | None:
+    """A wait header as seconds from now: delta-seconds, a duration such as `6m0s` or `250ms`, or
+    an HTTP date. None when it is none of those, or a date already past."""
+    value = value.strip()
+    try:
+        seconds = float(value)
+        return seconds if seconds >= 0 else None
+    except ValueError:
+        pass
+    parts = _DURATION_PART.findall(value)
+    if parts and "".join(n + u for n, u in parts) == value:
+        return sum(float(n) * _DURATION_UNIT_S[u] for n, u in parts)
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:  # HTTP dates are GMT by definition
+        when = when.replace(tzinfo=UTC)
+    seconds = (when - datetime.now(UTC)).total_seconds()
+    return seconds if seconds > 0 else None
+
+
+def _chat_retry_delay(resp: Any, attempt: int) -> float:
+    """Seconds to wait before retry number `attempt + 1`: the provider's own figure when it gives
+    one (`retry-after`, else the longest `x-ratelimit-reset-*`), else exponential back-off capped at
+    `_CHAT_BACKOFF_CAP_S`, with the upper half jittered. `resp` is None after a transport failure."""
+    headers = resp.headers if resp is not None else {}
+    after = headers.get("retry-after")
+    hint = _header_seconds(after) if after is not None else None
+    if hint is None:
+        resets = [s for h in _CHAT_RESET_HEADERS if (v := headers.get(h)) and (s := _header_seconds(v)) is not None]
+        hint = max(resets) if resets else None
+    if hint is not None:
+        return hint
+    step = min(_CHAT_BACKOFF_CAP_S, _CHAT_BACKOFF_BASE_S * (2**attempt))
+    return step / 2 + random.uniform(0, step / 2)
+
+
+def chat_timeout_ceiling() -> float:
+    """The longest one `run_chat` attempt may take on this server: the audit's lease less the
+    retry budget and a margin (see `_chat_timeout`). An audit config's `timeout_s` is bounded by
+    it, so a stored timeout is the one applied."""
+    return settings.audit_lease_s - _CHAT_RETRY_BUDGET_S - _CHAT_LEASE_MARGIN_S
+
+
+def _chat_timeout(max_tokens: int, timeout_s: float | None) -> float:
+    """The per-attempt timeout: `timeout_s`, or one scaled to the output cap, never longer than
+    the audit's lease leaves once the retry budget and a margin are taken out of it — a call that
+    outlived the lease would let another tick take the rollout and make the same call again. This
+    holds because the audit checkpoints (renewing the lease) right after each `run_chat` call,
+    before anything else it does with the answer."""
+    ceiling = chat_timeout_ceiling()
+    if ceiling <= 0:
+        raise ValueError(
+            f"AUDIT_LEASE_S={settings.audit_lease_s} leaves no time for a model call: it must exceed "
+            f"{_CHAT_RETRY_BUDGET_S + _CHAT_LEASE_MARGIN_S:.0f} s"
+        )
+    wanted = timeout_s if timeout_s is not None else max(
+        _CHAT_TIMEOUT_FLOOR_S, _CHAT_TIMEOUT_BASE_S + max_tokens / _CHAT_TOKENS_PER_S
+    )
+    return min(wanted, ceiling)
+
+
+# One HTTP client per process for `run_chat`, created on first use (never before a worker forks)
+# and closed when the worker shuts down (`workers/tasks.py`).
+_http_client: Any = None  # httpx.Client
+_http_client_lock = threading.Lock()
+
+
+def _chat_client() -> Any:
+    global _http_client
+    with _http_client_lock:
+        if _http_client is None:
+            import httpx
+
+            _http_client = httpx.Client(limits=httpx.Limits(
+                max_connections=_CHAT_POOL_CONNECTIONS, max_keepalive_connections=_CHAT_POOL_KEEPALIVE,
+                keepalive_expiry=_CHAT_KEEPALIVE_S,
+            ))
+        return _http_client
+
+
+def close_chat_client() -> None:
+    """Close the pooled client, if one was made."""
+    global _http_client
+    with _http_client_lock:
+        if _http_client is not None:
+            _http_client.close()
+            _http_client = None
+
+
 def _wire_text(content: Any) -> str:
     """A chat message's content as plain text — a string, or the text parts of a block list."""
     if isinstance(content, str):
@@ -1136,6 +1744,173 @@ def _wire_text(content: Any) -> str:
     return ""
 
 
+def _chat_body(
+    messages: list[dict],
+    *,
+    mid: str,
+    openrouter: bool,
+    tools: list[dict] | None,
+    temperature: float,
+    reasoning_effort: str | None,
+    max_output_tokens: int | None,
+) -> dict[str, Any]:
+    """The chat-completions request body `run_chat` sends."""
+    body: dict[str, Any] = {
+        "model": mid,
+        "messages": messages,
+        # Always bounded — see `Settings.llm_max_output_tokens`.
+        "max_tokens": max_output_tokens or settings.llm_max_output_tokens,
+    }
+    if not _FIXED_SAMPLING.match(mid):  # see `_FIXED_SAMPLING`: a 400 there
+        body["temperature"] = temperature
+    elif temperature != 1.0:  # 1.0 is their fixed default: anything else is a setting ignored
+        log.info("temperature_not_sent", model=mid, temperature=temperature,
+                 reason="the model's sampling is fixed")
+    if tools:  # an empty list is a 400 on several providers
+        body["tools"] = tools
+    if reasoning_effort:
+        if openrouter:
+            body["reasoning"] = {"effort": reasoning_effort}
+        else:
+            body["reasoning_effort"] = reasoning_effort
+    if openrouter:
+        body["usage"] = {"include": True}  # puts the billed cost on `usage`
+    return body
+
+
+def _post_once(url: str, key: str, body: dict[str, Any], timeout_s: float) -> Any:
+    """One HTTP attempt of a chat-completions call, on the pooled client."""
+    return _chat_client().post(
+        url,
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        json=body,
+        timeout=timeout_s,
+    )
+
+
+def _transient_cause(resp: Any, data: dict[str, Any]) -> str:
+    """Why this answer is worth asking for again, or "" when it is a completion or a refusal that
+    asking again would not change."""
+    if resp.status_code < 400 and data.get("choices"):
+        return ""
+    detail = _error_message(resp)
+    # A length rejection comes back the same however often it is sent, whatever status the
+    # upstream gave it (some report it as a 5xx): `_chat_send` raises `ContextOverflowError`.
+    if resp.status_code == 413 or is_context_overflow(detail):
+        return ""
+    if resp.status_code >= 400:
+        return f"HTTP {resp.status_code}: {detail}" if _chat_retryable(resp.status_code) else ""
+    if "error" not in data:
+        return "a 200 body with no choices"  # OpenRouter documents this while a model warms up
+    # OpenRouter reports an upstream failure as HTTP 200 + `{error: {code}}`.
+    err = data["error"]
+    if not _retryable_error_body(err):
+        return ""
+    return f"error {err['code']} in a 200 body: {detail}"
+
+
+def _chat_send(
+    url: str, key: str, body: dict[str, Any], timeout_s: float
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """POST `body` with `run_chat`'s retries and return `(completion, {attempts, waited_s})`.
+
+    A transient failure that outlasts the retry budget raises `ProviderBusy`. A length rejection
+    raises `ContextOverflowError`; any other refusal, or an error body with no `choices`, raises
+    RuntimeError with the provider's own message."""
+    import httpx
+
+    mid = body["model"]
+    started, waited, attempt = time.monotonic(), 0.0, 0
+    while True:
+        resp: Any = None
+        try:
+            resp = _post_once(url, key, body, timeout_s)
+            data = resp.json() if resp.status_code < 400 else {}
+        except (httpx.TransportError, json.JSONDecodeError) as exc:
+            data, cause = {}, f"{type(exc).__name__}: {str(exc)[:200]}"
+        else:
+            cause = _transient_cause(resp, data)
+        if not cause:
+            break
+        delay = _chat_retry_delay(resp, attempt)
+        elapsed = time.monotonic() - started
+        # The budget counts the attempts too (a 504 can take a minute to arrive): no retry starts
+        # past it, so one call (about a minute plus the last attempt's timeout) stays inside the
+        # audit's lease — which the audit renews right after each `run_chat` call (`_chat_timeout`).
+        if attempt == _CHAT_MAX_ATTEMPTS - 1 or max(waited, elapsed) + delay > _CHAT_RETRY_BUDGET_S:
+            raise ProviderBusy(
+                f"{mid} still failing after {attempt + 1} attempt(s) in {elapsed:.0f} s: {cause}",
+                retry_after_s=delay,
+            )
+        log.info("chat_retry", model=mid, cause=cause[:200], attempt=attempt + 1, delay_s=round(delay, 2))
+        time.sleep(delay)
+        waited, attempt = waited + delay, attempt + 1
+    assert resp is not None  # a failed attempt either retries or raises
+    if resp.status_code >= 400:
+        detail = _error_message(resp)
+        if resp.status_code == 413 or is_context_overflow(detail):
+            raise ContextOverflowError(f"{mid}: {detail}")
+        raise RuntimeError(f"chat completions {resp.status_code} for {mid}: {detail}")
+    if not data.get("choices"):
+        detail = _error_message(resp)
+        if is_context_overflow(detail):
+            raise ContextOverflowError(f"{mid}: {detail}")
+        raise RuntimeError(
+            f"{mid} returned an error body instead of a completion — most often OpenRouter "
+            f"credit exhaustion (https://openrouter.ai/settings/credits). [{detail}]"
+        )
+    return data, {"attempts": attempt + 1, "waited_s": round(waited, 3)}
+
+
+def _parse_tool_calls(msg: dict) -> tuple[list[dict], list[dict]]:
+    """`(tool_calls, invalid_tool_calls)` of an assistant wire message."""
+    tool_calls: list[dict] = []
+    invalid: list[dict] = []
+    for tc in msg.get("tool_calls") or []:
+        fn = tc.get("function") or {}
+        raw = fn.get("arguments")
+        try:
+            args = json.loads(raw) if isinstance(raw, str) and raw.strip() else (raw or {})
+            if not isinstance(args, dict):
+                raise ValueError("arguments are not a JSON object")
+            tool_calls.append({"id": tc.get("id") or "", "name": fn.get("name") or "", "args": args})
+        except ValueError as exc:
+            # A truncated or malformed call is the model's mistake to hear about, not ours to
+            # raise on: the caller answers it with the error so the loop can continue.
+            invalid.append({
+                "id": tc.get("id") or "", "name": fn.get("name") or "",
+                "raw": str(raw)[:2000], "error": str(exc)[:200],
+            })
+    return tool_calls, invalid
+
+
+def _parse_completion(data: dict[str, Any], mid: str, openrouter: bool) -> dict[str, Any]:
+    """`run_chat`'s result, without the tool calls: `{content, reasoning, finish_reason, usage,
+    message}` of a completion body that has `choices`."""
+    choice = data["choices"][0]
+    msg = choice.get("message") or {}
+    u = data.get("usage") or {}
+    usage: dict[str, Any] = {
+        "input_tokens": int(u.get("prompt_tokens") or 0),
+        "output_tokens": int(u.get("completion_tokens") or 0),
+        "total_tokens": int(u.get("prompt_tokens") or 0) + int(u.get("completion_tokens") or 0),
+        "model": mid if openrouter else _normalize_model(mid),
+    }
+    if isinstance(u.get("cost"), (int, float)):
+        usage["cost_usd"] = float(u["cost"])
+    message: dict[str, Any] = {"role": "assistant", "content": msg.get("content") or ""}
+    for keep in ("tool_calls", "reasoning_details"):
+        if msg.get(keep):
+            message[keep] = msg[keep]
+    return {
+        "content": _wire_text(msg.get("content")),
+        "reasoning": str(msg.get("reasoning") or msg.get("reasoning_content") or ""),
+        "finish_reason": str(choice.get("finish_reason") or ""),
+        "usage": usage,
+        "message": message,
+    }
+
+
 def run_chat(
     messages: list[dict],
     *,
@@ -1144,7 +1919,7 @@ def run_chat(
     temperature: float = 0.0,
     reasoning_effort: str | None = None,
     max_output_tokens: int | None = None,
-    timeout_s: float = 120.0,
+    timeout_s: float | None = None,
     on_usage: UsageSink | None = None,
     record_as: str | None = None,
 ) -> dict[str, Any]:
@@ -1164,32 +1939,20 @@ def run_chat(
     (`text` / `image_url` / `input_audio`). Returns
     `{content, reasoning, tool_calls: [{id, name, args}], invalid_tool_calls: [{id, name, raw,
     error}], finish_reason, usage, message}` — `message` is the assistant turn to append to the
-    history verbatim (it keeps `reasoning_details`, which providers want echoed back).
+    history verbatim (it keeps `reasoning_details`, which providers want echoed back). `usage`
+    also carries `attempts` and `waited_s`, the seconds spent backing off.
 
-    Same key scoping as every other call here; 429/502/503/529 retry with backoff; a length
+    Same key scoping as every other call here. Transient failures retry with back-off for up to
+    `_CHAT_RETRY_BUDGET_S` in all (see `_chat_send`), then raise `ProviderBusy`; a length
     rejection raises `ContextOverflowError`; a body with no `choices` (OpenRouter reports credit
-    exhaustion as HTTP 200 + `{error}`) raises with the provider's own message.
+    exhaustion as HTTP 200 + `{error}`) raises with the provider's own message. `timeout_s` is per
+    attempt; None scales it to the output cap (`_chat_timeout`).
     """
-    import httpx
-
     url, key, mid, openrouter = _chat_endpoint(model)
-    body: dict[str, Any] = {
-        "model": mid,
-        "messages": messages,
-        "temperature": temperature,
-        # Always bounded — see `Settings.llm_max_output_tokens`.
-        "max_tokens": max_output_tokens or settings.llm_max_output_tokens,
-    }
-    if tools:  # an empty list is a 400 on several providers
-        body["tools"] = tools
-    if reasoning_effort:
-        if openrouter:
-            body["reasoning"] = {"effort": reasoning_effort}
-        else:
-            body["reasoning_effort"] = reasoning_effort
-    if openrouter:
-        body["usage"] = {"include": True}  # puts the billed cost on `usage`
-
+    body = _chat_body(
+        messages, mid=mid, openrouter=openrouter, tools=tools, temperature=temperature,
+        reasoning_effort=reasoning_effort, max_output_tokens=max_output_tokens,
+    )
     prompt_text = _wire_text(messages[-1].get("content")) if messages else ""
     system_text = next(
         (_wire_text(m.get("content")) for m in messages if m.get("role") == "system"), None
@@ -1202,80 +1965,17 @@ def run_chat(
         if rec is not None:
             rec.target = record_as
     with _recorded(prompt_text, system_text, mid) as sink:
-        resp = None
-        for attempt in range(_DECISION_ATTEMPTS):
-            resp = httpx.post(
-                url,
-                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                json=body,
-                timeout=timeout_s,
-            )
-            if resp.status_code not in _DECISION_RETRY_STATUSES or attempt == _DECISION_ATTEMPTS - 1:
-                break
-            time.sleep(_retry_delay(resp, attempt))
-        assert resp is not None
-        if resp.status_code >= 400:
-            detail = _error_message(resp)
-            if resp.status_code == 413 or is_context_overflow(detail):
-                raise ContextOverflowError(f"{mid}: {detail}")
-            raise RuntimeError(f"chat completions {resp.status_code} for {mid}: {detail}")
-        data = resp.json()
-        choices = data.get("choices") or []
-        if not choices:
-            detail = _error_message(resp)
-            if is_context_overflow(detail):
-                raise ContextOverflowError(f"{mid}: {detail}")
-            raise RuntimeError(
-                f"{mid} returned an error body instead of a completion — most often OpenRouter "
-                f"credit exhaustion (https://openrouter.ai/settings/credits). [{detail}]"
-            )
-        msg = choices[0].get("message") or {}
-        tool_calls: list[dict] = []
-        invalid: list[dict] = []
-        for tc in msg.get("tool_calls") or []:
-            fn = tc.get("function") or {}
-            raw = fn.get("arguments")
-            try:
-                args = json.loads(raw) if isinstance(raw, str) and raw.strip() else (raw or {})
-                if not isinstance(args, dict):
-                    raise ValueError("arguments are not a JSON object")
-                tool_calls.append({"id": tc.get("id") or "", "name": fn.get("name") or "", "args": args})
-            except ValueError as exc:
-                # A truncated or malformed call is the model's mistake to hear about, not ours to
-                # raise on: the caller answers it with the error so the loop can continue.
-                invalid.append({
-                    "id": tc.get("id") or "", "name": fn.get("name") or "",
-                    "raw": str(raw)[:2000], "error": str(exc)[:200],
-                })
-        u = data.get("usage") or {}
-        usage: dict[str, Any] = {
-            "input_tokens": int(u.get("prompt_tokens") or 0),
-            "output_tokens": int(u.get("completion_tokens") or 0),
-            "total_tokens": int(u.get("prompt_tokens") or 0) + int(u.get("completion_tokens") or 0),
-            "model": mid if openrouter else _normalize_model(mid),
-        }
-        if isinstance(u.get("cost"), (int, float)):
-            usage["cost_usd"] = float(u["cost"])
-        text = _wire_text(msg.get("content"))
-        message: dict[str, Any] = {"role": "assistant", "content": msg.get("content") or ""}
-        for keep in ("tool_calls", "reasoning_details"):
-            if msg.get(keep):
-                message[keep] = msg[keep]
+        data, attempts = _chat_send(url, key, body, _chat_timeout(body["max_tokens"], timeout_s))
+        out = _parse_completion(data, mid, openrouter)
+        out["usage"].update(attempts)  # the audit keeps waits out of its driving time
+        tool_calls, invalid = _parse_tool_calls(data["choices"][0].get("message") or {})
         sink.append((
-            text or json.dumps([c["name"] for c in tool_calls] or [i["name"] for i in invalid]),
-            usage,
+            out["content"] or json.dumps([c["name"] for c in tool_calls] or [i["name"] for i in invalid]),
+            out["usage"],
         ))
     if on_usage is not None:
-        on_usage(usage)
-    return {
-        "content": text,
-        "reasoning": str(msg.get("reasoning") or msg.get("reasoning_content") or ""),
-        "tool_calls": tool_calls,
-        "invalid_tool_calls": invalid,
-        "finish_reason": str(choices[0].get("finish_reason") or ""),
-        "usage": usage,
-        "message": message,
-    }
+        on_usage(out["usage"])
+    return {**out, "tool_calls": tool_calls, "invalid_tool_calls": invalid}
 
 
 def _media_post(path: str, body: dict, timeout_s: float):

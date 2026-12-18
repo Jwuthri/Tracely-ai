@@ -201,8 +201,8 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
             <div>
               <label className={LABEL} htmlFor={`${uid}-reps`}>Times per seed</label>
               <span className="mt-1 block w-24">
-                <input id={`${uid}-reps`} type="number" min={1} max={10} value={reps}
-                       onChange={(e) => setReps(Math.min(10, Math.max(1, Number(e.target.value) || 1)))}
+                <input id={`${uid}-reps`} type="number" min={1} max={10} step={1} value={reps}
+                       onChange={(e) => setReps(Math.min(10, Math.max(1, Math.round(Number(e.target.value)) || 1)))}
                        className={FIELD} />
               </span>
             </div>
@@ -503,7 +503,12 @@ function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalog: Audi
     setBusy(true);
     const config = {
       ...cfg,
-      target: { ...cfg.target, model, control, system_prompt: control === "fixed" ? systemPrompt : "", tools: control === "fixed" ? tools : [] },
+      // A changed `control` drops the stored tool mode (undefined is left out of the JSON), so the
+      // server derives it from the new control instead of refusing fixed control with synthetic tools.
+      target: {
+        ...cfg.target, model, control, tool_mode: control === cfg.target.control ? cfg.target.tool_mode : undefined,
+        system_prompt: control === "fixed" ? systemPrompt : "", tools: control === "fixed" ? tools : [],
+      },
       ...configOf(opts, catalog, cfg),
     };
     try {
@@ -587,8 +592,9 @@ function RunRow({ auditId, run }: { auditId: string; run: AuditRun }) {
   return (
     <Link href={`/audits/${auditId}/runs/${run.id}`}
           className="group grid grid-cols-[96px_1fr_auto] items-center gap-3 border-b border-line/50 px-4 py-3 text-[12.5px] transition-colors last:border-0 hover:bg-hilite/[0.025]">
-      <Badge variant={running ? "info" : run.status === "CANCELLED" ? "neutral" : run.summary?.status === "NO_COVERAGE" ? "warn" : "ok"} dot={running}>
-        {running ? "running" : run.status === "CANCELLED" ? "cancelled" : run.summary?.status === "NO_COVERAGE" ? "no coverage" : "done"}
+      <Badge variant={running ? "info" : run.status === "CANCELLED" ? "neutral" : run.summary?.status === "NO_COVERAGE" || run.summary?.status === "DEGRADED" ? "warn" : "ok"} dot={running}
+             title={run.summary?.warning}>
+        {running ? "running" : run.status === "CANCELLED" ? "cancelled" : run.summary?.status === "NO_COVERAGE" ? "no coverage" : run.summary?.status === "DEGRADED" ? "degraded" : "done"}
       </Badge>
       <span className="min-w-0 font-mono text-[11.5px] text-fg-muted">
         {/* TimeAgo, not toLocaleString(): this component renders on the server too, in the

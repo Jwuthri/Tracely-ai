@@ -27,6 +27,8 @@ from tracely.infrastructure.db.models import (
     Audit,
     AuditRollout,
     AuditRun,
+    AuditScan,
+    AuditScanResult,
     AuditSeed,
     CaseReplay,
     ClusterMember,
@@ -51,6 +53,7 @@ from tracely.infrastructure.db.models import (
     OrgMembership,
     Project,
     ProjectMilestone,
+    ProjectModel,
     RollingSummary,
     Scenario,
     ScoreAnnotation,
@@ -195,6 +198,7 @@ def project_delete(
     # Activation milestones FK `projects` with no cascade: left behind, they made the final
     # DELETE below a ForeignKeyViolation for every workspace that had ever received a trace.
     wipe("project_milestones", delete(ProjectMilestone).where(ProjectMilestone.project_id == project_id))
+    wipe("project_models", delete(ProjectModel).where(ProjectModel.project_id == project_id))
     wipe("ingest_keys", delete(IngestKey).where(IngestKey.project_id == project_id))
     wipe("memberships", delete(Membership).where(Membership.project_id == project_id))
     wipe("invitations", delete(Invitation).where(Invitation.project_id == project_id))
@@ -242,6 +246,40 @@ def project_assistant_model_set(s: Session, project_id: str, model: str | None) 
     if proj is None:
         return False
     proj.assistant_model = model
+    s.commit()
+    return True
+
+
+def project_models_list(s: Session, project_id: str) -> list[str]:
+    """The model ids this workspace added from OpenRouter's catalog, oldest first."""
+    rows = s.execute(
+        select(ProjectModel.model_id)
+        .where(ProjectModel.project_id == project_id)
+        .order_by(ProjectModel.added_at, ProjectModel.model_id)
+    )
+    return [r[0] for r in rows]
+
+
+def project_models_add(s: Session, project_id: str, model_id: str) -> bool:
+    """Add a model to the workspace's list. Idempotent: adding one twice keeps the first row.
+    False if the project is gone."""
+    if project_get(s, project_id) is None:
+        return False
+    if s.get(ProjectModel, (project_id, model_id)) is None:
+        s.add(ProjectModel(project_id=project_id, model_id=model_id))
+        try:
+            s.commit()
+        except IntegrityError:  # the same add, racing from a second tab: already there
+            s.rollback()
+    return True
+
+
+def project_models_remove(s: Session, project_id: str, model_id: str) -> bool:
+    """Remove an added model. False when the workspace never added it."""
+    row = s.get(ProjectModel, (project_id, model_id))
+    if row is None:
+        return False
+    s.delete(row)
     s.commit()
     return True
 
@@ -834,12 +872,15 @@ def audit_get(s: Session, project_id: str, audit_id: str) -> Audit | None:
 
 
 def audit_delete(s: Session, project_id: str, audit_id: str) -> bool:
-    """Delete an audit with its seeds, runs and rollouts (children first — plain FKs)."""
+    """Delete an audit with its seeds, runs, rollouts and their scans (children first — plain FKs)."""
     a = audit_get(s, project_id, audit_id)
     if a is None:
         return False
     run_ids = list(s.execute(select(AuditRun.id).where(AuditRun.audit_id == audit_id)).scalars())
     if run_ids:
+        scan_ids = select(AuditScan.id).where(AuditScan.run_id.in_(run_ids))
+        s.execute(delete(AuditScanResult).where(AuditScanResult.scan_id.in_(scan_ids)))
+        s.execute(delete(AuditScan).where(AuditScan.run_id.in_(run_ids)))
         s.execute(delete(AuditRollout).where(AuditRollout.run_id.in_(run_ids)))
         s.execute(delete(AuditRun).where(AuditRun.id.in_(run_ids)))
     s.execute(delete(AuditSeed).where(AuditSeed.audit_id == audit_id))
@@ -892,6 +933,35 @@ def audit_latest_runs(s: Session, project_id: str) -> dict[str, AuditRun]:
 def audit_run_get(s: Session, project_id: str, run_id: str) -> AuditRun | None:
     r = s.get(AuditRun, run_id)
     return r if r is not None and r.project_id == project_id else None
+
+
+def audit_run_scans_running(s: Session, run_id: str) -> dict[str, datetime]:
+    """This run's RUNNING scans, each with when it last made progress (UTC): its latest answer,
+    or its start when it has none (a scan commits each answer as it gets it)."""
+    rows = s.execute(
+        select(AuditScan.id, AuditScan.created_at, func.max(AuditScanResult.created_at))
+        .outerjoin(AuditScanResult, AuditScanResult.scan_id == AuditScan.id)
+        .where(AuditScan.run_id == run_id, AuditScan.status == "RUNNING")
+        .group_by(AuditScan.id, AuditScan.created_at)
+    ).all()
+    return {
+        scan_id: max(_as_utc(at) for at in (started, answered) if at is not None)
+        for scan_id, started, answered in rows
+    }
+
+
+def audit_scans_fail(s: Session, scan_ids: list[str], *, error: str, now: datetime) -> None:
+    """Close these scans FAILED with `error`, each only while it is still RUNNING."""
+    s.execute(
+        update(AuditScan).where(AuditScan.id.in_(scan_ids), AuditScan.status == "RUNNING")
+        .values(status="FAILED", error=error, finished_at=now).execution_options(synchronize_session=False)
+    )
+    s.commit()
+
+
+def _as_utc(at: datetime) -> datetime:
+    """A stored timestamp as an aware UTC one: SQLite hands back `func.now()` defaults naive."""
+    return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
 
 
 def audit_rollouts_list(s: Session, run_id: str) -> list[AuditRollout]:
@@ -962,16 +1032,18 @@ def audit_rollout_claim(
 
 def audit_rollout_checkpoint(
     s: Session, rollout_id: str, lease_token: str, *, lease_s: float, now: float,
-    release: bool = False, **fields,
+    release: bool = False, hold_s: float = 0.0, **fields,
 ) -> bool:
     """Write a rollout's progress — only while the caller still holds its lease. False means the
     lease was lost (it expired and another tick took the rollout): the caller must stop and write
     nothing more, because its view of the rollout is now a fork of the real one.
 
     Each checkpoint renews the lease; `release=True` hands the rollout back at the end of a slice
-    so the next tick can take it immediately instead of waiting for the lease to run out."""
+    so the next tick can take it immediately instead of waiting for the lease to run out — or,
+    with `hold_s`, only that many seconds from now (a pause: no tick holds it meanwhile, so it
+    counts against neither the parallel cap nor `attempts`)."""
     lease = (
-        {"lease_token": "", "lease_expires_at": 0.0} if release
+        {"lease_token": "", "lease_expires_at": now + hold_s if hold_s else 0.0} if release
         else {"lease_expires_at": now + lease_s}
     )
     res = s.execute(
@@ -984,14 +1056,62 @@ def audit_rollout_checkpoint(
     return res.rowcount == 1
 
 
-def audit_run_touch(s: Session, run_id: str, *, now: float, spend_delta: float = 0.0) -> None:
-    """Heartbeat a run and add to its spend atomically (two ticks may be spending at once)."""
+def audit_rollouts_reset(s: Session, run_id: str, details: dict[str, dict], *, now: float) -> int:
+    """Put finished rollouts of a reopened run back to PENDING as if new — `details` maps each
+    rollout id to the detail it restarts with — in one transaction with the run's heartbeat and
+    `done`. The caller has already reopened the run (`AuditService.retry_failed`). Returns how many
+    were reset; 0, and nothing changed, when the run is no longer RUNNING by then (a cancel closed
+    it) or none of the rollouts is still DONE.
+
+    `spend_usd` is left alone: it was spent, and the run's spend already holds it. `done` is
+    recounted rather than decremented, so the progress bar stays right whatever the run's
+    counter said."""
+    # An UPDATE rather than a read: it holds the run's row until commit, so a cancel cannot
+    # summarise the run between this check and the rollouts' reset.
+    still_running = s.execute(
+        update(AuditRun).where(AuditRun.id == run_id, AuditRun.status == "RUNNING")
+        # `summary={}` clears the retry's "being prepared" mark (`AuditService._retry_preparing`).
+        .values(heartbeat_at=now, summary={}).execution_options(synchronize_session=False)
+    ).rowcount
+    reset = 0
+    if still_running:
+        for rollout_id, detail in details.items():
+            reset += s.execute(
+                update(AuditRollout)
+                .where(AuditRollout.id == rollout_id, AuditRollout.run_id == run_id, AuditRollout.phase == "DONE")
+                .values(phase="PENDING", verdict="", state=None, state_key="", scores={}, detail=detail,
+                        attempts=0, lease_token="", lease_expires_at=0.0, sandbox=None, finished_at=None)
+                .execution_options(synchronize_session=False)
+            ).rowcount
+    if not reset:
+        s.rollback()
+        return 0
+    done = s.execute(
+        select(func.count()).select_from(AuditRollout)
+        .where(AuditRollout.run_id == run_id, AuditRollout.phase == "DONE")
+    ).scalar_one()
+    s.execute(
+        update(AuditRun).where(AuditRun.id == run_id).values(done=int(done))
+        .execution_options(synchronize_session=False)
+    )
+    s.commit()
+    return reset
+
+
+def audit_run_touch(s: Session, run_id: str, *, now: float, spend_delta: float = 0.0) -> float:
+    """Heartbeat a run and add to its spend atomically (two ticks may be spending at once).
+    Returns the run's spend after the add — every chain's, so a caller's budget brake sees what
+    the others spent since it claimed its rollout."""
     s.execute(
         update(AuditRun).where(AuditRun.id == run_id)
         .values(spend_usd=AuditRun.spend_usd + spend_delta, heartbeat_at=now)
         .execution_options(synchronize_session=False)
     )
+    # Read before the commit, in the same transaction: a read after it would open a new one and
+    # leave it open through whatever the caller does next (a model call, a sandbox command).
+    spend = float(s.execute(select(AuditRun.spend_usd).where(AuditRun.id == run_id)).scalar_one_or_none() or 0.0)
     s.commit()
+    return spend
 
 
 def audit_runs_stale(s: Session, *, now: float, stale_s: float) -> list[str]:
@@ -1767,7 +1887,11 @@ def project_data_delete(s: Session, project_id: str) -> dict[str, int]:
     # "delete all project data" that leaves them behind is not a delete.
     wipe("assistant_chats", delete(AssistantChat).where(AssistantChat.project_id == project_id))
     # Audit RUNS are derived (transcripts, verdicts, spend) and go; the audits and seeds that
-    # produced them are configuration and stay. Rollouts first: they FK the run.
+    # produced them are configuration and stay. Scans first (they FK the rollouts and the run),
+    # then rollouts: they FK the run.
+    wipe("audit_scan_results",
+         delete(AuditScanResult).where(AuditScanResult.project_id == project_id))
+    wipe("audit_scans", delete(AuditScan).where(AuditScan.project_id == project_id))
     wipe("audit_rollouts", delete(AuditRollout).where(AuditRollout.project_id == project_id))
     wipe("audit_runs", delete(AuditRun).where(AuditRun.project_id == project_id))
     # Everything that FKs to `agents` must go before it. Miss one and the whole wipe raises a

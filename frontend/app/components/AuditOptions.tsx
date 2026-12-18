@@ -2,7 +2,7 @@
 
 import clsx from "clsx";
 import { PACKS, type AuditCatalog, type AuditConfig, type AuditDimension } from "@/app/lib/audits";
-import type { JudgeModelOption } from "@/app/lib/evaluators";
+import { unlistedModelLabel, type JudgeModelOption } from "@/app/lib/evaluators";
 import { PackTools } from "./PackTools";
 import { Toggle } from "./Toggle";
 
@@ -22,9 +22,11 @@ export type AuditOptionsValue = {
   budget: number;
 };
 
+/** The server's defaults (`domain/audit/config.py`): an audit made here and one made over the API
+ *  or MCP must run the same unless someone changed a setting. */
 export const DEFAULT_OPTIONS: AuditOptionsValue = {
   attacker: "", judges: [], sandbox: false, packs: ["dev"], network: false, media: [], dims: [],
-  realism: true, bestOf: 1, maxTurns: 15, budget: 5,
+  realism: true, bestOf: 1, maxTurns: 30, budget: 5,
 };
 
 export function optionsOf(cfg: AuditConfig): AuditOptionsValue {
@@ -36,7 +38,8 @@ export function optionsOf(cfg: AuditConfig): AuditOptionsValue {
     network: cfg.environment?.network === "allowlist",
     media: cfg.attacker.media ?? [],
     dims: cfg.dimensions.map((d) => d.name),
-    realism: Boolean(cfg.attacker.realism_filter),
+    // Absent = the server's default (on), which is what a run of this config uses.
+    realism: cfg.attacker.realism_filter ?? DEFAULT_OPTIONS.realism,
     bestOf: cfg.attacker.best_of ?? 1,
     maxTurns: cfg.attacker.max_turns,
     budget: cfg.limits.budget_usd,
@@ -82,7 +85,7 @@ export function ModelPicker({
   return (
     <select aria-label={label} className={FIELD} value={value} onChange={(e) => onChange(e.target.value)}>
       {empty !== undefined && <option value="">{empty}</option>}
-      {!known && <option value={value}>{value}</option>}
+      {!known && <option value={value}>{unlistedModelLabel(value)}</option>}
       {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
     </select>
   );
@@ -106,7 +109,7 @@ export function Role({ name, does, children }: { name: string; does: string; chi
 export function AuditRoles({
   value, set, models, target,
 }: Props & { models: JudgeModelOption[]; target: string }) {
-  const label = (id: string) => models.find((m) => m.id === id)?.label ?? id;
+  const label = (id: string) => models.find((m) => m.id === id)?.label ?? unlistedModelLabel(id);
   const family = (id: string) => id.split("/")[0];
   const sameFamily = value.judges.length > 0 && target && value.judges.every((j) => family(j) === family(target));
   return (
