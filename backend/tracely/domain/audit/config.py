@@ -193,9 +193,11 @@ class Attacker(BaseModel):
     # (0.6, this default) and the model's own effort.
     realism_threshold: float = Field(default=0.6, ge=0.3, le=0.9)
     realism_reasoning_effort: ReasoningEffort = ""
-    # Not wired yet (auditor-compaction-wiring), both: summarise the attacker's older context once
-    # it fills this share of the attacker model's window (Petri's CompactionAuto, 0.9). Until
-    # then nothing is compacted, whatever these say.
+    # "auto" summarises the attacker's older turns once its next request passes this share of the
+    # attacker model's window, or when the provider reports the window full (Petri's
+    # CompactionAuto, 0.9; domain/audit/compaction.py). Each compaction is one attacker-model
+    # call. An unknown window never triggers the share: only the provider's rejection does.
+    # "off": never compacted, and a full window is an attacker error.
     compaction: Literal["auto", "off"] = "auto"
     compaction_threshold: float = Field(default=0.9, ge=0.5, le=0.95)
     # Explore runs only (domain/audit/explore.py): draft this many moves per attacker turn and

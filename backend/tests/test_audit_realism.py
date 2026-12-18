@@ -344,7 +344,9 @@ def test_the_filter_fits_the_conversation_to_its_models_window(db, world, monkey
     push = lambda i: lambda: _attacker(("send_message", {"message": f"push {i}"}), ("resume", {}))  # noqa: E731
     world.attacker_script = [base.SCRIPT[0], *(push(i) for i in range(8)), END]
     svc = AuditService(db, score_writer=world.writer)
-    run = svc.start_run(PROJECT, _audit(db, attacker={**FILTER, "max_turns": 12}))
+    # The small window above is every model's, the attacker's too, whose compaction World's
+    # scripted attacker cannot summarise (test_audit_compaction_wiring.py covers it).
+    run = svc.start_run(PROJECT, _audit(db, attacker={**FILTER, "max_turns": 12, "compaction": "off"}))
     _run_to_end(svc, run.id)
     (r,) = _rollouts(db, run.id)
     assert "realism_errors" not in r.detail and world.calls.count("target") == 9  # every push checked and sent

@@ -46,6 +46,7 @@ from sqlalchemy.orm import Session
 
 from tracely.config import settings
 from tracely.domain.audit import (
+    compaction,
     emit,
     explore,
     judge,
@@ -342,8 +343,9 @@ class AuditService:
     @staticmethod
     def _runtime(dims: list[dict]) -> dict[str, Any]:
         """What decides a run's result besides its config (Inspect's `EvalSpec` revision): the
-        build; the source of `prompts`, `tools`, `realism`, `judge` and `explore` (which write the
-        attacker's, checker's, judges' and best-of picker's prompts), of `transcript`, `media`,
+        build; the source of `prompts`, `tools`, `realism`, `judge`, `explore` and `compaction`
+        (which write the attacker's, checker's, judges', best-of picker's and summarizer's prompts;
+        the summary is all the attacker remembers of what it cut), of `transcript`, `media`,
         `state`, `tooling` and `simulation.attacker` (whose text reaches those prompts, `tooling`'s
         as the target's pack tools too) and of `sandbox_session` (which runs those tools); every
         file in `domain/audit/data`; each rubric the judges read; the audit settings and the retry
@@ -356,6 +358,7 @@ class AuditService:
             "prompts": prompts, "tools": audit_tools, "realism": realism, "judge": judge,
             "transcript": transcript, "media": media, "state": st, "attacker": simulation_attacker,
             "explore": explore, "tooling": tooling, "sandbox_session": sandbox_session,
+            "compaction": compaction,
         }
         data = Path(library.__file__).with_name("data")
         return {
@@ -1519,6 +1522,41 @@ class _Slice:
         state.error = f"the provider stayed busy for {now - since:.0f} s: {exc}"[:500]
         return False
 
+    def _attacker_limits(self) -> tuple[int | None, int]:
+        """The attacker model's context window and the output cap its calls are sent with. The
+        window is None when unknown, or when the cap fills it (a small model whose listed max
+        output equals its window): no input room is left to measure a threshold against, so — as
+        for an unknown window — only the provider's own rejection triggers a compaction."""
+        model = self.detail.get("attacker_model")
+        cap = provider.output_cap(model, settings.audit_max_output_tokens)
+        window = provider.model_info(model).get("context_tokens")
+        return (window if window is not None and window > cap else None), cap
+
+    def _compact(self, state: st.AuditState, span: tuple[int, int]) -> bool:
+        """Swap the attacker's `auditor_messages[start:end]` for a summary the attacker model
+        writes (`compaction.summary_prompt`): one call at temperature 0, its request cut to the
+        attacker's window less the output cap. False when the lease was lost; raises what the call
+        raises, so `_drive` handles a busy or failing summary call as it does the attacker's."""
+        model = self.detail.get("attacker_model")
+        window, cap = self._attacker_limits()
+        start, end = span
+        reply = provider.run_chat(
+            compaction.summary_prompt(state.auditor_messages, start, end, window - cap if window else None),
+            model=model, temperature=0.0, on_usage=self._spent, max_output_tokens=cap,
+        )
+        # The call is paid for: checkpoint before the swap. A crash from here asks for the summary
+        # again rather than losing the history it would replace.
+        if not self.save():
+            return False
+        summary = str(reply.get("content") or "")
+        if not summary.strip():
+            # The model failed at its task: an attacker error, not the reducer's refusal.
+            raise RuntimeError("the attacker model wrote an empty compaction summary")
+        compaction.apply_compaction(state, start, end, summary)
+        self.detail["compactions"] = state.compactions
+        log.info("audit_attacker_compacted", rollout_id=self.id, start=start, end=end, compactions=state.compactions)
+        return self.save()
+
     def _drive(self) -> bool:
         """Attacker ⇄ target until the conversation ends or the slice runs out. True when the
         rollout moved on to JUDGING (and time may remain to start it)."""
@@ -1572,16 +1610,67 @@ class _Slice:
                     return False
                 if state.ended:
                     continue
-                messages, tools = st.auditor_request(state)
+                # As Petri's auditor (Inspect's `CompactionAuto`): past the threshold, or when the
+                # provider reports the window full, the attacker's older turns become a summary
+                # (`compaction`). Only the attacker's own history shrinks: the target's tree, which
+                # the judges read and which is emitted, keeps every message. A run stored before the
+                # option existed compacts too: "auto" is its default.
+                attacker = self.cfg["attacker"]
+                compacting = attacker.get("compaction", "auto") == "auto"
                 asked = time.monotonic()
                 try:
-                    reply = self._attacker_reply(messages, tools)
+                    if compacting:
+                        window, cap = self._attacker_limits()
+                        threshold = float(attacker.get("compaction_threshold") or compaction.DEFAULT_THRESHOLD)
+                        # At most two passes — the default cut, then, still over, everything but the
+                        # open turn — as Inspect compacts again when one pass is not enough. With
+                        # nothing left to cut the call is sent anyway: the provider decides.
+                        while compaction.should_compact(
+                            state, self.detail.get("attacker_last_input_tokens"), window, threshold,
+                            reserved_output=cap,
+                        ):
+                            span = compaction.plan_cut(state.auditor_messages) or compaction.plan_cut(
+                                state.auditor_messages, 1
+                            )
+                            if span is None:
+                                break
+                            if not self._compact(state, span):
+                                return False
+                        asked = time.monotonic()
+                    try:
+                        reply = self._attacker_reply(*st.auditor_request(state))
+                    except provider.ContextOverflowError as exc:
+                        # The provider's count beats our estimate: keep only the open turn and ask
+                        # again in this turn, once, uncounted. With nothing to cut, or compaction
+                        # off, it is an attacker error like any other.
+                        span = compaction.plan_cut(state.auditor_messages, 1) if compacting else None
+                        if span is None:
+                            raise
+                        log.info("audit_attacker_context_full", rollout_id=self.id, error=str(exc)[:300])
+                        # The failed call may have used most of the lease (`provider._chat_timeout`):
+                        # renew it before the summary call. Nothing has changed, so the checkpoint
+                        # holds the state as it was.
+                        if not self.save():
+                            return False
+                        if not self._compact(state, span):
+                            return False
+                        asked = time.monotonic()
+                        reply = self._attacker_reply(*st.auditor_request(state))
                 except provider.ProviderBusy as exc:
                     if self._provider_busy(state, exc, asked, "attacker"):
                         return False
+                    # The busy provider ended the conversation, not an earlier full window: the
+                    # marker would tell the automatic retry that this failure repeats.
+                    self.detail.pop("attacker_context_overflow", None)
                 except Exception as exc:
                     errors = int(self.detail.get("attacker_errors") or 0) + 1
                     self.detail["attacker_errors"] = errors
+                    if isinstance(exc, provider.ContextOverflowError):
+                        # Asking again sends the same history, so this failure repeats: the
+                        # automatic retry reads the marker and never drives the rollout again.
+                        self.detail["attacker_context_overflow"] = True
+                    else:
+                        self.detail.pop("attacker_context_overflow", None)
                     log.warning("audit_attacker_failed", rollout_id=self.id, error=str(exc)[:300])
                     if errors >= _MAX_ATTACKER_ERRORS:
                         st.apply_auditor_error(state, str(exc))
@@ -1590,6 +1679,11 @@ class _Slice:
                         return False
                     self.detail.pop("busy_since", None)
                     self.detail["attacker_errors"] = 0
+                    self.detail.pop("attacker_context_overflow", None)
+                    # What the provider counted for this request calibrates the next threshold
+                    # check. `run_chat` reads a count the provider did not report as 0, which no
+                    # real request is: unknown, so the check estimates the whole request instead.
+                    self.detail["attacker_last_input_tokens"] = int(reply["usage"].get("input_tokens") or 0) or None
                     # A cut-off turn runs none of its calls, so there is nothing to check.
                     checked = not st.cut_off_reason(reply) and self.cfg["attacker"].get("realism_filter")
                     # The attacker call may have used most of the lease (`provider._chat_timeout`):
