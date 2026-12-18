@@ -211,6 +211,26 @@ async def test_trend_totals_cover_only_the_window(store):
     assert await reads.trace_failure_totals(P, 60) == (3, 1)
 
 
+async def test_a_trace_belongs_to_the_window_it_started_in(store):
+    """Started three days ago, still active now: in the 7-day window, not the 1-day one — and
+    listed whole (both turns' spans) when its start is in the window."""
+    from tracely.infrastructure.spans import reads, writer
+
+    _seed(store)
+    writer.insert_events([
+        _span("T8", "a", input="long job", start_time=NOW - timedelta(days=3)),
+        _span("T8", "b", parent_span_id="a", start_time=NOW, usage_details={"input": 7}),
+    ])
+    assert await reads.traces_in_window(P, 1) == 2
+    assert await reads.traces_in_window(P, 7) == 3
+    since = (NOW - timedelta(days=4)).isoformat()
+    rows = await reads.sessions_overview(P, 50, 0, from_ts=since)
+    t8 = next(r for r in rows if r["thread"] == "T8")
+    assert t8["tokens"] == 7
+    recent = (NOW - timedelta(days=1)).isoformat()
+    assert "T8" not in {r["thread"] for r in await reads.sessions_overview(P, 50, 0, from_ts=recent)}
+
+
 def test_deletes_keep_the_rollup_in_step(store):
     from tracely.infrastructure.spans import pg_deletes, writer
     from tracely.infrastructure.spans.score_writer import ScoreWriter

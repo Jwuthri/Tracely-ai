@@ -332,7 +332,24 @@ Each needs a line in the release notes and a test that pins the new rule.
 7. **Thread metadata takes the latest turn's value** when turns disagree on a key. ClickHouse kept an
    arbitrary one. The copy's verifier compares metadata keys only, for that reason.
 8. **A trace is dated once, by its first span** (`daily_trace_failures`, ops daily). ClickHouse
-   counted a trace that crosses midnight UTC on both days. The verifier allows ±1%.
+   counted a trace that crosses midnight UTC on both days. The verifier allows ±1%. (The
+   ClickHouse twin now does the same — see 9.)
+9. **One time-window rule, in both stores: a trace belongs to the window its first span started
+   in, and everything it shows is the whole trace.** Postgres: `traces.ts_min` in the window
+   (`traces_start` index); span-level reads (ops per model, slowest spans) take the spans of those
+   traces. ClickHouse: `_started_in` in `async_reader.py` (a trace-level `HAVING min(start_time)`
+   subquery, plus `start_time >= from` as the partition prune). Applies to the traces list
+   (`sessions_overview` from/to), `traces_in_window`, `trace_failure_samples_in_window` (monitors),
+   `ops_metrics`, `daily_trace_failures` and `trace_failure_totals`. Before, ClickHouse kept a
+   trace when any of its spans started in the window and totalled only those spans, and Postgres
+   kept a trace that merely overlapped it (`ts_max >= from`). Chosen because each trace then falls
+   in exactly one window (no double counting across adjacent windows or days) and a row's numbers
+   are never a fragment of a trace. What moves: a trace that began before `from` drops out of the
+   window (it used to show in part on ClickHouse, whole on Postgres); a monitor's
+   `trace_failure_rate` samples traces that *started* in its last N minutes. Not covered by the
+   rule: `score_samples_in_window`, which windows scores by `created_at`. The ClickHouse subquery
+   cannot be pruned (proving a trace has no earlier span means reading older partitions); its cost
+   on a large project is unmeasured.
 
 ---
 

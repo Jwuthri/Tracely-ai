@@ -56,6 +56,29 @@ _SCORE_COLS = (
 # traces list's "Evals" toggle asks for.
 _REAL = "internal_kind = ''"
 
+
+def _started_in(lo: str | None, hi: str | None = None) -> str:
+    """` AND …` keeping only the spans of traces whose FIRST span started in `[lo, hi)`.
+
+    The one time-window rule, shared with the Postgres store (`ts_min`, design doc 14 §5): a
+    trace belongs to the window it started in, and everything it shows is the whole trace. Read
+    per span instead, a trace straddling `lo` was listed with only its later spans' turns, tokens
+    and cost, and one crossing midnight was counted on two days.
+
+    `start_time >= lo` is a valid partition prune (no span of such a trace starts earlier). The
+    subquery is not pruned — deciding that a trace has no span before `lo` means reading its older
+    ones — so it reads the project's `trace_id`/`start_time`/`is_deleted` columns across every
+    partition, under FINAL like every events read. Its cost on a large project is unmeasured.
+    `hi` bounds only the trace's start: its later spans may run past the window."""
+    bounds = [f"min(start_time) >= {lo}"] if lo else []
+    bounds += [f"min(start_time) < {hi}"] if hi else []
+    prune = f" AND start_time >= {lo}" if lo else ""
+    return (
+        f"{prune} AND trace_id IN (SELECT trace_id FROM events FINAL "
+        f"WHERE project_id = {{p:String}} AND is_deleted = 0 "
+        f"GROUP BY trace_id HAVING {' AND '.join(bounds)})"
+    )
+
 # A TRACE's agent — the SQL twin of `domain.traces.spans.root_span`, and what the traces list's
 # conversation-level Agent column, the per-agent reads below and every agent-scoped feature key off.
 # The `is_app_root` half is load-bearing, not tidiness: a run Tracely drove through `traceparent`
@@ -220,9 +243,9 @@ async def traces_in_window(project_id: str, days: int) -> int:
     client = await get_async_client()
     res = await client.query(
         "SELECT countDistinct(trace_id) FROM events FINAL "
-        "WHERE project_id = {p:String} "
-        "AND start_time >= now() - toIntervalDay({d:UInt32}) "
-        f"AND env != 'ci' AND {_REAL}",
+        "WHERE project_id = {p:String}"
+        + _started_in("now() - toIntervalDay({d:UInt32})")
+        + f" AND env != 'ci' AND {_REAL}",
         parameters={"p": project_id, "d": days},
     )
     rows = res.result_rows
@@ -296,9 +319,9 @@ async def trace_failure_samples_in_window(
         # traces, at `env='prod'`, roughly ONE PER GRADED TRACE. Without this they land in the
         # denominator carrying no scores — so they all read PASS, the sample count doubles and the
         # measured failure rate halves. A monitor set to fire at 20% would need 40% real failures.
-        f"  WHERE project_id = {{p:String}} AND env != 'ci' AND {_REAL} "
-        "  AND start_time >= now() - toIntervalMinute({w:UInt32}) "
-        "  GROUP BY trace_id"
+        f"  WHERE project_id = {{p:String}} AND env != 'ci' AND {_REAL}"
+        + _started_in("now() - toIntervalMinute({w:UInt32})")
+        + "  GROUP BY trace_id"
         "), trace_verdict AS ( "
         "  SELECT trace_id, maxIf(1, verdict = 'FAIL' AND name NOT IN {adv:Array(String)}) AS fail "
         f"  FROM scores FINAL WHERE project_id = {{p:String}} AND {_ONLINE} "
@@ -524,8 +547,8 @@ async def sessions_overview(
     `include_internal` adds Tracely's own runs — an evaluation, a scenario — as ordinary rows,
     tagged with `internal_kind` so the table can mark them. Off by default: they are about the
     product, not the customer's agent, and unasked-for they double a project's trace list.
-    The optional time window bounds each trace's start_time INSIDE the per-trace subquery so
-    ClickHouse can prune by the `toYYYYMM(start_time)` partition. `advisory` excludes those
+    The optional time window keeps the traces whose first span started in it, whole
+    (`_started_in`); its lower bound also prunes the `toYYYYMM(start_time)` partitions. `advisory` excludes those
     evaluators' FAILs from the per-thread `failing` flag (see `_FAILING`). Content-less 1-turn
     threads (no input, no output, not failing) are dropped entirely — see the HAVING clause.
 
@@ -548,12 +571,19 @@ async def sessions_overview(
     # a row (a tombstone copies it); `is_deleted` is NOT, which is why it stays in WHERE.
     internal_prewhere = "" if include_internal else f"PREWHERE {_REAL} "
     params: dict = {"p": project_id, "n": max(limit, 0), "o": max(offset, 0), "adv": list(advisory)}
+    # A trace is in the window when its first span is (`_started_in`); its row is the whole trace.
+    # The page's text query reuses only the prune: it reads whole traces it already picked.
+    span_prune = ""
     if from_ts:
-        time_clause += " AND start_time >= parseDateTimeBestEffort({from:String})"
         params["from"] = from_ts
+        span_prune = " AND start_time >= parseDateTimeBestEffort({from:String})"
     if to_ts:
-        time_clause += " AND start_time < parseDateTimeBestEffort({to:String})"
         params["to"] = to_ts
+    if from_ts or to_ts:
+        time_clause = _started_in(
+            "parseDateTimeBestEffort({from:String})" if from_ts else None,
+            "parseDateTimeBestEffort({to:String})" if to_ts else None,
+        )
     agent_clause = ""
     if agent_id:
         agent_clause = "HAVING t_agent = {ag:String}"
@@ -644,7 +674,7 @@ async def sessions_overview(
         client,
         project_id,
         {t for r in rows if not r["internal_kind"] for t in (r["_first_trace"], r["_last_trace"])},
-        time_clause + internal_clause,
+        span_prune + internal_clause,
         params,
     )
     for d in rows:
@@ -1098,7 +1128,9 @@ async def ops_metrics(project_id: str, days: int) -> dict:
                        sum(arraySum(mapValues(usage_details)))        AS tokens,
                        sum(arraySum(mapValues(cost_details)))         AS cost
                 FROM events FINAL
-                WHERE project_id = {p:String} AND start_time >= subtractDays(now(), {d:UInt32}) AND internal_kind = ''
+                WHERE project_id = {p:String} AND internal_kind = ''"""
+            + _started_in("subtractDays(now(), {d:UInt32})")
+            + """
                 GROUP BY trace_id
             )
             GROUP BY d WITH ROLLUP ORDER BY d
@@ -1130,7 +1162,7 @@ async def ops_metrics(project_id: str, days: int) -> dict:
                        arraySum(mapValues(cost_details))                                 AS cost
                 FROM events FINAL
                 WHERE project_id = {{p:String}} AND model_id != '' AND {_REAL}
-                  AND start_time >= subtractDays(now(), {{d:UInt32}})
+                  {_started_in("subtractDays(now(), {d:UInt32})")}
             )
             GROUP BY model_id WITH ROLLUP ORDER BY calls DESC
             """,
@@ -1149,7 +1181,7 @@ async def ops_metrics(project_id: str, days: int) -> dict:
                    countIf(level = 'ERROR')      AS errors
             FROM (SELECT name, type, level, {_MS} AS ms FROM events FINAL
                   WHERE project_id = {{p:String}} AND {_REAL}
-                    AND start_time >= subtractDays(now(), {{d:UInt32}}))
+                    {_started_in("subtractDays(now(), {d:UInt32})")})
             GROUP BY name, type ORDER BY p95 DESC LIMIT 8
             """,
             parameters={"p": project_id, "d": days},
@@ -1219,18 +1251,19 @@ async def ops_metrics(project_id: str, days: int) -> dict:
 async def daily_trace_failures(
     project_id: str, days: int, advisory: Sequence[str] = ()
 ) -> list[dict]:
-    """Per-day trace + failing-trace counts, both dated by the trace's own start_time (so
-    failures<=traces); a trace 'failed' if it has any online EVAL FAIL on a non-advisory evaluator."""
+    """Per-day trace + failing-trace counts, each trace dated by its FIRST span (so it counts on
+    one day only, and failures<=traces); a trace 'failed' if it has any online EVAL FAIL on a
+    non-advisory evaluator."""
     client = await get_async_client()
     rows = (
         await client.query(
-            "SELECT toDate(start_time) AS d, uniqExact(trace_id) AS traces, "
-            "uniqExactIf(trace_id, trace_id IN ("
+            "SELECT d, count() AS traces, countIf(trace_id IN ("
             "  SELECT trace_id FROM scores FINAL WHERE project_id = {p:String} "
             f"  AND {_ONLINE} AND verdict = 'FAIL' AND name NOT IN {{adv:Array(String)}})) AS failures "
-            "FROM events FINAL "
-            "WHERE project_id = {p:String} AND start_time >= subtractDays(now(), {d:UInt32}) "
-            "AND internal_kind = '' "
+            "FROM (SELECT trace_id, toDate(min(start_time)) AS d FROM events FINAL "
+            "WHERE project_id = {p:String} AND internal_kind = ''"
+            + _started_in("subtractDays(now(), {d:UInt32})")
+            + " GROUP BY trace_id) "
             "GROUP BY d ORDER BY d",
             parameters={"p": project_id, "d": days, "adv": list(advisory)},
         )
@@ -1251,8 +1284,8 @@ async def trace_failure_totals(
             "  SELECT trace_id FROM scores FINAL WHERE project_id = {p:String} "
             f"  AND {_ONLINE} AND verdict = 'FAIL' AND name NOT IN {{adv:Array(String)}})) "
             "FROM events FINAL "
-            "WHERE project_id = {p:String} AND start_time >= subtractDays(now(), {d:UInt32}) "
-            "AND internal_kind = ''",
+            "WHERE project_id = {p:String} AND internal_kind = ''"
+            + _started_in("subtractDays(now(), {d:UInt32})"),
             parameters={"p": project_id, "d": days, "adv": list(advisory)},
         )
     ).result_rows
