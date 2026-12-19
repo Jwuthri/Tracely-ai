@@ -332,8 +332,8 @@ Each needs a line in the release notes and a test that pins the new rule.
 7. **Thread metadata takes the latest turn's value** when turns disagree on a key. ClickHouse kept an
    arbitrary one. The copy's verifier compares metadata keys only, for that reason.
 8. **A trace is dated once, by its first span** (`daily_trace_failures`, ops daily). ClickHouse
-   counted a trace that crosses midnight UTC on both days. The verifier allows ±1%. (The
-   ClickHouse twin now does the same — see 9.)
+   counted a trace that crosses midnight UTC on both days. The ClickHouse twin now does the
+   same (see 9), so the verifier compares daily counts exactly.
 9. **One time-window rule, in both stores: a trace belongs to the window its first span started
    in, and everything it shows is the whole trace.** Postgres: `traces.ts_min` in the window
    (`traces_start` index); span-level reads (ops per model, slowest spans) take the spans of those
