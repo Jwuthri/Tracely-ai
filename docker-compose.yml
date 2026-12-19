@@ -66,7 +66,7 @@ x-app-env: &app-env
   # one never carries all of them. ASSISTANT_MAX_TOOLS=0 turns selection off.
   ASSISTANT_TOOL_SELECTOR_MODEL: ${ASSISTANT_TOOL_SELECTOR_MODEL:-openai/gpt-6-luna}
   ASSISTANT_MAX_TOOLS: ${ASSISTANT_MAX_TOOLS:-8}
-  ASSISTANT_MAX_MODEL_CALLS: ${ASSISTANT_MAX_MODEL_CALLS:-12}
+  ASSISTANT_MAX_MODEL_CALLS: ${ASSISTANT_MAX_MODEL_CALLS:-50}
   # USD one conversation may spend of OUR credit, cumulative across its turns.
   ASSISTANT_BUDGET_USD: ${ASSISTANT_BUDGET_USD:-1.0}
   # Audits: seconds one worker tick may spend on a rollout before yielding to ingestion, and how
@@ -160,6 +160,9 @@ x-app-env: &app-env
   # Multi-tenant signup: off means the first registrant claims the deployment and everyone else
   # arrives by invite (the safe self-host default).
   ALLOW_PUBLIC_SIGNUP: ${ALLOW_PUBLIC_SIGNUP:-false}
+  # User ids (from /auth/me, comma-separated) allowed to read deployment-wide views such as the
+  # activation funnel. Blank = nobody outside dev mode.
+  OPERATOR_USER_IDS: ${OPERATOR_USER_IDS:-}
   # Agent endpoints / monitor webhooks on private addresses. Unset = allowed outside prod.
   ALLOW_PRIVATE_URLS: ${ALLOW_PRIVATE_URLS:-}
   # Scenario gates warn when an evaluator's mean falls this much vs the last green gate.
@@ -168,6 +171,61 @@ x-app-env: &app-env
   STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
   STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
   STRIPE_PRICE_PRO: ${STRIPE_PRICE_PRO:-}
+  # Everything below passes a config.py setting through, so a value set in .env reaches the
+  # containers (compose has no env_file here). Each key carries config.py's own default, except
+  # the bare keys the LLM concurrency comment names. Every Settings field must appear in this
+  # anchor: tests/test_compose_env.py fails otherwise.
+  # Ingest.
+  CLICKHOUSE_ASYNC_INSERT: ${CLICKHOUSE_ASYNC_INSERT:-1}
+  INGESTION_DELAY_SECONDS: ${INGESTION_DELAY_SECONDS:-0}
+  MAX_INGEST_BYTES: ${MAX_INGEST_BYTES:-16777216}
+  DEFAULT_AGENT_SLUG: ${DEFAULT_AGENT_SLUG:-default}
+  SEED_NEW_WORKSPACES: ${SEED_NEW_WORKSPACES:-true}
+  # Evaluation and LLM endpoints.
+  EVAL_LATENCY_BUDGET_MS: ${EVAL_LATENCY_BUDGET_MS:-60000}
+  EVAL_DEBOUNCE_SECONDS: ${EVAL_DEBOUNCE_SECONDS:-4}
+  OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}
+  LLM_JUDGE_BASE_URL: ${LLM_JUDGE_BASE_URL:-https://api.openai.com/v1}
+  AGENT_MODEL: ${AGENT_MODEL:-openai/gpt-6-luna}
+  # Failure intelligence. EMBEDDING_DIM must match the pgvector column the migrations created.
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+  EMBEDDING_DIM: ${EMBEDDING_DIM:-1024}
+  FI_UMAP_MIN_N: ${FI_UMAP_MIN_N:-50}
+  FI_MIN_CLUSTER_SIZE: ${FI_MIN_CLUSTER_SIZE:-2}
+  # Gates.
+  GATE_LATENCY_WARN_PCT: ${GATE_LATENCY_WARN_PCT:-25.0}
+  GATE_TOKENS_WARN_PCT: ${GATE_TOKENS_WARN_PCT:-25.0}
+  GATE_BLOCK_ON_WARNINGS: ${GATE_BLOCK_ON_WARNINGS:-false}
+  GATE_REQUIRE_FULL_COVERAGE: ${GATE_REQUIRE_FULL_COVERAGE:-false}
+  GATE_QUALITY_BLOCKS: ${GATE_QUALITY_BLOCKS:-true}
+  GATE_QUALITY_SCORE_NAME: ${GATE_QUALITY_SCORE_NAME:-tracely.run.quality}
+  GATE_SCENARIO_MIN_PASS_RATE: ${GATE_SCENARIO_MIN_PASS_RATE:-1.0}
+  GATE_SCENARIO_SPAN_GRACE_S: ${GATE_SCENARIO_SPAN_GRACE_S:-20}
+  # Scenarios and audits. Blank attacker models fall back to the workspace's default model.
+  ATTACKER_MODEL: ${ATTACKER_MODEL:-}
+  ATTACKER_JUDGE_MODEL: ${ATTACKER_JUDGE_MODEL:-}
+  ATTACKER_WEAKNESS_HINTS: ${ATTACKER_WEAKNESS_HINTS:-5}
+  AUDIT_LEASE_S: ${AUDIT_LEASE_S:-420}
+  AUDIT_STALE_S: ${AUDIT_STALE_S:-600}
+  AUDIT_ROLLOUT_TIMEOUT_S: ${AUDIT_ROLLOUT_TIMEOUT_S:-1800}
+  SANDBOX_LIFETIME_S: ${SANDBOX_LIFETIME_S:-3600}
+  SANDBOX_PROXY_URL: ${SANDBOX_PROXY_URL:-http://proxy.internal:3128}
+  # LLM concurrency limiter (off until provider.py is wired to it). The bare keys below reach the
+  # containers only when set in the shell or .env, because a compose default would count as set
+  # and config.py derives a value only for an unset key: MIN drops to MAX when MAX is below it,
+  # INITIAL is clamped between MIN and MAX, and LEASE_TTL_S equals AUDIT_LEASE_S. MIN/INITIAL/MAX
+  # are 10/20/100 with none set, 8/8/8 with only MAX=8, and 30/30/100 with only MIN=30.
+  LLM_CONCURRENCY_ENABLED: ${LLM_CONCURRENCY_ENABLED:-false}
+  LLM_CONCURRENCY_INITIAL:
+  LLM_CONCURRENCY_MIN:
+  LLM_CONCURRENCY_MAX:
+  LLM_CONCURRENCY_LEASE_TTL_S:
+  # Voice and auth.
+  VOICE_TOKEN_TTL_SECONDS: ${VOICE_TOKEN_TTL_SECONDS:-300}
+  VOICE_SESSIONS_PER_MINUTE: ${VOICE_SESSIONS_PER_MINUTE:-10}
+  SESSION_ISSUER: ${SESSION_ISSUER:-tracely}
+  PASSWORD_RESET_TTL_SECONDS: ${PASSWORD_RESET_TTL_SECONDS:-3600}
+  CLERK_JWKS_CACHE_SECONDS: ${CLERK_JWKS_CACHE_SECONDS:-600}
 
 services:
   # ── infra ────────────────────────────────────────────────────────────────

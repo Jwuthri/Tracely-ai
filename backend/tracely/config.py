@@ -96,6 +96,10 @@ class Settings(BaseSettings):
     # used to mint accounts. Hosted cloud turns it on — each signup gets its own personal
     # organization and workspace.
     allow_public_signup: bool = False
+    # Who may read deployment-wide views (the activation funnel): comma-separated user ids, as
+    # `/auth/me` returns them. Ids, not emails — an email can be registered by whoever gets there
+    # first. Empty = nobody, outside dev mode.
+    operator_user_ids: str = ""
     # Whether a workspace may point Tracely's outbound HTTP (agent endpoints, monitor webhooks) at
     # loopback/private/link-local addresses. Unset = allowed everywhere except prod, where the
     # worker shares a network with the datastores (see `infrastructure/net.py`).
@@ -541,6 +545,10 @@ class Settings(BaseSettings):
     @property
     def is_prod(self) -> bool:
         return self.tracely_env.lower() in ("prod", "production")
+
+    @property
+    def operator_ids(self) -> frozenset[str]:
+        return frozenset(i.strip() for i in self.operator_user_ids.split(",") if i.strip())
 
     @property
     def private_urls_allowed(self) -> bool:

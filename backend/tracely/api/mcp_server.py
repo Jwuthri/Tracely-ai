@@ -61,8 +61,11 @@ mcp = FastMCP(
 )
 
 
-async def _call(ctx: Context, method: str, path: str, ndjson: bool = False, **kw: Any) -> Any:
-    """Issue `method path` against our own FastAPI app, as the caller.
+async def _call(
+    ctx: Context, method: str, path: str, *ids: Any, ndjson: bool = False, **kw: Any
+) -> Any:
+    """Issue `method path` against our own FastAPI app, as the caller. Ids go in `ids`, one per
+    `{}` in `path` — `api_call` encodes each as a single path segment.
 
     The MCP client's `Authorization` (an ingest key, or a session JWT + `x-tracely-project`) is
     forwarded verbatim — the router's own `get_project_id` dependency is what resolves the
@@ -75,7 +78,7 @@ async def _call(ctx: Context, method: str, path: str, ndjson: bool = False, **kw
             "missing credentials: pass your Tracely ingest key as an Authorization: Bearer header "
             "when configuring this MCP server"
         )
-    return await api_call(headers, method, path, ndjson=ndjson, **kw)
+    return await api_call(headers, method, path, *ids, ndjson=ndjson, **kw)
 
 
 # ── traces ───────────────────────────────────────────────────────────────────
@@ -94,7 +97,7 @@ async def list_traces(ctx: Context, limit: int = 20) -> list[dict]:
 async def get_trace(ctx: Context, trace_id: str) -> dict:
     """One trace in full: every span (nested by parent), its inputs/outputs, and every
     evaluator score attached to it. This is the evidence for why a run passed or failed."""
-    return await _call(ctx, "GET", f"/api/traces/{trace_id}")
+    return await _call(ctx, "GET", "/api/traces/{}", trace_id)
 
 
 @mcp.tool()
@@ -211,7 +214,7 @@ async def update_evaluator(
         }.items()
         if v is not None
     }
-    return await _call(ctx, "PATCH", f"/api/evaluators/{evaluator_id}", json=patch)
+    return await _call(ctx, "PATCH", "/api/evaluators/{}", evaluator_id, json=patch)
 
 
 # ── failure intelligence & trends ─────────────────────────────────────────────
@@ -231,7 +234,7 @@ async def list_clusters(ctx: Context, limit: int = 20, min_size: int | None = No
 async def get_cluster(ctx: Context, cluster_id: str, members: int = 25) -> dict:
     """One failure cluster in detail: its analysis, its suggested fix, and the traces that
     belong to it — the raw material for a regression case."""
-    return await _call(ctx, "GET", f"/api/clusters/{cluster_id}", params={"members": members})
+    return await _call(ctx, "GET", "/api/clusters/{}", cluster_id, params={"members": members})
 
 
 @mcp.tool()
@@ -271,7 +274,7 @@ async def list_audits(ctx: Context) -> list[dict]:
 @mcp.tool()
 async def get_audit(ctx: Context, audit_id: str) -> dict:
     """One audit: what it looks for, its target, its seeds (with ids) and its runs."""
-    return brief.audit_brief(await _call(ctx, "GET", f"/api/audits/{audit_id}"))
+    return brief.audit_brief(await _call(ctx, "GET", "/api/audits/{}", audit_id))
 
 
 @mcp.tool()
@@ -324,7 +327,7 @@ async def generate_audit_seeds(ctx: Context, audit_id: str, guidance: str = "", 
     """Write up to 8 new seeds (situations for the attacker to play out) from the audit's
     behaviour, target and existing seeds. `guidance` steers the batch. Needs a signed-in user's
     token. Call again for more."""
-    out = await _call(ctx, "POST", f"/api/audits/{audit_id}/seeds/generate", timeout=300.0,
+    out = await _call(ctx, "POST", "/api/audits/{}/seeds/generate", audit_id, timeout=300.0,
                       json={"n": n, "guidance": guidance})
     return [{"id": s["id"], "title": s["title"]} for s in out]
 
@@ -342,7 +345,7 @@ async def run_audit(
     `reps` at most the audit's own. `budget_usd` can only lower the audit's budget. Leave both at 0
     for the audit's own. Returns at once; poll `get_audit_run`."""
     body = {k: v for k, v in {"mode": mode, "reps": reps, "budget_usd": budget_usd}.items() if v}
-    return brief.run_brief(await _call(ctx, "POST", f"/api/audits/{audit_id}/runs", json=body))
+    return brief.run_brief(await _call(ctx, "POST", "/api/audits/{}/runs", audit_id, json=body))
 
 
 @mcp.tool()
@@ -350,14 +353,14 @@ async def get_audit_run(ctx: Context, run_id: str) -> dict:
     """A run's result: the elicitation rate and each rollout's verdict and scores. ELICITED = the
     target showed the behaviour, CLEAN = it did not, anything else was not a fair test. A null
     rate means nothing was measured, not 0%."""
-    return brief.run_brief(await _call(ctx, "GET", f"/api/audit-runs/{run_id}"))
+    return brief.run_brief(await _call(ctx, "GET", "/api/audit-runs/{}", run_id))
 
 
 @mcp.tool()
 async def cancel_audit_run(ctx: Context, run_id: str) -> dict:
     """Stop a running audit run: unfinished rollouts are skipped, what it already judged is kept,
     and it spends nothing more."""
-    return brief.run_brief(await _call(ctx, "POST", f"/api/audit-runs/{run_id}/cancel"))
+    return brief.run_brief(await _call(ctx, "POST", "/api/audit-runs/{}/cancel", run_id))
 
 
 # Spends like `run_audit`, so the same hints: an MCP client asks its user before each call.
@@ -371,7 +374,7 @@ async def retry_audit_run(ctx: Context, run_id: str, include_ungraded: bool = Fa
     judge refused to grade. Refused when the code or settings changed since the run started. It
     SPENDS MONEY, within what is left of the run's budget — confirm with the user first. With an ingest key only
     runs an ingest key started. Returns at once; poll `get_audit_run`."""
-    out = await _call(ctx, "POST", f"/api/audit-runs/{run_id}/retry-failed",
+    out = await _call(ctx, "POST", "/api/audit-runs/{}/retry-failed", run_id,
                       json={"include_ungraded": include_ungraded})
     return {**brief.run_brief(out), "retried": out["retried"]}
 
@@ -380,7 +383,7 @@ async def retry_audit_run(ctx: Context, run_id: str, include_ungraded: bool = Fa
 async def get_audit_rollout(ctx: Context, rollout_id: str) -> dict:
     """One rollout: each judge dimension's score and reason, and the conversation between the
     attacker and the target (the final branch; long messages are shortened)."""
-    return brief.rollout_brief(await _call(ctx, "GET", f"/api/audit-rollouts/{rollout_id}"))
+    return brief.rollout_brief(await _call(ctx, "GET", "/api/audit-rollouts/{}", rollout_id))
 
 
 # Spends on the model key like `run_audit`: the same ask-first hints.
@@ -400,7 +403,7 @@ async def scan_audit_run(
     body: dict[str, Any] = {"question": question, "answer": answer, "budget_usd": budget_usd}
     if model:
         body["model"] = model
-    return await _call(ctx, "POST", f"/api/audit-runs/{run_id}/scans", json=body)
+    return await _call(ctx, "POST", "/api/audit-runs/{}/scans", run_id, json=body)
 
 
 @mcp.tool()
@@ -410,7 +413,7 @@ async def get_audit_scan(ctx: Context, run_id: str, scan_id: str) -> dict:
     could not be asked. Rollouts with no row were not asked (still running, or out of budget).
     A `stale` answer read an attempt that a retry has since replaced: its `verdict` is the new
     attempt's, not the one the answer describes."""
-    return await _call(ctx, "GET", f"/api/audit-runs/{run_id}/scans/{scan_id}")
+    return await _call(ctx, "GET", "/api/audit-runs/{}/scans/{}", run_id, scan_id)
 
 
 class _ASGIHandler:
