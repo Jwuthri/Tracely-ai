@@ -301,7 +301,10 @@ class AuditService:
 
         cap = float(cfg["limits"]["budget_usd"])
         # A caller may ask for less than the audit's configured maximum, never more: an ingest
-        # key can start runs, and a leaked one must not be able to name its own budget.
+        # key can start runs, and a leaked one must not be able to name its own budget. NaN has
+        # to be refused outright: `min(nan, cap)` is nan, and no `spend >= nan` is ever true.
+        if budget_usd and not (math.isfinite(float(budget_usd)) and float(budget_usd) > 0):
+            raise AuditError("budget_usd must be a positive number of dollars")
         run_budget = min(float(budget_usd), cap) if budget_usd else cap
         n_reps = min(max(int(reps or cfg["limits"]["reps"]), 1), MAX_REPS)
         run = AuditRun(

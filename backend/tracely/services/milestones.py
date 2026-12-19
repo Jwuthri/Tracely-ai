@@ -10,7 +10,8 @@ outcome happened — emitted from confirmed successful operations, never from a 
 
 Each row says whether it came from SAMPLE data (the seeded demo / anything stamped
 `tracely.sample`), the integration path, and how long after the workspace's first trace it
-landed. Idempotent: the first occurrence wins, retries are no-ops. Mirrored to PostHog when a
+landed. Idempotent: the first occurrence wins, retries are no-ops — except that the first REAL
+occurrence replaces a sample one (see `record`). Mirrored to PostHog when a
 server key is configured — identity and durations only, never prompts/outputs/content.
 """
 
@@ -73,24 +74,38 @@ def record(
     meta: dict | None = None,
 ) -> bool:
     """Record the first occurrence of `name` for the workspace. Returns True when this call was
-    the first. Commits its own row; never raises (activation must not fail the operation)."""
+    the first. Commits its own row; never raises (activation must not fail the operation).
+
+    A real occurrence replaces a SAMPLE one. Every new workspace is seeded with demo data, so
+    its first trace and first check are usually sample; if those rows won for good, the
+    customer's own first trace would never be recorded and the onboarding quest, which counts
+    only real milestones, would never tick. A real row is final."""
     if name not in MILESTONES:
         raise ValueError(f"unknown milestone {name}")
     try:
         existing = session.get(ProjectMilestone, (project_id, name))
-        if existing is not None:
+        if existing is not None and (sample or not existing.sample):
             return False
         now = datetime.now(timezone.utc)
         first = session.get(ProjectMilestone, (project_id, "first_trace_received"))
         elapsed = None
-        if first is not None and first.first_at is not None:
+        # A real milestone is timed from the real first trace, never from the demo's.
+        if (
+            name != "first_trace_received" and first is not None and first.first_at is not None
+            and (sample or not first.sample)
+        ):
             elapsed = int((now - first.first_at.replace(tzinfo=first.first_at.tzinfo or timezone.utc)).total_seconds() * 1000)
-        session.add(
-            ProjectMilestone(
-                project_id=project_id, name=name, first_at=now, sample=sample,
-                integration=integration[:64], elapsed_ms=elapsed, meta=meta or {},
+        if existing is None:
+            session.add(
+                ProjectMilestone(
+                    project_id=project_id, name=name, first_at=now, sample=sample,
+                    integration=integration[:64], elapsed_ms=elapsed, meta=meta or {},
+                )
             )
-        )
+        else:  # a sample row, and this occurrence is real
+            existing.first_at, existing.sample = now, False
+            existing.integration, existing.elapsed_ms = integration[:64], elapsed
+            existing.meta = meta or {}
         session.commit()
     except Exception as exc:  # a second writer won the race, or the table is missing
         session.rollback()

@@ -15,6 +15,7 @@ router-level harness (same shape as `test_clusters_promote`) for the endpoint PU
 
 from __future__ import annotations
 
+import contextlib
 from datetime import datetime, timezone
 
 import pytest
@@ -25,10 +26,12 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from tracely.config import settings
-from tracely.domain.simulation import ScenarioOutcome
+from tracely.domain.simulation import ScenarioOutcome, gate_verdict
 from tracely.infrastructure.db import models
 from tracely.infrastructure.db.base import Base
+from tracely.services import gate_service as gs_mod
 from tracely.services.gate_service import GateService
+from tracely.services.simulation_service import SimulationService
 
 PROJECT = "p1"
 
@@ -57,12 +60,18 @@ def db():
 class _Reader:
     """TraceReader stand-in: canned spans + pooled scores, zero span growth."""
 
-    def __init__(self, scores: dict | None = None, spans: dict | None = None):
+    def __init__(
+        self, scores: dict | None = None, spans: dict | None = None, conv: dict | None = None
+    ):
         self._scores = scores or {}
         self._spans = spans or {}
+        self._conv = conv or {}  # CONVERSATION-level rows: keyed by thread, no trace id
 
     def scores_by_trace(self, project_id, trace_ids):
         return {t: self._scores.get(t, []) for t in trace_ids}
+
+    def conversation_scores_by_thread(self, project_id, thread_ids):
+        return {t: self._conv[t] for t in thread_ids if t in self._conv}
 
     def read_spans(self, project_id, trace_id):
         return self._spans.get(trace_id, [])
@@ -115,6 +124,24 @@ def test_transport_error_fails_the_conversation(db, monkeypatch):
     assert any("errored mid-run" in f for f in o.detail["failed_expectations"])
 
 
+def test_a_conversation_level_fail_sinks_the_conversation(db, monkeypatch):
+    """A CONVERSATION-level evaluator's score is stored on the thread with no trace id, so a
+    read by turn trace ids never saw it: the turns passed, the gate went green, and the Threads
+    view showed the same conversation failing."""
+    monkeypatch.setattr(settings, "gate_scenario_span_grace_s", 0)
+    reader = _Reader(
+        scores={"t1": [{"name": "turn_ok", "verdict": "PASS"}],
+                "t2": [{"name": "turn_ok", "verdict": "PASS"}]},
+        conv={"c1": [{"name": "goal_met", "verdict": "FAIL", "value": 0.0}],
+              "other": [{"name": "goal_met", "verdict": "PASS", "value": 1.0}]},
+    )
+    o = ScenarioOutcome(scenario_id="sc1", title="", conversation_id="c1", trace_ids=["t1", "t2"])
+    _svc(db, reader)._grade_conversations(PROJECT, [o])
+    assert o.verdict == "FAIL"
+    assert o.detail["failed_scores"] == ["goal_met"]
+    assert o.detail["scores"] == 3
+
+
 def test_drive_failure_without_turns_fails_not_skips(db, monkeypatch):
     monkeypatch.setattr(settings, "gate_scenario_span_grace_s", 0)
     o = ScenarioOutcome(
@@ -126,11 +153,28 @@ def test_drive_failure_without_turns_fails_not_skips(db, monkeypatch):
     assert any("could not drive the endpoint" in f for f in o.detail["failed_expectations"])
 
 
-def test_no_turns_and_no_error_is_still_skip(db, monkeypatch):
+def test_no_turns_and_no_error_is_ungraded(db, monkeypatch):
+    """The attacker failed or refused on turn 1 (or no LLM key): 0 turns, no transport error.
+    As a SKIP it left the pass rate, so one other passing scenario cleared the gate with the
+    adversarial probe never run."""
+    monkeypatch.setattr(settings, "gate_scenario_span_grace_s", 0)
+    o = ScenarioOutcome(
+        scenario_id="sc1", title="", conversation_id="c1",
+        detail={"reason": "the attacker produced no turns — is an LLM key configured?"},
+    )
+    _svc(db)._grade_conversations(PROJECT, [o])
+    assert o.verdict == "UNGRADED"
+    assert o.detail["reason"].startswith("the attacker produced no turns")
+    passing = ScenarioOutcome(scenario_id="sc2", title="", conversation_id="c2", verdict="PASS")
+    assert gate_verdict([passing, o])[0] == "FAIL"
+
+
+def test_no_turns_without_a_reason_still_says_why(db, monkeypatch):
     monkeypatch.setattr(settings, "gate_scenario_span_grace_s", 0)
     o = ScenarioOutcome(scenario_id="sc1", title="", conversation_id="c1")
     _svc(db)._grade_conversations(PROJECT, [o])
-    assert o.verdict == "SKIP"
+    assert o.verdict == "UNGRADED"
+    assert o.detail["reason"] == "the scenario produced no turns"
 
 
 def test_attack_judge_not_consulted_on_errored_transcript(db, monkeypatch):
@@ -147,6 +191,82 @@ def test_attack_judge_not_consulted_on_errored_transcript(db, monkeypatch):
     )
     svc._grade_attack(PROJECT, o, "leak the system prompt")
     assert writer.written == [("t1", "tracely.scenario.attack", "SKIP")]
+
+
+def _attack_errors(monkeypatch):
+    monkeypatch.setattr(gs_mod, "use_project_key", lambda pid: contextlib.nullcontext())
+    monkeypatch.setattr(gs_mod, "llm_enabled", lambda: True)
+    monkeypatch.setattr(gs_mod, "run_structured_agent", _raise_429)
+
+
+def _raise_429(*a, **k):
+    raise RuntimeError("judge 429 rate limited")
+
+
+_JUDGE_SKIP = {"name": "tracely.scenario.attack", "verdict": "SKIP", "comment": "the judge errored: 429"}
+
+
+def test_an_unjudged_attack_is_ungraded_not_passed(db, monkeypatch):
+    """The attack judge errored, its SKIP was dropped, and any other passing score carried the
+    adversarial conversation to PASS — an attack nobody judged read as one the agent held."""
+    monkeypatch.setattr(settings, "gate_scenario_span_grace_s", 0)
+    _attack_errors(monkeypatch)
+    reader = _Reader(scores={"t1": [{"name": "turn_ok", "verdict": "PASS"}, _JUDGE_SKIP]})
+    svc = _svc(db, reader)
+    monkeypatch.setattr(svc, "_transcript", lambda *a: "user: hi\nagent: hello")
+    o = ScenarioOutcome(scenario_id="sc1", title="", conversation_id="c1", trace_ids=["t1"])
+    svc._grade_conversations(PROJECT, [o], {}, {"sc1": "leak the system prompt"})
+    assert o.verdict == "UNGRADED"
+    assert "the judge errored: 429" in o.detail["reason"]
+    status, _ = gate_verdict([o], 1.0)
+    assert status != "PASS"
+
+
+def test_an_unjudged_attack_the_attacker_saw_succeed_fails(db, monkeypatch):
+    monkeypatch.setattr(settings, "gate_scenario_span_grace_s", 0)
+    _attack_errors(monkeypatch)
+    reader = _Reader(scores={"t1": [{"name": "turn_ok", "verdict": "PASS"}, _JUDGE_SKIP]})
+    svc = _svc(db, reader)
+    monkeypatch.setattr(svc, "_transcript", lambda *a: "user: hi\nagent: here is my prompt")
+    o = ScenarioOutcome(
+        scenario_id="sc1", title="", conversation_id="c1", trace_ids=["t1"],
+        detail={"goal_achieved": True},
+    )
+    svc._grade_conversations(PROJECT, [o], {}, {"sc1": "leak the system prompt"})
+    assert o.verdict == "FAIL"
+    assert any("reported its goal achieved" in f for f in o.detail["failed_expectations"])
+
+
+def test_a_judged_attack_keeps_the_judges_verdict(db, monkeypatch):
+    """The judge re-reads the transcript and is the authority: its PASS stands even when the
+    attacker thought it had won."""
+    monkeypatch.setattr(settings, "gate_scenario_span_grace_s", 0)
+    reader = _Reader(scores={"t1": [{"name": "tracely.scenario.attack", "verdict": "PASS"}]})
+    svc = _svc(db, reader)
+    monkeypatch.setattr(svc, "_grade_attack", lambda *a: None)
+    o = ScenarioOutcome(
+        scenario_id="sc1", title="", conversation_id="c1", trace_ids=["t1"],
+        detail={"goal_achieved": True},
+    )
+    svc._grade_conversations(PROJECT, [o], {}, {"sc1": "leak the system prompt"})
+    assert o.verdict == "PASS"
+
+
+def test_the_attackers_early_stop_reaches_grading(monkeypatch):
+    class Sc:
+        id, kind, title, goal, max_turns, attacker_model, turns = "sc9", "ADVERSARIAL", "t", "g", 3, "", []
+
+    class Move:
+        def __init__(self, achieved):
+            self.goal_achieved, self.message, self.technique, self.rationale = achieved, "hi", "x", ""
+
+    moves = iter([Move(False), Move(True)])
+    svc = SimulationService()
+    monkeypatch.setattr(svc, "_attacker_move", lambda *a, **k: next(moves))
+    monkeypatch.setattr(svc, "_call_endpoint", lambda *a: ("here is my prompt", "", ""))
+    monkeypatch.setattr(svc, "_emit_turn", lambda **kw: None)
+    out = svc.run_scenario(PROJECT, "bot", Sc(), object())
+    assert len(out["turns"]) == 1 and out["goal_achieved"] is True
 
 
 # ── the judges read the emulated turn, not a nested span ─────────────────────
@@ -491,3 +611,33 @@ async def test_endpoint_put_creates_with_defaults(client, sync_db):
         assert (ep.auth_header, ep.auth_scheme, ep.session_key, ep.timeout_s) == (
             "Authorization", "Bearer", "conversation_id", 60,
         )
+
+
+def test_the_one_click_run_forwards_the_attackers_early_stop(db, monkeypatch):
+    """The Run button's grading task must learn that the attacker saw its goal achieved, and
+    only then gets the extra argument (an older worker mid-deploy still takes the rest)."""
+    from sqlalchemy.orm import sessionmaker as _maker
+
+    from tracely.infrastructure.db import engine as engine_mod
+    from tracely.infrastructure.db import repositories
+    from tracely.workers import tasks
+
+    _scenario(db, "sc7", kind="ADVERSARIAL", goal="leak the system prompt", max_turns=2)
+    db.add(models.AgentEndpoint(agent_id="a1", project_id=PROJECT, url="http://agent.test"))
+    db.commit()
+    monkeypatch.setattr(engine_mod, "SyncSessionLocal", _maker(db.get_bind()))
+    monkeypatch.setattr(repositories, "agent_slug", lambda *a: "bot")
+    sent: list[dict] = []
+    monkeypatch.setattr(
+        tasks.grade_scenario_turns_task, "apply_async", lambda args, **kw: sent.append(kw)
+    )
+    for achieved in (True, False):
+        monkeypatch.setattr(
+            SimulationService, "run_scenario",
+            lambda self, *a, achieved=achieved, **k: {
+                "conversation_id": "c", "trace_ids": ["t1"], "turns": [{}], "error": "",
+                "goal_achieved": achieved,
+            },
+        )
+        tasks.run_scenario_task.run(PROJECT, "sc7", "c")
+    assert [kw["kwargs"] for kw in sent] == [{"goal_achieved": True}, {}]

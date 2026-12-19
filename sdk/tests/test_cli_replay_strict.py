@@ -67,7 +67,8 @@ def _run(monkeypatch, cases: list[dict], **flags) -> tuple[int, dict]:
         **{
             "api": "http://x", "key": "k", "web_url": "", "agent": "planner",
             "entrypoint": "fake_agent:run", "cmd": None, "live": False, "lenient": False,
-            "env": "ci", "sha": "", "pr": None, "github": False, "no_github": True, **flags,
+            "env": "ci", "sha": "", "pr": None, "github": False, "no_github": True,
+            "status_context": cli.STATUS_CONTEXT, **flags,
         }
     )
     return cli.cmd_replay(args), captured
@@ -165,6 +166,7 @@ def test_cmd_path_records_failed_commands_and_polls_by_run(monkeypatch, capsys):
     args = argparse.Namespace(
         api="http://x", key="k", web_url="", agent="planner", entrypoint=None, live=False, lenient=False,
         env="ci", sha="", pr=None, github=False, no_github=True, run_id=None, cmd_timeout=5, timeout=1,
+        status_context=cli.STATUS_CONTEXT,
         cmd='[ "$TRACELY_INPUT" = "a" ] && [ -n "$TRACELY_RUN_ID" ]',  # exits 1 for case b
     )
     code = cli.cmd_replay(args)
@@ -187,5 +189,5 @@ def test_case_flag_replays_one_case_and_scopes_the_gate(monkeypatch, capsys):
     assert cli.cmd_replay(argparse.Namespace(**{
         "api": "http://x", "key": "k", "web_url": "", "agent": "planner", "entrypoint": "fake_agent:run",
         "cmd": None, "live": False, "lenient": False, "env": "ci", "sha": "", "pr": None, "github": False,
-        "no_github": True, "case": "nope",
+        "no_github": True, "case": "nope", "status_context": cli.STATUS_CONTEXT,
     })) == 2

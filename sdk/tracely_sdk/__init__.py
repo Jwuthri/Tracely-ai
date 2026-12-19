@@ -125,7 +125,8 @@ class ReplayReport:
     `mode`: "live" (no bundle) · "recorded" (strict) · "lenient" (legacy fall-through).
     `served` every call answered from the recording; `unused` recorded calls the run never asked
     for (divergence: a different path, or a provider that went live); `diverged` calls served in
-    order despite an input mismatch; `live` calls that ran for real (lenient only); `errors` the
+    order despite an input mismatch; `live` calls that ran for real (a lenient miss, or a
+    streaming provider call, which is never replayed); `errors` the
     strict misses that were raised; `providers` which SDK create-methods were patched."""
 
     mode: str = "live"
@@ -1278,6 +1279,13 @@ def set_usage(
     cached_tokens: int | None = None,
     cache_write_tokens: int | None = None,
 ) -> None:
+    """Token counts, under the OTel convention: `input_tokens` and `output_tokens` are TOTALS, and
+    the other three are breakdowns of them. `thinking_tokens` is the reasoning part of
+    `output_tokens` (as OpenAI and Anthropic report it), so on a GENERATION pass the total output,
+    reasoning included: cost is priced from `output_tokens`, never from the breakdown. On a
+    `thinking()` span, `thinking_tokens` are that step's own output and the only count read from
+    it: priced at the span's `model`, counted but not priced without one. Put reasoning tokens on
+    the THINKING span OR inside a GENERATION's `output_tokens`, never both, or they are billed twice."""
     if input_tokens is not None:
         span.set_attribute("gen_ai.usage.input_tokens", int(input_tokens))
     if output_tokens is not None:
@@ -1630,6 +1638,12 @@ def _serve_fixture(
     before any span opens, so the agent's code sees the failure exactly where it called the SDK."""
     store = _fixtures.get()
     if not store:
+        return False, None
+    if kwargs.get("stream"):
+        # Streaming is not replayed (README, "Streaming: no"): a reconstructed response is not an
+        # iterator of chunks, so serving one broke the agent with a TypeError, and a strict miss
+        # raised where the docs promise a live call. It goes live, and the report says so.
+        store["report"].live.append(f"llm:{model} (stream)")
         return False, None
     inp = input_extractor(kwargs)
     entry = _pop_fixture("llm", model, inp)

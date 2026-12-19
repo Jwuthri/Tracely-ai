@@ -403,6 +403,59 @@ def test_evaluation_refuses_a_trace_that_is_itself_a_recording(monkeypatch):
     assert svc.evaluate_trace("p1", "rec-1") == {"scores": 0, "skipped": "internal"}
 
 
+class _ColumnsOnlyClient:
+    """Answers a SELECT with exactly the columns it names, from one stored row that IS an eval
+    recording. Unlike a hand-built fake reader, a column the real list forgets is simply absent."""
+
+    ROW = {"span_id": "s1", "parent_span_id": "", "type": "SPAN", "name": "eval",
+           "internal_kind": "eval", "trace_id": "rec-1", "conversation_id": "", "agent_id": ""}
+
+    def __init__(self):
+        self.sql: list[str] = []
+
+    def _names(self, sql):
+        import re
+
+        cols = sql.split("SELECT", 1)[1].split("FROM", 1)[0].split(",")
+        return [re.split(r"\s+AS\s+", c.strip())[-1].strip() for c in cols]
+
+    def query(self, sql, parameters=None):  # clickhouse-connect shape
+        names = self._names(sql)
+        row = [self.ROW.get(n) for n in names]
+
+        class _Res:
+            column_names = names
+            result_rows = [row]
+
+        return _Res()
+
+    def pg_query(self, sql, params=None):  # spans._pg.query shape: list of dicts
+        return [{n: self.ROW.get(n) for n in self._names(sql)}]
+
+
+def test_the_guard_fires_through_the_real_clickhouse_column_list():
+    """Layer 2 only works if the span reads return `internal_kind`. Neither store selected it, so
+    the guard above was dead outside its own fake: a manual run graded recordings and their FAILs
+    inflated the project's failure counts."""
+    from tracely.infrastructure.clickhouse.trace_reader import TraceReader
+    from tracely.services.evaluation_service import EvaluationService
+
+    svc = EvaluationService(
+        trace_reader=TraceReader(client=_ColumnsOnlyClient()), score_writer=object()
+    )
+    assert svc.evaluate_trace("p1", "rec-1", specs=[]) == {"scores": 0, "skipped": "internal"}
+
+
+def test_the_guard_fires_through_the_real_postgres_column_list(monkeypatch):
+    from tracely.infrastructure.spans import _pg
+    from tracely.infrastructure.spans.trace_reader import TraceReader
+    from tracely.services.evaluation_service import EvaluationService
+
+    monkeypatch.setattr(_pg, "query", lambda sql, params=None, **kw: _ColumnsOnlyClient().pg_query(sql))
+    svc = EvaluationService(trace_reader=TraceReader(), score_writer=object())
+    assert svc.evaluate_trace("p1", "rec-1", specs=[]) == {"scores": 0, "skipped": "internal"}
+
+
 def test_the_root_is_labelled_by_the_columns_it_ran():
     """The run root belongs to no single column, so without this its Agent cell is the only blank
     one in the recording — or worse, the `default` fallback agent, which produced none of it."""

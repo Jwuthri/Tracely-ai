@@ -13,6 +13,9 @@ const ClerkUserButton =
   MODE === "clerk"
     ? dynamic(() => import("@clerk/nextjs").then((m) => ({ default: m.UserButton })), { ssr: false })
     : null;
+// Clerk's org switcher: the only way to change Clerk org, since the token decides it.
+const ClerkOrgSwitcher =
+  MODE === "clerk" ? dynamic(() => import("./ClerkOrgSwitcher"), { ssr: false }) : null;
 
 export function AccountMenu({ me }: { me: Me | null }) {
   const router = useRouter();
@@ -96,6 +99,11 @@ export function AccountMenu({ me }: { me: Me | null }) {
 
   return (
     <div className="relative">
+      {ClerkOrgSwitcher && (
+        <div className="mb-2">
+          <ClerkOrgSwitcher />
+        </div>
+      )}
       <button
         onClick={() => setOpen((v) => !v)}
         className="flex w-full items-center justify-between rounded-lg border border-line bg-ink-800 px-3 py-2 text-left transition-colors hover:border-line-bright"

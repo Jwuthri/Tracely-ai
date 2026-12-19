@@ -159,12 +159,19 @@ jobs:
 No checkout, no Python setup, no agent code — the action installs the CLI and Tracely calls your
 endpoints. `mode: gate` switches it to grading CI traces you already emitted, and needs an `agent`.
 
+Every run posts the same status context and edits the same comment, so in a **matrix** (one job
+per agent or mode) the last job to finish replaces the others' result — a red gate can turn
+green. Give each job its own `--status-context` (action input `status-context`,
+env `TRACELY_STATUS_CONTEXT`), e.g. `tracely/simulate/${{ matrix.agent }}`, and mark each one
+as required. `simulate --agent a,b` in a single job needs none of this: it posts one combined result.
+
 ## Configuration
 
 Flags or environment: `TRACELY_API`, `TRACELY_KEY`, `TRACELY_AGENT` (comma-separated for
 `simulate`; `--all` overrides it), `TRACELY_GATE_ENV`, `TRACELY_WEB_URL`, `GITHUB_TOKEN`. Outside
 GitHub Actions the git ref falls back to `GIT_REF`. `--dry-run` prints the GitHub calls instead of
-sending them; `--no-github` never touches GitHub even inside Actions.
+sending them; `--no-github` never touches GitHub even inside Actions; `--status-context`
+(`TRACELY_STATUS_CONTEXT`) names the commit status and its comment (default `tracely/regression-gate`).
 
 A `replay --cmd "…"` subprocess inherits `TRACELY_INPUT` (the case's recorded input) plus
 `TRACELY_API`, `TRACELY_KEY` and `TRACELY_ENV` — so the command can emit its trace without

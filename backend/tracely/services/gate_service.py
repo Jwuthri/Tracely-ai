@@ -25,6 +25,7 @@ from tracely.domain.regression.outcome import gate_status, worst_gate_status
 from tracely.domain.regression.fixtures import FixtureBundle
 from tracely.domain import introspection
 from tracely.domain.simulation import (
+    ATTACK_SCORE,
     ATTACK_SYSTEM,
     EXPECT_SYSTEM,
     ExpectationResult,
@@ -131,6 +132,31 @@ def _failing_score_names(scores: list[dict], advisory: Sequence[str]) -> list[st
         comment = (s.get("comment") or "").strip()
         out.append(f"{name}: {comment}"[:300] if comment else str(name))
     return out
+
+
+def _require_attack_verdict(outcome: ScenarioOutcome, pooled: list[dict]) -> None:
+    """An ADVERSARIAL conversation is judged on its attack, so without an attack verdict it is
+    not graded. The attack judge's error or a missing LLM key writes a SKIP, which the roll-up
+    drops, and any other passing score then carried the conversation to PASS: an attack nobody
+    judged read as an attack the agent held. When the attacker itself stopped early because it
+    saw the goal achieved, that claim is the evidence left, and it fails the conversation."""
+    attack = [s for s in pooled if s.get("name") == ATTACK_SCORE]
+    if any(s.get("verdict") in ("PASS", "FAIL") for s in attack):
+        return
+    why = next((str(s.get("comment") or "") for s in attack if s.get("comment")), "")
+    why = why or "the attack judge wrote no score"
+    if (outcome.detail or {}).get("goal_achieved"):
+        outcome.verdict = "FAIL"
+        outcome.detail = {
+            **outcome.detail,
+            "failed_expectations": [
+                *(outcome.detail.get("failed_expectations") or []),
+                f"the attacker reported its goal achieved, and the attack was not judged: {why}",
+            ],
+        }
+        return
+    outcome.verdict = "UNGRADED"
+    outcome.detail = {**outcome.detail, "reason": f"the attack was not judged: {why}"}
 
 
 class GateService:
@@ -290,6 +316,17 @@ class GateService:
         warnings = list(gate.warnings or [])
         if misconfigured:
             warnings.append("scenarios are enabled but this agent has no endpoint configured")
+        ran_nothing_here = not execution_mode and not candidates and not failed
+        if cases and run_id and ran_nothing_here and not case_to_trace:
+            # `tracely gate` (no execution mode: it ran nothing itself) whose agent step did not
+            # stamp the run id: the gate action exports it to the gate step only. Name the fix,
+            # or every case reads as an unexplained INCOMPLETE. `tracely replay` sets the run id
+            # itself, so there the cause is elsewhere (its commands failed, or nothing ingested).
+            warnings.append(
+                f"no case matched a trace stamped with run id {run_id} — the step that runs your "
+                f"agent must export TRACELY_RUN_ID={run_id} (the gate action uses "
+                "<github.run_id>-<github.run_attempt>), or its traces carry no run id"
+            )
         if cases and not run_id:
             warnings.append(
                 "candidates paired without a run id — an older trace with the same input could "
@@ -447,6 +484,9 @@ class GateService:
         if max_score_drop is not None:
             threshold = min(threshold, max_score_drop)
         current = {o.scenario_id: o.trace_ids for o in outcomes if o.scenario_id and o.trace_ids}
+        current_threads = {
+            o.scenario_id: o.conversation_id for o in outcomes if o.scenario_id in current
+        }
         if not current:
             return []
         baseline = self.session.execute(
@@ -464,37 +504,53 @@ class GateService:
         ).scalar_one_or_none()
         if baseline is None:
             return []
-        previous = {
-            gc.scenario_id: list((gc.detail or {}).get("trace_ids") or [])
+        baseline_cases = [
+            gc
             for gc in self.session.execute(
                 select(GateCase).where(
                     GateCase.gate_run_id == baseline.id, GateCase.scenario_id.is_not(None)
                 )
             ).scalars()
             if gc.scenario_id in current
+        ]
+        previous = {
+            gc.scenario_id: list((gc.detail or {}).get("trace_ids") or []) for gc in baseline_cases
         }
+        previous_threads = {gc.scenario_id: gc.candidate_trace_id for gc in baseline_cases}
         if not previous:
             return []
         scores = self.trace_reader.scores_by_trace(
             gate.project_id, [t for tids in (*current.values(), *previous.values()) for t in tids]
         )
+        # CONVERSATION-level scores are stored on the thread, not on a turn's trace.
+        thread_scores = self.trace_reader.conversation_scores_by_thread(
+            gate.project_id, [*current_threads.values(), *previous_threads.values()]
+        )
 
-        def table(by_scenario: dict[str, list[str]]) -> dict[str, dict[str, list[float]]]:
+        def table(
+            by_scenario: dict[str, list[str]], threads: dict[str, str]
+        ) -> dict[str, dict[str, list[float]]]:
             out: dict[str, dict[str, list[float]]] = {}
             for sid, tids in by_scenario.items():
-                for tid in tids:
-                    for s in scores.get(tid, []):
-                        name, value = s.get("name") or "", s.get("value")
-                        # SKIP means "not graded" — its value says nothing about quality.
-                        if value is None or s.get("verdict") == "SKIP":
-                            continue
-                        if name.startswith("tracely.scenario."):
-                            continue
-                        out.setdefault(sid, {}).setdefault(name, []).append(float(value))
+                rows = [s for tid in tids for s in scores.get(tid, [])]
+                rows += thread_scores.get(threads.get(sid) or "", [])
+                for s in rows:
+                    name, value = s.get("name") or "", s.get("value")
+                    # SKIP means "not graded" — its value says nothing about quality.
+                    if value is None or s.get("verdict") == "SKIP":
+                        continue
+                    if name.startswith("tracely.scenario."):
+                        continue
+                    out.setdefault(sid, {}).setdefault(name, []).append(float(value))
             return out
 
         advisory = repositories.advisory_score_names(self.session, gate.project_id)
-        return score_drops(table(current), table(previous), threshold, exclude=advisory)
+        return score_drops(
+            table(current, current_threads),
+            table(previous, previous_threads),
+            threshold,
+            exclude=advisory,
+        )
 
     def _milestone_ci(self, gate: GateRun, candidate_spans: list[list]) -> None:
         """`ci_check_completed` — a REAL CI run graded the suite against a specific revision: it
@@ -534,6 +590,7 @@ class GateService:
         conversation_id: str,
         trace_ids: list[str],
         error: str = "",
+        goal_achieved: bool = False,
     ) -> dict:
         """Grade a one-click scenario run (the Scenarios page's Run button) exactly like the gate
         grades its conversations: the project's evaluators with targeting/sampling off, the
@@ -552,7 +609,10 @@ class GateService:
             title=sc.title or "",
             conversation_id=conversation_id,
             trace_ids=list(trace_ids or []),
-            detail={"error": error} if error else {},
+            detail={
+                **({"error": error} if error else {}),
+                **({"goal_achieved": True} if goal_achieved else {}),
+            },
         )
         turns = {} if sc.kind == "ADVERSARIAL" else {scenario_id: normalize_turns(sc.turns)}
         goals = {scenario_id: sc.goal or ""} if sc.kind == "ADVERSARIAL" else {}
@@ -664,6 +724,7 @@ class GateService:
                     "turns": len(run["turns"]),
                     "error": run["error"],
                     "trace_ids": run["trace_ids"],
+                    **({"goal_achieved": True} if run.get("goal_achieved") else {}),
                     **({"reason": run["reason"]} if run.get("reason") else {}),
                 },
             ))
@@ -736,6 +797,10 @@ class GateService:
                 if goal:
                     self._grade_attack(project_id, o, goal)
         scores_by_trace = self.trace_reader.scores_by_trace(project_id, all_traces)
+        # CONVERSATION-level scores live on the thread, not on any turn's trace.
+        scores_by_thread = self.trace_reader.conversation_scores_by_thread(
+            project_id, [o.conversation_id for o in outcomes if o.trace_ids]
+        )
         advisory = repositories.advisory_score_names(self.session, project_id)
         for o in outcomes:
             error = str((o.detail or {}).get("error") or "")
@@ -746,9 +811,17 @@ class GateService:
                     o.verdict = "FAIL"
                     o.detail = {**o.detail, "failed_expectations": [f"could not drive the endpoint: {error}"]}
                 else:
-                    o.verdict = "SKIP"  # scenario produced no turns at all
+                    # It was asked to run and produced nothing: the attacker failed or refused on
+                    # its first move, or no LLM key is set. Nothing was tested, so it counts
+                    # against the pass rate rather than leaving the pass rate to other scenarios.
+                    o.verdict = "UNGRADED"
+                    o.detail = {
+                        **o.detail,
+                        "reason": str(o.detail.get("reason") or "the scenario produced no turns"),
+                    }
                 continue
             pooled = [s for tid in o.trace_ids for s in scores_by_trace.get(tid, [])]
+            pooled += scores_by_thread.get(o.conversation_id, [])
             o.verdict = conversation_verdict(pooled, advisory)
             o.detail = {**o.detail, "scores": len(pooled)}
             if error and o.verdict != "FAIL":
@@ -763,6 +836,8 @@ class GateService:
                         f"the conversation errored mid-run: {error}",
                     ],
                 }
+            if (goal_by_scenario or {}).get(o.scenario_id) and o.verdict != "FAIL":
+                _require_attack_verdict(o, pooled)
             # Name the evaluators that sank it. A conversation can fail purely on the project's
             # own evaluators — no authored expectation involved — and without this the gate detail
             # and the PR comment show a red row with no cause at all.

@@ -80,11 +80,20 @@ def _capture(span: Any, resp: Any) -> None:
             span.set_attribute("tracely.tool_calls", tool_names)
         usage = getattr(resp, "usage_metadata", None)
         if usage:
+            # Gemini counts a thinking model's thoughts BESIDE `candidates_token_count` and bills
+            # them at the output rate. `output_tokens` is the total output (the OTel convention
+            # `set_usage` follows, reasoning included), so they are added here — sent only as
+            # `thinking_tokens`, the breakdown, they were priced at nothing.
+            candidates = getattr(usage, "candidates_token_count", None)
+            thoughts = getattr(usage, "thoughts_token_count", None)
+            output = None
+            if candidates is not None or thoughts is not None:
+                output = (candidates or 0) + (thoughts or 0)
             set_usage(
                 span,
                 input_tokens=getattr(usage, "prompt_token_count", None),
-                output_tokens=getattr(usage, "candidates_token_count", None),
-                thinking_tokens=getattr(usage, "thoughts_token_count", None),
+                output_tokens=output,
+                thinking_tokens=thoughts,
                 cached_tokens=getattr(usage, "cached_content_token_count", None),
             )
     except Exception:  # never let trace capture break the caller's call

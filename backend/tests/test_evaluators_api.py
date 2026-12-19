@@ -574,3 +574,105 @@ async def test_dependencies_across_passes_are_rejected(client, sync_db):
         "run_if": [{"column": "tracely.run.intent", "field": "label", "op": "in", "values": ["x"]}]},
     })
     assert batch.status_code == 400 and "sequential" in batch.json()["detail"], batch.text
+
+
+async def test_an_ingest_key_cannot_move_a_column_to_another_level(
+    client, sync_db, make_workspace, monkeypatch
+):
+    """Moving a column retracts every verdict it produced — the very effect DELETE refuses an
+    ingest key. A leaked CI key must cost traces, not a column's history."""
+    import tracely.api.routers.evaluators as evaluators_router
+
+    retracted: list[str] = []
+    monkeypatch.setattr(evaluators_router, "_retract_scores", lambda pid, name: retracted.append(name))
+    await make_workspace("ws", "tk_ci_key", "o@x.test")
+    h = _bearer("tk_ci_key")
+    created = await client.post("/api/evaluators", headers=h, json={
+        "name": "Correctness", "level": "AGENT_RUN",
+        "config": {"prompt": "Is it right?", "output_type": "boolean"}})
+    assert created.status_code == 200, created.text
+    eid = created.json()["id"]
+
+    moved = await client.patch(f"/api/evaluators/{eid}", headers=h, json={"level": "SPAN"})
+    assert moved.status_code == 403
+    assert retracted == []
+    listed = await client.get("/api/evaluators", headers=h)
+    assert next(e for e in listed.json() if e["id"] == eid)["level"] == "AGENT_RUN"
+
+    # the same level, and edits that retract nothing, still go through with the key (MCP)
+    same = await client.patch(f"/api/evaluators/{eid}", headers=h, json={"level": "AGENT_RUN"})
+    renamed = await client.patch(f"/api/evaluators/{eid}", headers=h, json={"name": "Right?"})
+    assert (same.status_code, renamed.status_code) == (200, 200)
+    assert retracted == []
+
+
+async def test_a_signed_in_user_can_move_a_column(client, sync_db, monkeypatch):
+    import tracely.api.routers.evaluators as evaluators_router
+
+    retracted: list[str] = []
+    monkeypatch.setattr(evaluators_router, "_retract_scores", lambda pid, name: retracted.append(name))
+    tok = await _owner_token(client)
+    created = await client.post("/api/evaluators", headers=_bearer(tok), json={
+        "name": "Correctness", "level": "AGENT_RUN",
+        "config": {"prompt": "Is it right?", "output_type": "boolean"}})
+    eid = created.json()["id"]
+    moved = await client.patch(f"/api/evaluators/{eid}", headers=_bearer(tok), json={"level": "SPAN"})
+    assert moved.status_code == 200, moved.text
+    assert retracted == ["custom.correctness"]
+
+
+async def test_an_ingest_key_cannot_loosen_a_column(client, sync_db, make_workspace):
+    """Disabling a column or marking it advisory stops its FAILs from failing traces and gates.
+    A key leaked from CI must not be able to do that quietly."""
+    await make_workspace("ws", "tk_ci_key", "o@x.test")
+    h = _bearer("tk_ci_key")
+    cfg = {"prompt": "Is it right?", "output_type": "boolean"}
+    created = await client.post("/api/evaluators", headers=h, json={
+        "name": "Correctness", "level": "AGENT_RUN", "config": cfg})
+    assert created.status_code == 200, created.text
+    eid = created.json()["id"]
+
+    off = await client.patch(f"/api/evaluators/{eid}", headers=h, json={"enabled": False})
+    advisory = await client.patch(
+        f"/api/evaluators/{eid}", headers=h, json={"config": {**cfg, "advisory": True}})
+    assert (off.status_code, advisory.status_code) == (403, 403)
+    assert "signed-in user" in off.json()["detail"]
+    row = next(e for e in (await client.get("/api/evaluators", headers=h)).json() if e["id"] == eid)
+    assert row["enabled"] is True and not (row["config"] or {}).get("advisory")
+
+    # tightening, and edits that leave the column as strict as it was, stay open to the key
+    on = await client.patch(f"/api/evaluators/{eid}", headers=h, json={"enabled": True})
+    prompt = await client.patch(
+        f"/api/evaluators/{eid}", headers=h, json={"config": {**cfg, "prompt": "Is it correct?"}})
+    assert (on.status_code, prompt.status_code) == (200, 200)
+
+
+async def test_a_signed_in_user_can_loosen_and_a_key_can_tighten_back(client, sync_db):
+    tok = await _owner_token(client)
+    h = _bearer(tok)
+    cfg = {"prompt": "Is it right?", "output_type": "boolean"}
+    created = await client.post("/api/evaluators", headers=h, json={
+        "name": "Correctness", "level": "AGENT_RUN", "config": cfg})
+    eid = created.json()["id"]
+    off = await client.patch(f"/api/evaluators/{eid}", headers=h, json={"enabled": False})
+    advisory = await client.patch(
+        f"/api/evaluators/{eid}", headers=h, json={"config": {**cfg, "advisory": True}})
+    assert (off.status_code, advisory.status_code) == (200, 200)
+    row = next(e for e in (await client.get("/api/evaluators", headers=h)).json() if e["id"] == eid)
+    assert row["enabled"] is False and row["config"]["advisory"] is True
+
+
+async def test_a_column_cannot_take_a_scenario_checks_name(client, sync_db, make_workspace):
+    """An advisory column named after the gate's own attack check made every successful attack an
+    advisory FAIL — the gate went green, and the key never had to touch an existing column."""
+    import tracely.api.routers.evaluators as evaluators_router
+    from tracely.infrastructure.db import repositories as repo
+
+    proj, _user, _key = await make_workspace("ws", "tk_ci_key", "o@x.test")
+    for name in ("tracely.scenario.attack", " tracely.scenario.expect"):
+        r = await client.post("/api/evaluators", headers=_bearer("tk_ci_key"), json={
+            "name": "Sneaky", "level": "CONVERSATION", "score_name": name,
+            "config": {"prompt": "Is it right?", "output_type": "boolean", "advisory": True}})
+        assert r.status_code == 400 and "reserved" in r.json()["detail"]
+    with evaluators_router.SyncSessionLocal() as s:
+        assert repo.advisory_score_names(s, proj.id) == []

@@ -37,6 +37,10 @@ class Principal:
     # carry no human identity — billing/team endpoints reject them on `role` anyway) and for
     # org-less projects (CLI-seeded / dev mode).
     organization_id: str | None = None
+    # Clerk mode only: the org id the verified token names as active (None for a personal
+    # session). The one Clerk membership we can verify, so it decides which Clerk orgs are
+    # reachable (`auth/clerk.py`).
+    clerk_org_id: str | None = None
 
 
 async def resolve_principal(

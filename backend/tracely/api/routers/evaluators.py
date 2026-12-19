@@ -17,12 +17,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from tracely.api.auth import get_project_id, require_user
+from tracely.api.auth import USER_ROLES, get_principal, get_project_id, require_user
+from tracely.auth import Principal
 from tracely.domain.evaluation import conditions, decision
 from tracely.domain.evaluation.evaluators import TEMPLATES
 from tracely.domain.evaluation.evaluators.llm_judge import OUTPUT_TYPES
 from tracely.domain.evaluation.generation import generate_evaluator_config
 from tracely.domain.evaluation.output_schema import model_from_json_schema
+from tracely.domain.simulation import SCENARIO_SCORE_PREFIX
 from tracely.domain.evaluation.template_resolver import (
     build_context,
     extract_template_variables,
@@ -461,6 +463,14 @@ async def create_evaluator(
         raise HTTPException(status_code=400, detail=f"kind must be one of {sorted(VALID_KINDS)}")
     if body.level not in VALID_LEVELS:
         raise HTTPException(status_code=400, detail=f"level must be one of {sorted(VALID_LEVELS)}")
+    if body.score_name.strip().startswith(SCENARIO_SCORE_PREFIX):
+        # The gate writes its own checks under this prefix and nothing guards those names from a
+        # column's flags: an advisory column named `tracely.scenario.attack` would turn every
+        # successful attack into an advisory FAIL, and the gate green.
+        raise HTTPException(
+            status_code=400,
+            detail=f"score names starting with {SCENARIO_SCORE_PREFIX!r} are reserved for scenario checks",
+        )
 
     config = _with_condition_deps(_stamp_advanced(body.config or {}))
     _validate_evaluator(body.kind, body.level, config)
@@ -481,8 +491,9 @@ async def create_evaluator(
 
 @router.patch("/evaluators/{evaluator_id}")
 async def update_evaluator(
-    evaluator_id: str, body: EvaluatorUpdate, project_id: str = Depends(get_project_id)
+    evaluator_id: str, body: EvaluatorUpdate, principal: Principal = Depends(get_principal)
 ) -> dict:
+    project_id = principal.project_id
     if body.level is not None and body.level not in VALID_LEVELS:
         raise HTTPException(status_code=400, detail=f"level must be one of {sorted(VALID_LEVELS)}")
 
@@ -506,6 +517,34 @@ async def update_evaluator(
                 patch.get("config", existing.config or {}), existing.score_name,
             )
             level_changed = "level" in patch and patch["level"] != existing.level
+            # Edits that delete a column's history or stop its FAILs from failing traces and
+            # gates need a signed-in user: a key leaked from CI must cost traces, not quietly
+            # loosen the gate. A move retracts every verdict the column produced (below), the
+            # effect DELETE refuses an ingest key for. Adding and tightening columns stays open
+            # to the key (MCP `update_evaluator`).
+            was_advisory = (existing.config or {}).get("advisory") is True
+            loosened = [
+                why
+                for why, hit in (
+                    ("changing an evaluator's level deletes its scores", level_changed),
+                    (
+                        "disabling an evaluator stops its FAILs from failing anything",
+                        patch.get("enabled") is False and existing.enabled,
+                    ),
+                    (
+                        "making an evaluator advisory stops its FAILs from failing anything",
+                        isinstance(patch.get("config"), dict)
+                        and patch["config"].get("advisory") is True
+                        and not was_advisory,
+                    ),
+                )
+                if hit
+            ]
+            if loosened and principal.role not in USER_ROLES:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"{'; '.join(loosened)}, so it needs a signed-in user, not an ingest key",
+                )
             e = repo.evaluator_update(s, project_id, evaluator_id, patch)
             return None if e is None else (_evaluator_dict(e), level_changed)
 

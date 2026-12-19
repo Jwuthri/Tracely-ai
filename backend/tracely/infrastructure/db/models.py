@@ -379,7 +379,8 @@ class EvaluationCase(Base):
 
 class ProjectMilestone(Base):
     """First-time activation outcomes per workspace (W6, migration 0036) — see
-    `services/milestones.py`. One row per (project, milestone); the first occurrence wins."""
+    `services/milestones.py`. One row per (project, milestone); the first occurrence wins, except
+    that the first real occurrence replaces a sample (seeded demo) one."""
 
     __tablename__ = "project_milestones"
 

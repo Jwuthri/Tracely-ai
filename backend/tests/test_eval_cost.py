@@ -6,6 +6,7 @@ and the Trends cost view. The actual OpenRouter `/models` fetch is mocked so tes
 
 from __future__ import annotations
 
+import pytest
 from pytest import approx
 
 from tracely.infrastructure.llm import provider
@@ -161,6 +162,35 @@ def test_openrouter_models_parses_pricing_from_catalog(monkeypatch):
     # Back-compat shim still returns name-only.
     names = provider._openrouter_model_names()
     assert names["openai/gpt-5.4-nano"] == "GPT-5.4 Nano"
+
+
+@pytest.mark.parametrize("stale", [None, {"x/y": {"name": "y"}}], ids=["cold", "stale-copy"])
+def test_a_failed_catalog_fetch_is_retried_after_a_cooldown(monkeypatch, stale):
+    """The 60 s cooldown after a failed fetch used to need a stale copy: with OpenRouter
+    unreachable since boot, every `resolve_rate` (one per ingested span batch) waited out its own
+    10 s timeout."""
+    import sys
+    import types
+
+    calls = []
+
+    def unreachable(*a, **kw):
+        calls.append(1)
+        raise RuntimeError("timed out")
+
+    fake_httpx = types.ModuleType("httpx")
+    fake_httpx.get = unreachable  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "httpx", fake_httpx)
+    clock = [1000.0]
+    monkeypatch.setattr(provider, "time", types.SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(provider, "_models_cache", {"ts": clock[0] - 2 * provider._MODELS_TTL_S, "by_id": stale})
+
+    for _ in range(5):
+        assert provider._openrouter_models() == (stale or {})
+    assert len(calls) == 1
+    clock[0] += 61
+    provider._openrouter_models()
+    assert len(calls) == 2
 
 
 # ── the curated dropdown vs the pricing table ────────────────────────────────

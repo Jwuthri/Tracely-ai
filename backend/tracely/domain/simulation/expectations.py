@@ -21,7 +21,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 # Score names the expectation checks write. Namespaced under `tracely.scenario.` so they read as
-# first-class evaluator columns next to the project's own scores.
+# first-class evaluator columns next to the project's own scores. The namespace is reserved: no
+# evaluator may take a name in it, or its flags (`advisory`) would apply to the gate's own checks.
+SCENARIO_SCORE_PREFIX = "tracely.scenario."
 TOOLS_SCORE = "tracely.scenario.tools"
 EXPECT_SCORE = "tracely.scenario.expect"
 

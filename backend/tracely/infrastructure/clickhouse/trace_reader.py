@@ -9,6 +9,7 @@ parameter shapes, so a schema change touches one file.
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import timezone
 from typing import Any, Iterable
 
 from clickhouse_connect.driver.client import Client
@@ -31,6 +32,9 @@ _SPAN_COLS = [
     "caller_agent_id", "callee_agent_id",
     # the span attribute map — replay execution evidence (`tracely.replay.*`) is read from it
     "metadata",
+    # non-empty on Tracely's own recordings (`domain/introspection.py`): `EvaluationService`
+    # refuses to grade a trace or thread whose spans carry it, so it must be read here.
+    "internal_kind",
     # per-span spend, summed in ClickHouse (same idiom as the ops readers) — the replay's
     # cost ticker reads these; harmless extras for every other _SPAN_COLS consumer.
     "toUInt64(arraySum(mapValues(usage_details))) AS tokens",
@@ -99,10 +103,14 @@ class TraceReader:
 
     def trace_generations(self, project_id: str, trace_id: str) -> list[tuple]:
         """`(input, output, start_time)` of one trace's GENERATION spans — the ingest-time
-        "Agent workflow" root fill (was raw SQL inside `IngestionService`)."""
+        "Agent workflow" root fill (was raw SQL inside `IngestionService`).
+
+        `start_time` is tz-aware UTC, as the Postgres store returns it and as a batch's own spans
+        carry it: the caller sorts stored and in-flight spans together, and Python refuses to
+        compare the naive UTC that clickhouse-connect returns by default with an aware time."""
         return [
-            tuple(r)
-            for r in self.client.query(
+            (i, o, st.replace(tzinfo=timezone.utc) if st.tzinfo is None else st)
+            for i, o, st in self.client.query(
                 "SELECT input, output, start_time FROM events FINAL PREWHERE trace_id = {t:String} "
                 "WHERE project_id = {p:String} AND is_deleted = 0 AND type = 'GENERATION'",
                 parameters={"t": trace_id, "p": project_id},
@@ -245,6 +253,29 @@ class TraceReader:
                 {"name": name, "verdict": verdict, "value": value, "comment": comment}
             )
         return dict(by_tid)
+
+    def conversation_scores_by_thread(
+        self, project_id: str, thread_ids: Iterable[str]
+    ) -> dict[str, list[dict]]:
+        """`{thread_id: [{name, verdict, value, comment}, ...]}` — the CONVERSATION-level scores
+        of each thread. Those rows are stored on the thread (`session_id`) with no trace id, so
+        `scores_by_trace` never returns them; the gate adds them to an emulated conversation's
+        pool so a conversation evaluator's FAIL reaches the verdict."""
+        uniq = sorted({t for t in thread_ids if t})
+        if not uniq:
+            return {}
+        rows = self.client.query(
+            "SELECT session_id, name, verdict, value, comment FROM scores FINAL "
+            "WHERE project_id = {p:String} AND evaluation_level = 'CONVERSATION' "
+            "AND session_id IN {t:Array(String)} AND is_deleted = 0",
+            parameters={"p": project_id, "t": uniq},
+        ).result_rows
+        by_thread: dict[str, list[dict]] = defaultdict(list)
+        for thread, name, verdict, value, comment in rows:
+            by_thread[thread].append(
+                {"name": name, "verdict": verdict, "value": value, "comment": comment}
+            )
+        return dict(by_thread)
 
     def span_count(self, project_id: str, trace_ids: Iterable[str]) -> int:
         """Total spans across `trace_ids`. The gate samples this to tell when a customer's own
