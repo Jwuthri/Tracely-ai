@@ -63,10 +63,10 @@ def ingest_otlp_blob(self, project_id: str, key: str, content_type: str) -> dict
             evaluate_run_task.apply_async(
                 (project_id, trace_id, gen), countdown=settings.eval_debounce_seconds
             )
-        # New spans for a conversation supersede any whole-thread pass already scheduled for it:
-        # that pass would grade this still-arriving turn (a request with no answer yet), chain it
-        # into the sequential judges and record it done — for good. Its own settle re-schedules.
-        for thread_id in result.get("conversation_ids", []):
+        # New spans for a thread supersede any whole-thread pass already scheduled for it: that
+        # pass would grade this still-arriving turn (a request with no answer yet), chain it into
+        # the sequential judges and record it done — for good. Its own settle re-schedules.
+        for thread_id in result.get("thread_ids", []):
             eval_debounce.bump(project_id, _CONV_KEY.format(thread=thread_id))
     except Exception as exc:  # transient failures -> retry with backoff
         log.warning("ingest_failed", key=key, error=str(exc))
@@ -517,6 +517,9 @@ def run_scenario_task(
             result.get("trace_ids") or [],
             result.get("error") or "",
         ),
+        # Sent only when set, so during a rolling deploy a worker that predates the argument
+        # still takes every other run.
+        kwargs={"goal_achieved": True} if result.get("goal_achieved") else {},
         countdown=settings.gate_scenario_span_grace_s,
     )
     return {
@@ -534,6 +537,7 @@ def grade_scenario_turns_task(
     scenario_id: str = "",
     trace_ids: list[str] | None = None,
     error: str = "",
+    goal_achieved: bool = False,
 ) -> dict:
     """Phase 2 of a one-click run: grade the conversation the drive produced.
 
@@ -554,7 +558,8 @@ def grade_scenario_turns_task(
         if scenario_id:
             with SyncSessionLocal() as s:
                 return GateService(s).grade_standalone_scenario(
-                    project_id, scenario_id, conversation_id, trace_ids or [], error=error
+                    project_id, scenario_id, conversation_id, trace_ids or [], error=error,
+                    goal_achieved=goal_achieved,
                 )
         return EvaluationService().evaluate_thread(project_id, conversation_id)
     except Exception as exc:

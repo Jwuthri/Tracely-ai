@@ -29,6 +29,7 @@ from tracely.config import settings
 from tracely.auth.tokens import (
     SHARE_KINDS,
     SHARE_TTL_SECONDS,
+    SharingDisabled,
     TokenError,
     issue_share,
     verify_share,
@@ -67,11 +68,11 @@ async def create_share(body: ShareBody, project_id: str = Depends(get_project_id
     """Mint a public link. Minting again returns a fresh token with a new expiry; earlier tokens
     keep working until theirs runs out or the subject is revoked."""
     kind, subject_id = _subject(body)
-    return {
-        "token": issue_share(project_id, subject_id, kind=kind),
-        "kind": kind,
-        "expires_in": SHARE_TTL_SECONDS,
-    }
+    try:
+        token = issue_share(project_id, subject_id, kind=kind)
+    except SharingDisabled as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+    return {"token": token, "kind": kind, "expires_in": SHARE_TTL_SECONDS}
 
 
 @router.post("/share/revoke")

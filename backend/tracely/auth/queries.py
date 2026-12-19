@@ -129,3 +129,27 @@ async def invitation_get(
             )
         )
     ).scalar_one_or_none()
+
+
+async def clerk_orgs_mirrored(
+    session: AsyncSession, organization_ids: list[str]
+) -> dict[str, set[str]]:
+    """For each organization, the Clerk org ids whose workspace it holds — the projects
+    provisioned from a Clerk org token (`source = 'clerk'`, `external_id` the Clerk org id).
+    Personal Clerk workspaces (`user:…`) and Tracely-native workspaces add nothing, so an org
+    missing from the result mirrors no Clerk org. Read from the projects, not the org's slug:
+    orgs backfilled by migration 0023 carry a generated slug."""
+    if not organization_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(Project.organization_id, Project.external_id).where(
+                Project.organization_id.in_(organization_ids), Project.source == "clerk"
+            )
+        )
+    ).all()
+    out: dict[str, set[str]] = {}
+    for org_id, external_id in rows:
+        if external_id and not external_id.startswith("user:"):
+            out.setdefault(org_id, set()).add(external_id)
+    return out

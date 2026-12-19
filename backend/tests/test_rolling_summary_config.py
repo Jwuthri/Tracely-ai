@@ -124,3 +124,30 @@ async def test_assistant_model_api_roundtrip(client, sync_db, monkeypatch):
 
     r = await client.put("/api/project/assistant-model", headers=h, json={"model": None})
     assert r.json()["custom"] is False and r.json()["model"] == "anthropic/claude-sonnet-5.5"
+
+
+async def test_an_unpriced_assistant_model_is_refused_on_our_credit(client, sync_db, monkeypatch):
+    """With no key of its own the workspace's assistant spends OURS, and the per-conversation
+    budget reads a model's price: `openrouter/auto` (price "-1") or an unlisted model costs 0.0 a
+    turn, so the budget never trips. Refused at save; a workspace's own key may pick anything."""
+    from tracely.infrastructure.llm import provider
+
+    monkeypatch.setattr(provider.settings, "openrouter_api_key", "sk-ours")
+    monkeypatch.setattr(provider.settings, "assistant_budget_usd", 1.0)
+    monkeypatch.setattr(provider, "_models_cache", {"ts": __import__("time").monotonic(), "by_id": {
+        "openrouter/auto": {"name": "Auto", "prompt_per_mtok": None, "completion_per_mtok": None},
+    }})
+    tok = await _owner_token(client)
+    h = {"Authorization": f"Bearer {tok}"}
+
+    for unpriced in ("openrouter/auto", "someone/not-in-the-catalog"):
+        r = await client.put("/api/project/assistant-model", headers=h, json={"model": unpriced})
+        assert r.status_code == 400, unpriced
+        assert "no known price" in r.json()["detail"]
+    r = await client.put("/api/project/assistant-model", headers=h, json={"model": "anthropic/claude-opus-5.5"})
+    assert r.status_code == 200, r.text
+
+    monkeypatch.setattr(provider, "_encrypted_key_for", lambda _p: "token")
+    monkeypatch.setattr(provider, "_decrypt_project_key", lambda _t: "sk-theirs")
+    r = await client.put("/api/project/assistant-model", headers=h, json={"model": "openrouter/auto"})
+    assert r.status_code == 200, r.text

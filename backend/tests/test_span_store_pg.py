@@ -240,3 +240,15 @@ def test_deletes_keep_the_rollup_in_step(store):
     writer.insert_events([_span("OLD", "o", start_time=NOW - timedelta(days=100))])
     assert pg_deletes.delete_expired([P], 90) == 1
     assert store.query_rows("SELECT count(*) FROM traces WHERE trace_id = 'OLD'")[0][0] == 0
+
+
+def test_a_failed_regrade_keeps_the_fail(store):
+    """The Postgres writer's upsert refuses to let an ERROR row replace a PASS/FAIL (H2)."""
+    from tracely.infrastructure.spans.score_writer import ScoreWriter
+
+    _seed(store)
+    ScoreWriter().write_eval_scores(P, "T1", "T1", [_Res("tool_ok", "ERROR")], thread_id="C")
+    ScoreWriter().write_eval_scores(P, "T1", "T1", [_Res("tool_ok", "SKIP")], thread_id="C")
+    ScoreWriter().write_eval_scores(P, "T1", "T1", [_Res("fresh", "ERROR")], thread_id="C")
+    got = dict(store.query_rows("SELECT name, verdict FROM scores WHERE trace_id = 'T1'"))
+    assert got["tool_ok"] == "FAIL" and got["fresh"] == "ERROR"

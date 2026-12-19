@@ -48,4 +48,8 @@ export type Member = {
   role: Role;
 };
 
-export type Session = { token: string };
+export type Session = {
+  token: string;
+  /** Clerk mode only: the org the token names as active ("" for a personal session). */
+  clerkOrgId?: string;
+};

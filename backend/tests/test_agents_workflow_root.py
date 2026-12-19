@@ -41,3 +41,30 @@ def test_other_roots_are_never_touched(monkeypatch):
     IngestionService._fill_agents_workflow_root("p", events)
     assert other["input"] is None and recorded["input"] == "hi"
     assert "tracely.io_source" not in other["metadata"]
+
+
+def test_stored_clickhouse_calls_mix_with_the_batch_without_crashing(monkeypatch):
+    """The batch's spans carry tz-aware start times; ClickHouse hands stored rows back naive
+    (clickhouse-connect's default `naive_utc`). Sorting the two together raised TypeError outside
+    the best-effort guard, so the whole batch failed and was dropped after its retries. This goes
+    through the real ClickHouse reader, so it fails if the reader's return shape drifts again."""
+    from datetime import datetime, timezone
+
+    from tracely.infrastructure.clickhouse.trace_reader import TraceReader
+
+    class _Res:
+        result_rows = [(json.dumps(USER), "", datetime(2026, 1, 1, 12, 0, 0))]  # naive, as stored
+
+    class _Client:
+        def query(self, *a, **kw):
+            return _Res()
+
+    reader = TraceReader(client=_Client())
+    monkeypatch.setattr(ingestion_service, "_stored_generations", reader.trace_generations)
+    later = _gen(2, [{"role": "user", "content": "follow-up"}], FINAL)
+    later["start_time"] = datetime(2026, 1, 1, 12, 0, 5, tzinfo=timezone.utc)
+    events = [_root(), later]
+    IngestionService._fill_agents_workflow_root("p", events)
+    root = events[0]
+    assert json.loads(root["input"]) == USER  # the stored call came first
+    assert json.loads(root["output"]) == FINAL

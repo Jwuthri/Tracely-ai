@@ -104,6 +104,7 @@ def _args(**over):
         agent="planner", agents=None, all_agents=False, env="ci", api="http://api.test", key="k",
         web_url="", pr=None, sha="deadbeef", github=False, no_github=True, token="",
         dry_run=True, min_pass_rate=None, max_score_drop=None, timeout=30,
+        status_context="tracely/regression-gate",
     )
     base.update(over)
     return argparse.Namespace(**base)
@@ -352,3 +353,80 @@ def test_github_call_passes_the_socket_timeout(monkeypatch):
 
     assert cli.GitHub("tok")._call("POST", "/repos/o/r/statuses/abc", {"state": "success"}) == {}
     assert calls.get("timeout") == cli._HTTP_TIMEOUT_S == 60
+
+
+# ── matrix jobs: one status context each ──────────────────────────────────────
+
+
+def _posted(monkeypatch, context):
+    """What `post_pr_check` sends GitHub for one run, by (method, path) → body."""
+    import argparse
+
+    from tracely_sdk import cli
+
+    calls: list[tuple[str, str, dict | None]] = []
+
+    def fake_call(self, method, path, body=None):
+        calls.append((method, path, body))
+        return []  # no prior comments
+
+    monkeypatch.setattr(cli.GitHub, "_call", fake_call)
+    args = argparse.Namespace(
+        token="t", github=True, no_github=False, dry_run=False, status_context=context
+    )
+    data = {"status": "FAIL", "passed": 0, "failed": 1, "skipped": 0, "agent": "planner",
+            "env": "ci", "cases": []}
+    cli.post_pr_check(args, [data], "", "o/r", "deadbeef", 7)
+    return calls
+
+
+def test_the_default_status_context_is_unchanged(monkeypatch):
+    """Customers mark `tracely/regression-gate` as a required check: renaming it would leave
+    their merges waiting on a check that never reports."""
+    from tracely_sdk import cli
+
+    calls = _posted(monkeypatch, cli.STATUS_CONTEXT)
+    status = next(b for m, p, b in calls if p.endswith("/statuses/deadbeef"))
+    comment = next(b for m, p, b in calls if m == "POST" and p.endswith("/issues/7/comments"))
+    assert status["context"] == "tracely/regression-gate"
+    assert comment["body"].startswith("<!-- tracely-gate -->")
+
+
+def test_each_matrix_job_keeps_its_own_status_and_comment(monkeypatch):
+    """Two CLI runs on one commit used to post the same context and edit the same comment, so the
+    last job to finish replaced a red result with a green one."""
+    from tracely_sdk import cli
+
+    a = _posted(monkeypatch, "tracely/simulate/planner")
+    b = _posted(monkeypatch, "tracely/simulate/support")
+    ctx = lambda calls: next(b["context"] for m, p, b in calls if p.endswith("/statuses/deadbeef"))  # noqa: E731
+    body = lambda calls: next(b["body"] for m, p, b in calls if m == "POST" and "/comments" in p)  # noqa: E731
+    assert ctx(a) == "tracely/simulate/planner" and ctx(b) == "tracely/simulate/support"
+    assert cli.comment_marker("tracely/simulate/planner") in body(a)
+    assert cli.comment_marker("tracely/simulate/planner") not in body(b)
+    assert cli.MARKER not in body(a)  # nor does it take over the default comment
+    assert "`tracely/simulate/planner` as a **required status check**" in body(a)
+
+
+def test_status_context_flag_parses_and_refuses_a_comment_breaker(monkeypatch):
+    import pytest
+
+    from tracely_sdk import cli
+
+    seen = {}
+    monkeypatch.setattr(cli, "cmd_simulate", lambda args: seen.setdefault("ctx", args.status_context) and 0)
+    cli.main(["simulate", "planner", "--status-context", "tracely/simulate/planner"])
+    assert seen["ctx"] == "tracely/simulate/planner"
+    with pytest.raises(SystemExit):
+        cli.main(["simulate", "planner", "--status-context", "x -->"])
+
+
+def test_a_bad_status_context_from_the_env_is_a_usage_error(monkeypatch, capsys):
+    import pytest
+
+    from tracely_sdk import cli
+
+    monkeypatch.setenv("TRACELY_STATUS_CONTEXT", "x -->")
+    with pytest.raises(SystemExit) as e:
+        cli.main(["simulate", "planner"])
+    assert e.value.code == 2 and "--status-context" in capsys.readouterr().err

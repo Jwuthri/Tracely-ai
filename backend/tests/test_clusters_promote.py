@@ -74,7 +74,7 @@ def promotable(monkeypatch):
     alive: set[str] = set()
     tried: list[str] = []
 
-    def fake_promote(self, project_id, trace_id, title=None):
+    def fake_promote(self, project_id, trace_id, title=None, created_by="ui"):
         tried.append(trace_id)
         if trace_id not in alive:
             raise NotFound("trace not found")
@@ -164,6 +164,76 @@ async def test_all_traces_gone_explains_why(client, sync_db, promotable):
         assert s.get(models.FailureCluster, cid).status == "OPEN"  # not half-promoted
 
 
+def _promoted(maker, cid: str, pid: str, created_by: str) -> str:
+    """Mark the cluster promoted onto a new case created by `created_by`; returns the case id."""
+    with maker() as s:
+        cl = s.get(models.FailureCluster, cid)
+        case = models.EvaluationCase(
+            id=str(uuid4()), project_id=pid, agent_id=cl.agent_id, title=cl.label,
+            source_trace_id="t-1", input_digest="d1", created_by=created_by,
+        )
+        s.add(case)
+        cl.status, cl.candidate_case_id = "PROMOTED", case.id
+        s.commit()
+        return case.id
+
+
+async def test_unpromote_keeps_a_case_promoted_before_from_its_trace(client, sync_db):
+    """Promote is idempotent on the input digest: a cluster holding a trace that was already
+    promoted gets THAT case back. Unpromote deleted it, with its replay history."""
+    tok, pid = await _owner(client)
+    cid = _seed(sync_db, pid, ["t-1"])
+    case_id = _promoted(sync_db, cid, pid, created_by="ui")
+
+    h = {"Authorization": f"Bearer {tok}"}
+    r = await client.post(f"/api/clusters/{cid}/unpromote", headers=h)
+
+    assert r.status_code == 200, r.text
+    assert r.json() == {"status": "OPEN", "case_deleted": False}
+    with sync_db() as s:
+        assert s.get(models.EvaluationCase, case_id) is not None
+        assert s.get(models.FailureCluster, cid).candidate_case_id is None
+
+
+async def test_unpromote_keeps_a_case_another_cluster_shares(client, sync_db):
+    tok, pid = await _owner(client)
+    cid, other = _seed(sync_db, pid, ["t-1"]), _seed(sync_db, pid, ["t-1"])
+    case_id = _promoted(sync_db, cid, pid, created_by="cluster")
+    with sync_db() as s:
+        o = s.get(models.FailureCluster, other)
+        o.status, o.candidate_case_id = "PROMOTED", case_id
+        s.commit()
+
+    h = {"Authorization": f"Bearer {tok}"}
+    r = await client.post(f"/api/clusters/{cid}/unpromote", headers=h)
+    assert r.json() == {"status": "OPEN", "case_deleted": False}
+    with sync_db() as s:
+        assert s.get(models.EvaluationCase, case_id) is not None
+    # the last cluster holding it deletes it
+    r = await client.post(f"/api/clusters/{other}/unpromote", headers=h)
+    assert r.json() == {"status": "OPEN", "case_deleted": True}
+    with sync_db() as s:
+        assert s.get(models.EvaluationCase, case_id) is None
+
+
+async def test_a_cluster_promote_marks_the_case_it_creates(client, sync_db, monkeypatch):
+    import tracely.api.routers.clusters as clusters_router
+
+    seen: list[str] = []
+
+    def fake_promote(self, project_id, trace_id, title=None, created_by="ui"):
+        seen.append(created_by)
+        return type("Case", (), {"id": "case-1"})()
+
+    monkeypatch.setattr(clusters_router.RegressionService, "promote_trace", fake_promote)
+    tok, pid = await _owner(client)
+    cid = _seed(sync_db, pid, ["t-1"])
+    h = {"Authorization": f"Bearer {tok}"}
+    r = await client.post(f"/api/clusters/{cid}/promote", headers=h)
+    assert r.status_code == 200, r.text
+    assert seen == ["cluster"]
+
+
 async def test_unpromote_deletes_the_case_and_reopens_the_cluster(client, sync_db):
     tok, pid = await _owner(client)
     cid = _seed(sync_db, pid, ["t-1"])
@@ -176,6 +246,7 @@ async def test_unpromote_deletes_the_case_and_reopens_the_cluster(client, sync_d
             title=cl.label,
             source_trace_id="t-1",
             input_digest="d1",
+            created_by="cluster",
         )
         s.add(case)
         s.flush()
@@ -192,7 +263,7 @@ async def test_unpromote_deletes_the_case_and_reopens_the_cluster(client, sync_d
     r = await client.post(f"/api/clusters/{cid}/unpromote", headers=h)
 
     assert r.status_code == 200, r.text
-    assert r.json() == {"status": "OPEN"}
+    assert r.json() == {"status": "OPEN", "case_deleted": True}
     with sync_db() as s:
         cl = s.get(models.FailureCluster, cid)
         assert (cl.status, cl.candidate_case_id) == ("OPEN", None)

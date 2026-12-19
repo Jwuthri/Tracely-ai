@@ -20,8 +20,10 @@ from tracely.otel.attributes import _to_str as _stringify
 from tracely.otel.messages import _as_obj, _normalize_parsed
 from tracely.otel.span_events import events_io, exception_text, first_token_time
 from tracely.otel.tool_enrichment import _tool_call_names
-from tracely.otel.types import EMBEDDING, GENERATION, TOOL, map_observation_type
+from tracely.otel.types import EMBEDDING, GENERATION, THINKING, TOOL, map_observation_type
 from tracely.otel.usage import (
+    CACHE_READ_KEY,
+    CACHE_WRITE_KEY,
     _cache_usage,
     _completion_start,
     _invocation_model,
@@ -191,7 +193,9 @@ def _map_span(
                 or _invocation_model(a)
                 or ""
             )
-            if otype in (GENERATION, EMBEDDING)
+            # THINKING too: a reasoning step is the model's own output, counted and priced at
+            # its rate (`otel/usage._thinking_usage`), so it needs the model that produced it.
+            if otype in (GENERATION, EMBEDDING, THINKING)
             else ""
         ),
         "model_parameters": _model_parameters(a),
@@ -204,9 +208,13 @@ def _map_span(
                 k: _to_str(v) or ""
                 for k, v in a.items()
                 if not _is_msg_attr(k) and not _is_strippable_usage_for_non_llm(k, otype)
+                and k not in (CACHE_READ_KEY, CACHE_WRITE_KEY)
             },
             # Canonical cache counts (one key for every reader) — LLM spans only, like the
             # stripping above, so an enclosing AGENT never double-counts its children's cache.
+            # Only `_cache_usage` writes them, always as an integer: a raw attribute of the same
+            # name (`12.0`, `"1.5"`) used to pass through, and the cost's `int()` and Postgres's
+            # `::bigint` then failed the whole batch.
             **{
                 k: str(n)
                 for k, n in (_cache_usage(a) if otype in (GENERATION, EMBEDDING) else {}).items()

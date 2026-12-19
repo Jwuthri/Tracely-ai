@@ -277,6 +277,28 @@ def spent_usd(history: list[dict]) -> float:
     return sum(float(m.get("cost_usd") or 0.0) for m in history if m.get("role") == "assistant")
 
 
+def unpriced_on_our_credit(model: str) -> str:
+    """Why `model` may not answer on OUR credit, or "" when it may.
+
+    The per-conversation budget is the real brake on what the assistant spends of our key, and it
+    reads `estimate_cost_usd`, which is 0.0 for a model with no known price (a variable-price
+    router such as `openrouter/auto`, or a model the catalog does not list — a cold catalog
+    included). On such a model every turn costs "0.0" and the budget never trips."""
+    if float(settings.assistant_budget_usd or 0.0) <= 0:
+        return ""  # no cap configured, so there is nothing for a missing price to defeat
+    if provider.model_pricing(model) != (None, None):
+        return ""
+    # OpenRouter's free variants. The catalog prices them "0", which `_per_mtok` reads as unknown
+    # (so that "not priced" stays distinct from "$0" in the cost columns), but a $0 model cannot
+    # defeat a budget. A variable price ("-1", `openrouter/auto`) has no such suffix.
+    if model.endswith(":free"):
+        return ""
+    return (
+        f"{model} has no known price, so this workspace's assistant budget cannot cap it. "
+        "Pick a priced model in Settings → API keys, or add your own OpenRouter key."
+    )
+
+
 def _turn_cost_usd(usage: dict, model: str) -> float:
     """What this turn cost, from the ANSWERING model's tokens.
 
@@ -378,9 +400,14 @@ async def answer_stream(
         used = [*history[:-2], {k: v for k, v in previous.items() if k != "pending"}]
         await run_in_threadpool(_save_messages, project_id, user_id, chat_id, used, existing_title)
     proposed: list[dict] = []
-    with key_scope:
+    refused = ""
+    with key_scope as on_our_credit:
         enabled = provider.llm_enabled()
-        if enabled:
+        if enabled and on_our_credit:
+            # Checked every turn, not only when the model is saved: the workspace may have removed
+            # its own key since, or the catalog that priced the model may be unreachable now.
+            refused = await run_in_threadpool(unpriced_on_our_credit, model)
+        if enabled and not refused:
             text = await run_in_threadpool(_transcript, project_id, history, path, context)
             if confirmed:
                 previous.pop("pending", None)  # stored without it below, as it already is
@@ -422,6 +449,10 @@ async def answer_stream(
             )
     if not enabled:
         yield {"type": "disabled"}
+        return
+    if refused:
+        log.warning("assistant_unpriced_model_refused", project_id=project_id, model=model)
+        yield {"type": "error", "detail": refused}
         return
 
     reply, usage, stopped = "", {}, None

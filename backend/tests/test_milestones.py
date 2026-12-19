@@ -126,3 +126,31 @@ def test_ci_check_completed_needs_a_real_scoped_graded_gate(calls):
     ):
         svc._milestone_ci(bad, [_spans()])
     assert calls == []
+
+
+def test_a_real_occurrence_replaces_a_sample_one(db):
+    """New workspaces are seeded with demo data, so the first trace and first check they record
+    are SAMPLE. Keyed on (project, name) alone, the customer's own first trace was then a no-op
+    and the quest's "Send your first trace" never ticked."""
+    assert milestones.record(db, PROJECT, "first_trace_received", sample=True) is True
+    demo = db.get(models.ProjectMilestone, (PROJECT, "first_trace_received"))
+    demo.first_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+    db.commit()
+    assert milestones.record(db, PROJECT, "first_check_completed", sample=True) is True
+
+    assert milestones.record(db, PROJECT, "first_trace_received", integration="tracely") is True
+    first = db.get(models.ProjectMilestone, (PROJECT, "first_trace_received"))
+    assert first.sample is False and first.integration == "tracely"
+    assert first.first_at > datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=1)
+    # the real check is timed from the real first trace, not from the demo's
+    assert milestones.record(db, PROJECT, "first_check_completed") is True
+    check = db.get(models.ProjectMilestone, (PROJECT, "first_check_completed"))
+    assert check.sample is False and check.elapsed_ms < 60 * 1000
+
+    # real wins for good: neither a repeat nor a later sample occurrence changes it
+    assert milestones.record(db, PROJECT, "first_trace_received") is False
+    assert milestones.record(db, PROJECT, "first_trace_received", sample=True) is False
+    assert db.get(models.ProjectMilestone, (PROJECT, "first_trace_received")).sample is False
+    f = milestones.funnel(db)
+    step = next(x for x in f["steps"] if x["name"] == "first_trace_received")
+    assert (step["real"], step["sample"]) == (1, 0) and f["projects_started"] == 1

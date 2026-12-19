@@ -16,6 +16,7 @@ literal segment after it.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
@@ -123,6 +124,23 @@ def _validate_condition(cond: dict) -> None:
         )
     if cond.get("threshold") is None:
         raise HTTPException(status_code=400, detail="condition.threshold is required")
+    # The beat parses these with float()/int() (`evaluate_condition`, `_samples_for`): refuse
+    # here what would raise there, so a bad rule is a 400 for its author, not a broken monitor.
+    try:
+        threshold = float(cond["threshold"])
+    except (TypeError, ValueError):
+        threshold = math.nan
+    if not math.isfinite(threshold):
+        raise HTTPException(status_code=400, detail="condition.threshold must be a number")
+    for field in ("min_samples", "window_minutes"):
+        if cond.get(field) is None:
+            continue
+        try:
+            int(cond[field])
+        except (TypeError, ValueError):
+            raise HTTPException(
+                status_code=400, detail=f"condition.{field} must be a whole number"
+            ) from None
 
 
 def _check_url(url: str, field: str) -> None:

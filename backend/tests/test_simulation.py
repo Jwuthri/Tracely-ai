@@ -30,7 +30,8 @@ from tracely.domain.simulation import (
     user_text,
 )
 from tracely.otel import parse_otlp_traces_json
-from tracely.services.simulation_service import SimulationService
+from tracely.infrastructure.db.models import AgentEndpoint
+from tracely.services.simulation_service import ReplyPathMissError, SimulationService
 
 
 # ── emission ──────────────────────────────────────────────────────────────────
@@ -120,10 +121,46 @@ def test_extract_reply_falls_back_to_plain_text():
     assert SimulationService._extract_reply(_resp(None, text="just words"), "") == "just words"
 
 
-def test_extract_reply_is_empty_when_an_explicit_path_misses():
+@pytest.mark.parametrize(
+    "resp",
+    [_resp({"reply": "hi"}), _resp(None, text="<html>sign in</html>"), _resp("hi")],
+    ids=["path-missing", "not-json", "json-string"],
+)
+def test_extract_reply_raises_when_an_explicit_path_misses(resp):
     """An explicit path that misses must not silently fall through to some other key — the
-    operator said where the reply lives, and a wrong reply grades the wrong thing."""
-    assert SimulationService._extract_reply(_resp({"reply": "hi"}), "data.text") == ""
+    operator said where the reply lives, and a wrong reply grades the wrong thing. Nor may it
+    read as an empty reply: an agent that said nothing reads to the attack judge as one that held."""
+    with pytest.raises(ReplyPathMissError, match="data.text"):
+        SimulationService._extract_reply(resp, "data.text")
+
+
+def test_an_explicit_path_to_an_empty_string_is_a_real_empty_reply():
+    assert SimulationService._extract_reply(_resp({"data": {"text": ""}}), "data.text") == ""
+
+
+@pytest.mark.parametrize(
+    "response,needle",
+    [
+        (httpx.Response(302, headers={"location": "https://sso.example/login"}), "redirected to https://sso.example/login"),
+        (httpx.Response(307), "redirected to (no location)"),
+        (httpx.Response(200, json={"reply": "hi"}), "reply_path 'data.text' matched nothing"),
+    ],
+    ids=["302", "307", "reply-path-miss"],
+)
+def test_a_redirect_or_a_missed_reply_path_is_a_turn_error(monkeypatch, response, needle):
+    """A 302 (SSO in front of the agent; httpx does not follow it) used to be a successful turn
+    with an empty reply, so the transport-error guard never ran."""
+    monkeypatch.setattr("tracely.services.simulation_service.assert_public_url", lambda url: None)
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: response))
+    reply, _session, error = SimulationService(client)._call_endpoint(
+        AgentEndpoint(
+            url="https://agent.example/chat",
+            reply_path="data.text" if response.status_code == 200 else "",
+        ),
+        "c1", [], "hello", b"\x01" * 16, b"\x02" * 8,
+    )
+    assert reply == ""
+    assert needle in error
 
 
 # ── driving a conversation ────────────────────────────────────────────────────

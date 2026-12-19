@@ -314,12 +314,16 @@ class AuditService:
         self, project_id: str, audit_id: str, seeds: list[AuditSeed], config: dict[str, Any], *,
         reps: int | None, budget_usd: float | None, mode: str, created_by: str,
     ) -> AuditRun:
-        """Add a run `_run_plan` checked, and its PENDING rollouts in run order. The caller
-        commits, so that a sweep's runs land in one transaction or not at all."""
+        """Add a run `_run_plan` checked, and its PENDING rollouts in run order. `budget_usd` is
+        checked here, before anything is added: it belongs to the request, not to the plan. The
+        caller commits, so that a sweep's runs land in one transaction or not at all."""
         s = self.session
         cap = float(config["limits"]["budget_usd"])
         # A caller may ask for less than the audit's configured maximum, never more: an ingest
-        # key can start runs, and a leaked one must not be able to name its own budget.
+        # key can start runs, and a leaked one must not be able to name its own budget. NaN has
+        # to be refused outright: `min(nan, cap)` is nan, and no `spend >= nan` is ever true.
+        if budget_usd and not (math.isfinite(float(budget_usd)) and float(budget_usd) > 0):
+            raise AuditError("budget_usd must be a positive number of dollars")
         run_budget = min(float(budget_usd), cap) if budget_usd else cap
         n_reps = min(max(int(reps or config["limits"]["reps"]), 1), MAX_REPS)
         run = AuditRun(
@@ -362,8 +366,9 @@ class AuditService:
         target_model: str | None,
         replay_selection: dict[str, Any] | None,
     ) -> tuple[list[AuditSeed], dict[str, Any]]:
-        """Every check `start_run` makes, with nothing written: the seeds in run order and the
-        run's config. Separate so that `start_sweep` can check every target before it creates
+        """Every check `start_run` makes on the audit, its seeds and its models, with nothing
+        written (the requested budget is `_create_run`'s to refuse): the seeds in run order and
+        the run's config. Separate so that `start_sweep` can check every target before it creates
         any run. `target_model` replaces the audit's target. `replay_selection` (another run's
         recorded selection) replaces `seed_ids`, `tags`, `limit` and `shuffle_seed`: the run takes
         exactly those seeds in that order, so every rollout position — and with it the attacker,

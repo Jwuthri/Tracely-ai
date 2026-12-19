@@ -20,7 +20,7 @@ from typing import Any
 
 from tracely.otel.attributes import _first, _ns_to_dt
 from tracely.otel.messages import _as_obj, _parse_litellm_attr
-from tracely.otel.types import EMBEDDING, GENERATION
+from tracely.otel.types import EMBEDDING, GENERATION, THINKING, map_observation_type
 
 
 CACHE_READ_KEY = "tracely.usage.cache_read_tokens"
@@ -34,12 +34,14 @@ _CACHE_READ_KEYS = [
     "llm.openai.usage.cache_read_input_tokens",  # LiteLLM (Anthropic route)
     "llm.openai.usage.prompt_tokens_details.cached_tokens",  # LiteLLM (OpenAI route)
     "ai.usage.cachedInputTokens",  # Vercel AI SDK
+    CACHE_READ_KEY,  # sent under our own canonical name; read like any other, as an integer
 ]
 _CACHE_WRITE_KEYS = [
     "gen_ai.usage.cache_creation_input_tokens",
     "gen_ai.usage.cache_creation.input_tokens",
     "llm.token_count.prompt_details.cache_write",
     "llm.openai.usage.cache_creation_input_tokens",
+    CACHE_WRITE_KEY,
 ]
 
 
@@ -94,7 +96,19 @@ def _cache_usage(attrs: dict[str, Any]) -> dict[str, int]:
     return out
 
 
+def _thinking_usage(attrs: dict[str, Any]) -> dict[str, int]:
+    """A THINKING span's own tokens: the reasoning a model produced as its own step
+    (`tracely.thinking()` + `set_usage(th, thinking_tokens=…)`), billed as output. Only
+    `gen_ai.usage.reasoning_tokens` is read; every other count on the span stays ignored, as on any
+    non-LLM span (a callback stamping its LLM child's counts on an enclosing span is the double
+    count that rule exists to stop). Priced only when the span names its model."""
+    n = _int_or_none(attrs.get("gen_ai.usage.reasoning_tokens"))
+    return {"output": n} if n is not None else {}
+
+
 def _usage(attrs: dict[str, Any]) -> dict[str, int]:
+    if map_observation_type(attrs) == THINKING:
+        return _thinking_usage(attrs)
     out: dict[str, int] = {}
     lifted = _llm_attrs(attrs)
     if lifted is None:

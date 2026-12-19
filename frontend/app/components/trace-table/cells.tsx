@@ -363,7 +363,8 @@ function EvalScorePill({ score, evaluator, busy, subject, level, step }: { score
                       className={clsx(
                         "whitespace-pre-wrap break-words font-mono text-[11.5px]",
                         k === "Output" ? "text-left" : "text-right",
-                        k === "Verdict" ? (v === "FAIL" ? "text-fail" : "text-ok") : "text-fg",
+                        // Only a PASS is green: ERROR (a judge call that failed) and SKIP graded nothing.
+                        k === "Verdict" ? (v === "FAIL" ? "text-fail" : v === "PASS" ? "text-ok" : "text-fg") : "text-fg",
                       )}
                     >
                       {v}

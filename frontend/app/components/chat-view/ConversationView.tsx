@@ -17,16 +17,37 @@ import {
   type ChatTurn,
   type Check,
   type MessageItem,
+  type Step,
   type ToolItem,
   type Verdict,
 } from "./bubbles";
 
-/* A trace or a conversation as a chat: who said what, which tools ran, and whether the turn
-   passed — nothing else until "Show details". It is the reading view; the detailed view (table,
-   timeline) stays the working one, and every turn links across to it.
+/* A trace or a conversation as a chat: who said what, which model said it, which tools ran
+   and who called them, how long each step took, and whether the turn passed. Tokens, cost and
+   ids wait behind "Show details". It is the reading view; the detailed view (table, timeline)
+   stays the working one, and every turn links across to it.
 
-   Renders from the props the detailed view already has. What becomes a bubble is decided in
-   `bubbles.ts`; this file only draws it. */
+   Renders from the props the detailed view already has. What becomes a bubble, a caller or a
+   step is decided in `bubbles.ts`; this file only draws it. */
+
+// Text a reader needs (a model, a duration) is `fg-muted` or a type colour, never `fg-faint`:
+// faint is about 3.4:1 on the dark canvas, fine for a label, too low for a number.
+const META = "font-mono text-[10.5px] text-fg-muted";
+
+/** The element a step scrolls to. Keys are unique within a turn; the trace id makes them so
+ *  across the conversation. */
+const domId = (traceId: string, key: string) => `chat-${traceId}-${key}`;
+
+function reveal(id: string) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  el.scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });
+  el.dataset.flash = "";
+  window.setTimeout(() => delete el.dataset.flash, 1600);
+}
+// Marks the item a step pointed at, for a moment.
+const FLASH = "rounded-lg transition-colors data-[flash]:bg-signal/[0.08]";
 
 const INTERNAL: Record<string, string> = {
   eval: "This is one of Tracely's own runs: an evaluator grading a conversation. Below are the prompt it was given and what it answered, not a customer conversation.",
@@ -62,7 +83,7 @@ export function ConversationView({
         <button
           onClick={() => setDetails((d) => !d)}
           aria-pressed={details}
-          title="Timings, token counts and ids, and a link from each turn to the detailed view"
+          title="Token counts, cost and ids, and a link from each turn to the detailed view"
           className={clsx("btn-ghost", details && "border-signal/40 text-fg")}
         >
           {details ? "Hide details" : "Show details"}
@@ -126,9 +147,9 @@ function Turn({
 
       {turn.items.map((item) =>
         item.kind === "message" ? (
-          <Bubble key={item.key} item={item} label={labels[item.role]} details={details} />
+          <Bubble key={item.key} id={domId(turn.traceId, item.key)} item={item} label={labels[item.role]} details={details} />
         ) : item.kind === "tool" ? (
-          <ToolLine key={item.key} item={item} details={details} />
+          <ToolLine key={item.key} id={domId(turn.traceId, item.key)} item={item} details={details} />
         ) : (
           <p key={item.key} className="rounded-lg border border-dashed border-line px-3 py-2 text-[12.5px] text-fg-muted">
             {item.text}{" "}
@@ -140,6 +161,8 @@ function Turn({
           </p>
         ),
       )}
+
+      <StepsStrip turn={turn} details={details} />
 
       <VerdictBlock verdict={turn.verdict} details={details} />
 
@@ -157,18 +180,29 @@ function Turn({
 
 // ── bubbles ──────────────────────────────────────────────────────────────────────
 
-function Bubble({ item, label, details }: { item: MessageItem; label: string; details: boolean }) {
+function Bubble({ id, item, label, details }: { id: string; item: MessageItem; label: string; details: boolean }) {
   const user = item.role === "user";
   const d = item.detail;
   return (
-    <div className={clsx("flex flex-col gap-1", user ? "items-end" : "items-start")}>
-      <div className="flex flex-wrap items-center gap-x-2.5 px-1 text-[11px] text-fg-faint">
+    <div id={id} className={clsx("flex flex-col gap-1", FLASH, user ? "items-end" : "items-start")}>
+      <div className="flex max-w-full flex-wrap items-center gap-x-2 px-1 text-[11px]">
         <span className="font-medium text-fg-muted">{label}</span>
+        {item.model && (
+          <span
+            title="The model that wrote this"
+            // No tinted fill: on its own 10% tint the light theme's model colour drops to ~4.0:1.
+            className="min-w-0 max-w-full truncate rounded border border-t_llm/30 px-1.5 py-px font-mono text-[10.5px] text-t_llm"
+          >
+            {item.model}
+          </span>
+        )}
+        {item.latencyMs != null && (
+          <span title="How long this model call took" className={META}>{fmtMs(item.latencyMs)}</span>
+        )}
         {details && (
-          <span className="flex flex-wrap items-center gap-x-2.5 font-mono text-[10.5px]">
-            {d.model && <span>{d.model}</span>}
-            {d.latencyMs != null && <span>{fmtMs(d.latencyMs)}</span>}
+          <span className={clsx("flex flex-wrap items-center gap-x-2.5", META)}>
             {d.tokens > 0 && <span>{fmtTokens(d.tokens)} tokens</span>}
+            {d.cost > 0 && <span>{fmtUsd(d.cost)}</span>}
             {d.spanId && <CopyId value={d.spanId} label="span id" text="span" />}
           </span>
         )}
@@ -291,36 +325,133 @@ function Code({ text }: { text: string }) {
 
 // ── tool calls ───────────────────────────────────────────────────────────────────
 
-function ToolLine({ item, details }: { item: ToolItem; details: boolean }) {
+function ToolLine({ id, item, details }: { id: string; item: ToolItem; details: boolean }) {
   const [open, setOpen] = useState(false);
   return (
-    <div>
+    <div id={id} className={FLASH}>
       <button
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
         className="inline-flex max-w-full items-center gap-2 rounded-lg border border-line bg-ink-900/40 px-2.5 py-1.5 text-[12.5px] text-fg-muted transition-colors hover:border-line-bright hover:text-fg"
       >
         <IconChevron className={clsx("h-3 w-3 shrink-0 text-fg-faint transition-transform", open && "rotate-90")} />
+        {/* Who called: the model call on record that asked for this tool. No such call, no name. */}
+        {item.caller && <span className="truncate font-mono text-[12px] text-t_llm">{item.caller}</span>}
         <span>called</span>
         <code className="truncate font-mono text-[12px] text-t_tool">{item.name}</code>
         {item.failed && <span className="text-fail">· failed</span>}
-        {details && item.detail.latencyMs != null && (
-          <span className="font-mono text-[10.5px] text-fg-faint">{fmtMs(item.detail.latencyMs)}</span>
-        )}
+        {item.latencyMs != null && <span title="How long the tool took" className={META}>{fmtMs(item.latencyMs)}</span>}
       </button>
       {open && (
         <div className="mt-1.5 space-y-2.5 rounded-lg border border-line bg-ink-900/40 p-3">
           <Field label="Arguments" value={item.args} />
           <Field label="Result" value={item.result} />
           {item.error && <p className="text-[12.5px] text-fail">{item.error}</p>}
-          {details && item.detail.spanId && (
-            <div className="font-mono text-[10.5px] text-fg-faint">
-              <CopyId value={item.detail.spanId} label="span id" text="span" />
+          {details && (item.detail.spanId || item.detail.cost > 0) && (
+            <div className={clsx("flex items-center gap-x-2.5", META)}>
+              {item.detail.cost > 0 && <span>{fmtUsd(item.detail.cost)}</span>}
+              {item.detail.spanId && <CopyId value={item.detail.spanId} label="span id" text="span" />}
             </div>
           )}
         </div>
       )}
     </div>
+  );
+}
+
+// ── steps ────────────────────────────────────────────────────────────────────────
+
+const pct = (fraction: number) => `${(fraction * 100).toFixed(2)}%`;
+const ROW = "grid grid-cols-[minmax(0,13rem)_minmax(2.5rem,1fr)_auto] items-center gap-x-3 px-1.5 py-1";
+
+/** A turn's model calls and tool runs as a small waterfall: what ran, in order, and what each
+ *  took. A list with the durations as text — the bars only repeat them, so they are hidden from
+ *  assistive tech. A step is a button when it has a bubble or a tool line to scroll to. */
+function StepsStrip({ turn, details }: { turn: ChatTurn; details: boolean }) {
+  const { steps, totalMs, otherMs, gaps, collapsed } = turn.steps;
+  const [open, setOpen] = useState(!collapsed);
+  if (steps.length === 0) return null;
+  const slowest = steps.find((s) => s.slowest);
+  return (
+    <section aria-label={`Steps of turn ${turn.n}`} className="rounded-xl border border-line bg-ink-900/40 px-2 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1.5 text-[11.5px] text-fg-muted">
+        <span>
+          <span className="text-[10.5px] font-medium uppercase tracking-wider">Steps</span>
+          {" · "}{steps.length} steps{" · "}{fmtMs(totalMs)}
+          {!open && slowest && (
+            <>{" · slowest: "}<span className="font-mono text-[11px] text-fg">{slowest.name}</span>{" "}{fmtMs(slowest.ms)}</>
+          )}
+        </span>
+        {collapsed && (
+          <button onClick={() => setOpen((o) => !o)} aria-expanded={open} className="text-[12px] font-medium text-signal hover:underline">
+            {open ? "Hide steps" : "Show steps"}
+          </button>
+        )}
+      </div>
+      {open && (
+        <ol className="mt-1.5">
+          {steps.map((step) => (
+            <li key={step.key}>
+              <StepRow step={step} onReveal={step.target ? () => reveal(domId(turn.traceId, step.target)) : undefined} />
+              {details && (
+                <div className={clsx("flex flex-wrap items-center gap-x-2.5 px-1.5 pb-1", META)}>
+                  {step.detail.tokens > 0 && <span>{fmtTokens(step.detail.tokens)} tokens</span>}
+                  {step.detail.cost > 0 && <span>{fmtUsd(step.detail.cost)}</span>}
+                  <CopyId value={step.detail.spanId} label="span id" text="span" />
+                </div>
+              )}
+            </li>
+          ))}
+          {otherMs > 0 && (
+            <li className={ROW} title="Time in this turn that no model call or tool accounts for">
+              <span className="text-[12px] text-fg-muted">other</span>
+              <span aria-hidden className="relative block h-1.5 rounded-full bg-hilite/[0.06]">
+                {gaps.map((g, i) => (
+                  <span key={i} className="absolute inset-y-0 rounded-full bg-fg-faint/50" style={{ left: pct(g.offset), width: pct(g.share) }} />
+                ))}
+              </span>
+              <span className={META}>{fmtMs(otherMs)}</span>
+            </li>
+          )}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+function StepRow({ step, onReveal }: { step: Step; onReveal?: () => void }) {
+  const tool = step.kind === "tool";
+  const row = (
+    <>
+      <span className="flex min-w-0 items-baseline gap-1.5 text-[12px] text-fg-muted">
+        <span className="shrink-0">{tool ? "tool" : "model"}</span>
+        <span className={clsx("truncate font-mono", tool ? "text-t_tool" : "text-t_llm")}>{step.name}</span>
+      </span>
+      <span aria-hidden className="relative block h-1.5 rounded-full bg-hilite/[0.06]">
+        {step.ms != null && (
+          <span
+            className={clsx("absolute inset-y-0 rounded-full", step.failed ? "bg-fail/70" : tool ? "bg-t_tool/70" : "bg-t_llm/70")}
+            style={{ left: pct(step.offset), width: `max(2px, ${pct(step.share)})` }}
+          />
+        )}
+      </span>
+      <span className={clsx("whitespace-nowrap", META)}>
+        {step.ms != null ? fmtMs(step.ms) : "no duration"}
+        {step.slowest && <span className="text-warn"> · slowest</span>}
+        {step.failed && <span className="text-fail"> · failed</span>}
+      </span>
+    </>
+  );
+  return onReveal ? (
+    <button
+      onClick={onReveal}
+      title={tool ? "Go to this tool call" : "Go to what this model call produced"}
+      className={clsx(ROW, "w-full rounded-md text-left transition-colors hover:bg-hilite/[0.05]")}
+    >
+      {row}
+    </button>
+  ) : (
+    <div className={ROW}>{row}</div>
   );
 }
 

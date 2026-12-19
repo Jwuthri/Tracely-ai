@@ -152,6 +152,16 @@ def test_an_explore_sweep_is_refused(db, world):
     assert db.query(models.AuditRun).count() == 0
 
 
+@pytest.mark.parametrize("budget", [float("nan"), float("inf"), -1.0])
+def test_a_sweep_refuses_a_budget_that_is_not_a_positive_finite_number(db, world, budget):
+    """`budget_usd` bounds each run of a sweep on its own, and no `spend >= nan` is ever true:
+    a sweep started with a budget of "nan" would be up to eight runs with no USD brake."""
+    with pytest.raises(AuditError, match="positive number of dollars"):
+        AuditService(db).start_sweep(PROJECT, _audit(db), [TARGET, TARGET_2], budget_usd=budget)
+    assert db.query(models.AuditRun).count() == 0
+    assert db.query(models.AuditRollout).count() == 0
+
+
 def test_a_sweep_that_fails_midway_leaves_no_run_behind(db, world, monkeypatch):
     """Runs committed before a later one failed would be restarted by the watchdog and spend."""
     create = AuditService._create_run

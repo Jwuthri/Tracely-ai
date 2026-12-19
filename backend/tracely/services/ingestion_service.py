@@ -23,7 +23,7 @@ from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.llm.provider import resolve_cache_rate, resolve_rate
 from tracely.otel.usage import CACHE_READ_KEY, CACHE_WRITE_KEY
 from tracely.infrastructure.registry import agents as registry
-from tracely.otel import parse_otlp_traces, parse_otlp_traces_json
+from tracely.otel import decode_request, events_from_request
 
 log = structlog.get_logger()
 
@@ -54,8 +54,7 @@ class IngestionService:
 
     def process_blob(self, project_id: str, key: str, content_type: str) -> dict:
         raw = blobstore.get_blob(key)
-        is_json = "json" in (content_type or "")
-        events = (parse_otlp_traces_json if is_json else parse_otlp_traces)(raw, project_id)
+        events = events_from_request(decode_request(raw, content_type), project_id)
         if not events:
             return {"events": 0, "trace_ids": []}
 
@@ -85,11 +84,15 @@ class IngestionService:
             "events": len(events),
             "trace_ids": list(trace_ids),
             "internal_trace_ids": list(internal),
-            # the conversations these spans belong to — the worker re-arms each one's debounce,
-            # so a thread pass never grades a turn whose spans are still arriving
-            "conversation_ids": sorted({
-                ev["conversation_id"] for ev in real if ev.get("conversation_id")
-            }),
+            # the threads these spans belong to — the worker re-arms each one's debounce, so a
+            # thread pass never grades a turn whose spans are still arriving. A trace with no
+            # conversation id is its own thread (`evaluate_trace`: thread_id = trace_id), and its
+            # trace id goes in even when the batch also names a conversation: a trace whose
+            # conversation id rides on some spans only is graded under whichever it settles on.
+            "thread_ids": sorted(
+                {ev["conversation_id"] for ev in real if ev.get("conversation_id")}
+                | {ev["trace_id"] for ev in real}
+            ),
         }
 
     # ── internals ─────────────────────────────────────────────────────────────

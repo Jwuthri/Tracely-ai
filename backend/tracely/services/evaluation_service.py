@@ -289,6 +289,10 @@ class EvaluationService:
             # settled-thread pass like an on-demand run. Keep the same targeting guarantee that
             # the ordinary ingest path has, but decide it against this individual trace.
             specs = self._apply_targeting(project_id, specs, root, trace_id)
+        # Columns this turn was sampled or targeted out of: not run, by design — distinct from a
+        # column that should have run and didn't (no key, it raised), which is what `ran` misses.
+        kept = {s["score_name"] for s in specs}
+        targeted_out = sorted({s["score_name"] for s in untargeted or []} - kept)
         trace_specs = [s for s in specs if s["level"] != CONVERSATION]
         if execution_mode is not None:
             trace_specs = [s for s in trace_specs if _execution_mode(s) == execution_mode]
@@ -344,6 +348,7 @@ class EvaluationService:
                 for s in (untargeted if untargeted is not None else specs)
             ),
             "ran": ran,
+            "targeted_out": targeted_out,
         }
 
     def evaluate_thread(
@@ -478,10 +483,14 @@ class EvaluationService:
             # turn would append it to the chain out of order, and recording progress would skip
             # this turn for good. The next pass resumes at it.
             # Same for one that didn't run at all (no OpenRouter key, or it raised): recording
-            # progress would skip this turn for good once it can run.
+            # progress would skip this turn for good once it can run. A turn the column was
+            # sampled or targeted OUT of is not that: targeting is deterministic per turn, so
+            # halting there would stop on the same turn every pass and never grade the rest.
+            # Its progress moves past the turn, which the column will never grade.
+            skipped = set(r.get("ran", [])) | set(r.get("targeted_out", []))
             halted |= errored | {
                 n for n in sequential_names
-                if starts[n] <= i and n not in halted and n not in set(r.get("ran", []))
+                if starts[n] <= i and n not in halted and n not in skipped
                 and any(s["score_name"] == n for s in due)
             }
             errored.clear()

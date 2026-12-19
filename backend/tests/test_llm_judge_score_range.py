@@ -46,7 +46,7 @@ def _run(monkeypatch, config: dict, **fields):
 
 def test_a_score_on_another_scale_is_not_graded_instead_of_clipped_to_pass(monkeypatch):
     r = _run(monkeypatch, {"prompt": "Rate 1 to 10.", "threshold": 0.6}, score=3, reason="poor")
-    assert r.verdict == "" and r.error and "outside 0..1" in r.comment
+    assert r.verdict == "ERROR" and r.error and "outside 0..1" in r.comment
 
 
 def test_a_score_on_the_scale_still_grades(monkeypatch):
@@ -56,7 +56,7 @@ def test_a_score_on_the_scale_still_grades(monkeypatch):
 
 def test_a_json_score_on_another_scale_gated_by_a_threshold_is_not_graded(monkeypatch):
     r = _run(monkeypatch, {"output_type": "json", "threshold": 0.6}, score=4, reason="1-5 scale")
-    assert r.verdict == "" and r.error
+    assert r.verdict == "ERROR" and r.error
 
 
 def test_a_json_score_on_another_scale_with_no_threshold_stays_informational(monkeypatch):

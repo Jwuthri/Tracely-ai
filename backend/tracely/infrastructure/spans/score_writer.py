@@ -47,6 +47,10 @@ _UPSERT = (
     + ", ".join("CAST(:metadata AS jsonb)" if c == "metadata" else f":{c}" for c in _COLS)
     + ") ON CONFLICT (project_id, id) DO UPDATE SET "
     + ", ".join(f"{c} = EXCLUDED.{c}" for c in _COLS if c not in ("project_id", "id"))
+    # A re-grade that did not grade (verdict ERROR or SKIP) never replaces a PASS/FAIL: the id is
+    # deterministic, so the update would erase the grade it was retrying. Same rule as the
+    # ClickHouse writer.
+    + " WHERE NOT (EXCLUDED.verdict IN ('ERROR', 'SKIP') AND scores.verdict IN ('PASS', 'FAIL'))"
 )
 
 

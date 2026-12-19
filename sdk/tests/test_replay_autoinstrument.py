@@ -181,3 +181,48 @@ async def test_async_create_serves_fixture_and_falls_through() -> None:
     with tracely.fixtures(bundle):
         resp = await _AsyncCompletions().create(model="gpt-4o", messages=[])
     assert resp.choices[0].message.content == "async ok"
+
+
+class _StreamingCompletions:
+    """Stand-in whose create streams when asked — the live call must be what runs."""
+
+    def create(self, *, model: str, messages: list, stream: bool = False):
+        return iter(["live", "chunks"]) if stream else {"live": True}
+
+
+def _patch_streaming() -> None:
+    _patch_class_method(
+        _StreamingCompletions,
+        "create",
+        model_key="model",
+        input_extractor=lambda kw: kw.get("messages"),
+        reconstruct=_reconstruct_openai_chat,
+    )
+
+
+_ONE_CALL = {
+    "version": 2,
+    "llm": [{"model": "gpt-4o", "input": [{"role": "user", "content": "hi"}],
+             "output": {"role": "assistant", "content": "recorded"}, "error": None}],
+}
+
+
+def test_a_streaming_call_goes_live_and_is_reported() -> None:
+    """README: `stream=True` is not intercepted and goes live. It was served a reconstructed,
+    non-iterable response instead (`TypeError` in the agent's `for chunk in resp`)."""
+    _patch_streaming()
+    msgs = [{"role": "user", "content": "hi"}]
+    with tracely.fixtures(_ONE_CALL) as report:
+        assert list(_StreamingCompletions().create(model="gpt-4o", messages=msgs, stream=True)) == [
+            "live", "chunks",
+        ]
+    assert report.live == ["llm:gpt-4o (stream)"]
+    assert report.unused  # the recorded call the stream did not consume
+    assert not report.clean
+
+
+def test_a_streaming_call_is_not_a_strict_miss() -> None:
+    _patch_streaming()
+    with tracely.fixtures({"version": 2, "llm": []}) as report:
+        out = _StreamingCompletions().create(model="gpt-4o", messages=[], stream=True)
+    assert list(out) == ["live", "chunks"] and not report.errors

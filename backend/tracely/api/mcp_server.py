@@ -12,7 +12,8 @@ stay in the routers, so this file adds tools without adding a second implementat
 endpoint — and never touches a database.
 
 Deliberately read-mostly: no delete, no admin, no ingest. Retiring a column is
-`update_evaluator(enabled=False)`; sending traces is the SDK's job (hand-rolled OTLP JSON is a
+`update_evaluator(enabled=False)`, which needs a signed-in user's credentials (an ingest key gets
+403); sending traces is the SDK's job (hand-rolled OTLP JSON is a
 trap — span ids are base64, and a wrong one silently vanishes instead of erroring).
 """
 
@@ -189,10 +190,13 @@ async def update_evaluator(
     target_env: str | None = None,
     sampling: float | None = None,
 ) -> dict:
-    """Patch an evaluator — only the fields you pass change. `enabled=False` retires a column
-    without losing the scores it already produced. `config` REPLACES the whole config: read it
-    with list_evaluators, change what you need (e.g. add `run_if`), send all of it back. `sampling` (0.0–1.0) grades a deterministic
-    fraction of traces; `target_agent` / `target_env` scope it to one agent or environment."""
+    """Patch an evaluator — only the fields you pass change. `config` REPLACES the whole config:
+    read it with list_evaluators, change what you need (e.g. add `run_if`), send all of it back.
+    `sampling` (0.0–1.0) grades a deterministic fraction of traces; `target_agent` /
+    `target_env` scope it to one agent or environment.
+    An ingest key is refused (403) three edits that a signed-in user must make in the app:
+    changing `level` (it deletes the column's scores), `enabled=False` (retiring a column stops
+    its FAILs failing traces and gates) and turning `config.advisory` on (same effect)."""
     patch = {
         k: v
         for k, v in {

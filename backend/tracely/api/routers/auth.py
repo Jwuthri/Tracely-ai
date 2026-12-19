@@ -60,15 +60,21 @@ async def _build_me(principal: Principal, session: AsyncSession) -> MeOut:
         user = await queries.get_user(session, principal.user_id)
         if user:
             email, display_name = user.email, user.display_name
+        workspaces = await queries.user_workspaces(session, principal.user_id)
+        org_rows = await provisioning.user_organizations(session, principal.user_id)
+        if principal.kind == "clerk":
+            workspaces, org_rows = await _clerk_reachable_only(
+                principal, session, workspaces, org_rows
+            )
         projects = [
             ProjectRef(
                 id=p.id, name=p.name, slug=p.slug, role=role, organization_id=p.organization_id
             )
-            for (p, role) in await queries.user_workspaces(session, principal.user_id)
+            for (p, role) in workspaces
         ]
         orgs = [
             OrgRef(id=o.id, name=o.name, slug=o.slug, kind=o.kind, plan=o.plan, role=role)
-            for (o, role) in await provisioning.user_organizations(session, principal.user_id)
+            for (o, role) in org_rows
         ]
     active_org = next((o for o in orgs if o.id == principal.organization_id), None)
     return MeOut(
@@ -89,6 +95,31 @@ async def _build_me(principal: Principal, session: AsyncSession) -> MeOut:
             session, principal.user_id
         ),
     )
+
+
+async def _clerk_reachable_only(principal: Principal, session: AsyncSession, workspaces, orgs):
+    """Leave out what the Clerk session cannot enter: workspaces of Clerk orgs other than the
+    token's (`clerk.reachable`). Listing them offered a switch that 403s every request after it,
+    `/auth/me` included, and named orgs the user may since have been removed from."""
+    from tracely.auth import clerk
+
+    org_ids = {o.id for o, _ in orgs} | {p.organization_id for p, _ in workspaces if p.organization_id}
+    mirrored = await queries.clerk_orgs_mirrored(session, sorted(org_ids))
+    token_org = principal.clerk_org_id
+    workspaces = [
+        (p, role)
+        for p, role in workspaces
+        if p.id == principal.project_id
+        or clerk.reachable(
+            p.source, p.external_id, mirrored.get(p.organization_id or "", set()), token_org
+        )
+    ]
+    orgs = [
+        (o, role)
+        for o, role in orgs
+        if o.id == principal.organization_id or not mirrored.get(o.id) or token_org in mirrored[o.id]
+    ]
+    return workspaces, orgs
 
 
 async def _require_org(principal: Principal, session: AsyncSession):
@@ -177,8 +208,9 @@ async def delete_organization(
 
     Two refusals, both about not stranding people: a personal account is your own login and has
     no other org to fall back to, and an org you have no alternative to would leave you with
-    nothing to sign in to. The members of a deleted org keep their accounts and their own
-    personal workspace.
+    nothing to sign in to. The members of a deleted org keep their accounts and their other orgs;
+    a member for whom this was the only one (an account created by invite has no personal org)
+    gets a personal org first, as leaving does (`remove_member`).
     """
     org = await _require_org(principal, session)
     if org.kind != KIND_COMPANY:
@@ -202,6 +234,22 @@ async def delete_organization(
             "this is your only organization — deleting it would leave you with no workspace "
             "to sign in to",
         )
+
+    # Before anything is deleted, so a delete that dies half-way strands nobody either. Local
+    # accounts only: a Clerk user's memberships come from the identity provider, not from here.
+    for member, _role in await queries.organization_members(session, org.id):
+        if member.id == principal.user_id or member.source != "local":
+            continue
+        if not any(
+            p.organization_id != org.id
+            for (p, _r) in await queries.user_workspaces(session, member.id)
+        ):
+            await provisioning.create_personal_org(
+                session,
+                user_id=member.id,
+                name=(member.display_name or (member.email or "").split("@")[0]),
+            )
+    await session.commit()
 
     org_id, org_name = org.id, org.name
 

@@ -69,4 +69,5 @@ def require_role(
 # the key lives in CI logs, `.env` files and MCP configs, and reading traces is all it is for.
 # Use as a route dependency (`dependencies=[Depends(require_user)]`) so handlers keep taking
 # `project_id` the ordinary way.
-require_user = require_role("OWNER", "ADMIN", "MEMBER")
+USER_ROLES = ("OWNER", "ADMIN", "MEMBER")
+require_user = require_role(*USER_ROLES)

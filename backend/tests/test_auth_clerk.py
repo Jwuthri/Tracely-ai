@@ -129,3 +129,94 @@ async def test_clerk_wrong_issuer_rejected(session, clerk_mode):
     bad = _token(priv, iss="https://evil.example.com")
     with pytest.raises(AuthError):
         await resolve_principal(token=bad, x_project=None, session=session)
+
+
+async def test_switching_into_a_clerk_org_needs_that_org_in_the_token(session, clerk_mode):
+    """Our membership row for a Clerk org outlives the user's removal from it in Clerk, so the
+    switcher header may name a Clerk org only when the verified token does too."""
+    priv, _ = clerk_mode
+    in_a = _token(priv, sub="user_mover", org_id="org_a", org_role="org:admin")
+    in_b = _token(priv, sub="user_mover", org_id="org_b", org_role="org:member")
+    personal = _token(priv, sub="user_mover")
+
+    p_a = await resolve_principal(token=in_a, x_project=None, session=session)
+    p_b = await resolve_principal(token=in_b, x_project=None, session=session)
+    p_personal = await resolve_principal(token=personal, x_project=None, session=session)
+
+    # Now removed from org_a in Clerk: tokens only ever carry org_b. The stale row must not let
+    # the header carry the old ADMIN role back in.
+    with pytest.raises(AuthError) as e:
+        await resolve_principal(token=in_b, x_project=p_a.project_id, session=session)
+    assert e.value.status == 403
+
+    # The token's own org still resolves, header or not.
+    same = await resolve_principal(token=in_a, x_project=p_a.project_id, session=session)
+    assert same.project_id == p_a.project_id and same.role == "ADMIN"
+
+    # A personal account is one seat that is never shared, so it stays reachable from any token.
+    mine = await resolve_principal(token=in_b, x_project=p_personal.project_id, session=session)
+    assert mine.project_id == p_personal.project_id and mine.role == "OWNER"
+    assert p_b.project_id != p_personal.project_id
+
+
+async def test_switching_into_a_tracely_native_org_is_unchanged(session, clerk_mode):
+    """Memberships of an org Tracely created itself are Tracely's own records, so they stay the
+    authority there even in Clerk mode."""
+    from tracely.auth import provisioning
+
+    priv, _ = clerk_mode
+    tok = _token(priv, sub="user_native", org_id="org_z", org_role="org:member")
+    p = await resolve_principal(token=tok, x_project=None, session=session)
+    org = await provisioning.create_organization(
+        session, name="Clerk Org", kind="company", owner_user_id=p.user_id
+    )
+    ws = models.Project(
+        id="ws-native", slug="ws-native", name="native", source="local", organization_id=org.id
+    )
+    session.add(ws)
+    await session.commit()
+
+    got = await resolve_principal(token=tok, x_project="ws-native", session=session)
+    assert got.project_id == "ws-native" and got.role == "OWNER"
+
+
+async def test_an_org_backfilled_before_0023_is_still_guarded(session, clerk_mode):
+    """Migration 0023 gave pre-existing Clerk workspaces an org with a generated slug, so a slug
+    check missed them. The org is recognised by the Clerk workspace it holds."""
+    from tracely.auth import provisioning
+
+    priv, _ = clerk_mode
+    tok = _token(priv, sub="user_legacy", org_id="org_new", org_role="org:member")
+    p = await resolve_principal(token=tok, x_project=None, session=session)
+    legacy = await provisioning.create_organization(
+        session, name="Org org_old", kind="company", owner_user_id=p.user_id
+    )
+    session.add(models.Project(
+        id="ws-legacy", slug="clerk-org_old", name="old", source="clerk", external_id="org_old",
+        organization_id=legacy.id,
+    ))
+    await session.commit()
+    with pytest.raises(AuthError) as e:
+        await resolve_principal(token=tok, x_project="ws-legacy", session=session)
+    assert e.value.status == 403
+
+
+async def test_me_lists_only_the_clerk_org_in_the_token(session, clerk_mode):
+    """Listing another Clerk org's workspace offered a switch that then 403s every request,
+    `/auth/me` included — a user stuck until they sign out."""
+    from tracely.api.routers.auth import _build_me
+
+    priv, _ = clerk_mode
+    in_a = _token(priv, sub="user_lister", org_id="org_la", org_role="org:admin")
+    in_b = _token(priv, sub="user_lister", org_id="org_lb", org_role="org:member")
+    p_a = await resolve_principal(token=in_a, x_project=None, session=session)
+    personal = await resolve_principal(
+        token=_token(priv, sub="user_lister"), x_project=None, session=session
+    )
+    p_b = await resolve_principal(token=in_b, x_project=None, session=session)
+
+    me = await _build_me(p_b, session)
+    listed = {w.id for w in me.projects}
+    assert p_b.project_id in listed and personal.project_id in listed
+    assert p_a.project_id not in listed
+    assert p_a.organization_id not in {o.id for o in me.organizations}

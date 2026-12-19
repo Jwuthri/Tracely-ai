@@ -34,6 +34,17 @@ def _root(expr_agg: str, col: str) -> str:
 _FIRST = "(array_agg({col} ORDER BY start_time) FILTER (WHERE {cond} AND {col} IS NOT NULL))[1]"
 _HAS = "coalesce(bool_or({col} IS NOT NULL) FILTER (WHERE {cond}), false)"
 
+
+def _cache_tokens(key: str) -> str:
+    """Sum of a cache-count metadata key — the twin of ClickHouse's
+    `sum(toUInt64OrZero(metadata[key]))`: a value that is not a plain count adds 0. The mapper
+    only writes integers now, but rows stored before that may hold `12.0` or `"1.5"`, and a
+    strict `::bigint` failed the refresh, and with it every later batch of that trace."""
+    value = f"(g.metadata->>'{key}')"
+    return (
+        f"coalesce(sum(CASE WHEN {value} ~ '^[0-9]{{1,18}}$' THEN {value}::bigint END), 0)"
+    )
+
 REFRESH = f"""
 INSERT INTO traces (
   project_id, trace_id, thread_id, conversation_id, env, internal_kind, subject_id,
@@ -65,8 +76,8 @@ SELECT
   sum(g.tokens)::bigint,
   sum(g.input_tokens)::bigint,
   sum(g.output_tokens)::bigint,
-  coalesce(sum(nullif(g.metadata->>'tracely.usage.cache_read_tokens', '')::bigint), 0),
-  coalesce(sum(nullif(g.metadata->>'tracely.usage.cache_write_tokens', '')::bigint), 0),
+  {_cache_tokens("tracely.usage.cache_read_tokens")},
+  {_cache_tokens("tracely.usage.cache_write_tokens")},
   sum(g.cost)::float8,
   coalesce((array_agg(g.model_id ORDER BY g.tokens DESC)
             FILTER (WHERE g.type = 'GENERATION' AND g.model_id <> ''))[1], ''),

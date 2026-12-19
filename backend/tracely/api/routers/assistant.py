@@ -42,6 +42,7 @@ from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import get_principal
 from tracely.config import settings
+from tracely.domain.audit import media
 from tracely.api.internal_client import auth_headers_from
 from tracely.auth import Principal
 from tracely.infrastructure.blob import s3
@@ -252,22 +253,25 @@ async def upload(
 async def get_file(attachment_id: str, principal: Principal = Depends(get_principal)) -> Response:
     """Serve an attachment back — the thumbnail in the transcript, and the download link.
 
-    Only ever renders images inline. Anything else is handed back as an opaque download: this
-    endpoint sits on our own origin, and serving a user-uploaded `text/html` inline with its own
-    content type is stored XSS with extra steps.
+    Only ever renders images inline, and which bytes are an image is decided by the bytes
+    (`media.sniff`: PNG, JPEG, GIF, WebP), never by the Content-Type the uploader sent. Anything
+    else is handed back as an opaque download: this endpoint sits on our own origin, and serving a
+    user-uploaded `text/html` or SVG inline is stored XSS with extra steps. A label check is not
+    enough: `image/SVG+XML` and `image/svg+xml; charset=utf-8` are both SVG.
     """
     if not _ID_RE.match(attachment_id):  # also what keeps a crafted id out of another prefix
         raise HTTPException(status_code=404, detail="not found")
     try:
-        raw, mime = await run_in_threadpool(
+        raw, _ = await run_in_threadpool(
             s3.get_blob_typed, s3.assistant_blob_key(principal.project_id, attachment_id)
         )
     except Exception:
         raise HTTPException(status_code=404, detail="not found") from None
-    inline = mime.startswith("image/") and not mime.endswith("svg+xml")  # SVG executes script
+    sniffed = media.sniff(raw)
+    inline = sniffed.startswith("image/")
     return Response(
         content=raw,
-        media_type=mime if inline else "application/octet-stream",
+        media_type=sniffed if inline else "application/octet-stream",
         headers={
             "Content-Disposition": "inline" if inline else "attachment",
             "X-Content-Type-Options": "nosniff",

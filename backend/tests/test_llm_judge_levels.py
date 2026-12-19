@@ -297,7 +297,7 @@ def test_transport_error_is_a_visible_neutral_error(monkeypatch):
 
     monkeypatch.setattr(provider, "run_structured_agent", boom)
     [r] = _judge(RUN).run(_ctx([_span()]), {})
-    assert (r.string_value, r.verdict, r.graded) == ("Error", "", False)
+    assert (r.string_value, r.verdict, r.graded) == ("Error", "ERROR", False)
     assert "connection refused" in r.comment
 
 

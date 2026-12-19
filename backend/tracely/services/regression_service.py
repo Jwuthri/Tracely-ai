@@ -46,6 +46,11 @@ from tracely.services.case_grading import grade_case, judge_identity, mark_verif
 from tracely.services.evaluation_service import EvaluationService
 
 
+# `EvaluationCase.created_by` of a case a cluster's promote created — what lets unpromote delete
+# only the case it made, never one promoted earlier from its trace or shared with another cluster.
+CLUSTER_PROMOTE = "cluster"
+
+
 class NotFound(Exception):
     pass
 
@@ -91,10 +96,11 @@ class RegressionService:
     # ── core operations ───────────────────────────────────────────────────────
 
     def promote_trace(
-        self, project_id: str, trace_id: str, title: str | None = None
+        self, project_id: str, trace_id: str, title: str | None = None, created_by: str = "ui"
     ) -> EvaluationCase:
         """Turn a (failing) trace into a regression `EvaluationCase`. Idempotent on
-        `(project_id, agent_id, input_digest)`."""
+        `(project_id, agent_id, input_digest)`: an existing case is returned as it is, so its
+        `created_by` still names whoever created it (`CLUSTER_PROMOTE` for a cluster's promote)."""
         spans = self.trace_reader.read_spans(project_id, trace_id)
         if not spans:
             raise NotFound("trace not found")
@@ -125,7 +131,7 @@ class RegressionService:
         case = self._create_case(
             project_id=project_id, agent_id=agent_id, trace_id=trace_id, root=root,
             digest=digest, title=title, assertions=assertions, fixture_key=fixture_key,
-            trajectory_json=traj.to_json(),
+            trajectory_json=traj.to_json(), created_by=created_by,
         )
         self._attach_to_regression_suite(project_id, agent_id, case)
         recorded = self._record_fail_to_pass(case, spans, trace_id, quality_results)
@@ -432,6 +438,7 @@ class RegressionService:
         assertions: dict,
         fixture_key: str,
         trajectory_json: dict,
+        created_by: str,
     ) -> EvaluationCase:
         case = EvaluationCase(
             id=str(uuid.uuid4()), project_id=project_id, agent_id=agent_id, level="AGENT_RUN",
@@ -440,7 +447,7 @@ class RegressionService:
             agent_version_first_failed=root.get("agent_version_id") or None,
             fixture_bundle_s3_key=fixture_key, reference_trajectory=trajectory_json,
             assertions=assertions, match_mode="superset",
-            fail_to_pass_validated=False, version=1, created_by="ui",
+            fail_to_pass_validated=False, version=1, created_by=created_by,
         )
         self.session.add(case)
         self.session.flush()

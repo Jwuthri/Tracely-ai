@@ -100,3 +100,43 @@ def test_prune_noop_when_all_agents_kept(session):
     assert pruned == 0
     assert _cluster_ids(session, "proj") == {"c1", "c2"}
     assert _member_cluster_ids(session) == {"c1", "c2"}
+
+
+# ── two issues, one title ─────────────────────────────────────────────────────
+
+
+def _analysis(title: str):
+    from tracely.infrastructure.llm.analysis_agents import ClusterAnalysis
+
+    return ClusterAnalysis(
+        title=title, description="d", severity="high", taxonomy="tool", proposed_fix="f"
+    )
+
+
+def _issue(title: str, indices: list[int]):
+    from tracely.infrastructure.llm.analysis_agents import IssueGroup
+
+    return IssueGroup(title=title, description=title, member_cluster_indices=indices)
+
+
+def test_two_issues_with_one_title_are_both_written(session):
+    """The cluster key was sha256(title), so two distinct issues the model happened to title
+    alike broke `uq_cluster_project_agent_key`: the Analyze run raised and wrote nothing."""
+    analyses = [(_analysis("Tool call failed"), ["t1", "t2"]),
+                (_analysis("Tool call failed"), ["t3", "t4"])]
+    groups = [_issue("Tool call failed", [0]), _issue("Tool call failed", [1])]
+    svc = FailureIntelService.__new__(FailureIntelService)
+
+    assert svc._replace_with_issues(session, "p", "a", analyses, groups) == 2
+    rows = session.execute(select(FailureCluster)).scalars().all()
+    assert sorted(r.count for r in rows) == [2, 2]
+    assert len({r.cluster_key for r in rows}) == 2
+
+
+def test_one_issue_listed_twice_is_written_once(session):
+    analyses = [(_analysis("Tool call failed"), ["t1", "t2"])]
+    groups = [_issue("Tool call failed", [0]), _issue("Tool call failed", [0])]
+    svc = FailureIntelService.__new__(FailureIntelService)
+
+    assert svc._replace_with_issues(session, "p", "a", analyses, groups) == 1
+    assert len(session.execute(select(FailureCluster)).scalars().all()) == 1

@@ -30,6 +30,11 @@ from tracely.infrastructure.db.base import Base
 from tracely.services import quota_service
 
 
+def _otlp_json(key: str) -> dict:
+    """An empty OTLP/JSON export (`{}`): the edge refuses a body it cannot decode."""
+    return {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+
+
 # ── fakes ─────────────────────────────────────────────────────────────────────
 
 
@@ -228,7 +233,7 @@ async def test_over_quota_returns_429_with_retry_after(
     _, key = await _workspace_over_quota(client, make_workspace, session, traces=10)
 
     r = await client.post(
-        "/v1/traces", content=b"{}", headers={"Authorization": f"Bearer {key.key}"}
+        "/v1/traces", content=b"{}", headers=_otlp_json(key.key)
     )
     assert r.status_code == 429
     assert r.headers.get("retry-after") == "3600"
@@ -249,7 +254,7 @@ async def test_over_quota_without_stripe_does_not_send_anyone_to_a_dead_upgrade_
     _, key = await _workspace_over_quota(client, make_workspace, session, traces=10)
 
     r = await client.post(
-        "/v1/traces", content=b"{}", headers={"Authorization": f"Bearer {key.key}"}
+        "/v1/traces", content=b"{}", headers=_otlp_json(key.key)
     )
     assert r.status_code == 429
     detail = r.json()["detail"]
@@ -278,7 +283,7 @@ async def test_the_gate_fails_open_when_postgres_is_down(
     _, key = await _workspace_over_quota(client, make_workspace, session, traces=10**9)
 
     r = await client.post(
-        "/v1/traces", content=b"{}", headers={"Authorization": f"Bearer {key.key}"}
+        "/v1/traces", content=b"{}", headers=_otlp_json(key.key)
     )
     assert r.status_code == 200, "a DB outage must not drop a paying customer's traces"
     assert ingested, "the trace was accepted, not silently discarded"
@@ -295,7 +300,7 @@ async def test_under_quota_ingests_normally(client, make_workspace, session, mon
     _, key = await _workspace_over_quota(client, make_workspace, session, traces=9)
 
     r = await client.post(
-        "/v1/traces", content=b"{}", headers={"Authorization": f"Bearer {key.key}"}
+        "/v1/traces", content=b"{}", headers=_otlp_json(key.key)
     )
     assert r.status_code == 200
     assert len(calls) == 1
@@ -314,7 +319,7 @@ async def test_gate_reads_the_cache_before_postgres(
     }
     monkeypatch.setattr(quota_service, "async_redis", lambda: _FakeAsyncRedis(cache))
     r = await client.post(
-        "/v1/traces", content=b"{}", headers={"Authorization": f"Bearer {key.key}"}
+        "/v1/traces", content=b"{}", headers=_otlp_json(key.key)
     )
     assert r.status_code == 429
     assert proj_id["traces_used"] == 0  # the DB genuinely said under — the cache decided
@@ -333,7 +338,7 @@ async def test_billing_disabled_means_no_gate(client, make_workspace, session, m
     _, key = await _workspace_over_quota(client, make_workspace, session, traces=10**9)
 
     r = await client.post(
-        "/v1/traces", content=b"{}", headers={"Authorization": f"Bearer {key.key}"}
+        "/v1/traces", content=b"{}", headers=_otlp_json(key.key)
     )
     assert r.status_code == 200
 
@@ -351,7 +356,7 @@ async def test_unlimited_plan_is_never_gated(client, make_workspace, session, mo
     await session.commit()
 
     r = await client.post(
-        "/v1/traces", content=b"{}", headers={"Authorization": f"Bearer {key.key}"}
+        "/v1/traces", content=b"{}", headers=_otlp_json(key.key)
     )
     assert r.status_code == 200
 
@@ -373,7 +378,7 @@ async def test_quota_pools_across_the_organizations_workspaces(
     await _sibling_project(session, proj.organization_id, traces=5, slug="pool-sib")
 
     r = await client.post(
-        "/v1/traces", content=b"{}", headers={"Authorization": f"Bearer {key.key}"}
+        "/v1/traces", content=b"{}", headers=_otlp_json(key.key)
     )
     assert r.status_code == 429
 
@@ -393,7 +398,7 @@ async def test_another_organization_never_shares_the_pool(
     await _sibling_project(session, other.organization_id, traces=10**6, slug="other-sib")
 
     r = await client.post(
-        "/v1/traces", content=b"{}", headers={"Authorization": f"Bearer {key.key}"}
+        "/v1/traces", content=b"{}", headers=_otlp_json(key.key)
     )
     assert r.status_code == 200  # 2/10 of our own org's pool
 
@@ -419,7 +424,7 @@ async def test_upgrading_the_org_lifts_every_workspace(
 
     for k in (key.key, sib_key.key):
         r = await client.post(
-            "/v1/traces", content=b"{}", headers={"Authorization": f"Bearer {k}"}
+            "/v1/traces", content=b"{}", headers=_otlp_json(k)
         )
         assert r.status_code == 200  # 50 used of the org's 10k, in both workspaces
 
@@ -439,7 +444,7 @@ async def test_orgless_project_keeps_per_workspace_accounting(
     await _sibling_project(session, None, traces=999, slug="orphan-sib")
 
     r = await client.post(
-        "/v1/traces", content=b"{}", headers={"Authorization": f"Bearer {key.key}"}
+        "/v1/traces", content=b"{}", headers=_otlp_json(key.key)
     )
     assert r.status_code == 200  # 5/10 on its own counter; the other orphan's 999 is unrelated
 
