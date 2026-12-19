@@ -8,7 +8,9 @@ import {
   readSide,
   toChat,
   toChatTurn,
+  STEPS_OPEN_MAX,
   toParts,
+  turnSteps,
   turnVerdict,
   type ChatItem,
 } from "./bubbles";
@@ -75,6 +77,21 @@ function score(over: Partial<EvalScore> = {}): EvalScore {
   };
 }
 
+const T0 = Date.UTC(2026, 5, 14, 10, 0, 0);
+/** A span that starts `startMs` into the turn and runs for `ms` (null = it never ended). */
+function timed(startMs: number, ms: number | null, over: Partial<SpanOut> = {}): SpanOut {
+  return span({ start_time: new Date(T0 + startMs).toISOString(), latency_ms: ms, end_time: null, ...over });
+}
+/** A model call's output that asks for tools, the way OpenAI spells it. */
+const asks = (...calls: [name: string, id: string][]) =>
+  JSON.stringify({
+    role: "assistant",
+    content: "",
+    tool_calls: calls.map(([name, id]) => ({ id, type: "function", function: { name, arguments: "{}" } })),
+  });
+const tool = (items: ChatItem[], name: string, nth = 0) =>
+  items.filter((i) => i.kind === "tool" && i.name === name)[nth];
+
 const kinds = (items: ChatItem[]) => items.map((i) => (i.kind === "message" ? i.role : i.kind));
 const text = (item: ChatItem | undefined) =>
   item?.kind === "message" ? item.parts.map((p) => (p.kind === "text" ? p.text : `<${p.kind}>`)).join("|") : "";
@@ -95,8 +112,9 @@ describe("a turn → bubbles", () => {
     expect(text(t.items[0])).toBe("Where is my order ORD-4471?");
     expect(t.items[1]).toMatchObject({ name: "search_orders", args: '{"order_id":"ORD-4471"}', result: '{"status":"out for delivery"}', failed: false });
     expect(text(t.items[2])).toBe("It is out for delivery.");
-    // the details behind "Show details": the model call that wrote the reply
-    expect(t.items[2]).toMatchObject({ detail: { model: "gpt-4o", tokens: 80 } });
+    // shown on the bubble: the model that wrote the reply and how long that call took;
+    // behind "Show details": its tokens
+    expect(t.items[2]).toMatchObject({ model: "gpt-4o", latencyMs: 120, detail: { tokens: 80 } });
   });
 
   it("takes each side's LAST message when the payload is the whole history", () => {
@@ -306,6 +324,541 @@ describe("media in a message", () => {
     expect(toParts("")).toEqual([]);
     expect(toParts("   ")).toEqual([]);
     expect(toParts([])).toEqual([]);
+  });
+});
+
+describe("which model answered", () => {
+  it("is the model call that wrote the reply, not the last call of the turn", () => {
+    const t = toChatTurn(
+      turn({
+        output: "Your refund is on its way.",
+        spans: [
+          timed(0, 400, { type: "GENERATION", model_id: "gpt-4o-mini", output: asks(["get_refund", "c1"]) }),
+          timed(400, 300, { type: "TOOL", name: "get_refund" }),
+          timed(700, 900, { span_id: "writer", type: "GENERATION", model_id: "claude-sonnet-5-5", tokens: 210, cost: 0.002, output: "Your refund is on its way." }),
+          // a guard model has the last word in the trace, not in the conversation
+          timed(1600, 150, { type: "GENERATION", model_id: "gpt-4o-mini", output: "SAFE" }),
+        ],
+      }),
+      1,
+    );
+    expect(t.items[t.items.length - 1]).toMatchObject({
+      role: "assistant",
+      model: "claude-sonnet-5-5",
+      latencyMs: 900,
+      detail: { spanId: "writer", tokens: 210, cost: 0.002 },
+    });
+  });
+
+  it("falls back to the last model call when the run reshaped the reply, then to the turn's model", () => {
+    const reshaped = toChatTurn(turn({ output: "Hi! It shipped.", spans: [timed(0, 500, { type: "GENERATION", model_id: "gpt-4o", output: "it shipped" })] }), 1);
+    expect(reshaped.items[1]).toMatchObject({ model: "gpt-4o", latencyMs: 500 });
+    const noCalls = toChatTurn(turn({ model: "gpt-4o" }), 1);
+    expect(noCalls.items[1]).toMatchObject({ model: "gpt-4o", latencyMs: null });
+  });
+
+  it("names no model when several were used and none of their outputs is the reply", () => {
+    // the run reshaped the reply, and two models spoke: the record does not say who wrote it
+    const t = toChatTurn(
+      turn({
+        output: "Hi! Your refund is on its way.",
+        model: "claude-sonnet-5-5", // the turn's heaviest call, not necessarily the writer
+        spans: [
+          timed(0, 900, { type: "GENERATION", model_id: "claude-sonnet-5-5", output: "refund is on its way" }),
+          timed(900, 150, { type: "GENERATION", model_id: "gpt-4o-mini", output: "SAFE" }),
+        ],
+      }),
+      1,
+    );
+    expect(t.items[1]).toMatchObject({ role: "assistant", model: "", latencyMs: null, detail: { spanId: "" } });
+  });
+
+  it("reads a model span wrapped in a model span as one call: the inner one", () => {
+    // a framework's model span around the SDK's own span for the same request
+    const t = toChatTurn(
+      turn({
+        spans: [
+          timed(0, 1000, { span_id: "outer", type: "GENERATION", model_id: "gpt-4o", output: "It is out for delivery." }),
+          timed(10, 980, { span_id: "inner", type: "GENERATION", model_id: "gpt-4o", parent_span_id: "outer", output: "It is out for delivery." }),
+          timed(1000, 200, { span_id: "t1", type: "TOOL", name: "log_reply" }),
+        ],
+      }),
+      1,
+    );
+    expect(t.items.find((i) => i.kind === "message" && i.role === "assistant")).toMatchObject({ latencyMs: 980, detail: { spanId: "inner" } });
+    expect(t.steps.steps.map((s) => s.key)).toEqual(["inner", "t1"]);
+  });
+
+  it("names no model when none was recorded", () => {
+    const t = toChatTurn(turn({ spans: [timed(0, 500, { type: "GENERATION", output: "It is out for delivery." })] }), 1);
+    expect(t.items[1]).toMatchObject({ role: "assistant", model: "", latencyMs: 500 });
+    expect(toChatTurn(turn(), 1).items[1]).toMatchObject({ model: "", latencyMs: null });
+    // a user message has no model and no duration
+    expect(t.items[0]).toMatchObject({ role: "user", model: "", latencyMs: null });
+  });
+
+  it("names no model when the call that wrote the reply recorded none, though another call did", () => {
+    const t = toChatTurn(
+      turn({
+        output: "Your refund is on its way.",
+        spans: [
+          timed(0, 400, { type: "GENERATION", model_id: "gpt-4o-mini", output: asks(["get_refund", "c1"]) }),
+          timed(400, 300, { type: "TOOL", name: "get_refund" }),
+          // a provider the instrumentation did not recognise: the call is on record, its model is not
+          timed(700, 900, { span_id: "writer", type: "GENERATION", output: "Your refund is on its way." }),
+        ],
+      }),
+      1,
+    );
+    expect(t.items[t.items.length - 1]).toMatchObject({ role: "assistant", model: "", latencyMs: 900, detail: { spanId: "writer" } });
+  });
+
+  it("gives a model call with no end time no duration", () => {
+    const t = toChatTurn(turn({ spans: [timed(0, null, { type: "GENERATION", model_id: "gpt-4o", output: "It is out for delivery." })] }), 1);
+    expect(t.items[1]).toMatchObject({ model: "gpt-4o", latencyMs: null });
+  });
+});
+
+describe("which model called a tool", () => {
+  it("is the closest earlier model call that asked for it, with the tool's own duration", () => {
+    const t = toChatTurn(
+      turn({
+        spans: [
+          timed(0, 300, { span_id: "g1", type: "GENERATION", model_id: "gpt-4o-mini", output: asks(["search_orders", "c1"]) }),
+          timed(300, 250, { type: "TOOL", name: "search_orders" }),
+          timed(600, 300, { span_id: "g2", type: "GENERATION", model_id: "claude-sonnet-5-5", output: asks(["search_orders", "c2"]) }),
+          timed(900, 700, { type: "TOOL", name: "search_orders" }),
+        ],
+      }),
+      1,
+    );
+    expect(tool(t.items, "search_orders", 0)).toMatchObject({ caller: "gpt-4o-mini", latencyMs: 250, detail: { callerSpanId: "g1" } });
+    expect(tool(t.items, "search_orders", 1)).toMatchObject({ caller: "claude-sonnet-5-5", latencyMs: 700, detail: { callerSpanId: "g2" } });
+  });
+
+  it("matches on the call id when the tool span carries one", () => {
+    // by name alone the later call (g2) would win; the id says g1 asked
+    const t = toChatTurn(
+      turn({
+        spans: [
+          timed(0, 300, { span_id: "g1", type: "GENERATION", model_id: "gpt-4o-mini", output: asks(["search_orders", "c1"]) }),
+          timed(300, 300, { span_id: "g2", type: "GENERATION", model_id: "claude-sonnet-5-5", output: asks(["search_orders", "c2"]) }),
+          timed(700, 100, { type: "TOOL", name: "search_orders", metadata: { "tracely.tool_call.id": "c1" } }),
+        ],
+      }),
+      1,
+    );
+    expect(tool(t.items, "search_orders")).toMatchObject({ caller: "gpt-4o-mini" });
+  });
+
+  it("is never a model call that was still running when the tool started", () => {
+    // two sub-agents run side by side and both ask for web_search; the TOOL spans carry no call id
+    const t = toChatTurn(
+      turn({
+        spans: [
+          timed(0, 1000, { span_id: "a", type: "GENERATION", model_id: "gpt-4o", output: asks(["web_search", "ca"]) }),
+          timed(200, 1800, { span_id: "b", type: "GENERATION", model_id: "claude-sonnet-5-5", output: asks(["web_search", "cb"]) }),
+          timed(1000, 500, { span_id: "t1", type: "TOOL", name: "web_search" }),
+          timed(2000, 500, { span_id: "t2", type: "TOOL", name: "web_search" }),
+        ],
+      }),
+      1,
+    );
+    // b started before t1 but had not ended, so its request did not exist yet
+    expect(tool(t.items, "web_search", 0)).toMatchObject({ caller: "gpt-4o", detail: { callerSpanId: "a" } });
+    expect(tool(t.items, "web_search", 1)).toMatchObject({ caller: "claude-sonnet-5-5", detail: { callerSpanId: "b" } });
+    expect(t.steps.steps.find((s) => s.key === "a")?.target).toBe("tool:t1");
+    // a call that ended less than a millisecond after the tool started (a fractional duration
+    // against whole-millisecond starts) had ended
+    const touching = toChatTurn(
+      turn({
+        spans: [
+          timed(0, 1000.4, { type: "GENERATION", model_id: "gpt-4o", output: asks(["search_orders", "c1"]) }),
+          timed(1000, 200, { type: "TOOL", name: "search_orders" }),
+        ],
+      }),
+      1,
+    );
+    expect(tool(touching.items, "search_orders")).toMatchObject({ caller: "gpt-4o" });
+  });
+
+  it("is never a model call with no end time, even by call id", () => {
+    const spans = (parent: string) => [
+      timed(0, null, { span_id: "g1", type: "GENERATION", model_id: "gpt-4o", output: asks(["search_orders", "c1"]) }),
+      timed(300, 100, { type: "TOOL", name: "search_orders", parent_span_id: parent, metadata: { "tracely.tool_call.id": "c1" } }),
+    ];
+    expect(tool(toChatTurn(turn({ spans: spans("") }), 1).items, "search_orders")).toMatchObject({ caller: "", detail: { callerSpanId: "" } });
+    // the tool ran inside it: that is still on record
+    expect(tool(toChatTurn(turn({ spans: spans("g1") }), 1).items, "search_orders")).toMatchObject({ caller: "gpt-4o" });
+  });
+
+  it("lets one request answer one run: a retry that plain code made names nobody", () => {
+    const t = toChatTurn(
+      turn({
+        spans: [
+          timed(0, 300, { span_id: "g1", type: "GENERATION", model_id: "gpt-4o", output: asks(["charge_card", "c1"]) }),
+          timed(300, 200, { type: "TOOL", name: "charge_card", level: "ERROR", status_message: "card declined" }),
+          timed(600, 500, { span_id: "retry", type: "CHAIN" }),
+          timed(650, 200, { type: "TOOL", name: "charge_card", parent_span_id: "retry" }),
+        ],
+      }),
+      1,
+    );
+    expect(tool(t.items, "charge_card", 0)).toMatchObject({ caller: "gpt-4o", detail: { callerSpanId: "g1" } });
+    expect(tool(t.items, "charge_card", 1)).toMatchObject({ caller: "", detail: { callerSpanId: "" } });
+    // two requests answer two runs
+    const twice = toChatTurn(
+      turn({
+        spans: [
+          timed(0, 300, { type: "GENERATION", model_id: "gpt-4o", output: asks(["charge_card", "c1"], ["charge_card", "c2"]) }),
+          timed(300, 200, { type: "TOOL", name: "charge_card" }),
+          timed(300, 200, { type: "TOOL", name: "charge_card" }),
+        ],
+      }),
+      1,
+    );
+    expect(tool(twice.items, "charge_card", 0)).toMatchObject({ caller: "gpt-4o" });
+    expect(tool(twice.items, "charge_card", 1)).toMatchObject({ caller: "gpt-4o" });
+    // a run that names its request by id keeps it, even when a run without an id started first
+    const byId = toChatTurn(
+      turn({
+        spans: [
+          timed(0, 300, { type: "GENERATION", model_id: "gpt-4o", output: asks(["charge_card", "c1"]) }),
+          timed(300, 200, { type: "TOOL", name: "charge_card" }),
+          timed(310, 200, { type: "TOOL", name: "charge_card", metadata: { "tracely.tool_call.id": "c1" } }),
+        ],
+      }),
+      1,
+    );
+    expect(tool(byId.items, "charge_card", 0)).toMatchObject({ caller: "" });
+    expect(tool(byId.items, "charge_card", 1)).toMatchObject({ caller: "gpt-4o" });
+  });
+
+  it("gives every run that carries a request's call id that request", () => {
+    const id = { "tracely.tool_call.id": "c1" };
+    const t = toChatTurn(
+      turn({
+        spans: [
+          timed(0, 300, { span_id: "g1", type: "GENERATION", model_id: "gpt-4o", output: asks(["charge_card", "c1"]) }),
+          // a framework's retry under the same id
+          timed(300, 200, { type: "TOOL", name: "charge_card", level: "ERROR", metadata: id }),
+          timed(600, 200, { span_id: "retry", type: "CHAIN" }),
+          timed(620, 150, { type: "TOOL", name: "charge_card", parent_span_id: "retry", metadata: id }),
+          // a tool recorded twice: the framework's TOOL span around the SDK's
+          timed(900, 200, { span_id: "outer", type: "TOOL", name: "charge_card", metadata: id }),
+          timed(910, 180, { type: "TOOL", name: "charge_card", parent_span_id: "outer", metadata: id }),
+        ],
+      }),
+      1,
+    );
+    for (const nth of [0, 1, 2, 3]) {
+      expect(tool(t.items, "charge_card", nth)).toMatchObject({ caller: "gpt-4o", detail: { callerSpanId: "g1" } });
+    }
+  });
+
+  it("names one caller for tools called in parallel", () => {
+    const t = toChatTurn(
+      turn({
+        spans: [
+          timed(0, 500, { type: "GENERATION", model_id: "gpt-4o", output: asks(["search_orders", "c1"], ["get_weather", "c2"]) }),
+          timed(500, 1000, { type: "TOOL", name: "search_orders" }),
+          timed(500, 800, { type: "TOOL", name: "get_weather" }),
+        ],
+      }),
+      1,
+    );
+    expect(tool(t.items, "search_orders")).toMatchObject({ caller: "gpt-4o", latencyMs: 1000 });
+    expect(tool(t.items, "get_weather")).toMatchObject({ caller: "gpt-4o", latencyMs: 800 });
+  });
+
+  it("does not climb past the tool's parent to find a model", () => {
+    const t = toChatTurn(
+      turn({
+        spans: [
+          timed(0, 900, { span_id: "g1", type: "GENERATION", model_id: "gpt-4o" }),
+          timed(50, 800, { span_id: "chain", type: "CHAIN", parent_span_id: "g1" }),
+          timed(100, 200, { type: "TOOL", name: "search_orders", parent_span_id: "chain" }),
+        ],
+      }),
+      1,
+    );
+    expect(tool(t.items, "search_orders")).toMatchObject({ caller: "" });
+  });
+
+  it("falls back to a model call the tool ran inside", () => {
+    const t = toChatTurn(
+      turn({
+        spans: [
+          timed(0, 900, { span_id: "g1", type: "GENERATION", model_id: "gpt-4o" }), // its output was not captured
+          timed(100, 200, { type: "TOOL", name: "search_orders", parent_span_id: "g1" }),
+        ],
+      }),
+      1,
+    );
+    expect(tool(t.items, "search_orders")).toMatchObject({ caller: "gpt-4o" });
+  });
+
+  it("names nobody when no model call asked: plain code ran the tool", () => {
+    const t = toChatTurn(
+      turn({
+        spans: [
+          timed(0, 200, { type: "TOOL", name: "retrieve_docs" }), // before any model call
+          timed(200, 600, { type: "GENERATION", model_id: "gpt-4o", output: "It is out for delivery." }),
+        ],
+      }),
+      1,
+    );
+    expect(tool(t.items, "retrieve_docs")).toMatchObject({ caller: "", detail: { callerSpanId: "" } });
+    // …and a model call that asked for it but recorded no model names nobody either
+    const anon = toChatTurn(
+      turn({ spans: [timed(0, 200, { type: "GENERATION", output: asks(["search_orders", "c1"]) }), timed(200, 100, { type: "TOOL", name: "search_orders" })] }),
+      1,
+    );
+    expect(tool(anon.items, "search_orders")).toMatchObject({ caller: "" });
+  });
+
+  it("keys a call that has no id by its position, never by its arguments", () => {
+    const noId = JSON.stringify({ role: "assistant", content: "", tool_calls: [{ function: { name: "lookup_order", arguments: '{"note":"a long, spaced value"}' } }] });
+    const t = toChatTurn(turn({ output: noId, spans: [timed(0, 400, { type: "GENERATION", model_id: "gpt-4o", output: noId })] }), 1);
+    expect(tool(t.items, "lookup_order").key).toMatch(/^call:n\d+$/);
+    expect(t.items.filter((i) => i.kind === "tool")).toHaveLength(1); // still deduplicated
+  });
+
+  it("a call with no TOOL span has a caller and no duration", () => {
+    const t = toChatTurn(
+      turn({
+        output: asks(["lookup_order", "c1"]),
+        spans: [timed(0, 400, { span_id: "g1", type: "GENERATION", model_id: "gpt-4o", output: asks(["lookup_order", "c1"]) })],
+      }),
+      1,
+    );
+    expect(tool(t.items, "lookup_order")).toMatchObject({ caller: "gpt-4o", latencyMs: null, detail: { callerSpanId: "g1" } });
+  });
+});
+
+describe("the steps of a turn", () => {
+  const sequential = () =>
+    turn({
+      latency_ms: 3000,
+      output: "Your refund is on its way.",
+      spans: [
+        timed(0, 1000, { span_id: "g1", type: "GENERATION", model_id: "gpt-4o-mini", tokens: 90, cost: 0.0001, output: asks(["get_refund", "c1"]) }),
+        timed(1000, 500, { span_id: "t1", type: "TOOL", name: "get_refund" }),
+        timed(1600, 1200, { span_id: "g2", type: "GENERATION", model_id: "claude-sonnet-5-5", output: "Your refund is on its way." }),
+      ],
+    });
+
+  it("lists model calls and tools in order, with what each took and its share of the turn", () => {
+    const { steps, totalMs, collapsed } = toChatTurn(sequential(), 1).steps;
+    expect(totalMs).toBe(3000);
+    expect(collapsed).toBe(false);
+    expect(steps.map((s) => [s.kind, s.name, s.ms])).toEqual([
+      ["model", "gpt-4o-mini", 1000],
+      ["tool", "get_refund", 500],
+      ["model", "claude-sonnet-5-5", 1200],
+    ]);
+    expect(steps[1].offset).toBeCloseTo(1000 / 3000, 5);
+    expect(steps[1].share).toBeCloseTo(500 / 3000, 5);
+    expect(steps.map((s) => s.slowest)).toEqual([false, false, true]);
+    expect(steps[0].detail).toEqual({ spanId: "g1", tokens: 90, cost: 0.0001 });
+  });
+
+  it("shows the time no step covers as other, and where it lies", () => {
+    const { otherMs, gaps } = toChatTurn(sequential(), 1).steps;
+    expect(otherMs).toBe(300); // 3000 − (1000 + 500 + 1200)
+    expect(gaps).toHaveLength(2); // between the tool and the second model call, and after it
+    expect(gaps[0].offset).toBeCloseTo(1500 / 3000, 5);
+    expect(gaps[0].share).toBeCloseTo(100 / 3000, 5);
+    expect(gaps[1].share).toBeCloseTo(200 / 3000, 5);
+  });
+
+  it("points each step at what it produced", () => {
+    const t = toChatTurn(sequential(), 1);
+    expect(t.steps.steps.map((s) => s.target)).toEqual(["tool:t1", "tool:t1", "assistant:trace-1"]);
+    // every target is a key of an item in the turn
+    const keys = t.items.map((i) => i.key);
+    for (const s of t.steps.steps) expect(keys).toContain(s.target);
+  });
+
+  it("counts parallel tools once: steps plus other never exceed the turn", () => {
+    const t = toChatTurn(
+      turn({
+        latency_ms: 2000,
+        spans: [
+          timed(0, 500, { type: "GENERATION", model_id: "gpt-4o", output: asks(["search_orders", "c1"], ["get_weather", "c2"]) }),
+          timed(500, 1000, { type: "TOOL", name: "search_orders" }),
+          timed(500, 800, { type: "TOOL", name: "get_weather" }),
+          timed(1500, 500, { type: "GENERATION", model_id: "gpt-4o", output: "It is out for delivery." }),
+        ],
+      }),
+      1,
+    );
+    const { steps, totalMs, otherMs, gaps } = t.steps;
+    const sum = steps.reduce((a, s) => a + (s.ms ?? 0), 0);
+    expect(sum).toBe(2800); // more than the 2000 the turn took
+    expect(totalMs).toBe(2000);
+    expect(otherMs).toBe(0); // the overlap is not "negative other", and not double-counted
+    expect(gaps).toEqual([]);
+    // the two tools start at the same place and no bar runs past the end of the turn
+    expect(steps[1].offset).toBe(steps[2].offset);
+    for (const s of steps) expect(s.offset + s.share).toBeLessThanOrEqual(1);
+    expect(steps.map((s) => s.slowest)).toEqual([false, true, false, false]);
+  });
+
+  it("marks the slowest by the time a step spent itself, not by what it contains", () => {
+    // a tool that hands over to a sub-agent: 2000 ms in all, 1800 of them the agent's model call
+    const end = (ms: number) => new Date(T0 + ms).toISOString();
+    const { steps } = toChatTurn(
+      turn({
+        latency_ms: 2500,
+        spans: [
+          timed(0, 300, { span_id: "g1", type: "GENERATION", model_id: "gpt-4o", output: asks(["delegate", "c1"]) }),
+          timed(300, 2000, { span_id: "t1", type: "TOOL", name: "delegate", end_time: end(2300) }),
+          timed(400, 1800, { span_id: "g2", type: "GENERATION", model_id: "claude-sonnet-5-5", parent_span_id: "t1", end_time: end(2200) }),
+        ],
+      }),
+      1,
+    ).steps;
+    expect(steps.map((s) => [s.name, s.ms, s.slowest])).toEqual([
+      ["gpt-4o", 300, false],
+      ["delegate", 2000, false], // its own duration is still shown whole
+      ["claude-sonnet-5-5", 1800, true],
+    ]);
+  });
+
+  it("counts a step's own instrumented work as its own time", () => {
+    // the tool's vector query is a child span, not a step: it is the tool's work
+    const end = (ms: number) => new Date(T0 + ms).toISOString();
+    const { steps } = toChatTurn(
+      turn({
+        latency_ms: 4200,
+        spans: [
+          timed(0, 800, { type: "GENERATION", model_id: "gpt-4o", output: asks(["search_docs", "c1"]) }),
+          timed(800, 3000, { span_id: "t1", type: "TOOL", name: "search_docs", end_time: end(3800) }),
+          timed(820, 2950, { type: "RETRIEVER", name: "vector_query", parent_span_id: "t1", end_time: end(3770) }),
+          timed(3800, 400, { type: "GENERATION", model_id: "gpt-4o", output: "Here is what the docs say." }),
+        ],
+      }),
+      1,
+    ).steps;
+    expect(steps.map((s) => [s.name, s.slowest])).toEqual([
+      ["gpt-4o", false],
+      ["search_docs", true],
+      ["gpt-4o", false],
+    ]);
+  });
+
+  it("leaves out a sub-agent's model call even when other spans sit between it and the tool", () => {
+    const end = (ms: number) => new Date(T0 + ms).toISOString();
+    const { steps } = toChatTurn(
+      turn({
+        latency_ms: 2500,
+        spans: [
+          timed(0, 300, { type: "GENERATION", model_id: "gpt-4o", output: asks(["delegate", "c1"]) }),
+          timed(300, 2000, { span_id: "t1", type: "TOOL", name: "delegate", end_time: end(2300) }),
+          timed(350, 1900, { span_id: "agent", type: "AGENT", parent_span_id: "t1", end_time: end(2250) }),
+          timed(400, 1800, { type: "GENERATION", model_id: "claude-sonnet-5-5", parent_span_id: "agent", end_time: end(2200) }),
+        ],
+      }),
+      1,
+    ).steps;
+    expect(steps.map((s) => [s.name, s.slowest])).toEqual([
+      ["gpt-4o", false],
+      ["delegate", false],
+      ["claude-sonnet-5-5", true],
+    ]);
+  });
+
+  it("shows no other row for a rounding residue", () => {
+    // span durations are fractional, starts are whole milliseconds
+    const { otherMs, gaps } = toChatTurn(
+      turn({
+        latency_ms: 0,
+        spans: [
+          timed(0, 1000.4, { type: "GENERATION", model_id: "gpt-4o", output: asks(["search_orders", "c1"]) }),
+          timed(1000, 499.7000000000001, { type: "TOOL", name: "search_orders" }),
+          timed(1500, 300.2, { type: "GENERATION", model_id: "gpt-4o" }),
+        ],
+      }),
+      1,
+    ).steps;
+    expect(gaps).toEqual([]);
+    expect(otherMs).toBe(0);
+  });
+
+  it("never draws a turn shorter than its steps", () => {
+    // the turn's own latency is missing; the steps still span 1500 ms
+    const { totalMs, steps } = toChatTurn(
+      turn({ latency_ms: 0, spans: [timed(0, 1000, { type: "GENERATION", model_id: "gpt-4o" }), timed(1000, 500, { type: "TOOL", name: "search_orders" })] }),
+      1,
+    ).steps;
+    expect(totalMs).toBe(1500);
+    expect(steps[0].share + steps[1].share).toBeCloseTo(1, 5);
+  });
+
+  it("lists a step with no end time, without a duration or a bar", () => {
+    const { steps, otherMs } = toChatTurn(
+      turn({
+        latency_ms: 2000,
+        spans: [
+          timed(0, 1000, { type: "GENERATION", model_id: "gpt-4o", output: asks(["search_orders", "c1"]) }),
+          timed(1000, null, { type: "TOOL", name: "search_orders" }),
+        ],
+      }),
+      1,
+    ).steps;
+    expect(steps[1]).toMatchObject({ name: "search_orders", ms: null, share: 0, slowest: false });
+    expect(steps[0].slowest).toBe(false); // one measured step: nothing to be slower than
+    expect(otherMs).toBe(1000); // its time is unaccounted for, not claimed
+  });
+
+  it("marks a failed step", () => {
+    const { steps } = toChatTurn(
+      turn({
+        spans: [
+          timed(0, 300, { type: "GENERATION", model_id: "gpt-4o", output: asks(["charge_card", "c1"]) }),
+          timed(300, 200, { type: "TOOL", name: "charge_card", level: "ERROR", status_message: "card declined" }),
+        ],
+      }),
+      1,
+    ).steps;
+    expect(steps.map((s) => s.failed)).toEqual([false, true]);
+  });
+
+  it("goes by the span's name when a model call recorded no model", () => {
+    const { steps } = toChatTurn(
+      turn({ spans: [timed(0, 300, { type: "GENERATION", name: "ChatOpenAI" }), timed(300, 200, { type: "TOOL", name: "search_orders" })] }),
+      1,
+    ).steps;
+    expect(steps[0]).toMatchObject({ kind: "model", name: "ChatOpenAI" });
+  });
+
+  it("has no strip for a turn of one step or none", () => {
+    expect(toChatTurn(turn(), 1).steps.steps).toEqual([]);
+    const one = turn({ spans: [timed(0, 500, { type: "GENERATION", model_id: "gpt-4o" }), timed(0, 600, { type: "AGENT" })] });
+    expect(toChatTurn(one, 1).steps.steps).toEqual([]);
+    expect(turnSteps(one, []).steps).toEqual([]);
+  });
+
+  it("opens as a summary line when a turn has many steps", () => {
+    const many = (n: number) =>
+      turn({ spans: Array.from({ length: n }, (_, i) => timed(i * 100, 100, { type: i % 2 ? "TOOL" : "GENERATION", name: `step_${i}`, model_id: i % 2 ? "" : "gpt-4o" })) });
+    expect(toChatTurn(many(STEPS_OPEN_MAX), 1).steps.collapsed).toBe(false);
+    expect(toChatTurn(many(STEPS_OPEN_MAX + 1), 1).steps.collapsed).toBe(true);
+  });
+
+  it("steps through model calls when the tools left no span, pointing at the call they asked for", () => {
+    const t = toChatTurn(
+      turn({
+        output: "Shipped.",
+        spans: [
+          timed(0, 400, { span_id: "g1", type: "GENERATION", model_id: "gpt-4o", output: asks(["lookup_order", "c1"]) }),
+          timed(500, 600, { span_id: "g2", type: "GENERATION", model_id: "gpt-4o", output: "Shipped." }),
+        ],
+      }),
+      1,
+    );
+    expect(t.steps.steps.map((s) => s.target)).toEqual(["call:c1", "assistant:trace-1"]);
   });
 });
 
