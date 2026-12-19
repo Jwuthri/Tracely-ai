@@ -285,7 +285,7 @@ class AuditService:
             if cfg["attacker"].get("realism_filter") or (mode == "explore" and best_of > 1):
                 checker = cfg["attacker"].get("realism_model") or default
                 used.add(checker)
-            unpriced = sorted(m for m in used if provider.model_pricing(m) == (None, None))
+            unpriced = sorted(m for m in used if not provider.has_known_price(m))
             needs = {a.get("kind") for x in seeds for a in x.attachments or []}
             needs |= {"audio" if m == "voice" else m for m in cfg["attacker"]["media"]}
             missing = sorted(needs - set(provider.model_modalities(cfg["target"]["model"])["input"])) if needs else []
@@ -1293,7 +1293,7 @@ class _Slice:
                 "run was started with — most likely its model catalog could not be read"
             ))
             return False
-        unpriced = [m for m in (target["model"], attacker_model) if provider.model_pricing(m) == (None, None)]
+        unpriced = [m for m in (target["model"], attacker_model) if not provider.has_known_price(m)]
         if self.budget_usd and unpriced:
             self.finish("ERROR", reason=(
                 f"this worker has no price for {', '.join(unpriced)}, so the run's budget cannot bound "

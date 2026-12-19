@@ -682,6 +682,23 @@ def model_pricing(model_id: str) -> tuple[float | None, float | None]:
     return None, None
 
 
+def has_known_price(model_id: str) -> bool:
+    """Whether both the prompt and the completion price of `model_id` are known.
+
+    A USD budget bounds a model only when this holds: `estimate_cost_usd` bills an unknown side at
+    $0, so a model with one side unknown spends that side outside the budget. A free model ("0" on
+    both sides) is priced; a variable price ("-1", as for `openrouter/auto`) or a missing one is
+    not.
+
+    Args:
+        model_id: The model id, in any form `model_pricing` accepts.
+
+    Returns:
+        True when neither side of `model_pricing(model_id)` is None.
+    """
+    return None not in model_pricing(model_id)
+
+
 def estimate_cost_usd_cents(model_id: str, input_tokens: int, output_tokens: int) -> int:
     """Per-call cost in **integer USD cents** (no floats stored downstream → no rounding drift).
     Returns 0 when pricing is unknown — caller's responsibility to surface "no price" distinctly."""
