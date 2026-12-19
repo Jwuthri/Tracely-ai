@@ -136,11 +136,9 @@ def same(a: Any, b: Any, path: str = "") -> list[str]:
             return []
         if any(k in path for k in ("p50", "p95", "p99", "ttft")) and abs(a - b) <= 1:
             return []
-        # ClickHouse dates a trace by EACH span's day, so one crossing midnight UTC counts on both
-        # days; Postgres dates it once, by its first span. Off by a trace or two per day, no more.
-        if "daily" in path:
-            if abs(a - b) <= max(1, 0.01 * max(abs(a), abs(b))):
-                return []
+        # Counts are exact, daily ones included: both stores date a trace once, by its first span.
+        # A trace that ClickHouse misreads at the window edge (see TRACE_WINDOW_SLACK_HOURS) also
+        # changes the window total, so an allowance here would only hide rows the copy lost.
         return [f"{path}: {a!r} vs {b!r}"]
     if isinstance(a, datetime) and isinstance(b, datetime):
         return [] if a.replace(tzinfo=None) == b.replace(tzinfo=None) else [f"{path}: {a} vs {b}"]
@@ -170,7 +168,9 @@ async def verify_project(project_id: str, samples: int = 25) -> list[str]:
     p = project_id
     await check("stats_counts", ch_reads.stats_counts(p), pg_reads.stats_counts(p))
     await check(
-        "trace_failure_totals", ch_reads.trace_failure_totals(p), pg_reads.trace_failure_totals(p)
+        "trace_failure_totals",
+        ch_reads.trace_failure_totals(p, 30),
+        pg_reads.trace_failure_totals(p, 30),
     )
     await check(
         "traces_in_window", ch_reads.traces_in_window(p, 7), pg_reads.traces_in_window(p, 7)

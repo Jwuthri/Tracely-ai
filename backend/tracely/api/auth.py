@@ -17,6 +17,7 @@ from fastapi import Depends, Header, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tracely.auth import AuthError, Principal, resolve_principal
+from tracely.config import settings
 from tracely.infrastructure.db.session import get_session
 
 
@@ -71,3 +72,13 @@ def require_role(
 # `project_id` the ordinary way.
 USER_ROLES = ("OWNER", "ADMIN", "MEMBER")
 require_user = require_role(*USER_ROLES)
+
+
+async def require_operator(principal: Principal = Depends(require_user)) -> Principal:
+    """A person who runs this deployment, not just one of its customers: deployment-wide views
+    (counts across every tenant) sit behind it. Named by `OPERATOR_USER_IDS`; with none named,
+    nobody qualifies — except in dev mode, which has no human auth to check (and prod refuses
+    to boot in it)."""
+    if settings.auth_mode == "dev" or principal.user_id in settings.operator_ids:
+        return principal
+    raise HTTPException(status_code=403, detail="operators only (OPERATOR_USER_IDS)")

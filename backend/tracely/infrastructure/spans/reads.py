@@ -93,6 +93,21 @@ def _mins_ago(param: str = "w") -> str:
     return f"now() - make_interval(mins => :{param})"
 
 
+# The one time-window rule, shared with the ClickHouse store (design doc 14 §5): a trace belongs to
+# the window its FIRST span started in (`traces.ts_min`), and everything it shows is the whole
+# trace. For span-level reads: the spans of the traces that started in the last `:d` days
+# (`start_time >= …` is a valid prune — none of such a trace's spans starts earlier).
+_STARTED_SINCE = (
+    f"start_time >= {_days_ago()} AND trace_id IN (SELECT trace_id FROM traces t "
+    f"WHERE t.project_id = :p AND t.ts_min >= {_days_ago()})"
+)
+
+
+# Monitors count a trace by its LAST activity (`ts_max`), not its start: see the ClickHouse
+# twin's `MONITOR_SCAN_WINDOWS`. Span-level monitor reads scan the same two windows it does.
+_MONITOR_SCAN = "now() - make_interval(mins => 2 * :w)"
+
+
 def _int(v) -> int:
     return int(v) if v is not None else 0
 
@@ -187,7 +202,7 @@ async def evaluator_cost(project_id: str, days: int = 30) -> dict[str, dict]:
 
 async def traces_in_window(project_id: str, days: int) -> int:
     rows = await aquery_rows(
-        f"SELECT count(*) FROM traces WHERE project_id = :p AND ts_max >= {_days_ago()} "
+        f"SELECT count(*) FROM traces WHERE project_id = :p AND ts_min >= {_days_ago()} "
         f"AND env <> 'ci' AND {_REAL}",
         {"p": project_id, "d": days},
     )
@@ -200,14 +215,15 @@ async def traces_in_window(project_id: str, days: int) -> int:
 async def score_samples_in_window(
     project_id: str, score_name: str, window_minutes: int, target_agent: str = ""
 ) -> list[dict]:
-    """See the ClickHouse twin. `target_agent` matches any span of the trace carrying that agent,
-    exactly as before (span-level, through the `events_agent` index)."""
+    """See the ClickHouse twin. `target_agent` attributes a score to the traces with a span of
+    that agent (span-level, through the `events_agent` index), over the same bounded scan as the
+    ClickHouse twin, so the two stores agree."""
     params = {"p": project_id, "n": score_name, "w": window_minutes}
     agent = ""
     if target_agent:
         agent = (
             "AND trace_id IN (SELECT DISTINCT trace_id FROM events WHERE project_id = :p "
-            f"AND agent_id = :ag AND env <> 'ci' AND {_REAL} AND start_time >= {_mins_ago()}) "
+            f"AND agent_id = :ag AND env <> 'ci' AND {_REAL} AND start_time >= {_MONITOR_SCAN}) "
         )
         params["ag"] = target_agent
     rows = await aquery_rows(
@@ -221,6 +237,8 @@ async def score_samples_in_window(
 async def trace_failure_samples_in_window(
     project_id: str, window_minutes: int, advisory: Sequence[str], target_agent: str = ""
 ) -> list[dict]:
+    """See the ClickHouse twin: one sample per trace whose LAST activity (`ts_max`) is in the
+    window. Exact here — the rollup holds each trace's last activity and root agent."""
     params: dict[str, object] = {"p": project_id, "w": window_minutes, "adv": list(advisory)}
     agent = ""
     if target_agent:
@@ -352,7 +370,7 @@ async def sessions_overview(
     params: dict = {"p": project_id, "n": max(limit, 0), "o": max(offset, 0), "adv": list(advisory)}
     where = "" if include_internal else f" AND tr.{_REAL}"
     if from_ts:
-        where += " AND tr.ts_max >= CAST(CAST(:from AS text) AS timestamptz)"
+        where += " AND tr.ts_min >= CAST(CAST(:from AS text) AS timestamptz)"
         params["from"] = from_ts
     if to_ts:
         where += " AND tr.ts_min < CAST(CAST(:to AS text) AS timestamptz)"
@@ -716,7 +734,7 @@ async def ops_metrics(project_id: str, days: int) -> dict:
         f"  FROM (SELECT model_id, level, {_SPAN_MS} AS ms, "
         f"        {_ms('start_time', 'completion_start_time')} AS ttft, tokens, input_tokens, "
         "        output_tokens, cost FROM events WHERE project_id = :p AND model_id <> '' "
-        f"        AND {_REAL} AND start_time >= {_days_ago()}) s "
+        f"        AND {_REAL} AND {_STARTED_SINCE}) s "
         "  GROUP BY ROLLUP (model_id)) x ORDER BY calls DESC",
         params,
     )
@@ -724,7 +742,7 @@ async def ops_metrics(project_id: str, days: int) -> dict:
         f"SELECT name, type, count(*) AS calls, {_pct(0.5, 'ms')} AS p50, {_pct(0.95, 'ms')} AS p95, "
         "max(ms) AS p_max, count(*) FILTER (WHERE level = 'ERROR') AS errors "
         f"FROM (SELECT name, type, level, {_SPAN_MS} AS ms FROM events WHERE project_id = :p "
-        f"      AND {_REAL} AND start_time >= {_days_ago()}) s "
+        f"      AND {_REAL} AND {_STARTED_SINCE}) s "
         "GROUP BY name, type ORDER BY p95 DESC LIMIT 8",
         params,
     )
@@ -800,15 +818,16 @@ async def daily_trace_failures(
     return [{"date": str(d), "traces": _int(t), "failures": _int(f)} for d, t, f in rows]
 
 
-async def trace_failure_totals(project_id: str, advisory: Sequence[str] = ()) -> tuple[int, int]:
-    total = await aquery_rows(
-        f"SELECT count(*) FROM traces WHERE project_id = :p AND {_REAL}", {"p": project_id}
+async def trace_failure_totals(
+    project_id: str, days: int, advisory: Sequence[str] = ()
+) -> tuple[int, int]:
+    """See the ClickHouse twin: windowed as `daily_trace_failures` is."""
+    rows = await aquery_rows(
+        f"SELECT count(*), count(*) FILTER (WHERE trace_id IN ({_FAILING})) "
+        f"FROM traces WHERE project_id = :p AND ts_min >= {_days_ago()} AND {_REAL}",
+        {"p": project_id, "d": days, "adv": list(advisory)},
     )
-    fails = await aquery_rows(
-        f"SELECT count(DISTINCT trace_id) FROM ({_FAILING}) f",
-        {"p": project_id, "adv": list(advisory)},
-    )
-    return (_int(total[0][0]) if total else 0), (_int(fails[0][0]) if fails else 0)
+    return (_int(rows[0][0]), _int(rows[0][1])) if rows else (0, 0)
 
 
 # ── ops ───────────────────────────────────────────────────────────────────────

@@ -207,7 +207,7 @@ class FailureIntelService:
         vec_by_tid: dict[str, list[float]] = {}
         to_embed = []
         for tid, _, _ in items:
-            row = session.get(FailureEmbedding, tid)
+            row = session.get(FailureEmbedding, {"project_id": project_id, "trace_id": tid})
             if row is not None:
                 vec_by_tid[tid] = row.embedding
             else:
