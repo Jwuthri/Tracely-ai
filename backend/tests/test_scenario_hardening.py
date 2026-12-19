@@ -490,6 +490,74 @@ def test_only_the_picked_cases_are_replayed(db):
     assert svc._promoted_cases(PROJECT, "a1", []) == []
 
 
+class _GateReader(_Reader):
+    """`run_gate` also reads candidate metrics and the latest ci traces."""
+
+    def candidate_metrics(self, project_id, trace_ids):
+        return 0.0, 0, {}
+
+    def latest_traces_for_env(self, *a, **k):
+        return []
+
+
+def _selection_setup(db) -> None:
+    db.add(models.Agent(id="a1", project_id=PROJECT, slug="bot"))
+    db.add(models.Agent(id="a2", project_id=PROJECT, slug="other"))
+    db.add(models.AgentEndpoint(agent_id="a1", project_id=PROJECT, url="https://x.test/chat"))
+    db.add(models.EvaluationCase(
+        id="ca1", project_id=PROJECT, agent_id="a1", title="c", input_digest="d", status="PROMOTED",
+    ))
+    db.add(models.EvaluationCase(
+        id="other-case", project_id=PROJECT, agent_id="a2", title="c", input_digest="d",
+        status="PROMOTED",
+    ))
+    _scenario(db, "sc1", turns=[{"message": "hi"}], enabled=True)
+    db.add(models.GateRun(id="g1", project_id=PROJECT, agent_id="a1", env="ci", status="RUNNING"))
+    db.commit()
+
+
+def test_a_selection_matching_nothing_is_not_green(db, monkeypatch):
+    """`/api/gate/simulate` with a typo'd case and scenario id used to finish PASS, total 0."""
+    monkeypatch.setattr(settings, "gate_scenario_span_grace_s", 0)
+    _selection_setup(db)
+    svc = _svc(db, reader=_GateReader())
+    svc.run_gate(PROJECT, "a1", with_scenarios=True, gate_run_id="g1", finalize=False,
+                 case_ids=["typo-case"], scenario_ids=["typo-scenario"])
+    gate = svc.grade_scenarios(
+        "g1", project_id=PROJECT, scenario_ids=["typo-scenario"], case_ids=["typo-case"]
+    )
+    assert gate.total == 0
+    assert gate.status == "NO_COVERAGE"
+    assert any("typo-scenario" in w for w in gate.warnings)
+    assert any("typo-case" in w for w in gate.warnings)
+
+
+def test_another_agents_case_does_not_make_a_green_gate(db):
+    _selection_setup(db)
+    gate = _svc(db, reader=_GateReader()).run_gate(PROJECT, "a1", case_ids=["other-case"])
+    assert gate.status == "NO_COVERAGE"
+    assert any("other-case" in w for w in gate.warnings)
+
+
+def test_a_scenario_deleted_before_grading_is_not_green(db, monkeypatch):
+    """The scenario half of a selection must resolve to a GRADED conversation: one whose case
+    was orphaned (scenario deleted while the gate ran) tested nothing."""
+    _selection_setup(db)
+    db.get(models.GateRun, "g1").total = 1  # phase 1 drove it
+    db.add(models.GateCase(id="gc1", gate_run_id="g1", scenario_id=None, verdict="PENDING"))
+    db.commit()
+    gate = _svc(db).grade_scenarios("g1", project_id=PROJECT, scenario_ids=["sc1"])
+    assert gate.status == "NO_COVERAGE"
+
+
+def test_an_empty_selection_still_means_none_of_that_half(db):
+    """`[]` deliberately picks nothing — it must not read as a selection that missed."""
+    _selection_setup(db)
+    gate = _svc(db, reader=_GateReader()).run_gate(PROJECT, "a1", case_ids=[])
+    assert gate.status == "PASS"
+    assert not any("not run by this gate" in w for w in gate.warnings)
+
+
 # ── PUT /agents/{ref}/endpoint is partial ────────────────────────────────────
 
 _ROUTER_TABLES = [

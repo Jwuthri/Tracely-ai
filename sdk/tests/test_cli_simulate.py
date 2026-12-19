@@ -130,8 +130,17 @@ def test_poll_raises_rather_than_reporting_green(monkeypatch):
     monkeypatch.setattr(cli, "_get_json", lambda url, key: {"id": "g1", "finished_at": None})
     monkeypatch.setattr(time, "sleep", lambda _s: None)
 
-    with pytest.raises(TimeoutError):
+    with pytest.raises(cli.GateTimeout):
         cli.poll_gate("http://api.test", "k", "g1", timeout=0, quiet=True)
+
+
+def test_poll_reads_a_finished_gate_even_with_no_budget_left(monkeypatch):
+    """`simulate --all` shares one deadline: a later agent gets `timeout=0` for a gate that
+    finished while the earlier ones were polled. It must read it, not report a timeout."""
+    monkeypatch.setattr(cli, "_get_json", lambda url, key: {"id": "g1", "finished_at": "now"})
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    assert cli.poll_gate("http://api.test", "k", "g1", timeout=0, quiet=True)["finished_at"]
 
 
 @pytest.mark.parametrize(
@@ -152,7 +161,7 @@ def test_a_timeout_exits_non_zero(monkeypatch):
     monkeypatch.setattr(cli, "start_simulation", lambda *a, **k: {"id": "g1"})
 
     def boom(*a, **k):
-        raise TimeoutError("gate g1 did not finish within 30s")
+        raise cli.GateTimeout("gate g1 did not finish within 30s")
 
     monkeypatch.setattr(cli, "poll_gate", boom)
     monkeypatch.setattr(cli, "gh_context", lambda: ("", "", None))
@@ -250,7 +259,7 @@ def test_a_timed_out_agent_does_not_abandon_the_others(monkeypatch):
     def poll(api, key, gate_id, timeout, **k):
         polled.append(gate_id)
         if gate_id == "g-slow":
-            raise TimeoutError("nope")
+            raise cli.GateTimeout("nope")
         return _data(status="PASS")
 
     monkeypatch.setattr(

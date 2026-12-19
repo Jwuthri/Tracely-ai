@@ -41,11 +41,13 @@ async def trends(days: int = 14, project_id: str = Depends(get_project_id)) -> d
     days = max(1, min(days, 90))
     advisory = await advisory_score_names(project_id)
     daily = await async_reader.daily_trace_failures(project_id, days, advisory)
-    total_traces, total_failures = await async_reader.trace_failure_totals(project_id, advisory)
+    total_traces, total_failures = await async_reader.trace_failure_totals(
+        project_id, days, advisory
+    )
 
     def registry():
         with SyncSessionLocal() as s:
-            return repo.gate_cluster_trends(s, project_id)
+            return repo.gate_cluster_trends(s, project_id, days)
 
     rollups = await run_in_threadpool(registry)
     return {

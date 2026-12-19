@@ -486,12 +486,15 @@ def default_column_model_id() -> str:
 def _per_mtok(raw: Any) -> float | None:
     """OpenRouter's `pricing.prompt`/`pricing.completion` are USD-per-token strings (e.g.
     "0.00000015" = $0.15/Mtok). Convert to USD-per-million-tokens (the unit our cost math uses).
-    None for free/missing fields so 'unknown price' stays distinct from '$0.00'."""
+
+    "0" is a free model and reads 0.0 — priced, at nothing. None only for a field that is missing,
+    unparseable, or negative (OpenRouter's "-1" = a variable price, e.g. `openrouter/auto`), so
+    "unknown price" stays distinct from "$0.00". Audits and the assistant budget refuse None."""
     try:
         v = float(raw)
-        return v * 1_000_000.0 if v > 0 else None
     except (TypeError, ValueError):
         return None
+    return v * 1_000_000.0 if math.isfinite(v) and v >= 0 else None
 
 
 def _openrouter_models() -> dict[str, dict]:
@@ -677,6 +680,23 @@ def model_pricing(model_id: str) -> tuple[float | None, float | None]:
     if fb:
         return fb
     return None, None
+
+
+def has_known_price(model_id: str) -> bool:
+    """Whether both the prompt and the completion price of `model_id` are known.
+
+    A USD budget bounds a model only when this holds: `estimate_cost_usd` bills an unknown side at
+    $0, so a model with one side unknown spends that side outside the budget. A free model ("0" on
+    both sides) is priced; a variable price ("-1", as for `openrouter/auto`) or a missing one is
+    not.
+
+    Args:
+        model_id: The model id, in any form `model_pricing` accepts.
+
+    Returns:
+        True when neither side of `model_pricing(model_id)` is None.
+    """
+    return None not in model_pricing(model_id)
 
 
 def estimate_cost_usd_cents(model_id: str, input_tokens: int, output_tokens: int) -> int:
