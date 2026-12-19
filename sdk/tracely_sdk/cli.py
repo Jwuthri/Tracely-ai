@@ -78,6 +78,18 @@ _HTTP_TIMEOUT_S = 60
 _NETWORK_ERRORS = (OSError, http.client.HTTPException, ValueError)
 
 
+def _error_body(e: urllib.error.HTTPError, limit: int) -> str:
+    """The start of an HTTP error's body, for a one-line error message.
+
+    Reading the body is network I/O too: when it stalls or is cut, the message says so instead
+    of the failure escaping the `except HTTPError` clause. Bytes that are not UTF-8 are replaced.
+    """
+    try:
+        return e.read().decode(errors="replace")[:limit]
+    except _NETWORK_ERRORS as read_error:
+        return f"(error body unreadable: {read_error!r})"
+
+
 def _get_json(url: str, key: str):
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}"})
     return json.load(urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_S))
@@ -448,7 +460,7 @@ class GitHub:
             with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_S) as r:
                 return json.load(r) if r.length != 0 else {}
         except urllib.error.HTTPError as e:
-            print(f"github {method} {path} -> {e.code}: {e.read().decode()[:300]}")
+            print(f"github {method} {path} -> {e.code}: {_error_body(e, 300)}")
             return None
         except _NETWORK_ERRORS as e:
             # Reporting to GitHub is a side channel: it must never turn the gate's own verdict
@@ -459,8 +471,9 @@ class GitHub:
     def commit_status(
         self, repo: str, sha: str, state: str, description: str, target_url: str,
         context: str = STATUS_CONTEXT,
-    ):
-        self._call(
+    ) -> bool:
+        """Set the commit status; True when GitHub accepted it."""
+        return self._call(
             "POST",
             f"/repos/{repo}/statuses/{sha}",
             {
@@ -469,7 +482,7 @@ class GitHub:
                 "description": description[:140],
                 **({"target_url": target_url} if target_url else {}),
             },
-        )
+        ) is not None
 
     def _find_comment(self, repo: str, pr: int, marker: str) -> tuple[bool, dict | None]:
         """`(readable, comment)`: our earlier comment (keyed by the hidden marker), read page by
@@ -489,17 +502,21 @@ class GitHub:
                 return True, None
             page += 1
 
-    def upsert_comment(self, repo: str, pr: int, body: str, marker: str = MARKER):
-        # update our previous comment in place (keyed by the hidden marker) instead of spamming
+    def upsert_comment(self, repo: str, pr: int, body: str, marker: str = MARKER) -> bool:
+        """Update our earlier PR comment in place (keyed by the hidden marker), or add one.
+
+        Returns True when GitHub accepted the comment, False when nothing was posted.
+        """
         readable, prior = (True, None) if self.dry_run else self._find_comment(repo, pr, marker)
         if not readable:
             print("warning: could not read the PR's comments; not posting a gate comment "
                   "(it could duplicate one already there)")
-            return
+            return False
         if prior:
-            self._call("PATCH", f"/repos/{repo}/issues/comments/{prior['id']}", {"body": body})
+            method, path = "PATCH", f"/repos/{repo}/issues/comments/{prior['id']}"
         else:
-            self._call("POST", f"/repos/{repo}/issues/{pr}/comments", {"body": body})
+            method, path = "POST", f"/repos/{repo}/issues/{pr}/comments"
+        return self._call(method, path, {"body": body}) is not None
 
 
 def write_step_summary(markdown: str) -> None:
@@ -558,17 +575,17 @@ def post_pr_check(
     if not target and web_url:
         target = f"{web_url.rstrip('/')}/gates"
     context = args.status_context
-    if sha:
-        gh.commit_status(repo, sha, state, desc, target, context)
-    if pr:
-        gh.upsert_comment(
-            repo, pr, render_markdown_all(results, web_url, sha, context), comment_marker(context)
-        )
-    print(
-        f"posted gate check to {repo}"
-        + (f" PR #{pr}" if pr else "")
-        + (" (dry-run)" if args.dry_run else "")
+    status_posted = bool(sha) and gh.commit_status(repo, sha, state, desc, target, context)
+    comment_posted = bool(pr) and gh.upsert_comment(
+        repo, pr, render_markdown_all(results, web_url, sha, context), comment_marker(context)
     )
+    posted = [name for name, ok in (("status", status_posted), ("comment", comment_posted)) if ok]
+    dry = " (dry-run)" if args.dry_run else ""
+    if posted:
+        where = f"{repo} PR #{pr}" if comment_posted else repo
+        print(f"posted gate {' and '.join(posted)} to {where}{dry}")
+    else:
+        print(f"warning: no gate check was posted to {repo}{dry}")
 
 
 # The seeded local key. Handy as a default against localhost; never valid anywhere else — a
@@ -632,11 +649,11 @@ def cmd_gate(args: argparse.Namespace) -> int:
     try:
         data = trigger_gate(api, key, agent, args.env, git_ref, pr, run_id=getattr(args, "run_id", None))
     except urllib.error.HTTPError as e:
-        detail = e.read().decode()[:300]
+        detail = _error_body(e, 300)
         print(f"gate error: {e.code} {detail}{_auth_hint(api, key) if e.code == 401 else ''}")
         return 2
-    except urllib.error.URLError as e:
-        print(f"gate error: cannot reach Tracely at {api}: {e.reason}")
+    except _NETWORK_ERRORS as e:
+        print(f"gate error: cannot reach Tracely at {api}: {getattr(e, 'reason', e)}")
         return 2
 
     render_console(data, sha)
@@ -657,8 +674,15 @@ def start_simulation(
     return _post_json(f"{api.rstrip('/')}/api/gate/simulate", key, body)
 
 
+class GateTimeout(TimeoutError):
+    """The gate did not finish within the polling budget.
+
+    A subclass, so a caller can tell it from a socket read timeout, which is a bare `TimeoutError`.
+    """
+
+
 def poll_gate(api: str, key: str, gate_id: str, timeout: int, quiet: bool = False) -> dict:
-    """Block until the gate finishes, or raise TimeoutError.
+    """Block until the gate finishes, or raise GateTimeout.
 
     A simulated gate drives real conversations against the customer's agent and then waits on the
     eval pipeline, so it is minutes of work — the API hands back a RUNNING row immediately and CI
@@ -677,7 +701,7 @@ def poll_gate(api: str, key: str, gate_id: str, timeout: int, quiet: bool = Fals
         if data.get("finished_at"):
             return data
         if time.time() >= deadline:
-            raise TimeoutError(f"gate {gate_id} did not finish within {timeout}s")
+            raise GateTimeout(f"gate {gate_id} did not finish within {timeout}s")
         if not quiet and waited and waited % 30 == 0:
             print(f"  … still running ({waited}s)")
         time.sleep(5)
@@ -738,7 +762,7 @@ def cmd_simulate(args: argparse.Namespace) -> int:
             print(f"note: --all overrides {', '.join(agents)} — gating every agent with an enabled scenario")
         try:
             agents = discover_agents(api, key)
-        except (urllib.error.HTTPError, urllib.error.URLError) as e:
+        except _NETWORK_ERRORS as e:
             print(f"simulate error: cannot list scenarios at {api}: {e}")
             return 2
         if not agents:
@@ -766,12 +790,13 @@ def cmd_simulate(args: argparse.Namespace) -> int:
             print(f"driving scenarios for {agent} (gate {gate['id'][:8]}…)")
             started.append((agent, gate["id"]))
         except urllib.error.HTTPError as e:
-            detail = e.read().decode()[:200]
+            detail = _error_body(e, 200)
             results.append(
                 _errored(agent, f"{detail}{_auth_hint(api, key)}" if e.code == 401 else f"{e.code} {detail}")
             )
-        except urllib.error.URLError as e:
-            results.append(_errored(agent, f"cannot reach Tracely at {api}: {e.reason}"))
+        except _NETWORK_ERRORS as e:
+            reason = getattr(e, "reason", e)
+            results.append(_errored(agent, f"cannot reach Tracely at {api}: {reason}"))
 
     # One shared budget: `--timeout` bounds the whole command, not each agent, so N agents can't
     # multiply a 15-minute cap into an hour.
@@ -779,9 +804,9 @@ def cmd_simulate(args: argparse.Namespace) -> int:
     for agent, gate_id in started:
         try:
             results.append(poll_gate(api, key, gate_id, int(max(0, deadline - time.time()))))
-        except TimeoutError:
+        except GateTimeout:
             results.append(_errored(agent, f"gate {gate_id[:8]} did not finish in {args.timeout}s"))
-        except (urllib.error.HTTPError, urllib.error.URLError) as e:
+        except _NETWORK_ERRORS as e:
             results.append(_errored(agent, f"could not read gate {gate_id[:8]}: {e}"))
 
     for data in results:
@@ -921,7 +946,7 @@ def cmd_replay(args: argparse.Namespace) -> int:
     try:
         suite = _get_json(f"{api.rstrip('/')}/api/gate/suite?agent={agent}", key)
     except urllib.error.HTTPError as e:
-        detail = e.read().decode()[:200]
+        detail = _error_body(e, 200)
         print(f"replay error: {e.code} {detail}{_auth_hint(api, key) if e.code == 401 else ''}")
         return 2
     except _NETWORK_ERRORS as e:
@@ -1025,7 +1050,7 @@ def cmd_replay(args: argparse.Namespace) -> int:
             case_ids=[c["id"] for c in cases] if only else None,
         )
     except urllib.error.HTTPError as e:
-        detail = e.read().decode()[:300]
+        detail = _error_body(e, 300)
         print(f"replay error: {e.code} {detail}{_auth_hint(api, key) if e.code == 401 else ''}")
         return 2
     except _NETWORK_ERRORS as e:
