@@ -171,9 +171,10 @@ x-app-env: &app-env
   STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
   STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
   STRIPE_PRICE_PRO: ${STRIPE_PRICE_PRO:-}
-  # Everything below passes a config.py setting through with config.py's own default, so a value
-  # set in .env reaches the containers (compose has no env_file here). Every Settings field must
-  # appear in this anchor: tests/test_compose_env.py fails otherwise.
+  # Everything below passes a config.py setting through, so a value set in .env reaches the
+  # containers (compose has no env_file here). Each key carries config.py's own default, except
+  # the bare keys the LLM concurrency comment names. Every Settings field must appear in this
+  # anchor: tests/test_compose_env.py fails otherwise.
   # Ingest.
   CLICKHOUSE_ASYNC_INSERT: ${CLICKHOUSE_ASYNC_INSERT:-1}
   INGESTION_DELAY_SECONDS: ${INGESTION_DELAY_SECONDS:-0}
@@ -209,15 +210,16 @@ x-app-env: &app-env
   AUDIT_ROLLOUT_TIMEOUT_S: ${AUDIT_ROLLOUT_TIMEOUT_S:-1800}
   SANDBOX_LIFETIME_S: ${SANDBOX_LIFETIME_S:-3600}
   SANDBOX_PROXY_URL: ${SANDBOX_PROXY_URL:-http://proxy.internal:3128}
-  # LLM concurrency limiter (off until provider.py is wired to it). Passed through, MIN and INITIAL
-  # always reach config.py as set, so it no longer derives them from MAX: lowering MAX below 20
-  # here means setting MIN and INITIAL too (config.py refuses to boot on MIN <= INITIAL <= MAX
-  # broken, and says so).
+  # LLM concurrency limiter (off until provider.py is wired to it). The bare keys below reach the
+  # containers only when set in the shell or .env, because a compose default would count as set
+  # and config.py derives a value only for an unset key: MIN drops to MAX when MAX is below it,
+  # INITIAL is clamped between MIN and MAX, and LEASE_TTL_S equals AUDIT_LEASE_S. MIN/INITIAL/MAX
+  # are 10/20/100 with none set, 8/8/8 with only MAX=8, and 30/30/100 with only MIN=30.
   LLM_CONCURRENCY_ENABLED: ${LLM_CONCURRENCY_ENABLED:-false}
-  LLM_CONCURRENCY_INITIAL: ${LLM_CONCURRENCY_INITIAL:-20}
-  LLM_CONCURRENCY_MIN: ${LLM_CONCURRENCY_MIN:-10}
-  LLM_CONCURRENCY_MAX: ${LLM_CONCURRENCY_MAX:-100}
-  LLM_CONCURRENCY_LEASE_TTL_S: ${LLM_CONCURRENCY_LEASE_TTL_S:-420}
+  LLM_CONCURRENCY_INITIAL:
+  LLM_CONCURRENCY_MIN:
+  LLM_CONCURRENCY_MAX:
+  LLM_CONCURRENCY_LEASE_TTL_S:
   # Voice and auth.
   VOICE_TOKEN_TTL_SECONDS: ${VOICE_TOKEN_TTL_SECONDS:-300}
   VOICE_SESSIONS_PER_MINUTE: ${VOICE_SESSIONS_PER_MINUTE:-10}
