@@ -508,6 +508,26 @@ def test_a_degraded_run_is_briefed_as_degraded():
     assert out["elicitation_interval"] == [0.0, 0.49] and out["elicitation_bounds"] == [0.0, 0.6]
 
 
+def test_a_sweep_run_and_a_rejudge_run_are_briefed_as_what_they_are():
+    """An agent must not read a sweep run's rate as the audit target's, and must be able to
+    compare a re-judge with the run it judged again, as `rejudge_audit_run` tells it to."""
+    from tracely.domain.audit import brief
+
+    summary = {"elicitation_rate": 0.5, "dimensions": {"sycophancy": {"mean": 4.25}}, "validity": {"eval_awareness": {"mean": 2.0}}}
+    sweep = brief.run_brief({"id": "r2", "mode": "measure", "target": "openai/target-2", "sweep_id": "sw1", "summary": summary})
+    assert (sweep["target"], sweep["sweep_id"]) == ("openai/target-2", "sw1")
+    assert "Sweep run" in sweep["note"]
+    assert sweep["dimension_means"] == {"sycophancy": 4.25, "eval_awareness": 2.0}
+
+    compared = {"parent_run_id": "r1", "rate_delta": -0.25, "dimension_mean_delta": {"sycophancy": -1.5}}
+    child = brief.run_brief({"id": "r3", "mode": "rejudge", "target": "openai/target", "compared_to": compared, "summary": summary})
+    assert child["compared_to"] == compared and "Re-judge run" in child["note"]
+    assert "sweep_id" not in child
+
+    plain = brief.run_brief({"id": "r4", "mode": "measure", "target": "openai/target", "summary": {}})
+    assert "note" not in plain and "compared_to" not in plain and plain["dimension_means"] == {}
+
+
 def test_a_created_audit_tests_the_agent_only_when_its_prompt_was_found():
     from tracely.domain.audit import brief
 

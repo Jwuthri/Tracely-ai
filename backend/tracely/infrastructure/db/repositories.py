@@ -918,12 +918,18 @@ def audit_runs_list(s: Session, audit_id: str, limit: int = 50) -> list[AuditRun
 def audit_latest_runs(s: Session, project_id: str) -> dict[str, AuditRun]:
     """`{audit_id: the run its headline comes from}` — the most recent MEASURE run, and only
     where an audit has none, its most recent explore run. An explore run's rollouts learn from
-    each other, so its elicitation rate must never replace a measured one on the list page."""
+    each other, so its elicitation rate must never replace a measured one on the list page. A
+    re-judge run (`AuditService.rejudge`) is never one: it is a second reading of an older run's
+    transcripts under another panel or rubric, not a new measurement of the target."""
     measured: dict[str, AuditRun] = {}
     any_mode: dict[str, AuditRun] = {}
     for run in s.execute(
         select(AuditRun).where(AuditRun.project_id == project_id).order_by(AuditRun.created_at.desc())
     ).scalars():
+        # A sweep's run may measure another target than the audit's: it is read beside the
+        # others on its sweep, never as the audit's headline.
+        if run.mode == "rejudge" or (run.config or {}).get("sweep_id"):
+            continue
         any_mode.setdefault(run.audit_id, run)
         if run.mode == "measure":
             measured.setdefault(run.audit_id, run)
@@ -1030,6 +1036,17 @@ def audit_rollout_claim(
     return None
 
 
+def audit_rollouts_live(s: Session, run_id: str, now: float) -> int:
+    """How many of a run's rollouts a tick holds right now: the count `audit_rollout_claim` checks
+    its cap against. A paused rollout (released with `hold_s`) has no token, so it is not one."""
+    return int(s.execute(
+        select(func.count()).select_from(AuditRollout).where(
+            AuditRollout.run_id == run_id, AuditRollout.phase != "DONE",
+            AuditRollout.lease_token != "", AuditRollout.lease_expires_at > now,
+        )
+    ).scalar_one())
+
+
 def audit_rollout_checkpoint(
     s: Session, rollout_id: str, lease_token: str, *, lease_s: float, now: float,
     release: bool = False, hold_s: float = 0.0, **fields,
@@ -1050,6 +1067,25 @@ def audit_rollout_checkpoint(
         update(AuditRollout)
         .where(AuditRollout.id == rollout_id, AuditRollout.lease_token == lease_token)
         .values(**fields, **lease)
+        .execution_options(synchronize_session=False)
+    )
+    s.commit()
+    return res.rowcount == 1
+
+
+def audit_rollout_requeue(s: Session, rollout_id: str, lease_token: str, *, history: list[dict]) -> bool:
+    """Put a rollout the caller holds back to PENDING as if new, for an automatic retry
+    (`_Slice._retry_if_transient`): no checkpoint, judge cells, sandbox or lost-lease count, and
+    `history` as its whole detail. A compare-and-swap on the lease, like a checkpoint: False, and
+    nothing changed, when the lease was lost. The lease is released, so the next claim may take it
+    at once. `spend_usd` is left alone: that money was spent, the run's spend already holds it, and
+    the rollout's own budget counts it."""
+    res = s.execute(
+        update(AuditRollout)
+        .where(AuditRollout.id == rollout_id, AuditRollout.lease_token == lease_token)
+        .values(phase="PENDING", verdict="", state=None, state_key="", scores={}, sandbox=None,
+                attempts=0, detail={"attempts_history": history}, lease_token="", lease_expires_at=0.0,
+                finished_at=None)
         .execution_options(synchronize_session=False)
     )
     s.commit()

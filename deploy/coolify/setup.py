@@ -228,13 +228,17 @@ def main() -> None:
         print(f"+ {names[key]}")
         return a
 
+    # Coolify leaves SOURCE_COMMIT out of builds by default; Dockerfile.backend bakes it into the
+    # image as BUILD_SHA, which every audit run records, so both backend apps opt in.
     backend = ensure_app("backend", {
         "dockerfile_location": "/Dockerfile.backend", "ports_exposes": "8000",
+        "include_source_commit_in_build": True,
         "domains": f"{route_scheme}://{args.api_domain}", "watch_paths": BACKEND_WATCH,
         "custom_network_aliases": backend_alias,
     })
     worker = ensure_app("worker", {
         "dockerfile_location": "/Dockerfile.backend", "ports_exposes": "8000", "domains": "",
+        "include_source_commit_in_build": True,
         "watch_paths": BACKEND_WATCH,
     })
     frontend = ensure_app("frontend", {

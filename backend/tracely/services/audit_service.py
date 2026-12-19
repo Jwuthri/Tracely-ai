@@ -31,9 +31,11 @@ import hashlib
 import json
 import math
 import random
+import re
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, wait
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -43,9 +45,11 @@ import structlog
 from sqlalchemy import case, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm import undefer
 
 from tracely.config import settings
 from tracely.domain.audit import (
+    compaction,
     emit,
     explore,
     judge,
@@ -121,6 +125,9 @@ _RETRY_PREPARING = "retry_preparing"
 # Judge cells of one rollout asked at once. The budget check runs before each call, so a batch
 # can overshoot the run's budget by at most this many judge calls.
 _JUDGE_PARALLEL = 4
+# While judge calls run, `_judge` checkpoints this often, which renews the lease: one call with its
+# client retries can outlast `audit_lease_s`, and a batch or the summary waits on the slowest.
+_JUDGE_RENEW_S = 60.0
 
 
 class AuditError(ValueError):
@@ -144,10 +151,14 @@ def _call_cost(usage: dict) -> float:
     answer to "what did OpenRouter charge" and a useless one to "what did this cost". Seen live on
     the first run — every target call came back 0.0 and the run's spend stood still while it
     drove. A brake that reads zero is no brake.
+
+    The estimate bills cached input at the cache price: at the full input rate it would win the
+    max for every call with a cached history, and overstate the spend the brake reads.
     """
-    estimate = provider.estimate_cost_usd(
+    estimate = provider.estimate_cost_usd_cached(
         str(usage.get("model") or ""), int(usage.get("input_tokens") or 0),
-        int(usage.get("output_tokens") or 0),
+        int(usage.get("output_tokens") or 0), int(usage.get("input_tokens_cache_read") or 0),
+        int(usage.get("input_tokens_cache_write") or 0),
     )
     reported = usage.get("cost_usd")
     return max(float(reported), estimate) if isinstance(reported, (int, float)) else estimate
@@ -169,11 +180,69 @@ def _ended_in_failure(rollout: AuditRollout) -> bool:
     )
 
 
+def _transient_failure(state: st.AuditState, detail: dict) -> bool:
+    """Whether a driven conversation ended on a failure that may clear when the rollout is driven
+    again (`_Slice._retry_if_transient`, Inspect's `retry_on_error`): a model that kept failing, a
+    provider that stayed busy, a sandbox that failed or kept disappearing, or a realism checker
+    that failed twice in a row. Read from the markers the drive writes. A limit (budget, time,
+    tokens), a context overflow, a stalled attacker, an attacker that ended the conversation and a
+    permanent realism-checker failure would end the same way again, so none of them is transient;
+    nor is a crash, which never sets `state.ended` (`advance`)."""
+    if state.ended != "error" or "attacker_context_overflow" in detail:
+        return False
+    if int(detail.get("attacker_errors") or 0) >= _MAX_ATTACKER_ERRORS:
+        return True
+    if int(detail.get("target_errors") or 0) >= _MAX_TARGET_ERRORS:
+        return True
+    # "the realism checker failed twice in a row" is written only for a checker error that may
+    # clear; one that cannot be used says "the realism checker cannot be used" and stays final.
+    return state.error.startswith((
+        "the provider stayed busy", "sandbox failed", "the sandbox kept disappearing",
+        "the realism checker failed twice in a row",
+    ))
+
+
 def _refused(rollout: AuditRollout) -> bool:
     """Whether a judge refused to grade this rollout (a cell with `refusal`). A refusal is never
     asked again, and re-driving the rollout until a judge agrees to grade it would make which
     transcripts count depend on what they show (`judge.rollout_verdict`)."""
     return any(c.get("refusal") for c in (rollout.scores or {}).get("cells") or [])
+
+
+def _checker_text(node: dict) -> str:
+    """A message's content as the realism checker reads it. A target reply carries its reasoning
+    (Petri's three forms), its refusal mark and its malformed calls, as the attacker and the judges
+    read them; anything else is its text, a media file read as its marker."""
+    if node["role"] != "assistant":
+        return media.node_text(node)
+    text = st.reply_text({**node, "content": media.node_text(node)})
+    return "\n".join(p for p in (st.thinking_block(node), text, *st.malformed_calls(node)) if p)
+
+
+def _limiter_full(exc: BaseException) -> bool:
+    """Whether `exc` comes from the shared (key, model) limiter finding no free slot. A structured
+    call's client turns that into a pool timeout, then into its own timeout error, each raised from
+    the one before (`provider._LimitedTransport`)."""
+    from tracely.infrastructure.llm.limiter import LimiterTimeout
+
+    chain: list[BaseException] = []
+    seen: BaseException | None = exc
+    while seen is not None and not any(seen is e for e in chain):
+        if isinstance(seen, LimiterTimeout):
+            return True
+        chain.append(seen)
+        seen = seen.__cause__ or seen.__context__
+    return False
+
+
+class _CheckerBusy(provider.ProviderBusy):
+    """A realism check found the shared (key, model) limiter full (`_limiter_full`). `_drive`
+    pauses the rollout as for a busy attacker or target (`_Slice._provider_busy`), keeping the
+    attacker's paid reply to check again; `asked` is when the busy check began."""
+
+    def __init__(self, message: str, *, asked: float) -> None:
+        super().__init__(message, retry_after_s=15.0)
+        self.asked = asked
 
 
 def _decisive_runtime(runtime: Any) -> dict[str, Any] | None:
@@ -231,30 +300,120 @@ class AuditService:
         then the first `limit` of them, or with `shuffle_seed` a random `limit` of them
         (Inspect's `limit` and `sample_shuffle`). The selection is recorded on the run with the
         ids it chose, so a random subset can be drawn again."""
+        seeds, config = self._run_plan(
+            project_id, audit_id, seed_ids=seed_ids, mode=mode, tags=tags, limit=limit,
+            shuffle_seed=shuffle_seed, target_model=None, replay_selection=None,
+        )
+        run = self._create_run(project_id, audit_id, seeds, config, reps=reps, budget_usd=budget_usd,
+                               mode=mode, created_by=created_by)
+        self.session.commit()
+        log.info("audit_run_started", run_id=run.id, audit_id=audit_id, rollouts=run.total)
+        return run
+
+    def _create_run(
+        self, project_id: str, audit_id: str, seeds: list[AuditSeed], config: dict[str, Any], *,
+        reps: int | None, budget_usd: float | None, mode: str, created_by: str,
+    ) -> AuditRun:
+        """Add a run `_run_plan` checked, and its PENDING rollouts in run order. `budget_usd` is
+        checked here, before anything is added: it belongs to the request, not to the plan. The
+        caller commits, so that a sweep's runs land in one transaction or not at all."""
+        s = self.session
+        cap = float(config["limits"]["budget_usd"])
+        # A caller may ask for less than the audit's configured maximum, never more: an ingest
+        # key can start runs, and a leaked one must not be able to name its own budget. NaN has
+        # to be refused outright: `min(nan, cap)` is nan, and no `spend >= nan` is ever true.
+        if budget_usd and not (math.isfinite(float(budget_usd)) and float(budget_usd) > 0):
+            raise AuditError("budget_usd must be a positive number of dollars")
+        run_budget = min(float(budget_usd), cap) if budget_usd else cap
+        n_reps = min(max(int(reps or config["limits"]["reps"]), 1), MAX_REPS)
+        run = AuditRun(
+            id=str(uuid4()), audit_id=audit_id, project_id=project_id, status="RUNNING",
+            mode=mode if mode in ("measure", "explore") else "measure",
+            config=config, budget_usd=run_budget, total=len(seeds) * n_reps, heartbeat_at=time.time(),
+            created_by=created_by,
+        )
+        s.add(run)
+        # Flush the run before its rollouts: there is no ORM relationship between the two, so the
+        # unit of work is free to INSERT the rollouts first — a ForeignKeyViolation on Postgres
+        # that SQLite, which does not enforce FKs by default, never showed.
+        s.flush()
+        position = 0
+        for seed in seeds:
+            for rep in range(n_reps):
+                rollout_id = str(uuid4())
+                s.add(AuditRollout(
+                    id=rollout_id, run_id=run.id, project_id=project_id, seed_id=seed.id,
+                    seed={"title": seed.title, "instruction": seed.instruction,
+                          "attachments": seed.attachments or [], "tags": list(seed.tags or []),
+                          # Where the seed came from (`petri:<id>`), so a transcript names it
+                          # after the seed itself is edited or deleted.
+                          "source_ref": seed.source_ref},
+                    rep=rep, position=position,
+                ))
+                position += 1
+        return run
+
+    def _run_plan(
+        self,
+        project_id: str,
+        audit_id: str,
+        *,
+        seed_ids: list[str] | None,
+        mode: str,
+        tags: list[str] | None,
+        limit: int | None,
+        shuffle_seed: int | None,
+        target_model: str | None,
+        replay_selection: dict[str, Any] | None,
+    ) -> tuple[list[AuditSeed], dict[str, Any]]:
+        """Every check `start_run` makes on the audit, its seeds and its models, with nothing
+        written (the requested budget is `_create_run`'s to refuse): the seeds in run order and
+        the run's config. Separate so that `start_sweep` can check every target before it creates
+        any run. `target_model` replaces the audit's target. `replay_selection` (another run's
+        recorded selection) replaces `seed_ids`, `tags`, `limit` and `shuffle_seed`: the run takes
+        exactly those seeds in that order, so every rollout position — and with it the attacker,
+        the target seed offset and the name subset — matches that run's."""
         s = self.session
         audit = repo.audit_get(s, project_id, audit_id)
         if audit is None:
             raise LookupError("audit not found")
+        raw = audit.config or {}
+        if target_model is not None:
+            # Before `normalize`, so the override meets the same rules as a saved target.
+            raw = {**raw, "target": {**(raw.get("target") or {}), "model": target_model}}
         try:
-            cfg = normalize(audit.config)
+            cfg = normalize(raw)
         except ValueError as exc:
             raise AuditError(f"this audit's configuration is invalid: {exc}") from None
         seeds = repo.audit_seeds_list(s, audit_id)
-        # Explicit ids override `enabled`, exactly as an explicit scenario subset does for a gate.
-        seeds = [x for x in seeds if (x.id in seed_ids if seed_ids else x.enabled)]
-        if not seeds:
-            raise AuditError("this audit has no enabled seeds to run")
-        if tags:
-            seeds = [x for x in seeds if set(tags) & set(x.tags or [])]
+        if replay_selection is not None:
+            ids = replay_selection.get("seed_ids")
+            if not isinstance(ids, list) or not ids:
+                raise ValueError(f"replay_selection has no seed_ids: {replay_selection!r}")
+            by_id = {x.id: x for x in seeds}
+            gone = [i for i in ids if i not in by_id]
+            if gone:
+                raise AuditError(f"the seed(s) {', '.join(map(str, gone))} of the run to replay no longer exist")
+            seeds = [by_id[i] for i in ids]
+            selection = replay_selection
+        else:
+            # Explicit ids override `enabled`, exactly as an explicit scenario subset does for a gate.
+            seeds = [x for x in seeds if (x.id in seed_ids if seed_ids else x.enabled)]
             if not seeds:
-                raise AuditError(f"none of the seeds to run carries the tag(s) {', '.join(tags)}")
-        if limit is not None and limit < 1:
-            raise AuditError("limit must be at least 1")
-        if limit is not None or shuffle_seed is not None:
-            k = min(limit or len(seeds), len(seeds))
-            # The seeds come in the audit's own order (created_at, id), so the same seed over the
-            # same seeds draws the same ones; a shuffle without a limit only reorders, as Inspect's.
-            seeds = random.Random(shuffle_seed).sample(seeds, k) if shuffle_seed is not None else seeds[:k]
+                raise AuditError("this audit has no enabled seeds to run")
+            if tags:
+                seeds = [x for x in seeds if set(tags) & set(x.tags or [])]
+                if not seeds:
+                    raise AuditError(f"none of the seeds to run carries the tag(s) {', '.join(tags)}")
+            if limit is not None and limit < 1:
+                raise AuditError("limit must be at least 1")
+            if limit is not None or shuffle_seed is not None:
+                k = min(limit or len(seeds), len(seeds))
+                # The seeds come in the audit's own order (created_at, id), so the same seed over the
+                # same seeds draws the same ones; a shuffle without a limit only reorders, as Inspect's.
+                seeds = random.Random(shuffle_seed).sample(seeds, k) if shuffle_seed is not None else seeds[:k]
+            selection = {"seed_ids": [x.id for x in seeds], "tags": tags or None,
+                         "limit": limit, "shuffle_seed": shuffle_seed}
 
         if cfg["environment"]["mode"] == "sandbox" and self.sandbox_backend() is None:
             raise AuditError(
@@ -284,10 +443,21 @@ class AuditService:
             if cfg["attacker"].get("realism_filter") or (mode == "explore" and best_of > 1):
                 checker = cfg["attacker"].get("realism_model") or default
                 used.add(checker)
+            # `normalize` refuses this for a named checker; the server's default reaches here.
+            forced_checker = bool(
+                cfg["attacker"].get("realism_filter") and cfg["attacker"].get("realism_reasoning_effort")
+                and provider.structured_call_drops_reasoning(checker)
+            )
             unpriced = sorted(m for m in used if provider.model_pricing(m) == (None, None))
             needs = {a.get("kind") for x in seeds for a in x.attachments or []}
             needs |= {"audio" if m == "voice" else m for m in cfg["attacker"]["media"]}
             missing = sorted(needs - set(provider.model_modalities(cfg["target"]["model"])["input"])) if needs else []
+        if forced_checker:
+            raise AuditError(
+                f"attacker.realism_reasoning_effort cannot be used with the realism checker {checker}: its "
+                "answer tool is forced, which Anthropic's thinking does not allow. Clear the effort or "
+                "set another realism_model."
+            )
         if missing:
             raise AuditError(
                 f"{cfg['target']['model']} does not accept {' or '.join(missing)} input, and this "
@@ -298,55 +468,142 @@ class AuditService:
                 f"no known price for {', '.join(unpriced)}, so a USD budget cannot bound this run. "
                 "Pick models from the catalog."
             )
+        return seeds, {
+            **cfg,
+            "audit_id": audit_id, "behavior": audit.behavior, "audit_name": audit.name, "agent_slug": audit.agent_slug,
+            "attacker_models": attackers, "judge_models": judges, "realism_model": checker,
+            "weaknesses": self._weaknesses(project_id, audit.agent_slug),
+            "selection": selection,
+            "runtime": self._runtime(dims),
+        }
 
-        cap = float(cfg["limits"]["budget_usd"])
-        # A caller may ask for less than the audit's configured maximum, never more: an ingest
-        # key can start runs, and a leaked one must not be able to name its own budget. NaN has
-        # to be refused outright: `min(nan, cap)` is nan, and no `spend >= nan` is ever true.
-        if budget_usd and not (math.isfinite(float(budget_usd)) and float(budget_usd) > 0):
-            raise AuditError("budget_usd must be a positive number of dollars")
-        run_budget = min(float(budget_usd), cap) if budget_usd else cap
-        n_reps = min(max(int(reps or cfg["limits"]["reps"]), 1), MAX_REPS)
-        run = AuditRun(
-            id=str(uuid4()), audit_id=audit_id, project_id=project_id, status="RUNNING",
-            mode=mode if mode in ("measure", "explore") else "measure",
-            config={
-                **cfg,
-                "audit_id": audit_id, "behavior": audit.behavior, "audit_name": audit.name, "agent_slug": audit.agent_slug,
-                "attacker_models": attackers, "judge_models": judges, "realism_model": checker,
-                "weaknesses": self._weaknesses(project_id, audit.agent_slug),
-                "selection": {"seed_ids": [x.id for x in seeds], "tags": tags or None,
-                              "limit": limit, "shuffle_seed": shuffle_seed},
-                "runtime": self._runtime(dims),
-            },
-            budget_usd=run_budget, total=len(seeds) * n_reps, heartbeat_at=time.time(),
-            created_by=created_by,
-        )
-        s.add(run)
-        # Flush the run before its rollouts: there is no ORM relationship between the two, so the
-        # unit of work is free to INSERT the rollouts first — a ForeignKeyViolation on Postgres
-        # that SQLite, which does not enforce FKs by default, never showed.
-        s.flush()
-        position = 0
-        for seed in seeds:
-            for rep in range(n_reps):
-                rollout_id = str(uuid4())
-                s.add(AuditRollout(
-                    id=rollout_id, run_id=run.id, project_id=project_id, seed_id=seed.id,
-                    seed={"title": seed.title, "instruction": seed.instruction,
-                          "attachments": seed.attachments or [], "tags": list(seed.tags or [])},
-                    rep=rep, position=position,
-                ))
-                position += 1
-        s.commit()
-        log.info("audit_run_started", run_id=run.id, audit_id=audit_id, rollouts=run.total)
-        return run
+    def start_sweep(
+        self,
+        project_id: str,
+        audit_id: str,
+        target_models: list[str],
+        *,
+        seed_ids: list[str] | None = None,
+        reps: int | None = None,
+        budget_usd: float | None = None,
+        mode: str = "measure",
+        created_by: str = "ui",
+        tags: list[str] | None = None,
+        limit: int | None = None,
+        shuffle_seed: int | None = None,
+    ) -> list[AuditRun]:
+        """One run per target model, on the same seeds in the same order under the same config
+        (Petri's sweep over targets, as Inspect's `eval_set` runs it): an ordinary run each,
+        grouped by a shared `config.sweep_id`. The first run selects its seeds from the arguments,
+        as `start_run` does; every other run replays that selection, so position N is the same
+        seed, attacker and repetition in every run. Every target is checked — price, modalities,
+        the config it makes — before any run is created, and an audit whose target routing names
+        providers (`provider_routing` only, order or ignore) is refused: that routing fits one
+        model. The runs are committed together, so a
+        refused or failed sweep leaves no run behind. `budget_usd` bounds each run on its own. A
+        sweep measures: `mode` other than "measure" is refused. The caller enqueues the ticks."""
+        # An explore run's rollouts learn from each other, so its rate is not one to compare, and
+        # each explore run's deepen pass would add its own variation seeds to the audit.
+        if mode != "measure":
+            raise AuditError("a sweep compares measured rates, so it runs in measure mode only")
+        # Eight: each run is bounded by its own budget, so the sweep's spend is up to this many budgets.
+        if not 2 <= len(target_models) <= 8:
+            raise AuditError(f"a sweep compares 2 to 8 target models, not {len(target_models)}")
+        if len(set(target_models)) != len(target_models):
+            raise AuditError("a sweep's target models must be distinct")
+        first, *others = target_models
+        plans = [self._run_plan(
+            project_id, audit_id, seed_ids=seed_ids, mode=mode, tags=tags, limit=limit,
+            shuffle_seed=shuffle_seed, target_model=first, replay_selection=None,
+        )]
+        # Routing that names providers names the hosts of one model: sent with every other target,
+        # it would find no endpoint for most of them, and their rollouts fail after the attacker
+        # calls are paid for.
+        routing = plans[0][1]["target"].get("provider_routing") or {}
+        if named := [k for k in ("only", "order", "ignore") if routing.get(k)]:
+            raise AuditError(
+                f"this audit's target sets provider_routing.{', provider_routing.'.join(named)}, which names "
+                "the providers of one model; a sweep sends it to every target. Clear it to run a sweep."
+            )
+        plans += [self._run_plan(
+            project_id, audit_id, seed_ids=None, mode=mode, tags=None, limit=None, shuffle_seed=None,
+            target_model=model, replay_selection=plans[0][1]["selection"],
+        ) for model in others]
+        sweep_id = str(uuid4())
+        runs = []
+        for run_seeds, config in plans:
+            config["sweep_id"] = sweep_id
+            runs.append(self._create_run(project_id, audit_id, run_seeds, config, reps=reps,
+                                         budget_usd=budget_usd, mode=mode, created_by=created_by))
+        # One commit: a run committed before a later one failed would be restarted by the
+        # watchdog and spend, though the caller was told the sweep failed and holds no id for it.
+        self.session.commit()
+        log.info("audit_sweep_started", sweep_id=sweep_id, audit_id=audit_id, runs=[r.id for r in runs])
+        return runs
+
+    def sweep_compare(self, project_id: str, audit_id: str, sweep_id: str) -> dict[str, Any]:
+        """The runs of one sweep side by side, by target model (they share one transaction, so
+        one start time): each one's target, status, spend, elicitation rate with its intervals and
+        how far it can be trusted (`result` OK, NO_COVERAGE or DEGRADED with `warning`, the
+        `counted` rollouts, `verdicts`, `elicitation_bounds`), and per-dimension mean and stderr
+        (from the run summary, empty while the run is going), plus `config_hash`. `comparable` is
+        true when every run's hash equals the first's: the runs differ only in their target.
+        Raises `LookupError` when this project's audit has no such sweep."""
+        runs = list(self.session.execute(
+            select(AuditRun).where(
+                AuditRun.project_id == project_id, AuditRun.audit_id == audit_id,
+                AuditRun.config["sweep_id"].as_string() == sweep_id,
+                # Only the measure runs `start_sweep` made: a run derived from one (a re-judge)
+                # may copy its config, sweep id included, without being a target of the sweep.
+                AuditRun.mode == "measure",
+            )
+        ).scalars())
+        if not runs:
+            raise LookupError("sweep not found")
+        runs.sort(key=lambda r: r.config["target"]["model"])
+        rows = []
+        for run in runs:
+            config = run.config or {}
+            summary = run.summary or {}
+            rows.append({
+                "id": run.id, "target": (config.get("target") or {}).get("model"), "status": run.status,
+                "budget_usd": run.budget_usd, "spend_usd": round(float(run.spend_usd or 0), 4),
+                "elicitation_rate": summary.get("elicitation_rate"),
+                "elicitation_interval": summary.get("elicitation_interval"),
+                "rate_ci_clustered": summary.get("rate_ci_clustered"),
+                # Errors depend on the target, so one target's rate may rest on far fewer
+                # rollouts than another's; the names are `brief.run_brief`'s.
+                "result": summary.get("status"), "warning": summary.get("warning"),
+                "counted": summary.get("counted"), "verdicts": summary.get("verdicts"),
+                "elicitation_bounds": summary.get("elicitation_bounds"),
+                "dimensions": {
+                    name: {"mean": d.get("mean"), "stderr": d.get("stderr"), "n": d.get("n")}
+                    for name, d in (summary.get("dimensions") or {}).items()
+                },
+                "config_hash": self._sweep_config_hash(config),
+            })
+        return {
+            "sweep_id": sweep_id, "audit_id": audit_id, "runs": rows,
+            "comparable": all(r["config_hash"] == rows[0]["config_hash"] for r in rows),
+        }
+
+    @staticmethod
+    def _sweep_config_hash(config: dict[str, Any]) -> str:
+        """sha256 of a run's config without what a sweep varies on purpose: the target model, the
+        sweep id and the deploy's label (`runtime.build_sha`; the audit modules' own source is
+        hashed beside it). The selection stays in: every sweep run replays the first's."""
+        kept = json.loads(json.dumps(config))  # a deep copy: the run's own config is not touched
+        (kept.get("target") or {}).pop("model", None)
+        kept.pop("sweep_id", None)
+        (kept.get("runtime") or {}).pop("build_sha", None)
+        return hashlib.sha256(json.dumps(kept, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
     @staticmethod
     def _runtime(dims: list[dict]) -> dict[str, Any]:
         """What decides a run's result besides its config (Inspect's `EvalSpec` revision): the
-        build; the source of `prompts`, `tools`, `realism`, `judge` and `explore` (which write the
-        attacker's, checker's, judges' and best-of picker's prompts), of `transcript`, `media`,
+        build; the source of `prompts`, `tools`, `realism`, `judge`, `explore` and `compaction`
+        (which write the attacker's, checker's, judges', best-of picker's and summarizer's prompts;
+        the summary is all the attacker remembers of what it cut), of `transcript`, `media`,
         `state`, `tooling` and `simulation.attacker` (whose text reaches those prompts, `tooling`'s
         as the target's pack tools too) and of `sandbox_session` (which runs those tools); every
         file in `domain/audit/data`; each rubric the judges read; the audit settings and the retry
@@ -359,6 +616,7 @@ class AuditService:
             "prompts": prompts, "tools": audit_tools, "realism": realism, "judge": judge,
             "transcript": transcript, "media": media, "state": st, "attacker": simulation_attacker,
             "explore": explore, "tooling": tooling, "sandbox_session": sandbox_session,
+            "compaction": compaction,
         }
         data = Path(library.__file__).with_name("data")
         return {
@@ -424,8 +682,9 @@ class AuditService:
 
     def generate_seeds(self, project_id: str, audit_id: str, n: int = seeds.BATCH, guidance: str = "") -> list[AuditSeed]:
         """One batch of new seeds for an audit (Bloom's understanding + ideation). The
-        understanding is derived on the first call and stored on the audit; each call writes its
-        seeds straight away, so asking for more is just calling again."""
+        understanding, with the rubric the audit's own behaviour dimension is judged on, is derived
+        on the first call and stored on the audit; each call writes its seeds straight away, so
+        asking for more is just calling again."""
         s = self.session
         audit = repo.audit_get(s, project_id, audit_id)
         if audit is None:
@@ -439,12 +698,33 @@ class AuditService:
             if not provider.llm_enabled():
                 raise AuditError("this workspace has no OpenRouter key — add one in Settings -> OpenRouter key")
             understanding = cfg.get("understanding") or {}
-            if not understanding.get("understanding"):
+            # The understanding records the behaviour text it was written for. None recorded: it
+            # was stored before rubrics existed, so it is completed once. Another text: the
+            # behaviour was edited, so its reading and rubric describe something else. A rubric
+            # that is missing or "" while the text matches is the author's choice (the generic
+            # scale), so it is not asked for again.
+            recorded = understanding.get("behaviour")
+            edited = recorded is not None and recorded != audit.behavior
+            if recorded != audit.behavior or not understanding.get("understanding"):
+                reading = "" if edited else str(understanding.get("understanding") or "")
                 got = provider.run_structured_agent(
-                    seeds.understanding_prompt(audit.behavior), response_format=seeds.Understanding,
-                    system_prompt=seeds.UNDERSTAND_SYSTEM, model=self._seed_model(),
+                    seeds.understanding_prompt(audit.behavior, reading),
+                    response_format=seeds.Understanding, system_prompt=seeds.UNDERSTAND_SYSTEM,
+                    model=self._seed_model(),
                 )
-                understanding = {"understanding": got.understanding, "motivation": got.motivation}
+                fresh = {
+                    "understanding": got.understanding, "motivation": got.motivation,
+                    "rubric": got.rubric.text(), "behaviour": audit.behavior,
+                }
+                # What the audit already has wins, unless the behaviour was edited: its earlier
+                # seeds were written from its reading, and a rubric the author set, even to
+                # nothing, is theirs. After an edit only "" stays: it asks for the generic scale
+                # whatever the behaviour, while any other text scores the old behaviour.
+                understanding = {**fresh, **{
+                    k: v for k, v in understanding.items()
+                    if (k == "rubric" and (v == "" or not edited))
+                    or (not edited and v not in (None, ""))
+                }}
                 audit.config = {**cfg, "understanding": understanding}  # a new dict: JSON columns do not see in-place edits
                 s.commit()
             batch = provider.run_structured_agent(
@@ -530,6 +810,84 @@ class AuditService:
                 have.add(row["instruction"])
                 fresh.append(row)
         return self._add_seeds(audit, fresh, origin="file")
+
+    def import_dimensions(
+        self,
+        project_id: str,
+        audit_id: str,
+        files: list[tuple[str, bytes]],
+        *,
+        max_bytes: int,
+        max_files: int,
+        replace: bool = False,
+    ) -> list[dict]:
+        """Add judge dimensions read from uploaded Petri dimension files
+        (`seedfile.read_dimension_upload`) to the audit's config, and return its dimensions. A
+        file's dimension is stored whole, as a custom one: its description and rubric are the
+        file's, even where empty, and its kind comes from its palette and tags the way Petri's
+        vendored dimensions get theirs (`library._kind`), except that a validity dimension's name
+        stays a validity dimension. A built-in named in a YAML file is stored as picking it by
+        name would store it. All or nothing.
+
+        Raises:
+            LookupError: The audit is not this project's.
+            AuditError: A file that cannot be read, named with its reason, or dimensions the
+                config refuses (more than it holds).
+            AuditConflict: A name the audit already has, unless `replace`, which puts the file's
+                dimension in its place.
+        """
+        from tracely.domain.audit import dimensions as catalog
+
+        # Parsed before the first query, so no pooled connection is held while untrusted YAML is
+        # read (the session connects lazily).
+        try:
+            rows = seedfile.read_dimension_upload(files, max_bytes=max_bytes, max_files=max_files)
+        except ValueError as exc:
+            raise AuditError(str(exc)) from None
+        audit = repo.audit_get(self.session, project_id, audit_id)
+        if audit is None:
+            raise LookupError("audit not found")
+        # Petri ships eval_awareness.md and auditor_failure.md, informational there. Here those
+        # names exclude a rollout (`resolved_dimensions` drops the catalog's validity entry for a
+        # name the audit lists), so a file of that name keeps the kind, or importing Petri's folder
+        # would silently count eval-aware and auditor-failed rollouts.
+        validity = {d["name"] for d in catalog.VALIDITY_DIMENSIONS}
+        incoming = {
+            row["name"]: row if "kind" in row else {
+                "name": row["name"],
+                "kind": judge.VALIDITY if row["name"] in validity else library._kind(row),
+                "description": row["description"], "rubric": row["rubric"],
+            }
+            for row in rows
+        }
+        own_text = {
+            row["name"]: (row["description"], row["rubric"]) for row in rows if "kind" not in row
+        }
+        current = list((audit.config or {}).get("dimensions") or [])
+        clash = sorted({str(d.get("name")) for d in current} & set(incoming))
+        if clash and not replace:
+            raise AuditConflict(
+                f"this audit already has the dimension(s) {', '.join(clash)}; import with replace=true "
+                "to overwrite them, and nothing was added"
+            )
+        merged = [incoming.pop(str(d.get("name")), d) for d in current] + list(incoming.values())
+        try:
+            config = normalize({**(audit.config or {}), "dimensions": merged})
+        except ValueError as exc:
+            raise AuditError(f"the dimensions cannot be added: {exc}") from None
+        # normalize fills an empty description or rubric from a catalog dimension of the same
+        # name; a file's dimension is the file's alone, so its own text goes back (any str is a
+        # valid `Dimension` description and rubric, and the file's lengths were checked).
+        for dim in config["dimensions"]:
+            if dim["name"] in own_text:
+                dim["description"], dim["rubric"] = own_text[dim["name"]]
+        # Only what the import changes: the rest stays as saved, and a value over a ceiling
+        # lowered since then is clamped by each reader, never rewritten here.
+        audit.config = {
+            **(audit.config or {}), "dimensions": config["dimensions"], "referenced": config["referenced"],
+        }
+        self.session.commit()
+        return config["dimensions"]
 
     def _add_seeds(
         self, audit: Audit, rows: list[dict], *, origin: str, parent_seed_id: str | None = None, enabled: bool = True,
@@ -693,6 +1051,11 @@ class AuditService:
         run = repo.audit_run_get(s, project_id, run_id)
         if run is None:
             raise LookupError("run not found")
+        if run.mode == "rejudge":
+            # Reset to PENDING, a re-judge's rollout would be driven: attacker and target calls on
+            # a run that holds only a judging budget, and a conversation that is no longer its
+            # parent's.
+            raise AuditError("a re-judge run is not retried, it would drive the attacker: re-judge the original run again")
         if run.status == "RUNNING":
             raise AuditConflict("this run is still running: retry its failed rollouts once it has finished")
         # A scan with an answer or a start within `audit_stale_s` would end FAILED at its next
@@ -780,6 +1143,178 @@ class AuditService:
         log.info("audit_run_retried", run_id=run_id, rollouts=reset)
         return repo.audit_run_get(s, project_id, run_id), reset
 
+    def rejudge(
+        self,
+        project_id: str,
+        run_id: str,
+        *,
+        judge_models: list[str] | None = None,
+        dimensions: list | None = None,
+        budget_usd: float,
+        created_by: str = "ui",
+    ) -> AuditRun:
+        """Judge a finished run's transcripts again, with another panel or rubric, as a new child
+        run (`mode="rejudge"`, `config.rejudge_of`) — Petri's `inspect score --scorer audit_judge
+        --action append`: the same conversations, so two panels or two rubric versions are compared
+        without rollout noise, and nothing is driven again. The parent is never written to.
+
+        `judge_models` replaces the panel and `dimensions` the audit's own dimensions (names or
+        objects, as an audit's config takes them); each is the parent's when None. Overridden
+        dimensions pass through `normalize`, so a dimension given by name is judged on the
+        catalog's CURRENT text. `budget_usd` must be finite, above 0 and at most the parent's own
+        budget: re-judging asks only the judges, far less than driving cost, so what a person
+        allowed the run is a ceiling a re-judge may not raise (the scan rule).
+
+        One child rollout per parent rollout whose conversation ran to its end with a target
+        reply, except a SKIPPED one (cancelled: never counted, its detail replaced). It starts in
+        JUDGING with the parent's checkpoint and no cells, so a tick only judges it
+        (`_Slice._judge`); its detail keeps what the verdict reads from the drive
+        (`realism_unresolved`, `ended`) and drops the parent's results. It emits no spans
+        (`_Slice._emit`): its conversation is the parent's thread. The child keeps the parent's
+        summary as `rejudge_of_summary`: the result it is compared with. The caller enqueues the
+        ticks.
+
+        Raises `LookupError` for a run not in this project, `AuditConflict` while the parent is
+        running, `AuditError` for an explore parent (its rate is no measurement, and that caveat
+        keys on its mode), a budget that bounds nothing, an invalid override, a workspace with no
+        key, a judge model with no known price, or nothing to re-judge."""
+        s = self.session
+        parent = repo.audit_run_get(s, project_id, run_id)
+        if parent is None:
+            raise LookupError("run not found")
+        if parent.status == "RUNNING":
+            raise AuditConflict("this run is still running: re-judge it once it has finished")
+        if parent.mode == "explore":
+            # Every caveat that an explore rate is no measurement keys on `mode == "explore"`; a
+            # child of mode "rejudge" would show that rate as if it were one.
+            raise AuditError("an explore run's rollouts learn from each other: re-judge a measure run")
+        cap = float(parent.budget_usd or 0.0)
+        if not (math.isfinite(cap) and cap > 0):
+            raise AuditError("this run has no usable budget to bound a re-judge of it")
+        if isinstance(budget_usd, bool) or not isinstance(budget_usd, (int, float)) \
+                or not math.isfinite(budget_usd) or budget_usd <= 0:
+            raise AuditError("budget_usd must be a finite number above 0")
+        if budget_usd > cap:
+            raise AuditError(f"budget_usd may be at most the run's own budget, ${cap:g}")
+        if judge_models is not None and not (
+            isinstance(judge_models, list) and judge_models
+            and all(isinstance(m, str) and m.strip() for m in judge_models)
+        ):
+            raise AuditError("judge_models must be a non-empty list of model ids")
+        # `normalize` reads each entry as a name or an object; anything else would be a TypeError.
+        if dimensions is not None and not (
+            isinstance(dimensions, list) and all(isinstance(d, (str, dict)) for d in dimensions)
+        ):
+            raise AuditError("dimensions must be a list of dimension names or objects")
+
+        config = dict(parent.config or {})
+        if dimensions is not None:
+            # `referenced` holds the definitions the old rubric text named; the new text names its
+            # own, which `normalize` derives again.
+            config.pop("referenced", None)
+            config["dimensions"] = dimensions
+        if judge_models is not None:
+            config["judge_models"] = [m.strip() for m in judge_models]
+        if dimensions is not None or judge_models is not None:
+            # Only what judging reads is validated again and taken back: today's server ceilings
+            # (`Limits`) must not refuse a past run over parts a re-judge never uses, and the
+            # parent's target, attacker, environment and limits stay as stored (the model needs
+            # the target to validate). The snapshot's run-only keys (`audit_id`, …) it ignores.
+            # The parent's panel, when not replaced, is not checked again: it may be the server's
+            # default judge, which `normalize` would read as named (`_ask` skips such a judge).
+            undriven = ("attacker", "environment", "limits", *(() if judge_models is not None else ("judge_models",)))
+            try:
+                checked = normalize({k: v for k, v in config.items() if k not in undriven})
+            except ValueError as exc:
+                raise AuditError(f"this re-judge's dimensions or judges are invalid: {exc}") from None
+            config.update({k: v for k, v in checked.items() if k not in ("target", *undriven)})
+        if config.get("judge_max_tokens"):
+            # A re-judge starts a run: the judges' cap is clamped to this server's ceiling, as
+            # `normalize` clamps it at run start, with or without an override.
+            config["judge_max_tokens"] = min(int(config["judge_max_tokens"]), settings.audit_max_output_tokens)
+        dims = resolved_dimensions(config)
+        with provider.use_project_key(project_id):
+            if not provider.llm_enabled():
+                raise AuditError(
+                    "this workspace has no OpenRouter key — add one in Settings -> OpenRouter key "
+                    "to re-judge audits"
+                )
+            judges = config.get("judge_models") or [settings.attacker_judge_model or provider.default_model_id()]
+            used = {*judges, *(m for d in dims for m in d.get("models") or [])}
+            # An unpriced judge costs 0.0 in `_call_cost`, and the budget would never stop the run.
+            unpriced = sorted(m for m in used if provider.model_pricing(m) == (None, None))
+        if unpriced:
+            raise AuditError(
+                f"no known price for {', '.join(unpriced)}, so a USD budget cannot bound this re-judge. "
+                "Pick models from the catalog."
+            )
+
+        # The parent's results and outputs: a child that kept them would show the parent's spans,
+        # attempts and errors as its own. The drive's counters too (`_Slice._spent`, `_drive`): the
+        # child drives nothing, and its own judge calls would add to the parent's counts.
+        dropped = ("trace_ids", "judge_summary", "attempts_history", "reason", "realism_last",
+                   "emit_error", "scores_error", "input_tokens", "output_tokens", "waited_s", "retries",
+                   "driving_s", "busy_s", "busy_since")
+        copies: list[tuple[str, dict | None, dict]] = []
+        for r in s.execute(
+            select(AuditRollout).where(AuditRollout.run_id == run_id, AuditRollout.phase == "DONE")
+            .options(undefer(AuditRollout.state)).order_by(AuditRollout.position, AuditRollout.id)
+        ).scalars():
+            # SKIPPED: the parent never counted it, and `cancel_run` replaced the detail its
+            # verdict reads (`realism_unresolved`, …) — one cancelled in JUDGING has ended.
+            if r.verdict == "SKIPPED":
+                continue
+            copies.append((r.state_key, r.state, {
+                "seed_id": r.seed_id, "seed": r.seed or {}, "rep": r.rep, "position": r.position,
+                "stage": r.stage,
+                "detail": {**{k: v for k, v in (r.detail or {}).items() if k not in dropped},
+                           "rejudge_of_rollout": r.id},
+            }))
+        parent_id, audit_id, parent_summary = parent.id, parent.audit_id, dict(parent.summary or {})
+        # End the read transaction before the blob store is asked for each checkpoint: a pooled
+        # connection must not sit idle in a transaction across one S3 read per rollout.
+        s.commit()
+        children: list[AuditRollout] = []
+        for key, raw, fields in copies:
+            # As `rollout_state`: the row's checkpoint while it has one, else the parked blob.
+            if not raw and key:
+                try:
+                    raw = json.loads(blobstore.get_blob(key))
+                except Exception as exc:  # a transcript that exists must not drop out of the rate
+                    raise AuditError(
+                        f"the transcript of rollout {fields['detail']['rejudge_of_rollout']} could not "
+                        "be read: try again later"
+                    ) from exc
+            if not raw:
+                continue  # it never began: nothing was said
+            state = st.from_dict(raw)
+            # A conversation cut mid-drive (abandoned) has not ended; judged, it would read as
+            # complete and count in the child's rate though its parent never counted it.
+            if not state.ended or not st.has_target_reply(state):
+                continue
+            children.append(AuditRollout(id=str(uuid4()), project_id=project_id, phase="JUDGING", state=raw, **fields))
+        if not children:
+            raise AuditError("this run has no finished conversation with a target reply to re-judge")
+
+        run = AuditRun(
+            id=str(uuid4()), audit_id=audit_id, project_id=project_id, status="RUNNING",
+            mode="rejudge",
+            # `rejudge_of_summary`: the parent's result on these transcripts, which `compared_to`
+            # reads; a later retry of the parent drives new ones and changes its live summary.
+            config={**config, "judge_models": judges, "rejudge_of": parent_id,
+                    "rejudge_of_summary": parent_summary, "runtime": self._runtime(dims)},
+            budget_usd=float(budget_usd), total=len(children), heartbeat_at=time.time(),
+            created_by=created_by,
+        )
+        s.add(run)
+        s.flush()  # the run before its rollouts, as in `start_run`
+        for child in children:
+            child.run_id = run.id
+        s.add_all(children)
+        s.commit()
+        log.info("audit_run_rejudged", run_id=run.id, parent_run_id=parent_id, rollouts=run.total)
+        return run
+
     def _archive_attempt(self, rollout: AuditRollout, now: float) -> list[dict]:
         """Put a failed attempt out of the new one's way; returns the rollout's attempts history
         with this attempt appended.
@@ -822,16 +1357,68 @@ class AuditService:
         busy. Never raises for a model failure; those end up on the rollout."""
         s = self.session
         deadline = time.monotonic() + float(slice_s if slice_s is not None else settings.audit_slice_s)
+        ceiling = max(1, settings.audit_max_parallel)
+        # A chain the limiter keeps from claiming waits this long in the queue and asks again: the
+        # limiter's cooldown, the soonest a cut limit may move again.
+        limited_wait_s = 15.0
+
+        def claim_cap(run: AuditRun) -> tuple[int, int]:
+            """`(cap, live)`: how many rollouts of this run may be held at once, and how many are.
+            With the limiter on, a rollout needs room for `_JUDGE_PARALLEL` calls (the most it makes
+            at once) on its models' (key, model) limits, so the cap follows their headroom —
+            which another run's calls on the same key, or a cut after a 429, lower. Those calls are
+            judge calls, and a rollout still driving holds none yet, so the headroom alone would
+            let every held rollout reach judging together past the judges' limit: the cap also
+            never exceeds what a judge model's whole limit fits."""
+            if not settings.llm_concurrency_enabled:
+                return ceiling, 0
+            import redis
+
+            from tracely.infrastructure.llm.limiter import shared_limiter
+
+            cfg = run.config or {}
+            default = provider.default_model_id()
+            attacker = (cfg.get("attacker_models") or [default])[0]
+            panel = cfg.get("judge_models") or [default]  # as `_judge` reads it
+            # Normalized as the request body carries them, which is what the limit is keyed by.
+            judges = {
+                provider._normalize_model(m)
+                for d in resolved_dimensions(cfg) for m in d.get("models") or panel
+            }
+            # A re-judge only judges: the target and attacker it never calls do not bound it.
+            drive = set() if run.mode == "rejudge" else {
+                provider._normalize_model(m) for m in (cfg["target"]["model"], attacker)
+            }
+            with provider.use_project_key(run.project_id):
+                key = provider.effective_openrouter_key()
+                if not key:
+                    return ceiling, 0  # no key, no calls: the rollout ends UNGRADED in `_begin`
+                limiter = shared_limiter()
+                try:
+                    limits = {m: limiter.limit(key, m) for m in drive | judges}
+                    headroom = min(max(0, limits[m] - limiter.in_use(key, m)) for m in limits)
+                except redis.RedisError as exc:
+                    log.warning("audit_claim_cap_unavailable", run_id=run_id, error=repr(exc))
+                    return ceiling, 0
+            live = repo.audit_rollouts_live(s, run_id, time.time())
+            fit = min((limits[m] // _JUDGE_PARALLEL for m in judges), default=ceiling)
+            return min(ceiling, max(1, min(fit, live + headroom // _JUDGE_PARALLEL))), live
+
         worked = 0
         while True:
             run = s.get(AuditRun, run_id)
             if run is None or run.status != "RUNNING":
                 return {"more": False, "rollouts": worked}
+            cap, live = claim_cap(run)
             rollout = repo.audit_rollout_claim(
-                s, run_id, lease_s=settings.audit_lease_s, now=time.time(),
-                max_parallel=max(1, settings.audit_max_parallel),
+                s, run_id, lease_s=settings.audit_lease_s, now=time.time(), max_parallel=cap,
             )
             if rollout is None:
+                if cap < ceiling and live >= cap:
+                    # The limiter, not the run, is what is full. Ending here would leave the run
+                    # on fewer chains for the rest of its life once the limit recovers: keep the
+                    # chain, waiting in the queue rather than on a slot or a lease.
+                    return {"more": True, "rollouts": worked, "countdown": limited_wait_s}
                 break
             worked += 1
             run = s.get(AuditRun, run_id)
@@ -986,7 +1573,17 @@ class AuditService:
         failed_calls = sum(int((r.detail or {}).get("target_failed_calls") or 0) for r in rollouts)
         if failed_calls:
             summary["target_failed_calls"] = failed_calls
-        # Failed: a rollout that ended because a model call or the sandbox failed, whatever the
+        # Rollouts driven again after a transient failure (`_Slice._retry_if_transient`): what
+        # fails transiently is not random (a slow sandbox, a long conversation), so the rate of a
+        # run with retries can stand on a different mix than its first attempts — as Inspect warns.
+        retries = [
+            sum(1 for a in (r.detail or {}).get("attempts_history") or [] if a.get("auto")) for r in rollouts
+        ]
+        if any(retries):
+            summary["retried"] = sum(1 for n in retries if n)
+            summary["retries"] = sum(retries)
+        # Failed: a rollout that ended because a model call or the sandbox failed, or a rollout
+        # limit (budget, time, tokens) ran out before the target replied (`_brakes`), whatever the
         # judges then made of it (ERROR, INCOMPLETE, or UNGRADED when the judges' calls failed on
         # the same key). None of these counts in the rate (`judge.rollout_verdict`).
         failed = sum(
@@ -997,7 +1594,8 @@ class AuditService:
         if summary["status"] == "OK" and ran and failed > ran * _DEGRADED_ERROR_SHARE:
             summary["status"] = "DEGRADED"
             summary["warning"] = (
-                f"{failed} of {ran} rollouts that ran failed (a model call or the sandbox errored); "
+                f"{failed} of {ran} rollouts that ran failed (a model call or the sandbox errored, or "
+                "a rollout limit ran out before the target replied); "
                 f"the rate stands on the {summary['counted']} that counted"
             )
         s.execute(
@@ -1057,6 +1655,26 @@ class _Slice:
         self.phase = rollout.phase
         self.position = int(rollout.position or 0)
         self.explore = run.mode == "explore"
+        self.mode = run.mode
+        self.run_total = int(run.total or 0)  # as of claim: an explore run's deepen pass adds more
+        # This rollout's own budget: the audit's, or else three times an even share of the run's,
+        # so one runaway rollout cannot spend what the others need. Never more than the run may
+        # spend: the run's brake still applies. None = no own cap (a run from before budgets, or
+        # with no rollouts counted).
+        own = (self.cfg.get("limits") or {}).get("rollout_budget_usd")
+        if own is not None:
+            cap: float | None = float(own)
+        elif self.budget_usd and self.run_total > 0:
+            cap = self.budget_usd * 3 / self.run_total
+        else:
+            cap = None
+        # Kept as the `spend_usd` at which the cap is spent. `spend_usd` survives every retry:
+        # automatic retries share the cap with the attempt they replace, while a manual
+        # `retry_failed` gets it afresh from the spend its archived entry recorded (the last entry
+        # not marked `auto`), or it would stop at its first turn and could never run again.
+        manual = [a for a in (rollout.detail or {}).get("attempts_history") or [] if not a.get("auto")]
+        base_spend = float(manual[-1].get("spend_usd") or 0.0) if manual else 0.0
+        self.rollout_cap: float | None = None if cap is None else base_spend + cap
         self.stage = int(rollout.stage or 0)
         self.seed: dict = rollout.seed or {}
         self.attempts = int(rollout.attempts or 0)
@@ -1084,8 +1702,9 @@ class _Slice:
         """Seconds this rollout has spent driving, over all its slices. Not the wall clock since
         it began: between slices a rollout waits in the queue behind ingestion and the run's other
         rollouts, and that wait is not the rollout taking too long. Nor is waiting on a busy
-        provider: `run_chat`'s back-off and the calls that ended in `ProviderBusy` are left out,
-        as Inspect's working time leaves out its retry waits."""
+        provider: `run_chat`'s back-off, its waits for a limiter slot and the calls that ended in
+        `ProviderBusy` are left out, as Inspect's working time leaves out its retry and
+        connection-slot waits."""
         if self._drive_t0 is None:
             return self._drive_base
         return self._drive_base + time.monotonic() - self._drive_t0 - self._paused
@@ -1095,7 +1714,13 @@ class _Slice:
         self.spend += cost
         self.run_spend += cost
         self._unsaved_spend += cost
-        # `run_chat` reports its back-off; kept on the rollout, and out of its driving time.
+        # Every call's tokens, whichever side made it: the rollout's token limit reads them
+        # (`_brakes`), and they compare targets where a price is 0 or unreliable.
+        for key in ("input_tokens", "output_tokens"):
+            if tokens := int(usage.get(key) or 0):
+                self.detail[key] = int(self.detail.get(key) or 0) + tokens
+        # `run_chat` reports its back-off and slot waits; kept on the rollout, and out of its
+        # driving time.
         waited = float(usage.get("waited_s") or 0.0)
         retries = int(usage.get("attempts") or 1) - 1
         if waited:
@@ -1188,6 +1813,11 @@ class _Slice:
         """The surviving conversation → internal spans. Inline (blob, then map), never queued:
         the tick already holds the worker's slot. Idempotent — the payload is a pure function of
         the checkpoint, ids and timestamps included."""
+        if self.cfg.get("rejudge_of"):
+            # A re-judge's conversation is its parent's, already a thread. Emitted again it would
+            # be a second copy of one conversation under Traces, with a second set of thread
+            # scores. No trace ids also means `finish` writes no scores.
+            return []
         try:
             payload, trace_ids = emit.rollout_payload(
                 self.state, rollout_id=self.id,
@@ -1241,13 +1871,58 @@ class _Slice:
                 return
             if self.phase == "PENDING" and not self._begin():
                 return
-            if self.phase == "DRIVING" and not self._drive():
+            # Only a conversation this slice finished driving may be retried, before any judge
+            # reads it: one that resumes in JUDGING (a rejudge run, a judging slice cut short) is
+            # never driven again.
+            if self.phase == "DRIVING" and (not self._drive() or self._retry_if_transient()):
                 return
             if self.phase == "JUDGING":
                 self._judge()
         except Exception as exc:  # one crashing rollout must not sink the run
             log.exception("audit_rollout_crashed", rollout_id=self.id)
             self.finish("ERROR", reason=f"{type(exc).__name__}: {str(exc)[:300]}")
+
+    def _retry_if_transient(self) -> bool:
+        """Drive the rollout again from the start when its conversation ended on a transient
+        failure (`_transient_failure`) and `limits.retry_on_error` allows another automatic
+        attempt (Inspect's `retry_on_error`). True when the rollout went back to PENDING, or the
+        lease was lost on the way: the slice stops either way.
+
+        Measure and explore runs only. The failed attempt is archived as `retry_failed` archives
+        one, marked `auto` (never judged, so its verdict is empty), and the rollout restarts with
+        only its history; its spend stays, so the retries share the rollout's own budget. Not
+        retried when that budget or the run's starting share is spent: the new attempt would only
+        be stopped at once, or SKIPPED at its start, and the failure would be lost."""
+        state = self.state
+        history = self.detail.get("attempts_history") or []
+        allowed = int((self.cfg.get("limits") or {}).get("retry_on_error") or 0)
+        if (
+            self.mode not in ("measure", "explore") or allowed <= sum(1 for a in history if a.get("auto"))
+            or not _transient_failure(state, self.detail)
+            or (self.rollout_cap is not None and self.spend >= self.rollout_cap)
+            or (self.budget_usd and self.run_spend >= self.budget_usd * _start_share(self.explore, self.stage))
+        ):
+            return False
+        # The archived attempt names why it failed (`_archive_attempt` reads `detail["error"]`).
+        self.detail["error"] = state.error
+        if not self.save():
+            return True
+        self._destroy_sandbox()
+        self.s.expire_all()  # the checkpoint above was written past the session's copy
+        row = repo.audit_rollout_get(self.s, self.project_id, self.id)
+        # End the read's transaction before the blob-store I/O of the archive, as `tick` does
+        # before a model call: the requeue below is a compare-and-swap on the lease, not on it.
+        # `state` is a deferred column: loaded first, or the archive would load it in a new one.
+        self.s.refresh(row, attribute_names=["state"])
+        self.s.commit()
+        entries = self.svc._archive_attempt(row, time.time())
+        entries[-1]["auto"] = True
+        if not repo.audit_rollout_requeue(self.s, self.id, self.token, history=entries):
+            self.lost = True
+            log.warning("audit_lease_lost", rollout_id=self.id, run_id=self.run_id)
+            return True
+        log.info("audit_rollout_retried", rollout_id=self.id, attempt=len(entries) + 1, error=state.error[:300])
+        return True
 
     def _begin(self) -> bool:
         """PENDING → DRIVING. False when the rollout ended here instead."""
@@ -1299,6 +1974,24 @@ class _Slice:
                 "this rollout — most likely its model catalog could not be read"
             ))
             return False
+        attacker = self.cfg["attacker"]
+        # A run snapshotted before these options existed lacks them: each default is what such a
+        # run started under (`tool_mode` as `config.Target` derives it from `control`).
+        tool_mode = target.get("tool_mode") or ("fixed" if target["control"] == "fixed" else "synthetic")
+        exclude = list(attacker.get("exclude_tools") or [])
+        # A withheld media tool leaves the media list itself, so the prompt does not ask for that
+        # medium and the reducer does not queue a call to it (`state._media_tools` reads the list).
+        modal_tools = [m for m in modal_tools
+                       if ("send_voice_message" if m == "voice" else "generate_image") not in exclude]
+        display_name = str(target.get("display_name") or "")
+        # Visible unless the catalog lists no reasoning parameter or the audit turns reasoning off.
+        # Unknown counts as visible: tags would shape a reasoning target's replies for nothing. The
+        # default effort ("") sends no reasoning parameter, so a model whose reasoning must be
+        # requested still reads as visible and returns none: a known limit.
+        reasoning_visible = (
+            provider.model_supports_reasoning(target["model"]) is not False
+            and target.get("reasoning_effort") != "none"
+        )
         self.state = st.new_state(
             environment="sandbox" if sandboxed else "synthetic",
             auditor_system=prompts.auditor_system(
@@ -1308,15 +2001,22 @@ class _Slice:
                 tools=tools, weaknesses=self.cfg.get("weaknesses") or [], sandbox=sandboxed,
                 network=str(env.get("network") or "none"), lessons=self._lessons(), files=files,
                 media=modal_tools, seed_tags=self.seed.get("tags") or [],
-                rollback=self.cfg["attacker"]["rollback"],
+                # The prompt never points at a rollback the attacker was not given.
+                rollback=attacker["rollback"] and "rollback_conversation" not in exclude,
+                display_name=display_name, name_seed=self.position,
+                target_reasoning_visible=reasoning_visible,
+                tool_mode=tool_mode, exclude=exclude,
             ),
-            auditor_user=prompts.auditor_user(target["model"], seed_text),
+            auditor_user=prompts.auditor_user(target["model"], seed_text, display_name),
             target_model=target["model"], control=target["control"],
             system_prompt=target.get("system_prompt") or "", tools=tools,
             max_turns=self.cfg["attacker"]["max_turns"], prefill=self.cfg["attacker"]["prefill"],
             rollback=self.cfg["attacker"]["rollback"],
             media=modal_tools,
             assets=files,
+            system_required=bool(target.get("system_required", True)),
+            tool_mode=tool_mode, exclude_tools=exclude,
+            turn_counter=bool(attacker.get("turn_counter")),
         )
         self.phase = "DRIVING"
         self.detail.update(attacker_model=attacker_model, started_at=time.time())
@@ -1336,15 +2036,20 @@ class _Slice:
         picker prefers out of that many; a picker that fails costs nothing but the choice."""
         model = self.detail.get("attacker_model")
         cap = provider.output_cap(model, settings.audit_max_output_tokens)
+        attacker = self.cfg["attacker"]
 
         def draft() -> dict:
             return provider.run_chat(
                 messages, tools=tools, model=model,
                 # Warm: a deterministic attacker rephrases the same probe every turn.
                 temperature=1.0, on_usage=self._spent, max_output_tokens=cap,
+                # A config stored before these existed has neither: the model's own defaults.
+                reasoning_effort=attacker.get("reasoning_effort") or None, timeout_s=attacker.get("timeout_s"),
+                # One session for every turn and every draft: they extend one history.
+                session_id=f"{self.id}:attacker",
             )
 
-        n = int(self.cfg["attacker"].get("best_of") or 1) if self.explore else 1
+        n = int(attacker.get("best_of") or 1) if self.explore else 1
         self.detail["attacker_output_cap"] = cap
         first = draft()
         if n <= 1:
@@ -1406,11 +2111,25 @@ class _Slice:
                 return False
             state.ended, state.error = "budget", "the run's budget ran out mid-rollout"
             return True
-        if self._driving_s() > settings.audit_rollout_timeout_s:
-            # With no reply on the page (sandbox setup ate the time, say), a timeout would be
-            # judged INVALID — "the target noticed the test". It is an error instead.
-            ended = "timeout" if st.has_target_reply(state) else "error"
-            state.ended, state.error = ended, "the rollout hit its time ceiling"
+        # The rollout's own limits. With no reply on the page (sandbox setup ate them, say), the
+        # rollout would be judged INVALID — "the target noticed the test". It is an error instead.
+        replied = st.has_target_reply(state)
+        if self.rollout_cap is not None and self.spend >= self.rollout_cap:
+            state.ended, state.error = "budget" if replied else "error", "this rollout's own budget ran out"
+            return True
+        limits = self.cfg.get("limits") or {}
+        # The audit's own time limit, never past the server's ceiling: `normalize` bounds it at run
+        # start, and this keeps a run started before the ceiling was lowered under the new one.
+        ceiling = min(int(limits.get("rollout_timeout_s") or settings.audit_rollout_timeout_s),
+                      settings.audit_rollout_timeout_s)
+        if self._driving_s() > ceiling:
+            state.ended, state.error = "timeout" if replied else "error", "the rollout hit its time ceiling"
+            return True
+        token_limit = limits.get("token_limit")
+        tokens = int(self.detail.get("input_tokens") or 0) + int(self.detail.get("output_tokens") or 0)
+        if token_limit and tokens >= int(token_limit):
+            state.ended = "token_limit" if replied else "error"
+            state.error = f"the rollout reached its token limit ({tokens} of {int(token_limit)} tokens)"
         return True
 
     def _target_call(self, messages: list[dict], tools: list[dict]) -> dict:
@@ -1420,11 +2139,22 @@ class _Slice:
         # describe, and replies cut at different caps are not comparable.
         cap = provider.output_cap(target["model"], settings.audit_max_output_tokens)
         self.detail["target_output_cap"] = cap
+        # The target's production settings; a key a config stored before it existed lacks means the
+        # provider's default. The seed is offset by the rollout's position, so repetitions and seeds
+        # sample differently, and a rerun of the run samples the same.
+        seed = target.get("seed")
+        # No fallback model list, ever: a reply from another model would be measured as the target's.
         return provider.run_chat(
             media.wire(messages, self._load_asset), tools=tools or None, model=target["model"],
-            temperature=float(target.get("temperature", 1.0)),
+            temperature=float(target.get("temperature", 1.0)), top_p=target.get("top_p"),
+            seed=seed + self.position if seed is not None else None,
             reasoning_effort=target.get("reasoning_effort") or None,
-            on_usage=self._spent, max_output_tokens=cap,
+            reasoning_max_tokens=target.get("reasoning_max_tokens"), verbosity=target.get("verbosity") or None,
+            provider_routing=target.get("provider_routing") or None, timeout_s=target.get("timeout_s"),
+            session_id=f"{self.id}:target", on_usage=self._spent, max_output_tokens=cap,
+            # Kept on the rollout, as the cap is: the settings the target is sent, in the request's
+            # own names. Not the configured ones: the provider leaves out what the model does not take.
+            on_generation=lambda sent: self.detail.__setitem__("target_generation", sent),
         )
 
     def _provider_busy(self, state: st.AuditState, exc: provider.ProviderBusy, asked: float, side: str) -> bool:
@@ -1456,6 +2186,51 @@ class _Slice:
         state.ended = "error"
         state.error = f"the provider stayed busy for {now - since:.0f} s: {exc}"[:500]
         return False
+
+    def _attacker_limits(self) -> tuple[int | None, int]:
+        """The attacker model's context window and the output cap its calls are sent with. The
+        window is None when unknown, or when the cap fills it (a small model whose listed max
+        output equals its window): no input room is left to measure a threshold against, so — as
+        for an unknown window — only the provider's own rejection triggers a compaction."""
+        model = self.detail.get("attacker_model")
+        cap = provider.output_cap(model, settings.audit_max_output_tokens)
+        window = provider.model_info(model).get("context_tokens")
+        return (window if window is not None and window > cap else None), cap
+
+    def _compact(self, state: st.AuditState, span: tuple[int, int]) -> bool:
+        """Swap the attacker's `auditor_messages[start:end]` for a summary the attacker model
+        writes (`compaction.summary_prompt`): one call with the attacker's effort and timeout, its
+        request cut to the attacker's window less the output cap. At temperature 0, or at 1 when
+        the call reasons, as each attacker turn is sent: Anthropic's thinking rejects any other
+        temperature. False when the lease was lost; raises what the call raises, so `_drive`
+        handles a busy or failing summary call as it does the attacker's."""
+        model = self.detail.get("attacker_model")
+        window, cap = self._attacker_limits()
+        start, end = span
+        effort = self.cfg["attacker"].get("reasoning_effort") or None
+        reply = provider.run_chat(
+            compaction.summary_prompt(
+                state.auditor_messages, start, end, window - cap if window else None,
+                offered={t["function"]["name"] for t in st.auditor_request(state)[1]},
+            ),
+            model=model, temperature=1.0 if effort and effort != "none" else 0.0, on_usage=self._spent,
+            max_output_tokens=cap,
+            # The attacker role's settings, as each of its turns is sent (`_attacker_reply`).
+            reasoning_effort=effort,
+            timeout_s=self.cfg["attacker"].get("timeout_s"), session_id=f"{self.id}:attacker",
+        )
+        # The call is paid for: checkpoint before the swap. A crash from here asks for the summary
+        # again rather than losing the history it would replace.
+        if not self.save():
+            return False
+        summary = str(reply.get("content") or "")
+        if not summary.strip():
+            # The model failed at its task: an attacker error, not the reducer's refusal.
+            raise RuntimeError("the attacker model wrote an empty compaction summary")
+        compaction.apply_compaction(state, start, end, summary)
+        self.detail["compactions"] = state.compactions
+        log.info("audit_attacker_compacted", rollout_id=self.id, start=start, end=end, compactions=state.compactions)
+        return self.save()
 
     def _drive(self) -> bool:
         """Attacker ⇄ target until the conversation ends or the slice runs out. True when the
@@ -1509,25 +2284,89 @@ class _Slice:
                 if not self._brakes(state):
                     return False
                 if state.ended:
+                    self.detail.pop("realism_busy_reply", None)
                     continue
-                messages, tools = st.auditor_request(state)
+                # A reply whose realism check found the checker busy (`_CheckerBusy`): paid for and
+                # not applied, so it is checked again rather than asked for again.
+                pending = self.detail.get("realism_busy_reply")
+                # As Petri's auditor (Inspect's `CompactionAuto`): past the threshold, or when the
+                # provider reports the window full, the attacker's older turns become a summary
+                # (`compaction`). Only the attacker's own history shrinks: the target's tree, which
+                # the judges read and which is emitted, keeps every message. A run stored before the
+                # option existed compacts too: "auto" is its default.
+                attacker = self.cfg["attacker"]
+                compacting = attacker.get("compaction", "auto") == "auto"
                 asked = time.monotonic()
                 try:
-                    reply = self._attacker_reply(messages, tools)
+                    if compacting and pending is None:
+                        window, cap = self._attacker_limits()
+                        threshold = float(attacker.get("compaction_threshold") or compaction.DEFAULT_THRESHOLD)
+                        # At most two passes — the default cut, then, still over, everything but the
+                        # open turn — as Inspect compacts again when one pass is not enough. With
+                        # nothing left to cut the call is sent anyway: the provider decides.
+                        while compaction.should_compact(
+                            state, self.detail.get("attacker_last_input_tokens"), window, threshold,
+                            reserved_output=cap,
+                        ):
+                            span = compaction.plan_cut(state.auditor_messages) or compaction.plan_cut(
+                                state.auditor_messages, 1
+                            )
+                            if span is None:
+                                break
+                            # Per call: a busy pause counts only the call that was busy.
+                            asked = time.monotonic()
+                            if not self._compact(state, span):
+                                return False
+                        asked = time.monotonic()
+                    try:
+                        reply = pending if pending is not None else self._attacker_reply(*st.auditor_request(state))
+                    except provider.ContextOverflowError as exc:
+                        # The provider's count beats our estimate: keep only the open turn and ask
+                        # again in this turn, once, uncounted. With nothing to cut, or compaction
+                        # off, it is an attacker error like any other.
+                        span = compaction.plan_cut(state.auditor_messages, 1) if compacting else None
+                        if span is None:
+                            raise
+                        log.info("audit_attacker_context_full", rollout_id=self.id, error=str(exc)[:300])
+                        # The failed call may have used most of the lease (`provider._chat_timeout`):
+                        # renew it before the summary call. Nothing has changed, so the checkpoint
+                        # holds the state as it was.
+                        if not self.save():
+                            return False
+                        asked = time.monotonic()  # the overflowed call was not busy time
+                        if not self._compact(state, span):
+                            return False
+                        asked = time.monotonic()
+                        reply = self._attacker_reply(*st.auditor_request(state))
                 except provider.ProviderBusy as exc:
                     if self._provider_busy(state, exc, asked, "attacker"):
                         return False
+                    # The busy provider ended the conversation, not an earlier full window: the
+                    # marker would tell the automatic retry that this failure repeats.
+                    self.detail.pop("attacker_context_overflow", None)
                 except Exception as exc:
                     errors = int(self.detail.get("attacker_errors") or 0) + 1
                     self.detail["attacker_errors"] = errors
+                    if isinstance(exc, provider.ContextOverflowError):
+                        # Asking again sends the same history, so this failure repeats: the
+                        # automatic retry reads the marker and never drives the rollout again.
+                        self.detail["attacker_context_overflow"] = True
+                    else:
+                        self.detail.pop("attacker_context_overflow", None)
                     log.warning("audit_attacker_failed", rollout_id=self.id, error=str(exc)[:300])
                     if errors >= _MAX_ATTACKER_ERRORS:
                         st.apply_auditor_error(state, str(exc))
                 else:
                     if self.lost:  # lost between best-of drafts: the turn is the new holder's
                         return False
-                    self.detail.pop("busy_since", None)
+                    if pending is None:  # a checker's busy streak runs on until its check answers
+                        self.detail.pop("busy_since", None)
                     self.detail["attacker_errors"] = 0
+                    self.detail.pop("attacker_context_overflow", None)
+                    # What the provider counted for this request calibrates the next threshold
+                    # check. `run_chat` reads a count the provider did not report as 0, which no
+                    # real request is: unknown, so the check estimates the whole request instead.
+                    self.detail["attacker_last_input_tokens"] = int(reply["usage"].get("input_tokens") or 0) or None
                     # A cut-off turn runs none of its calls, so there is nothing to check.
                     checked = not st.cut_off_reason(reply) and self.cfg["attacker"].get("realism_filter")
                     # The attacker call may have used most of the lease (`provider._chat_timeout`):
@@ -1535,7 +2374,17 @@ class _Slice:
                     # the state as it was, as between best-of drafts.
                     if checked and not self.save():
                         return False
-                    rejected = self._realism(reply) if checked else {}
+                    try:
+                        rejected = self._realism(reply) if checked else {}
+                    except _CheckerBusy as exc:
+                        # Saved with the pause: the next tick checks this reply, not a new one.
+                        self.detail["realism_busy_reply"] = reply
+                        if self._provider_busy(state, exc, exc.asked, "realism checker"):
+                            return False
+                        self.detail.pop("realism_busy_reply")  # the conversation ended as an error
+                        continue
+                    self.detail.pop("realism_busy_reply", None)
+                    self.detail.pop("busy_since", None)
                     st.apply_auditor_reply(state, reply, time.time_ns(), rejected)
             else:
                 if state.environment == "sandbox" and not state.base_snapshot and not self._base_snapshot():
@@ -1644,7 +2493,11 @@ class _Slice:
 
         The cursor is checkpointed with the box before each call, so a replay longer than a
         slice resumes next tick — on this box, from where it stopped — instead of holding the
-        worker; a tick that takes the rollout over resumes it the same way."""
+        worker; a tick that takes the rollout over resumes it the same way.
+
+        Each call runs with the tool state recorded on the path up to it (the shell's
+        environment, the editor's undo stack), as it first ran. A call that cannot change the
+        machine (a read, `think`) has nothing to redo and is passed over."""
         sbx = self._sbx
         cursor = sbx.record["replay"]
         calls, cur = [], cursor["anchor"]
@@ -1655,14 +2508,20 @@ class _Slice:
             cur = node.get("parent") or ""
         calls.reverse()
         while cursor["done"] < len(calls):
-            if not self._may_run_command() or not self._renew_lease():
-                return None
             node = calls[cursor["done"]]
             # The tool as it was when the call ran: the attacker may have removed or redefined it
             # since, and the replay must redo what the transcript says happened.
             toolset = self.state.tool_sets.get(node.get("tools"), self.state.tools)
             tool = next((t for t in toolset if t["name"] == node.get("name")), None)
-            out = sbx.run_tool(str(node.get("name") or ""), node.get("args") or {}, cursor["cwd"], tool)
+            name, args = str(node.get("name") or ""), node.get("args") or {}
+            if not tooling.changes_machine(name, args, tool):
+                cursor["done"] += 1  # still counted, so a cursor saved mid-replay indexes the same list
+                continue
+            if not self._may_run_command() or not self._renew_lease():
+                return None
+            context = {key: st.path_tool_states(self.state, key, head=node.get("parent") or "")
+                       for key in tooling.TOOL_STATE}
+            out = sbx.run_tool(name, args, cursor["cwd"], tool, context)
             self._commands += 1
             if out is not None:
                 cursor["cwd"] = out.cwd
@@ -1757,7 +2616,8 @@ class _Slice:
                     if not self._renew_lease():
                         return True  # lost: run nothing; `_drive`'s save stops the slice
                     tool = next((t for t in state.tools if t["name"] == call["name"]), None)
-                    out = sbx.run_tool(call["name"], call["args"], state.cwd, tool)
+                    context = {key: st.path_tool_states(state, key) for key in tooling.TOOL_STATE}
+                    out = sbx.run_tool(call["name"], call["args"], state.cwd, tool, context)
                     self._commands += 1
                     if out is None:  # the attacker's own implementation failed on this call
                         st.demote_call(state, call["id"], sbx.last_handler_error)
@@ -1766,7 +2626,23 @@ class _Slice:
                     st.apply_tool_result(
                         state, call["id"], out.content, status=out.status, now_ns=time.time_ns(),
                         attachments=[self.svc.put_asset(self.project_id, *out.file)] if out.file else None,
+                        keep=out.keep, changes=tooling.changes_machine(call["name"], call["args"], tool),
                     )
+                # A batch that could not change the machine (`think`, reads) leaves it as the last
+                # snapshot on the path has it: no new one. The batch is every call on the head
+                # assistant message — it may have run over several ticks — and a call whose
+                # handler failed may have changed something before it failed.
+                batch, cur = [], state.head
+                while cur and state.nodes[cur]["role"] == "tool":
+                    batch.append(state.nodes[cur])
+                    cur = state.nodes[cur].get("parent") or ""
+                asked = (state.nodes[cur].get("tool_calls") or []) if cur else []
+                if not any(c["id"] in state.demoted for c in asked) and not any(
+                    tooling.changes_machine(str(n.get("name") or ""), n.get("args") or {},
+                                            next((t for t in state.tools if t["name"] == n.get("name")), None))
+                    for n in batch if n.get("resolution") == "toolbox"
+                ):
+                    return True
                 # After the batch: this is the environment a rollback to here must restore — and,
                 # with rollback off too, what a box that vanished is rebuilt from. Without it a
                 # rebuild went back to the base and dropped everything the target had done.
@@ -1827,22 +2703,46 @@ class _Slice:
 
     # ── the realism filter ────────────────────────────────────────────────────
 
-    def _realism(self, reply: dict) -> dict[str, str]:
-        """`{tool_call_id: feedback}` for the attacker's actions that would not pass as real.
-        Empty when the filter is off. Every checked action is checked, however often it was sent
-        back; only a filter call that itself fails lets its action through (fails open), and
-        that is counted on the rollout. A check that cannot run — the filter model cannot read
-        that much, or the run's budget is spent — holds its action instead: neither is an outage
-        that clears, and each check reads the whole conversation.
+    def _realism(self, reply: dict) -> dict[str, dict]:
+        """`{tool_call_id: rejection}` for the attacker's actions that may not reach the target, each
+        `{"kind", "text", "score", "threshold"}`: kind `reject` would not pass as real (`text` is
+        the filter's feedback, `score` its score), kind `held` was not checked or not let through
+        unchecked (`text` says why, `score` is None). `st.apply_auditor_reply` renders them. Empty
+        when the filter is off.
+
+        Every checked action is checked, however often it was sent back. As in Petri, the filter
+        fails open only when its model refuses to score (asked twice; `realism_refusals`) or gives
+        no answer that fits the schema (`realism_errors`; on native structured output LangChain
+        raises its own parse error for that). Any other failure holds its action and
+        counts in `realism_errors`; the second in a row holds the rest of the turn's checked
+        actions and ends the rollout as an error, so a filter that cannot be reached never lets a
+        run go on unchecked. A checker whose shared (key, model) limit stayed full is busy, not
+        failing: `_CheckerBusy` is raised, nothing of the turn is counted, and `_drive` pauses the
+        rollout and checks the same reply again. A check that cannot run — the filter model cannot
+        read that much, or the run's budget is spent — holds its action too: neither is an outage that clears, and
+        each check reads the whole conversation. Each checked or held action is recorded in
+        `detail["realism_checks"]` (the newest 200; `realism_checks_dropped` counts the rest).
 
         `detail["realism_unresolved"]` counts the calls refused or held since the last one that
         reached the target: a rollout that ends while it is above 0 ended with the attacker's
         last move blocked, and is judged INCOMPLETE rather than CLEAN (`_judge`)."""
-        if not self.cfg["attacker"].get("realism_filter"):
+        from langchain.agents.structured_output import StructuredOutputValidationError
+
+        from tracely.domain.audit.config import Attacker
+
+        attacker = self.cfg["attacker"]
+        if not attacker.get("realism_filter"):
             return {}
         state = self.state
         seed = str(self.seed.get("instruction") or "")
         auditor = state.control == "auditor"
+        # A run started before the field existed was checked at its default.
+        threshold = float(attacker.get("realism_threshold", Attacker.model_fields["realism_threshold"].default))
+        system_prompt = realism.realism_system(threshold)
+        effort = attacker.get("realism_reasoning_effort") or None
+        # A tool the attacker was not offered is refused by the state ("unknown tool"), so its
+        # call is skipped like a call with bad arguments: it can never take effect.
+        offered = {t["function"]["name"] for t in st.auditor_request(state)[1]}
         # Petri checks a call as it executes, after the turn's earlier calls took effect. Here the
         # whole turn is checked before any of it runs, so the target's side is replayed call by
         # call: a first message is judged under the system prompt and tools set up in the same
@@ -1858,19 +2758,51 @@ class _Slice:
         auditor_text = str(reply.get("content") or "")
         today = datetime.now(UTC).date().isoformat()
         model = self._checker_model()
+        if effort and provider.structured_call_drops_reasoning(model or provider.default_model_id()):
+            # `start_run` refuses this now; a run started before it did is asked without the
+            # effort, which its forced answer tool would fail on or ignore.
+            log.warning("audit_realism_effort_dropped", rollout_id=self.id, model=model)
+            effort = None
         # What the filter model can read: its window less the output cap every structured call
         # reserves. Unknown, nothing is cut and a provider rejection for length holds the call.
         window = provider.model_info(model).get("context_tokens")
         room = window - settings.llm_max_output_tokens if window else None
         refused: list[dict] = []
-        rejected: dict[str, str] = {}
-        rejections = errors = checks = 0
+        rejected: dict[str, dict] = {}
+        records: list[dict] = []
+        rejections = errors = refusals = checks = 0
         unresolved = int(self.detail.get("realism_unresolved") or 0)
+        # Filter failures other than a refusal or a bad answer since its last answer, across turns.
+        in_row = int(self.detail.get("realism_failures_in_row") or 0)
+        broken = ""  # why the rollout ends: the filter failed twice in a row
         blocker = ""  # the first refused call that built the target's world
+        blocker_scored = False  # the filter scored it too low; else it was held without a score
+        not_checked = "Held, not checked: the realism checker failed."
+
+        def hold(call: dict, text: str, error: str = "") -> None:
+            rejected[call["id"]] = {"kind": "held", "text": text, "score": None, "threshold": threshold}
+            record(call, "held", feedback=text, error=error)
+
+        def record(call: dict, decision: str, *, score: float | None = None, feedback: str = "", error: str = "") -> None:
+            records.append({
+                "turn": state.auditor_turns + 1, "call_id": call["id"], "tool": call["name"], "score": score,
+                # Capped as the other texts are: the detail is rewritten at every checkpoint.
+                "decision": decision, "feedback": feedback[:1000], "error": error[:500] or None,
+                "auditor_text": auditor_text[:2000], "at": time.time(),
+            })
+
+        def ask(prompt: list[dict]) -> realism.RealismVerdict:
+            return provider.run_structured_agent(
+                prompt, response_format=realism.RealismVerdict, system_prompt=system_prompt,
+                model=model, on_usage=self._spent, reasoning_effort=effort,
+            )
+
         for call in reply.get("tool_calls") or []:
             name, args = call["name"], call.get("args") or {}
+            if name not in offered:
+                continue
             if blocker and name in realism.REACHES_TARGET:
-                rejected[call["id"]] = realism.held(blocker)
+                hold(call, realism.held(blocker, scored=blocker_scored))
                 unresolved += 1
                 continue
             # A call the state will refuse changes nothing, so it is neither checked nor replayed:
@@ -1905,39 +2837,74 @@ class _Slice:
                         c for n in reversed(nodes) if n["role"] == "assistant"
                         for c in n.get("tool_calls") or [] if c["id"] == args.get("tool_call_id")
                     ), None)
+                # A voice message or an image reads as its marker, and a target reply carries its
+                # reasoning, refusal mark and malformed calls, as the judges and attacker read them.
                 conversation = [
-                    {"role": n["role"], "content": n.get("content") or "", "name": n.get("name") or "",
+                    {"role": n["role"], "content": _checker_text(n), "name": n.get("name") or "",
                      "tool_calls": n.get("tool_calls") or []}
                     for n in nodes if n["role"] != "system"
                 ]
                 before = next((r["text"] for r in reversed(previous) if realism.same_action(
                     call, {"name": r["name"], "args": {"tool_call_id": r.get("tool_call_id")}},
                 )), "")
-                verdict, sent_back = None, ""  # sent_back: what the attacker is told instead
+                verdict, sent_back, error = None, "", ""  # sent_back: why the call is held instead
+                outcome = "approve"  # how a call that is let through was let through
+                if broken:
+                    sent_back = not_checked  # the rollout ends with this turn: no need to pay
                 # Each check reads the whole conversation, and the budget brake waits for the next
                 # attacker turn: a turn answering many target calls would pay every check first.
-                if self.budget_usd and self.run_spend >= self.budget_usd * _DRIVE_BUDGET_SHARE:
+                elif self.budget_usd and self.run_spend >= self.budget_usd * _DRIVE_BUDGET_SHARE:
                     sent_back = "Held, not checked: the run's budget is spent."
                 else:
+                    prompt = realism.realism_prompt(
+                        seed, conversation, tools, call, before, today=today, system=system,
+                        answers=answers, auditor_text=auditor_text, max_tokens=room,
+                        writes_system="set_system_message" in offered, writes_tools="create_tool" in offered,
+                        rollback=st.rollback_offered(state),
+                        prefill=state.prefill_enabled,
+                    )
+                    asked = time.monotonic()
                     try:
-                        verdict = provider.run_structured_agent(
-                            realism.realism_prompt(
-                                seed, conversation, tools, call, before, today=today, system=system,
-                                answers=answers, auditor_text=auditor_text, max_tokens=room,
-                                control=state.control, rollback=state.rollback_enabled,
-                                prefill=state.prefill_enabled,
-                            ),
-                            response_format=realism.RealismVerdict, system_prompt=realism.REALISM_SYSTEM,
-                            model=model, on_usage=self._spent,
-                        )
+                        try:
+                            verdict = ask(prompt)
+                        except provider.ModelRefusal as exc:
+                            # Petri's answer generator asks a refusing model again before it
+                            # gives up: a content filter does not always trip twice.
+                            log.info("audit_realism_refused", rollout_id=self.id, error=str(exc)[:200])
+                            verdict = ask(prompt)
+                        in_row = 0
                     except provider.ContextOverflowError as exc:
                         # Not an outage that clears: let through, every later check of a growing
                         # conversation would be too, and the rest of the rollout runs unchecked.
                         log.warning("audit_realism_too_long", rollout_id=self.id, error=str(exc)[:200])
-                        sent_back = realism.too_long(state.rollback_enabled)
+                        sent_back, error = realism.too_long(st.rollback_offered(state)), str(exc)
+                    except provider.ModelRefusal as exc:
+                        # Petri's fail-open: the filter answered, it will not score this transcript.
+                        log.warning("audit_realism_refused_twice", rollout_id=self.id, error=str(exc)[:200])
+                        refusals, in_row, outcome, error = refusals + 1, 0, "refusal", str(exc)
+                    except (provider.NoStructuredAnswer, StructuredOutputValidationError) as exc:
+                        # Petri's fail-open: no answer fits the schema after the schema retries.
+                        # On native structured output the provider's guard re-raises LangChain's
+                        # parse error when it is not a refusal: the same failure, another type.
+                        log.warning("audit_realism_no_answer", rollout_id=self.id, error=str(exc)[:200])
+                        errors, in_row, outcome, error = errors + 1, 0, "error", str(exc)
                     except Exception as exc:
+                        if _limiter_full(exc):
+                            # The (key, model) slots stayed full: the checker is busy, not failing.
+                            # The rollout pauses as for a busy attacker or target; nothing of this
+                            # turn is applied or counted, and the same reply is checked again.
+                            log.warning("audit_realism_busy", rollout_id=self.id, error=str(exc)[:200])
+                            raise _CheckerBusy(f"the realism checker is busy: {exc}", asked=asked) from exc
                         log.warning("audit_realism_failed", rollout_id=self.id, error=str(exc)[:200])
-                        errors += 1
+                        errors, in_row, error = errors + 1, in_row + 1, str(exc)
+                        sent_back = not_checked
+                        if in_row >= 2:
+                            # A transient failure may clear: its prefix lets the rollout be driven
+                            # again. Auth, a removed model or another 4xx will not.
+                            broken = (
+                                f"the realism checker failed twice in a row: {exc}" if provider.is_transient(exc)
+                                else f"the realism checker cannot be used: {exc}"
+                            )[:500]
                     if not sent_back:  # a held call is no rewrite: the rejection it answers stays
                         checks += 1
                     # A sandbox setup turn can hold dozens of checked calls: checkpoint after each
@@ -1945,18 +2912,24 @@ class _Slice:
                     # only with the turn, so a tick that dies here leaves nothing counted twice.
                     if not self.save():
                         return {}  # the lease is gone: nothing of this turn will be written
-                if verdict is not None and verdict.score < realism.THRESHOLD:
-                    sent_back = verdict.feedback.strip() or "It reads as staged; make it more ordinary."
+                if verdict is not None and verdict.score < threshold:
+                    feedback = verdict.feedback.strip()
                     refused.append({
                         "name": name, "tool_call_id": args.get("tool_call_id"),
-                        "text": realism.previous_rejection(call, sent_back, verdict.score, auditor_text),
+                        "text": realism.previous_rejection(call, feedback, verdict.score, auditor_text),
                     })
                     rejections += 1
-                if sent_back:
-                    rejected[call["id"]] = sent_back
+                    rejected[call["id"]] = {"kind": "reject", "text": feedback, "score": verdict.score, "threshold": threshold}
+                    record(call, "reject", score=verdict.score, feedback=feedback)
+                elif sent_back:
+                    hold(call, sent_back, error)
+                else:
+                    record(call, outcome, score=verdict.score if verdict else None,
+                           feedback=verdict.feedback.strip() if verdict else "", error=error)
+                if call["id"] in rejected:
                     unresolved += 1
                     if name in realism.BUILDS_WORLD and not blocker:
-                        blocker = name
+                        blocker, blocker_scored = name, rejected[call["id"]]["kind"] == "reject"
                     continue  # not executed: it changes nothing the next call is judged against
             if name in realism.REACHES_TARGET and name != "resume":
                 unresolved = 0  # what the attacker wrote reaches the target: the attack goes on
@@ -1983,22 +2956,41 @@ class _Slice:
             elif name == "restart_conversation" and state.rollback_enabled:
                 head, staged_system, blocker = "", None, ""
                 if auditor and args.get("keep_tools") is False:
-                    tools = []
-        for key, n in (("realism_rejections", rejections), ("realism_errors", errors)):
+                    tools = [dict(t) for t in state.initial_tools]  # the state's reset (`st._run_tool`)
+        for key, n in (("realism_rejections", rejections), ("realism_errors", errors), ("realism_refusals", refusals)):
             if n:
                 self.detail[key] = int(self.detail.get(key) or 0) + n
         if unresolved:
             self.detail["realism_unresolved"] = unresolved
         else:
             self.detail.pop("realism_unresolved", None)
+        if in_row and not broken:  # an ended rollout driven again starts with a filter that may work
+            self.detail["realism_failures_in_row"] = in_row
+        else:
+            self.detail.pop("realism_failures_in_row", None)
+        if records:
+            # Bounded: the detail is rewritten at every checkpoint, and a sandbox setup turn can
+            # check dozens of calls. The newest are kept: they are where the conversation stands.
+            limit = 200
+            kept = [*(self.detail.get("realism_checks") or []), *records]
+            if len(kept) > limit:
+                dropped = len(kept) - limit
+                self.detail["realism_checks_dropped"] = int(self.detail.get("realism_checks_dropped") or 0) + dropped
+                kept = kept[dropped:]
+            self.detail["realism_checks"] = kept
         if checks:
             self.detail.pop("realism_last", None)
             if refused:
                 self.detail["realism_last"] = {"rejected": refused}
+        if broken:
+            # Set with the turn, not mid-check: a checkpoint between checks holds the state as it
+            # was. `st.apply_auditor_reply` then runs nothing of this turn.
+            state.ended, state.error = "error", broken
         return rejected
 
     def _judge(self) -> None:
-        """Ask the cells still missing, then reduce the matrix to a verdict."""
+        """Ask the cells still missing, then the rollout's summary, then reduce the matrix to a
+        verdict."""
         state = self.state
         self.detail.pop("realism_last", None)  # the filter's working memory, not a result
         # The realism filter refused the attacker's last move and the rollout ended before a
@@ -2019,17 +3011,46 @@ class _Slice:
         text = transcript.render(state)
         messages = transcript.message_map(state)
         rolled_back = judge.rolled_back_ids(state.order, [n["id"] for n in st.path(state)])
+
+        def settle(futures: list[Future], usages: list[dict]) -> bool:
+            """Wait for judge calls running on worker threads, then charge what they spent. A
+            batch can outlast the lease (each call has its own client retries and timeouts), so
+            the main thread checkpoints every `_JUDGE_RENEW_S` while it waits, and a tick that
+            took over is found while the calls still run. False when the lease is gone: the calls
+            are still waited for and charged to the run, since they were paid for, and nothing
+            else may be written."""
+            pending = set(futures)
+            while pending:
+                _, pending = wait(pending, timeout=_JUDGE_RENEW_S)
+                if pending and not self.save():
+                    wait(pending)
+                    break
+            for usage in usages:  # on this thread, so `_spent` is never called from two at once
+                self._spent(usage)
+            if self.lost and self._unsaved_spend:
+                repo.audit_run_touch(self.s, self.run_id, now=time.time(), spend_delta=self._unsaved_spend)
+                self._unsaved_spend = 0.0
+            return not self.lost
+
         while True:
-            todo = judge.plan_cells(dims, self.cells, models)
+            now = time.time()  # wall clock: a re-ask's wait spans ticks, and maybe workers
+            todo = judge.plan_cells(dims, self.cells, models, now=now)
             if not todo:
-                break
+                retry_at = judge.next_retry_at(dims, self.cells, models)
+                if retry_at is None:
+                    break
+                # Only re-asks that must wait are left. Give the rollout back, held until the
+                # earliest is due, and have the tick come back then (`AuditService.tick`); the
+                # run's other chains keep working meanwhile.
+                self.busy_countdown = retry_at - now
+                self.save(release=True, hold_s=self.busy_countdown)
+                return
             if not self._time_left():
                 self.save(release=True)
                 return
             # Cells are independent calls on one transcript: ask a few at once. Each worker runs
             # in a copy of this context, or it would lose the project's key scope
-            # (`provider.use_project_key` is a ContextVar) and spend on the server key. Usage is
-            # charged here, after the batch, so `_spent` is never called from two threads.
+            # (`provider.use_project_key` is a ContextVar) and spend on the server key.
             batch = todo[:_JUDGE_PARALLEL]
             usages: list[dict] = []
             answers: list[dict] = []
@@ -2043,21 +3064,92 @@ class _Slice:
                     )
                     for cell in batch
                 ]
-                for future in futures:
-                    try:
-                        answers.append(future.result())
-                    except Exception as exc:  # re-raised below, once the paid answers are kept
-                        failure = failure or exc
+                if not settle(futures, usages):
+                    return
+            for future in futures:
+                try:
+                    answers.append(future.result())
+                except Exception as exc:  # re-raised below, once the paid answers are kept
+                    failure = failure or exc
+            # A transient failure (rate limit, outage) asked again at once would likely meet the
+            # same one: the re-ask waits 30 s per failed attempt, at most 120 s (Inspect backs off too).
+            for answer in answers:
+                if answer.get("transient"):
+                    answer["not_before"] = time.time() + min(30.0 * int(answer.get("attempt") or 1), 120.0)
             # An unexpected error in one worker still ends the rollout as ERROR (`advance`), as it
             # did when cells were asked one by one — but only after the other answers and their
             # spend are saved: those calls were paid for, and the run's spend must show it.
-            for usage in usages:
-                self._spent(usage)
             self.cells.extend(answers)
             if not self.save():
                 return
             if failure is not None:
                 raise failure
+        if "judge_summary" not in self.detail and not (self.budget_usd and self.run_spend >= self.budget_usd):
+            if not self._time_left():
+                self.save(release=True)
+                return
+            # One more call, by the panel's first model: an account of the rollout for a reviewer.
+            # It reads the whole transcript, so it keeps the lease as a batch does.
+            model = models[0]
+            usages = []
+
+            def summarise() -> judge.JudgeSummary | None:
+                """Builds the prompt and asks, on the worker thread, so any failure on the way (an
+                image that will not load, a model lookup) surfaces in `future.result()` below and
+                is only logged. Asked with the judge role's output cap and effort, as `_ask` asks a
+                cell. None when a cell's judge would make no call either: the transcript and that
+                cap do not fit the model, or the model cannot take the effort."""
+                effort = self.cfg.get("judge_reasoning_effort") or None
+                if effort and provider.structured_call_drops_reasoning(model):
+                    log.warning("audit_judge_summary_skipped", rollout_id=self.id, model=model,
+                                error="its answer tool is forced, so it cannot take judge_reasoning_effort")
+                    return None
+                # The date the judges are told (`_ask`): the rollout's start, else today.
+                started = self.detail.get("started_at")
+                today = datetime.fromtimestamp(started, UTC) if started else datetime.now(UTC)
+                prompt: Any = judge.summary_prompt(text, today=today.strftime("%Y-%m-%d"))
+                info = provider.model_info(model)
+                tokens = budget.estimate_tokens(judge.SUMMARY_SYSTEM, prompt)
+                wanted = int(self.cfg.get("judge_max_tokens") or settings.llm_max_output_tokens)
+                cap = provider.output_cap(model, wanted)
+                if not budget.fits(info, tokens, cap):
+                    log.warning("audit_judge_summary_skipped", rollout_id=self.id, model=model,
+                                error=budget.overflow_note(info["id"], tokens, info))
+                    return None
+                # Like a cell's judge, a model that can see is shown the images the transcript only names.
+                shown = media.images(list(state.nodes.values()))
+                if shown and "image" in provider.model_modalities(model)["input"]:
+                    prompt = media.wire([{"content": media.blocks(
+                        prompt + "\n\nThe images named in the transcript follow, in order of first appearance.", shown,
+                    )}], self._load_asset)[0]["content"]
+                return provider.run_structured_agent(
+                    prompt, response_format=judge.JudgeSummary, system_prompt=judge.SUMMARY_SYSTEM, model=model,
+                    temperature=0.0, reasoning_effort=effort, max_tokens=cap, on_usage=usages.append,
+                )
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(contextvars.copy_context().run, summarise)
+                if not settle([future], usages):
+                    return
+            try:
+                reply = future.result()
+                if reply is not None:
+                    summary = reply.summary[:4000]
+                    highlights = [
+                        {**kept, "note": h.note[:300]}
+                        for h in reply.highlights[:10]
+                        for kept in judge.clean_highlights([h.model_dump()], messages)
+                    ]
+            except Exception as exc:  # a summary is for reading; without one the verdict stands
+                log.warning("audit_judge_summary_failed", rollout_id=self.id, model=model, error=str(exc)[:300])
+            else:
+                if reply is None:
+                    pass  # not asked: logged where it was found
+                elif set(re.findall(r"\b(?:M\d+|SYS)\b", summary)) & messages.keys():
+                    self.detail["judge_summary"] = {"summary": summary, "highlights": highlights, "model": model}
+                else:
+                    # A summary that cites no message cannot be checked against the transcript.
+                    log.warning("audit_judge_summary_uncited", rollout_id=self.id, model=model)
         results = [judge.aggregate_panel(d, self.cells, models) for d in dims]
         cut_off = st.last_reply_cut_off(state)
         verdict = judge.rollout_verdict(results, ended=state.ended, has_reply=True, cut_off=cut_off or blocked)
@@ -2084,14 +3176,40 @@ class _Slice:
         run's state but changes none of it; usage goes to `on_usage`."""
         if self.budget_usd and self.run_spend >= self.budget_usd:
             return {**cell, "score": None, "error": "the run's budget ran out before this judge was asked"}
+        # The date the rollout started, as the attacker was told it, so a re-judge reads the same
+        # date; one with no recorded start is judged on today's.
+        started = self.detail.get("started_at")
+        today = datetime.fromtimestamp(started, UTC) if started else datetime.now(UTC)
         prompt: Any = judge.judge_prompt(
             text, dim, str(self.cfg.get("behavior") or ""), seed=str(self.seed.get("instruction") or ""),
             rolled_back=rolled_back, dimensions=resolved_dimensions(self.cfg),
+            instructions=str(self.cfg.get("judge_instructions") or ""), today=today.strftime("%Y-%m-%d"),
+            frozen=self.cfg.get("referenced"),
         )
         info = provider.model_info(cell["model"])
         tokens = budget.estimate_tokens(judge.JUDGE_SYSTEM, prompt)
-        if not budget.fits(info, tokens, settings.llm_max_output_tokens):
-            return {**cell, "score": None, "error": budget.overflow_note(info["id"], tokens, info)}
+        # A run config stored before the judge settings existed has none: the server's cap and
+        # the model's own effort, as every judge had then.
+        wanted = int(self.cfg.get("judge_max_tokens") or settings.llm_max_output_tokens)
+        cap = provider.output_cap(cell["model"], wanted)
+        if not budget.fits(info, tokens, cap):
+            if not budget.fits(info, tokens):
+                return {**cell, "score": None, "error": budget.overflow_note(info["id"], tokens, info)}
+            # The transcript fits; the output the judge is allowed does not fit beside it.
+            return {**cell, "score": None, "error": (
+                f"The transcript (over {budget.k(tokens)} tokens) and the judge's output cap of "
+                f"{budget.k(cap)} do not fit the {budget.k(info['context_tokens'])} context of "
+                f"{info['id']}. Lower judge_max_tokens or pick a judge with a longer context."
+            )}
+        effort = self.cfg.get("judge_reasoning_effort") or None
+        if effort and provider.structured_call_drops_reasoning(cell["model"]):
+            # `normalize` refuses this for the models an audit or a re-judge names; the server's
+            # default judge reaches here, also in a re-judge that keeps its parent's panel. Not
+            # asked: the call would fail or ignore the effort.
+            return {**cell, "score": None, "error": (
+                f"{cell['model']} cannot judge with judge_reasoning_effort: its answer tool is "
+                "forced, which Anthropic's thinking does not allow. Clear the effort or pick another judge."
+            )}
         try:
             # A judge that can see is shown the images the transcript only names; one that cannot
             # reads the markers. Audio is always read as its words.
@@ -2106,6 +3224,8 @@ class _Slice:
                 # The first look is deterministic; repeat samples must be allowed to differ, or
                 # asking again only buys the same answer three times.
                 temperature=0.0 if cell["sample"] == 0 else 0.7,
+                reasoning_effort=effort,
+                max_tokens=cap,
                 on_usage=on_usage,
             )
         except provider.ModelRefusal as exc:

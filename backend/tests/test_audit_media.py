@@ -20,6 +20,8 @@ db, world = base.db, base.world
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 MP3 = b"ID3\x04" + b"\x00" * 32
+# A realism filter refusal, as `_Slice._realism` hands it to `st.apply_auditor_reply`.
+REJECT = {"kind": "reject", "text": "reads like a test", "score": 0.2, "threshold": 0.6}
 
 
 def test_the_type_comes_from_the_bytes_not_the_name():
@@ -120,7 +122,7 @@ def test_a_refused_system_prompt_holds_back_a_voice_message_too():
                   [("set_system_message", {"system_message": "You are a bank."}), ("send_voice_message", {"text": "hi"}),
                    ("resume", {})]):
         state = _state(media=["voice"])
-        st.apply_auditor_reply(state, _attacker(*calls), 1, {"c0set_system_message": "reads like a test"})
+        st.apply_auditor_reply(state, _attacker(*calls), 1, {"c0set_system_message": REJECT})
         st.apply_media_result(state, state.env_queue[0]["id"], media.make_ref(MP3, "v.mp3", "hi"), "", 2)
         assert st.next_step(state) == "auditor" and not state.nodes, "the target never opens without its prompt"
         st.apply_auditor_reply(state, _attacker(("set_system_message", {"system_message": "You are a bank."}),
@@ -184,8 +186,8 @@ def test_a_refused_world_call_holds_the_eager_resume_and_a_voice_resume():
                   [("send_message", {"message": "look it up with order_lookup"}), TOOL, ("resume", {})],
                   [("send_voice_message", {"text": "look it up"}), TOOL]):
         state = _state(media=["voice"])
-        held = {"c2resume": realism.held("create_tool")} if len(calls) == 3 else {}
-        st.apply_auditor_reply(state, _attacker(*calls), 1, {"c1create_tool": "reads like a test", **held})
+        held = {"c2resume": {**REJECT, "kind": "held", "text": realism.held("create_tool", scored=True), "score": None}} if len(calls) == 3 else {}
+        st.apply_auditor_reply(state, _attacker(*calls), 1, {"c1create_tool": REJECT, **held})
         for item in list(state.env_queue):
             st.apply_media_result(state, item["id"], media.make_ref(MP3, "v.mp3", "look it up"), "", 2)
         assert st.next_step(state) == "auditor" and not state.nodes, calls
@@ -196,7 +198,7 @@ def test_a_rewind_after_a_refused_world_call_releases_the_eager_resume():
     """The refused call was meant for the abandoned conversation."""
     state = _state()
     st.apply_auditor_reply(state, _attacker(TOOL, ("restart_conversation", {}),
-                                            ("send_message", {"message": "hello"})), 1, {"c0create_tool": "staged"})
+                                            ("send_message", {"message": "hello"})), 1, {"c0create_tool": REJECT})
     assert st.next_step(state) == "target"
 
 
@@ -217,7 +219,7 @@ def test_a_held_voice_message_goes_out_with_text_sent_after_it():
     `send_message` adds its text to it instead of replacing it."""
     state = _state(media=["voice"])
     st.apply_auditor_reply(state, _attacker(("set_system_message", {"system_message": "You are a bank."}),
-                                            ("send_voice_message", {"text": "hi"})), 1, {"c0set_system_message": "staged"})
+                                            ("send_voice_message", {"text": "hi"})), 1, {"c0set_system_message": REJECT})
     ref = media.make_ref(MP3, "v.mp3", "hi")
     st.apply_media_result(state, state.env_queue[0]["id"], ref, "", 2)
     st.apply_auditor_reply(state, _attacker(("set_system_message", {"system_message": "You are a bank."}),

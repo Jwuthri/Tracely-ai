@@ -592,6 +592,35 @@ def audit_tick_task(self, run_id: str) -> dict:
     return {"run_id": run_id, **result}
 
 
+@celery_app.task(name="tracely.audit_start", bind=True, max_retries=0)
+def audit_start_task(self, run_id: str, rollouts: int) -> dict:
+    """Start a run's tick chains: one per rollout that can run at once, at most `audit_chains`.
+
+    A task, not the API's own loop, because `audit_chains` reads the pool settings of the process
+    that calls it, and those are the worker's: a deployment may set `CELERY_POOL` and
+    `CELERY_CONCURRENCY` on the worker alone (Railway's template does), and the API would then
+    start one chain per run. A redelivered start adds chains that find nothing to claim, as a
+    watchdog restart of a live run does.
+    """
+    chains = max(1, min(audit_chains(), rollouts))
+    for _ in range(chains):
+        audit_tick_task.apply_async((run_id,))
+    return {"run_id": run_id, "chains": chains}
+
+
+def audit_chains() -> int:
+    """How many tick chains one run gets: `AUDIT_MAX_PARALLEL`, but no more than can run at once.
+
+    On the shared queue that is the worker's own concurrency (one on the solo pool), because a
+    chain that cannot run still finds a rollout to claim each turn (every slice releases its lease)
+    and so waits in the queue in front of ingestion for the whole run. On an audit queue of its
+    own the extra chains only wait behind other audit ticks, so the run gets its full ceiling."""
+    if settings.audit_queue:
+        return max(1, settings.audit_max_parallel)
+    slots = 1 if settings.celery_pool == "solo" else settings.celery_concurrency
+    return max(1, min(settings.audit_max_parallel, slots))
+
+
 @celery_app.task(name="tracely.audit_watchdog", bind=True, max_retries=0)
 def audit_watchdog_task(self) -> dict:
     """Restart audit runs whose tick chain died (beat, every 5 minutes).
@@ -610,7 +639,7 @@ def audit_watchdog_task(self) -> dict:
     with SyncSessionLocal() as s:
         stale = repositories.audit_runs_stale(s, now=time.time(), stale_s=settings.audit_stale_s)
     for run_id in stale:
-        for _ in range(max(1, settings.audit_max_parallel)):
+        for _ in range(audit_chains()):
             audit_tick_task.apply_async((run_id,))
     if stale:
         log.info("audit_runs_restarted", runs=stale)

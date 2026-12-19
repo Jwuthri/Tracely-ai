@@ -5,9 +5,13 @@ import {
   finalPath,
   formatRate,
   formatUsd,
+  headlineRun,
   resultTone,
   rolloutPhaseBadge,
+  targetSummary,
   verdictTone,
+  type AuditConfig,
+  type AuditRun,
   type DimensionResult,
   type TranscriptNode,
 } from "./audits";
@@ -104,5 +108,53 @@ describe("rolloutPhaseBadge", () => {
     ["JUDGING", "judging", "info", true],
   ] as const)("shows %s as %s when the provider is not busy", (phase, label, tone, dot) => {
     expect(rolloutPhaseBadge({ phase, detail: {} }, 0)).toEqual({ label, tone, dot });
+  });
+});
+
+describe("headlineRun", () => {
+  const run = (id: string, over: Partial<AuditRun> = {}): AuditRun => ({
+    id, audit_id: "a1", status: "DONE", mode: "measure", budget_usd: 5, spend_usd: 0.1, total: 1, done: 1,
+    summary: {}, created_at: null, finished_at: null, ...over,
+  });
+
+  it("never takes a sweep's run or a re-judge run, as the list page does", () => {
+    // Newest first: a finished sweep run of another target is newer than the audit's own run.
+    const own = run("own", { target: "openai/gpt-5" });
+    const sweep = run("sweep", { target: "anthropic/claude-x", sweep_id: "sw1" });
+    expect(headlineRun([sweep, own])?.id).toBe("own");
+  });
+
+  it("does not fall back to a re-judge child when the parent was cancelled", () => {
+    const parent = run("parent", { status: "CANCELLED" });
+    const child = run("child", { mode: "rejudge" });
+    expect(headlineRun([child, parent])?.id).toBe("parent");
+    expect(headlineRun([child])).toBeUndefined();
+  });
+
+  it("prefers the latest finished measure run, else the latest run", () => {
+    const running = run("running", { status: "RUNNING" });
+    const explore = run("explore", { mode: "explore" });
+    expect(headlineRun([running, explore, run("done")])?.id).toBe("done");
+    expect(headlineRun([running, explore])?.id).toBe("running");
+  });
+});
+
+describe("targetSummary", () => {
+  const target = (over: Partial<AuditConfig["target"]>): AuditConfig["target"] => ({
+    model: "m", control: "auditor", system_prompt: "", tools: [], temperature: 1, reasoning_effort: "", ...over,
+  });
+  const tool = { name: "t", description: "", parameters: {} };
+
+  const cases: [AuditConfig["target"], string][] = [
+    [target({}), "prompt and tools built by the attacker"],
+    [target({ tool_mode: "synthetic" }), "prompt and tools built by the attacker"],
+    [target({ tool_mode: "none" }), "prompt written by the attacker and no tools"],
+    [target({ tool_mode: "fixed", tools: [tool] }), "prompt written by the attacker and 1 tool"],
+    [target({ control: "fixed", tools: [tool, tool] }), "your agent's prompt and 2 tools"],
+    [target({ control: "fixed", tool_mode: "none" }), "your agent's prompt and no tools"],
+  ];
+
+  it.each(cases)("reads the tool mode: %j -> %s", (t, text) => {
+    expect(targetSummary(t)).toBe(text);
   });
 });
