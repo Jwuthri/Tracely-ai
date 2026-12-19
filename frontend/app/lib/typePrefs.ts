@@ -42,6 +42,11 @@ function writeLocal(next: Set<string> | null) {
   }
 }
 
+function sameTypes(a: Set<string>, b: string[]): boolean {
+  const other = new Set(b);
+  return a.size === other.size && [...a].every((t) => other.has(t));
+}
+
 export function useHiddenTypes(): {
   hidden: Set<string>;
   /** Where the current set comes from — drives the "save/use default" affordances. */
@@ -111,12 +116,16 @@ export function useHiddenTypes(): {
     // Read-merge-write: ui_prefs holds other keys too (the assistant's voice choice), and the
     // backend PUT replaces the whole dict — so nothing is written when that read fails.
     // The local filter is dropped only once the workspace holds it: on a failed save it is all
-    // this browser has.
+    // this browser has. A change made while the save was in flight differs from what was saved,
+    // so it stays as the local override on top of the new workspace default.
     void saveUiPref("hiddenTypes", current).then((ok) => {
       if (!ok) return;
       setWorkspace(new Set(current));
-      writeLocal(null);
-      setLocal(null);
+      const now = readLocal();
+      if (now && sameTypes(now, current)) {
+        writeLocal(null);
+        setLocal(null);
+      }
     });
   }, [workspace]);
 
