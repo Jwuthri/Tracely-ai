@@ -229,23 +229,61 @@ const time = (ts: string | null | undefined) => (ts ? new Date(ts).getTime() : N
 const CALL_ID_KEYS = ["tracely.tool_call.id", "gen_ai.tool.call.id", "tool_call.id", "tool.call.id"];
 
 /**
- * The model call that asked for a tool. Read from the record, in this order: the closest
- * earlier model call in the turn whose output requests this tool (by call id when the span
- * carries one, else by name); failing that, the tool's parent when that is a model call.
- * `null` when neither exists — a tool that plain code called has no model behind it, and the
- * nearest model call in time, or some distant enclosing one, would be a guess.
+ * The model call that asked for each tool run, keyed by the TOOL span's id. Read from the record.
+ * A request sits in a model call's output, so only a model call that had ended when the tool
+ * started can have made it; a model call with no end time is never matched, because the record
+ * does not say when its output existed. A run whose span carries a call id takes the request with
+ * that id; the id is exact, so every run that carries it (a framework's retry under the same id, a
+ * tool recorded twice) gets that request. The other runs, in start order, each take a request for
+ * their tool's name from the latest-starting model call that had ended, and a request answers one
+ * run only: a later run of the same tool (a retry that plain code made) does not reuse it, nor
+ * does a run without an id take a request that a run answers by id. A run that finds no request
+ * falls back to its parent when that is a model call, and otherwise maps to `null` — a tool that
+ * plain code called has no model behind it, and the nearest model call in time, or some distant
+ * enclosing one, would be a guess.
  */
-function requester(tool: SpanOut, generations: SpanOut[], calls: Map<string, Call[]>, byId: Map<string, SpanOut>): SpanOut | null {
-  const callId = CALL_ID_KEYS.map((k) => tool.metadata?.[k]).find(Boolean) ?? "";
-  const started = time(tool.start_time);
-  for (let i = generations.length - 1; i >= 0; i--) {
-    const g = generations[i];
-    if (time(g.start_time) > started) continue;
-    const asked = calls.get(g.span_id) ?? [];
-    if (asked.some((c) => (callId && c.id ? c.id === callId : c.name === tool.name))) return g;
+function requesters(
+  tools: SpanOut[],
+  generations: SpanOut[],
+  calls: Map<string, Call[]>,
+  byId: Map<string, SpanOut>,
+): Map<string, SpanOut | null> {
+  const callIdOf = (tool: SpanOut): string => CALL_ID_KEYS.map((k) => tool.metadata?.[k]).find(Boolean) ?? "";
+  // Starts are whole milliseconds and durations fractional, so a model call that ended less
+  // than a millisecond after the tool started still ended before it.
+  const endedBy = (g: SpanOut, tool: SpanOut): boolean => {
+    const ms = durationMs(g);
+    return ms != null && time(g.start_time) + ms - time(tool.start_time) < 1;
+  };
+  const taken = new Set<string>(); // `${span_id}#${index}` of each request a run has taken
+  const found = new Map<string, SpanOut | null>();
+  // Model calls are in start order, so walking back finds the latest-starting one that ended first.
+  const take = (tool: SpanOut, matches: (c: Call, key: string) => boolean): boolean => {
+    for (let i = generations.length - 1; i >= 0; i--) {
+      const g = generations[i];
+      if (!endedBy(g, tool)) continue;
+      const index = (calls.get(g.span_id) ?? []).findIndex((c, j) => matches(c, `${g.span_id}#${j}`));
+      if (index < 0) continue;
+      taken.add(`${g.span_id}#${index}`);
+      found.set(tool.span_id, g);
+      return true;
+    }
+    return false;
+  };
+  // Runs with a call id go first, so a run matched by name never takes a request that a run
+  // answers by id. A match by id ignores whether the request is taken: the id names it.
+  for (const tool of tools) {
+    const callId = callIdOf(tool);
+    if (callId) take(tool, (c) => c.id === callId);
   }
-  const parent = byId.get(tool.parent_span_id);
-  return parent && isType(parent, "GENERATION") ? parent : null;
+  for (const tool of tools) {
+    if (found.has(tool.span_id)) continue;
+    const callId = callIdOf(tool);
+    if (take(tool, (c, key) => !taken.has(key) && !(callId && c.id) && c.name === tool.name)) continue;
+    const parent = byId.get(tool.parent_span_id);
+    found.set(tool.span_id, parent && isType(parent, "GENERATION") ? parent : null);
+  }
+  return found;
 }
 
 /**
@@ -480,9 +518,23 @@ export function turnSteps(turn: FullTurn, items: ChatItem[]): TurnSteps {
     };
   });
 
-  // Slowest by the time a step spent itself: a tool that hands over to a sub-agent contains
-  // that agent's model calls, and is not slow because they are.
-  const own = (i: number) => selfMs(work[i], spans) ?? steps[i].ms ?? 0;
+  // Slowest by the time a step spent itself, less the steps inside it: a tool that hands over to
+  // a sub-agent contains that agent's model calls, and is not slow because they are. Its other
+  // internals (a retriever, an HTTP request) are its own work and still count. A step's parent
+  // here is its closest enclosing step, through any spans that are not steps.
+  const byId = new Map(spans.map((s) => [s.span_id, s]));
+  const stepIds = new Set(work.map((s) => s.span_id));
+  const enclosingStep = (s: SpanOut): string => {
+    const seen = new Set<string>();
+    let p = byId.get(s.parent_span_id);
+    while (p && !stepIds.has(p.span_id) && !seen.has(p.span_id)) {
+      seen.add(p.span_id);
+      p = byId.get(p.parent_span_id);
+    }
+    return p && stepIds.has(p.span_id) ? p.span_id : "";
+  };
+  const nested = work.map((s) => ({ ...s, parent_span_id: enclosingStep(s) }));
+  const own = (i: number) => selfMs(work[i], nested) ?? steps[i].ms ?? 0;
   const measured = steps.map((_, i) => i).filter((i) => steps[i].ms != null);
   if (measured.length > 1) steps[measured.reduce((a, b) => (own(b) > own(a) ? b : a))].slowest = true;
 
@@ -555,7 +607,8 @@ export function toChatTurn(turn: FullTurn, n: number): ChatTurn {
   if (toolSpans.length > 0) {
     const asked = new Map(generations.map((g) => [g.span_id, said.get(g.span_id)?.calls ?? []]));
     const byId = new Map(spans.map((s) => [s.span_id, s]));
-    tools = toolSpans.map((s) => toolFromSpan(s, requester(s, generations, asked, byId)));
+    const callers = requesters(toolSpans, generations, asked, byId);
+    tools = toolSpans.map((s) => toolFromSpan(s, callers.get(s.span_id) ?? null));
   } else {
     tools = toolsFromMessages(turn, generations);
   }
@@ -563,25 +616,25 @@ export function toChatTurn(turn: FullTurn, n: number): ChatTurn {
 
   const replyParts = toParts(readSide(turn.output, "assistant")?.content);
   if (replyParts.length > 0) {
-    // The model call that wrote the reply: the latest one whose output IS the reply. A turn can
-    // end on another model's call (a sub-agent, a guard), so "the last call" is only a fallback
-    // — for a reply the run reshaped after the model wrote it — and only while every model call
-    // of the turn used the same model. With several models and no match, the record does not
-    // say who wrote it: no model, no duration.
+    // The model call that wrote the reply: the latest one whose output IS the reply. Its model is
+    // the reply's model, and when it recorded none the reply names none. A turn can end on
+    // another model's call (a sub-agent, a guard), so "the last call" is only a fallback — for a
+    // reply the run reshaped after the model wrote it — and only while every model call of the
+    // turn used the same model, which is then the reply's. With several models and no match,
+    // the record does not say who wrote it: no model, no duration.
     const latest = [...generations].reverse();
     const words = spoken(replyParts);
     const models = new Set(generations.map((g) => g.model_id).filter(Boolean));
     const oneModel = models.size <= 1;
-    const writer =
-      (words && latest.find((g) => spoken(toParts(said.get(g.span_id)?.content)) === words)) ||
-      (oneModel ? latest.find((s) => s.output) : undefined);
+    const matched = words ? latest.find((g) => spoken(toParts(said.get(g.span_id)?.content)) === words) : undefined;
+    const writer = matched || (oneModel ? latest.find((s) => s.output) : undefined);
     items.push({
       kind: "message",
       key: `assistant:${turn.trace_id}`,
       role: "assistant",
       parts: replyParts,
       // `turn.model` is the turn's heaviest model call: the writer only if there was one model.
-      model: writer?.model_id || (oneModel ? [...models][0] || turn.model || "" : ""),
+      model: matched ? matched.model_id : writer?.model_id || (oneModel ? [...models][0] || turn.model || "" : ""),
       latencyMs: writer ? durationMs(writer) : null,
       detail: {
         spanId: writer?.span_id ?? "",
