@@ -180,6 +180,115 @@ def test_genai_structured_messages() -> None:
     assert json.loads(e["output"]) == [{"role": "assistant", "content": "hello!"}]
 
 
+def test_genai_tool_call_parts_are_the_turns_output() -> None:
+    """A turn that only calls tools has no text part. Its output was dropped as empty, and the
+    requested tools with it."""
+    e = _event(
+        {
+            "gen_ai.request.model": "gpt-4o",
+            "gen_ai.output.messages": json.dumps(
+                [
+                    {
+                        "role": "assistant",
+                        "parts": [
+                            {"type": "tool_call", "id": "c1", "name": "get_weather",
+                             "arguments": {"city": "Zürich"}},
+                            {"type": "tool_call", "id": "c2", "name": "get_time"},
+                        ],
+                        "finish_reason": "tool_call",
+                    }
+                ]
+            ),
+        }
+    )
+    [msg] = json.loads(e["output"])
+    assert (msg["role"], msg["content"], msg["finish_reason"]) == ("assistant", "", "tool_call")
+    assert [(c["id"], c["function"]["name"]) for c in msg["tool_calls"]] == [
+        ("c1", "get_weather"),
+        ("c2", "get_time"),
+    ]
+    assert json.loads(msg["tool_calls"][0]["function"]["arguments"]) == {"city": "Zürich"}
+    assert json.loads(msg["tool_calls"][1]["function"]["arguments"]) == {}
+    assert e["tool_call_names"] == ["get_weather", "get_time"]
+
+
+def test_genai_text_beside_a_tool_call_part_is_kept() -> None:
+    e = _event(
+        {
+            "gen_ai.request.model": "gpt-4o",
+            "gen_ai.output.messages": json.dumps(
+                [
+                    {
+                        "role": "assistant",
+                        "parts": [
+                            {"type": "text", "content": "Checking."},
+                            {"type": "tool_call", "id": "c1", "name": "search",
+                             "arguments": '{"q": "x"}'},
+                        ],
+                    }
+                ]
+            ),
+        }
+    )
+    [msg] = json.loads(e["output"])
+    assert msg["content"] == [{"type": "text", "text": "Checking."}]
+    assert msg["tool_calls"][0]["function"]["arguments"] == '{"q": "x"}'
+
+
+def test_genai_tool_response_parts_become_tool_messages() -> None:
+    """One message per result, whatever message carried the parts, so each keeps its call id."""
+    e = _event(
+        {
+            "gen_ai.request.model": "gpt-4o",
+            "gen_ai.input.messages": json.dumps(
+                [
+                    {
+                        "role": "user",
+                        "parts": [
+                            {"type": "tool_call_response", "id": "c1", "response": {"temp": 21}},
+                            {"type": "tool_call_response", "id": "c2", "result": "noon"},
+                            {"type": "text", "content": "Go on."},
+                        ],
+                    }
+                ]
+            ),
+        }
+    )
+    assert json.loads(e["input"]) == [
+        {"role": "tool", "content": {"temp": 21}, "tool_call_id": "c1"},
+        {"role": "tool", "content": "noon", "tool_call_id": "c2"},
+        {"role": "user", "content": [{"type": "text", "text": "Go on."}]},
+    ]
+
+
+def test_genai_tool_parts_fill_the_tool_spans_io() -> None:
+    """A TOOL span without I/O of its own takes it from the generations around it."""
+    def span(sid: int, name: str, start: int, attrs: dict) -> Span:
+        s = Span(name=name, trace_id=b"\x01" * 16, span_id=bytes([sid]) * 8,
+                 start_time_unix_nano=start, end_time_unix_nano=start + 1)
+        s.attributes.extend(_kv(k, v) for k, v in attrs.items())
+        return s
+
+    asked = [{"role": "assistant", "parts": [
+        {"type": "tool_call", "id": "c1", "name": "get_weather", "arguments": {"city": "Paris"}}]}]
+    answered = [*asked, {"role": "tool", "parts": [
+        {"type": "tool_call_response", "id": "c1", "response": "rainy"}]}]
+    llm = {"gen_ai.operation.name": "chat", "gen_ai.request.model": "gpt-4o"}
+    spans = [
+        span(2, "chat", 1_000, {**llm, "gen_ai.output.messages": json.dumps(asked)}),
+        span(3, "execute_tool get_weather", 2_000,
+             {"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "get_weather",
+              "gen_ai.tool.call.id": "c1"}),
+        span(4, "chat", 3_000, {**llm, "gen_ai.input.messages": json.dumps(answered)}),
+    ]
+    req = ExportTraceServiceRequest(
+        resource_spans=[ResourceSpans(scope_spans=[ScopeSpans(spans=spans)])]
+    )
+    tool = next(e for e in events_from_request(req, "p") if e["type"] == "TOOL")
+    assert json.loads(tool["input"]) == {"city": "Paris"}
+    assert tool["output"] == "rainy"
+
+
 def test_openllmetry_legacy_flattened_messages() -> None:
     """OpenLLMetry legacy flattened gen_ai.prompt.<i>.* / gen_ai.completion.<i>.* + tool calls."""
     e = _event(
