@@ -327,7 +327,9 @@ The full attribute list is in the [API reference](/api-reference#what-tracely-re
 
 For regulated data this is the adoption gate, so it's built in. Redaction happens **at export** —
 the one point every span passes through — which means it covers your own `set_io` payloads *and* the
-prompts and completions the auto-instrumentors captured without you writing any span code.
+prompts and completions the auto-instrumentors captured without you writing any span code. Error
+messages are covered too: a callable receives a span's status message under the key
+`otel.status_description`.
 
 ```python
 tracely.init(redact=True)                        # built-in PII patterns

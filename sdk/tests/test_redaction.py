@@ -6,8 +6,12 @@ exporter). These tests exercise the resolver and the in-place attribute scrub on
 
 from __future__ import annotations
 
+from typing import Any
+
+import pytest
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
 
 import tracely_sdk as tracely
 
@@ -98,3 +102,42 @@ def test_redaction_survives_immutable_attribute_maps() -> None:
 
     assert "jane@example.com" not in exported.attributes["tracely.input"]
     assert "jane@example.com" not in str(dict(exported.events[0].attributes))
+
+
+def _export_failed_span(name: str, redact: Any) -> Any:
+    """Export a span whose body raised, through the redacting exporter."""
+    tracely.init(env="prod", instrument=False)
+    capture = InMemorySpanExporter()
+    tracely._provider.add_span_processor(SimpleSpanProcessor(capture))
+
+    with pytest.raises(ValueError):
+        with tracely.tool(name):
+            raise ValueError("no account for jane@example.com")
+
+    readable = next(s for s in capture.get_finished_spans() if s.name == name)
+    # Guard the premise: OTel copies the exception text into the status message.
+    assert readable.status.description == "ValueError: no account for jane@example.com"
+
+    inner = InMemorySpanExporter()
+    tracely._RedactingSpanExporter(inner, tracely._build_redactor(redact)).export([readable])
+    return inner.get_finished_spans()[0]
+
+
+def test_redaction_covers_the_status_message() -> None:
+    """The exception text also travels as the span's status message, which is not an attribute: it
+    reached the exporter unredacted beside a redacted `exception` event."""
+    exported = _export_failed_span("redact-status", True)
+
+    assert exported.status.description == "ValueError: no account for [REDACTED]"
+    assert exported.status.status_code is StatusCode.ERROR  # still a failed span
+    assert exported.events[0].attributes["exception.message"] == "no account for [REDACTED]"
+
+
+def test_callable_redactor_sees_the_status_message_under_its_own_key() -> None:
+    def drop_status(key: str, value: str) -> str:
+        return "failed" if key == "otel.status_description" else value
+
+    exported = _export_failed_span("redact-status-callable", drop_status)
+
+    assert exported.status.description == "failed"
+    assert exported.events[0].attributes["exception.message"] == "no account for jane@example.com"
