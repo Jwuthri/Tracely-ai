@@ -724,6 +724,69 @@ def test_an_array_shaped_tool_input_is_not_overwritten():
     assert json.loads(tool["input"]) == ["already", "recorded"]
 
 
+def _generation(span_id: str, start: str, calls: list[tuple[str, str, dict]], results=()) -> dict:
+    """A model turn under the agent span `run`: it asks for `calls` (id, name, args) after reading
+    `results` (call id, content)."""
+    return {
+        "span_id": span_id, "trace_id": "T", "type": "GENERATION", "start_time": start,
+        "parent_span_id": "run",
+        "input": json.dumps([
+            {"role": "tool", "tool_call_id": cid, "content": content} for cid, content in results
+        ]),
+        "output": json.dumps([{"role": "assistant", "tool_calls": [
+            {"id": cid, "function": {"name": name, "arguments": json.dumps(args)}}
+            for cid, name, args in calls
+        ]}]),
+    }
+
+
+def _bare_tool(span_id: str, start: str, name: str) -> dict:
+    """A TOOL span whose instrumentor recorded neither I/O nor the call id."""
+    return {"span_id": span_id, "trace_id": "T", "type": "TOOL", "name": name,
+            "start_time": start, "parent_span_id": "run", "input": "", "output": ""}
+
+
+def _tool_io(events: list[dict]) -> dict[str, tuple]:
+    from tracely.otel.tool_enrichment import _enrich_tool_io
+
+    _enrich_tool_io(events)
+    return {e["span_id"]: (json.loads(e["input"]), e["output"]) for e in events if e["type"] == "TOOL"}
+
+
+def test_parallel_calls_in_a_later_turn_keep_their_own_arguments():
+    """An agent span holds every turn's tools. The first turn's tool shifted the position of the
+    second turn's, so Paris showed Rome's arguments and result, and Rome showed Paris's."""
+    assert _tool_io([
+        _generation("g1", "1", [("c1", "get_profile", {"user": "me"})]),
+        _bare_tool("profile", "2", "get_profile"),
+        _generation("g2", "3", [("c2", "get_weather", {"city": "Paris"}),
+                                ("c3", "get_weather", {"city": "Rome"})], [("c1", "hiker")]),
+        _bare_tool("paris", "4", "get_weather"),
+        _bare_tool("rome", "5", "get_weather"),
+        _generation("g3", "6", [], [("c1", "hiker"), ("c2", "rain"), ("c3", "sun")]),
+    ]) == {
+        "profile": ({"user": "me"}, "hiker"),
+        "paris": ({"city": "Paris"}, "rain"),
+        "rome": ({"city": "Rome"}, "sun"),
+    }
+
+
+def test_another_tool_in_the_same_turn_does_not_shift_the_arguments():
+    assert _tool_io([
+        _generation("g1", "1", [("c1", "get_profile", {"user": "me"}),
+                                ("c2", "get_weather", {"city": "Paris"}),
+                                ("c3", "get_weather", {"city": "Rome"})]),
+        _bare_tool("profile", "2", "get_profile"),
+        _bare_tool("paris", "3", "get_weather"),
+        _bare_tool("rome", "4", "get_weather"),
+        _generation("g2", "5", [], [("c1", "hiker"), ("c2", "rain"), ("c3", "sun")]),
+    ]) == {
+        "profile": ({"user": "me"}, "hiker"),
+        "paris": ({"city": "Paris"}, "rain"),
+        "rome": ({"city": "Rome"}, "sun"),
+    }
+
+
 def test_tool_calls_indexed_from_a_bare_output_dict() -> None:
     """`tracely.output` bypasses `_io_messages` entirely — a single (unlisted) message dict must
     still index its tool calls, or `missing_tools` can never fire."""
