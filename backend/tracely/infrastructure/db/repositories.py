@@ -284,6 +284,14 @@ def project_models_remove(s: Session, project_id: str, model_id: str) -> bool:
     return True
 
 
+def set_ingestion_warning(s: Session, project_id: str, minutes: int | None) -> None:
+    project = project_get(s, project_id)
+    if project is None:
+        raise LookupError("project unavailable")
+    project.ingestion_warning_minutes = minutes
+    s.commit()
+
+
 def project_ui_prefs_get(s: Session, project_id: str) -> dict:
     """This workspace's UI defaults (`{}` when unset or the project is gone)."""
     proj = s.get(Project, project_id)

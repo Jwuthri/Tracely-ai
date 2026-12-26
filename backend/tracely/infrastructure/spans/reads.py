@@ -135,6 +135,27 @@ async def traces_overview(project_id: str, limit: int, advisory: Sequence[str] =
     return rows
 
 
+async def latest_ingestion(project_id: str, agent_ids: list[str]) -> list[dict]:
+    """One indexed seek per agent. Receipt time comes from the writer, not the exporter."""
+    return await aquery(
+        """
+        SELECT e.* FROM unnest(CAST(:agents AS text[])) AS a(id)
+        CROSS JOIN LATERAL (
+            SELECT agent_id, trace_id, created_at, telemetry_sdk_language,
+                   telemetry_sdk_name, telemetry_sdk_version
+            FROM events
+            WHERE project_id = :p AND agent_id = a.id AND internal_kind = ''
+              AND scope_name <> 'tracely.simulation' AND env NOT IN ('demo', 'sample')
+              AND lower(coalesce(metadata->>'tracely.sample', '')) NOT IN ('true', '1')
+              AND trace_id <> ''
+            ORDER BY created_at DESC, start_time DESC, trace_id DESC, span_id DESC
+            LIMIT 1
+        ) e
+        """,
+        {"p": project_id, "agents": agent_ids},
+    )
+
+
 async def trace_spans(project_id: str, trace_id: str) -> list[dict]:
     return await aquery(
         "SELECT span_id, parent_span_id, name, type, level, status_message, "

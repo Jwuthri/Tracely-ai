@@ -23,6 +23,7 @@ from tracely.api.routers import (
     evaluators,
     gate,
     health,
+    ingestion,
     meta_analysis,
     models,
     monitors,
@@ -149,6 +150,7 @@ async def _unhandled_error_handler(request: Request, exc: Exception) -> JSONResp
 
 
 app.include_router(health.router)
+app.include_router(ingestion.router)
 app.include_router(otlp.router)
 app.include_router(traces.router)
 app.include_router(sessions.router)
