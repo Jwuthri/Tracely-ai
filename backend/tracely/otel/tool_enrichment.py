@@ -79,8 +79,7 @@ def _extract_tool_calls(output_str: str) -> list[dict[str, Any]]:
 
 def _tool_results_from_input(input_str: str) -> dict[str, str]:
     """Pull `{tool_call_id -> result_content}` from a GENERATION span's input (conversation
-    history). The model that responds to tool dispatch carries the results as `{role:"tool",
-    tool_call_id, content}` entries in its input messages."""
+    history). Results may be tool messages or Anthropic tool_result blocks in a user turn."""
     if not input_str:
         return {}
     try:
@@ -93,8 +92,17 @@ def _tool_results_from_input(input_str: str) -> dict[str, str]:
     for m in msgs:
         if not isinstance(m, dict):
             continue
-        if str(m.get("role") or "").lower() == "tool":
-            content = m.get("content")
+        role = str(m.get("role") or "").lower()
+        content = m.get("content")
+        if role == "user" and isinstance(content, list):
+            for block in content:
+                if not isinstance(block, dict) or block.get("type") != "tool_result":
+                    continue
+                cid = block.get("tool_use_id")
+                result = _to_str(block.get("content"))
+                if cid and result is not None:
+                    out[str(cid)] = result
+        elif role == "tool":
             if isinstance(content, list):
                 content = json.dumps(content)
             elif not isinstance(content, str):
