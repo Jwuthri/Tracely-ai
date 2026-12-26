@@ -32,7 +32,8 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         <Topbar me={me} />
         <MissingLlmKeyBanner configured={llmConfigured} />
         <QuotaBanner usage={usage} />
-        <main id="workspace-content" tabIndex={-1} className="mx-auto scroll-mt-14 w-full max-w-[1240px] min-w-0 flex-1 px-4 pb-24 pt-5 sm:px-6 sm:pt-7 lg:px-8">{children}</main>
+        {/* Reset project-specific client state (including live checks) on workspace changes. */}
+        <main key={me?.project_id} id="workspace-content" tabIndex={-1} className="mx-auto scroll-mt-14 w-full max-w-[1240px] min-w-0 flex-1 px-4 pb-24 pt-5 sm:px-6 sm:pt-7 lg:px-8">{children}</main>
       </div>
       <CommandPalette />
       <Assistant />

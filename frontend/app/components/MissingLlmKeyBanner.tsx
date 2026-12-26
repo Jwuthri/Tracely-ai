@@ -1,17 +1,19 @@
-import Link from "next/link";
+"use client";
 
-/** Shown across the app until the workspace sets an OpenRouter key. Without one every LLM-backed
- *  feature is a no-op — evaluators produce no scores, clusters never build — and silence is the
- *  worst way to learn that: the product looks broken rather than unconfigured.
- *  `configured` comes from the layout (fetched in parallel with the quota probe). */
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+
+// A provider key is optional for connecting agents, checking ingestion and using the demo.
 export function MissingLlmKeyBanner({ configured }: { configured: boolean }) {
-  if (configured) return null;
+  const path = usePathname();
+  if (configured || path === "/overview" || path === "/settings/ingestion"
+    || path === "/setup" || path.startsWith("/setup/") || path === "/demo") return null;
   return (
     <div className="mx-auto w-full max-w-[1240px] px-4 pt-4 sm:px-6 lg:px-8">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border border-warn/30 bg-warn/10 px-4 py-3 text-[13px] text-warn">
         <span className="font-semibold">No OpenRouter key</span>
         <span className="text-fg-muted">
-          LLM evaluators, failure clustering, meta-analysis and scenario gates need your own key
+          LLM evaluators, semantic clustering and model-based analysis need your own key
           before they can run. Tracing and structural checks work without it.
         </span>
         <Link href="/settings/llm" className="font-medium text-warn underline underline-offset-2">

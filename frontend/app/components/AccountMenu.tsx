@@ -87,7 +87,8 @@ export function AccountMenu({ me }: { me: Me | null }) {
       if (r.ok) {
         setCreating(null);
         setOpen(false);
-        router.refresh();
+        // A full navigation drops any prefetched setup page for the previous workspace.
+        window.location.assign("/setup");
       } else {
         const body = await r.json().catch(() => null);
         setError(body?.detail || "Could not create that. Try again.");

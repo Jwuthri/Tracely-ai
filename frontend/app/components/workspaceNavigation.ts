@@ -27,7 +27,7 @@ const advanced: Destination[] = [
 ];
 
 const settings: Destination[] = [
-  { href: "/setup", label: "Get started", Icon: IconPlay, keywords: "onboarding demo connect setup quickstart" },
+  { href: "/setup", label: "Setup", Icon: IconPlay, keywords: "onboarding demo connect get started quickstart" },
   { href: "/settings/ingestion", label: "Ingestion health", Icon: IconActivity, keywords: "diagnostics connection test sdk otlp inactivity" },
   { href: "/settings/alerts", label: "Alerts", Icon: IconBell, keywords: "monitors notifications" },
   { href: "/settings/api-keys", label: "API keys", Icon: IconKey, keywords: "llm openrouter ingest" },
