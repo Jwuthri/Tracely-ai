@@ -1,10 +1,12 @@
 "use client";
 
 import clsx from "clsx";
-import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useId, useRef, useState } from "react";
+import { IconSearch, IconX } from "./icons";
+import { primary, secondary, type Destination } from "./workspaceNavigation";
 
-type Result = { type: string; label: string; sub: string; href: string };
+type Result = { type: string; label: string; sub: string; href: string; Icon?: Destination["Icon"] };
 
 const TYPE_CLR: Record<string, string> = {
   trace: "text-signal",
@@ -13,123 +15,189 @@ const TYPE_CLR: Record<string, string> = {
   gate: "text-ok",
 };
 
-export function CommandPalette() {
-  const [open, setOpen] = useState(false);
-  const [q, setQ] = useState("");
-  const [results, setResults] = useState<Result[]>([]);
-  const [active, setActive] = useState(0);
+const pages = [
+  { label: "Workspace", items: primary },
+  ...secondary,
+].flatMap(({ label: sub, items }) => items.map((item) => ({ ...item, type: "page", sub })));
+
+function Search({ close }: { close: () => void }) {
   const router = useRouter();
-  const inputRef = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const selected = useRef<HTMLDivElement>(null);
+  const listId = useId();
+  const [q, setQ] = useState("");
+  const [active, setActive] = useState(0);
+  const [records, setRecords] = useState<Result[]>([]);
+  const [status, setStatus] = useState("");
+  const query = q.trim();
+  const needle = query.toLowerCase();
+  // Prefer visible names to aliases, so "judge" opens Judge calibration before Evaluators.
+  const matches = pages.filter(({ label }) => label.toLowerCase().includes(needle));
+  if (needle.length > 1) {
+    for (const page of pages) {
+      const terms = `${page.sub} ${page.label} ${page.keywords ?? ""} ${page.href}`;
+      if (!matches.includes(page) && terms.toLowerCase().includes(needle)) matches.push(page);
+    }
+  }
+  const results: Result[] = [...matches, ...records];
+
+  useEffect(() => { input.current?.focus(); }, []);
+  useEffect(() => {
+    selected.current?.scrollIntoView({ block: "nearest" });
+  }, [active, query]);
 
   useEffect(() => {
+    if (query.length < 2) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(async () => {
+      try {
+        const response = await fetch(`/api/search?q=${encodeURIComponent(query)}`, { signal });
+        if (!response.ok) throw new Error();
+        const rows = await response.json();
+        if (!Array.isArray(rows)) throw new Error();
+        if (!signal.aborted) {
+          setRecords(rows);
+          setStatus("");
+        }
+      } catch {
+        if (!signal.aborted) setStatus("Couldn’t search records. Try again.");
+      }
+    }, 150);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query]);
+
+  function go(result?: Result) {
+    if (!result) return;
+    close();
+    router.push(result.href);
+  }
+
+  return (
+    <div className="flex max-h-[75dvh] flex-col">
+      <div className="flex shrink-0 items-center gap-3 border-b border-line pl-4 pr-1">
+        <IconSearch aria-hidden className="h-4 w-4 shrink-0 text-fg-muted" />
+        <input
+          ref={input}
+          role="combobox"
+          aria-label="Search workspace"
+          aria-autocomplete="list"
+          aria-expanded="true"
+          aria-controls={listId}
+          aria-activedescendant={results[active] ? `${listId}-${active}` : undefined}
+          autoComplete="off"
+          value={q}
+          onChange={(e) => {
+            const value = e.target.value;
+            setQ(value);
+            if (value.trim() === query) return;
+            setActive(0);
+            setRecords([]);
+            setStatus(value.trim().length >= 2 ? "Searching records…" : "");
+          }}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              const step = e.key === "ArrowDown" ? 1 : -1;
+              if (results.length) setActive((i) => (i + step + results.length) % results.length);
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              go(results[active]);
+            }
+          }}
+          placeholder="Find a page, trace, issue, case or gate"
+          className="my-1 min-w-0 flex-1 rounded bg-transparent py-2 text-base text-fg placeholder:text-fg-faint sm:text-sm"
+        />
+        <button type="button" onClick={close} aria-label="Close search" className="rounded-lg p-3 text-fg-muted hover:bg-ink-700 hover:text-fg">
+          <IconX aria-hidden className="h-5 w-5" />
+        </button>
+      </div>
+      <div id={listId} role="listbox" aria-label="Workspace results" className="max-h-[55dvh] overflow-y-auto overscroll-contain p-1.5">
+        {results.map((result, i) => (
+          <div
+            key={result.href}
+            id={`${listId}-${i}`}
+            role="option"
+            aria-selected={active === i}
+            ref={active === i ? selected : undefined}
+            onMouseMove={() => setActive(i)}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => go(result)}
+            className={clsx("flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-3 sm:min-h-10",
+              active === i && "bg-signal/10")}
+          >
+            {result.Icon ? (
+              <result.Icon aria-hidden className={clsx("h-4 w-4 shrink-0", active === i ? "text-signal" : "text-fg-muted")} />
+            ) : (
+              <span className={clsx("w-12 shrink-0 font-mono text-[10px] uppercase tracking-wider", TYPE_CLR[result.type])}>
+                {result.type}
+              </span>
+            )}
+            <span className="min-w-0 flex-1 truncate text-sm text-fg">{result.label}</span>
+            <span className="max-w-[35%] truncate text-xs text-fg-muted">{result.sub}</span>
+          </div>
+        ))}
+      </div>
+      <div role="status" className="shrink-0 px-4 py-3 text-center text-xs text-fg-muted empty:hidden">
+        {status || (!results.length && (query.length < 2 ? "Type at least 2 characters to search records." : "No matches."))}
+      </div>
+      <div className="hidden shrink-0 border-t border-line px-4 py-2 font-mono text-[11px] text-fg-muted sm:block">
+        ↑↓ navigate · ↵ open · esc close
+      </div>
+    </div>
+  );
+}
+
+export function CommandPalette() {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
+  const path = usePathname();
+
+  useEffect(() => {
+    const modal = dialog.current!;
+    const show = () => {
+      modal.showModal();
+      setOpen(true);
+    };
     function onKey(e: KeyboardEvent) {
+      if (e.defaultPrevented || e.isComposing || e.altKey || e.shiftKey) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setOpen((o) => !o);
-      } else if (e.key === "Escape") {
-        setOpen(false);
+        if (e.repeat) return;
+        if (modal.open) modal.close();
+        else show();
       }
     }
-    const onOpen = () => setOpen(true);
     window.addEventListener("keydown", onKey);
-    window.addEventListener("tracely:cmdk", onOpen);
+    window.addEventListener("tracely:cmdk", show);
     return () => {
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("tracely:cmdk", onOpen);
+      window.removeEventListener("tracely:cmdk", show);
     };
   }, []);
 
-  useEffect(() => {
-    if (open) {
-      setQ("");
-      setResults([]);
-      setActive(0);
-      setTimeout(() => inputRef.current?.focus(), 30);
-    }
-  }, [open]);
+  useEffect(() => { dialog.current?.close(); }, [path]);
 
-  useEffect(() => {
-    if (!open) return;
-    if (q.trim().length < 2) {
-      setResults([]);
-      return;
-    }
-    const id = setTimeout(async () => {
-      try {
-        const r = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
-        setResults(await r.json());
-        setActive(0);
-      } catch {
-        setResults([]);
-      }
-    }, 150);
-    return () => clearTimeout(id);
-  }, [q, open]);
-
-  function go(r?: Result) {
-    const target = r ?? results[active];
-    if (target) {
-      setOpen(false);
-      router.push(target.href);
-    }
-  }
-
-  if (!open) return null;
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 px-4 pt-[12vh] backdrop-blur-sm"
-      onClick={() => setOpen(false)}
+    <dialog
+      ref={dialog}
+      aria-label="Search workspace"
+      onClose={() => setOpen(false)}
+      onClick={(e) => { if (e.target === e.currentTarget) dialog.current?.close(); }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+          e.stopPropagation();
+          e.preventDefault();
+          dialog.current?.close();
+        }
+      }}
+      className="mx-auto mt-[6dvh] w-[calc(100%-1.5rem)] max-w-xl overflow-hidden rounded-xl border border-line bg-ink-800 p-0 text-fg shadow-glow backdrop:bg-black/50 backdrop:backdrop-blur-sm sm:mt-[12dvh]"
     >
-      <div
-        className="w-full max-w-xl overflow-hidden rounded-xl border border-line bg-ink-800 shadow-glow"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <input
-          ref={inputRef}
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "ArrowDown") {
-              e.preventDefault();
-              setActive((a) => Math.min(a + 1, results.length - 1));
-            } else if (e.key === "ArrowUp") {
-              e.preventDefault();
-              setActive((a) => Math.max(a - 1, 0));
-            } else if (e.key === "Enter") {
-              e.preventDefault();
-              go();
-            }
-          }}
-          placeholder="Search conversations, issues, cases, gates…"
-          className="w-full border-b border-line bg-transparent px-4 py-3.5 text-[14px] text-fg placeholder:text-fg-faint focus:outline-none"
-        />
-        <div className="max-h-[50vh] overflow-auto py-1">
-          {q.trim().length < 2 ? (
-            <div className="px-4 py-6 text-center text-[12.5px] text-fg-faint">Type at least 2 characters…</div>
-          ) : results.length === 0 ? (
-            <div className="px-4 py-6 text-center text-[12.5px] text-fg-faint">No matches.</div>
-          ) : (
-            results.map((r, i) => (
-              <button
-                key={i}
-                onMouseEnter={() => setActive(i)}
-                onClick={() => go(r)}
-                className={clsx("flex w-full items-center gap-3 px-4 py-2.5 text-left", i === active && "bg-signal/[0.08]")}
-              >
-                <span className={clsx("w-12 shrink-0 font-mono text-[10px] uppercase tracking-wider", TYPE_CLR[r.type] ?? "text-fg-faint")}>
-                  {r.type}
-                </span>
-                <span className="min-w-0 flex-1 truncate text-[13px] text-fg">{r.label}</span>
-                <span className="shrink-0 font-mono text-[10.5px] text-fg-faint">{r.sub}</span>
-              </button>
-            ))
-          )}
-        </div>
-        <div className="flex items-center justify-between border-t border-line px-4 py-2 font-mono text-[10px] text-fg-faint">
-          <span>↑↓ navigate · ↵ open · esc close</span>
-          <span>⌘K</span>
-        </div>
-      </div>
-    </div>
+      {open && <Search close={() => dialog.current?.close()} />}
+    </dialog>
   );
 }

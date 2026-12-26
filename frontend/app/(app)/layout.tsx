@@ -24,12 +24,15 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   ]);
   return (
     <div className="workspace-shell flex min-h-screen bg-ink">
+      <a href="#workspace-content" className="sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:not-sr-only focus:rounded-lg focus:bg-ink-700 focus:px-4 focus:py-2">
+        Skip to content
+      </a>
       <Sidebar me={me} />
       <div className="relative flex min-h-screen min-w-0 flex-1 flex-col">
         <Topbar me={me} />
         <MissingLlmKeyBanner configured={llmConfigured} />
         <QuotaBanner usage={usage} />
-        <main className="mx-auto w-full max-w-[1240px] min-w-0 flex-1 px-4 pb-24 pt-5 sm:px-6 sm:pt-7 lg:px-8">{children}</main>
+        <main id="workspace-content" tabIndex={-1} className="mx-auto scroll-mt-14 w-full max-w-[1240px] min-w-0 flex-1 px-4 pb-24 pt-5 sm:px-6 sm:pt-7 lg:px-8">{children}</main>
       </div>
       <CommandPalette />
       <Assistant />
