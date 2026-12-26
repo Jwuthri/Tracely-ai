@@ -24,7 +24,7 @@ export function RebuildButton({ hasLlmKey = true }: { hasLlmKey?: boolean }) {
 
   if (!hasLlmKey) {
     return (
-      <div className="flex items-center gap-3">
+      <div className="flex min-w-0 flex-wrap items-center gap-3">
         <span className="text-[12px] text-warn">
           Analyze needs your OpenRouter key —{" "}
           <a href="/settings/llm" className="underline underline-offset-2">
@@ -40,7 +40,7 @@ export function RebuildButton({ hasLlmKey = true }: { hasLlmKey?: boolean }) {
   }
 
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex min-w-0 flex-wrap items-center gap-3">
       {msg && <span className="text-[12px] text-fg-faint">{msg}</span>}
       <button
         onClick={go}

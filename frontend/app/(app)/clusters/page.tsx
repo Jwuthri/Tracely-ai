@@ -1,60 +1,88 @@
 import { PageHeader } from "@/app/components/PageHeader";
 import { getClusters, getLlmKeyConfigured, PAGE_SIZE } from "@/app/lib/api";
+import { clusterHref, clusterQuery, rankClusters, type ClusterEvidence, type ClusterQuery } from "@/app/lib/clusterPriority";
 import { Badge } from "@/app/components/ui";
 import { ClusterList } from "@/app/components/ClusterList";
 import { Pager, pageParam } from "@/app/components/Pager";
 import { RebuildButton } from "@/app/components/RebuildButton";
 
+// The endpoint pages by count. Read list evidence in batches on the server so a severe
+// issue on a later page can rank first, without fetching any member traces or analyses by ID.
+async function loadClusters(query: ClusterQuery) {
+  const batch = 250;
+  const first = await getClusters(query.minSize, batch, 0);
+  const evidence = new Map<string, ClusterEvidence>();
+  let items = first.items;
+  let offset = 0;
+  while (items.length) {
+    for (const { id, label, agent, taxonomy, count, status, severity, last_seen_at } of items) {
+      // A concurrent update can move a cluster between pages. Count each ID only once.
+      evidence.set(id, { id, label, agent, taxonomy, count, status, severity, last_seen_at });
+    }
+    offset += items.length;
+    if (offset >= first.total) break;
+    items = (await getClusters(query.minSize, batch, offset)).items;
+  }
+  return { rows: rankClusters([...evidence.values()], query), open: first.open };
+}
+
 export default async function ClustersPage({
   searchParams,
 }: {
-  searchParams: Promise<{ min_size?: string; page?: string }>;
+  searchParams: Promise<{ min_size?: string; page?: string; sort?: string; dir?: string; status?: string }>;
 }) {
   const sp = await searchParams;
-  const raw = Number(sp.min_size);
-  // ponytail: plain GET form -> URL -> server re-fetch. No client state, back button works.
-  const minSize = Number.isFinite(raw) && raw >= 2 ? Math.floor(raw) : undefined;
+  const query = clusterQuery(sp);
   const page = pageParam(sp.page);
-  // `open` comes from the server as a project-wide count — deriving it from the page would make
-  // the badge mean "open on this page".
-  const [{ items: clusters, total, open }, hasLlmKey] = await Promise.all([
-    getClusters(minSize, PAGE_SIZE, (page - 1) * PAGE_SIZE),
-    getLlmKeyConfigured(),
-  ]);
-  const qs = (p: number) =>
-    `/clusters?${new URLSearchParams({
-      ...(minSize ? { min_size: String(minSize) } : {}),
-      page: String(p),
-    }).toString()}`;
+  const [{ rows, open }, hasLlmKey] = await Promise.all([loadClusters(query), getLlmKeyConfigured()]);
+  const start = (page - 1) * PAGE_SIZE;
+  const clusters = rows.slice(start, start + PAGE_SIZE);
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader title="Failure clusters" docs="/product/clusters"
-        description="Analyze similar failures together and turn recurring issues into regression tests.">
-        <div className="flex flex-wrap items-center gap-3">
-          <form className="flex items-center gap-2 text-[13px] text-fg-muted">
-            <label htmlFor="min_size">Min occurrences</label>
-            <input
-              id="min_size"
-              name="min_size"
-              type="number"
-              min={2}
-              step={1}
-              defaultValue={minSize ?? 5}
-              className="w-16 rounded-md border border-line bg-ink-900 px-2 py-1 text-[13px] text-fg"
-            />
-            <button type="submit" className="btn-ghost">
-              Apply
-            </button>
-          </form>
+        description="Find recurring failures and turn them into regression tests.">
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
           <Badge variant="warn">{open} open</Badge>
           <RebuildButton hasLlmKey={hasLlmKey} />
         </div>
       </PageHeader>
 
-      {/* rows + multi-select delete (client) */}
-      <ClusterList clusters={clusters} />
-
-      <Pager page={page} pageSize={PAGE_SIZE} total={total} label="clusters" href={qs} />
+      <div className="group/metrics space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 text-xs text-fg-muted sm:text-[13px]">
+          <form className="flex flex-wrap items-center gap-x-2 gap-y-2 sm:gap-x-4">
+            <input type="hidden" name="sort" value={query.sort} />
+            <input type="hidden" name="dir" value={query.direction} />
+            <label className="flex items-center gap-2">
+              <span className="max-[359px]:sr-only">Min occurrences</span>
+              <span className="min-[360px]:hidden" aria-hidden>Min</span>
+              <input
+                name="min_size" type="number" min={2} step={1}
+                defaultValue={query.minSize} placeholder="Auto"
+                className="w-16 rounded-md border border-line bg-ink-900 px-2 py-2 tabular-nums text-fg placeholder:text-fg-muted sm:w-[76px]"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center gap-2 py-2">
+              <input type="checkbox" name="status" value="open" defaultChecked={query.openOnly} className="h-4 w-4 accent-signal" />
+              Open only
+            </label>
+            <button type="submit" className="btn-ghost px-2 py-2 sm:px-3">Apply</button>
+          </form>
+          <details className="text-xs leading-5 text-fg-muted open:w-full">
+            <summary className="w-fit cursor-pointer rounded py-1 hover:text-fg">How metrics work</summary>
+            <div className="max-w-3xl space-y-1 py-2">
+              <p><strong>Severity</strong> comes from Analyze failures. Unrated clusters sort last by severity.</p>
+              <p><strong>Frequency</strong> counts traces in this cluster. Auto uses the project’s minimum occurrence setting.</p>
+              <p>
+                <strong>Impact</strong> is this cluster’s share of the agent’s failure occurrences.
+                Divide frequency by the total count across this agent’s clusters that meet the minimum,
+                including promoted and ignored issues. The list below shows both counts while this guide is open.
+              </p>
+            </div>
+          </details>
+        </div>
+        <ClusterList key={clusterHref(query, page)} clusters={clusters} query={query} />
+      </div>
+      <Pager page={page} pageSize={PAGE_SIZE} total={rows.length} label="clusters" href={(p) => clusterHref(query, p)} />
     </div>
   );
 }

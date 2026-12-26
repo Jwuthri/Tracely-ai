@@ -19,7 +19,17 @@ Two stages, cheap first:
 
 Stage 2 needs the workspace's OpenRouter key; without one the button is disabled and you keep the structural clusters.
 
-**Min occurrences** hides the long tail: set it to 3 and you only see issues that happened at least three times.
+## Which failure to investigate first
+
+Choose a column heading to sort all matching clusters, then choose it again to reverse the order. The URL keeps your sort, filters and page.
+
+- **Frequency** counts the traces in each cluster. The most frequent issues appear first by default.
+- **Severity** uses the high, medium or low rating from **Analyze failures**. Structural clusters without a rating appear as **Unrated** and sort last in both directions.
+- **Impact** shows how much of one agent’s clustered failure volume comes from this issue. A cluster with 12 traces out of 40 occurrences across that agent’s matching clusters has 30% impact. A single cluster can account for 100% even if it has only a few traces. Check frequency alongside impact.
+
+Set **Min occurrences** to 3 to include clusters with at least three traces. Clear the field to use the project default. This filter changes the impact denominator. **Open only** hides promoted and ignored issues while keeping their counts in the denominator. Expand **How metrics work** to see the counts behind each percentage.
+
+Impact measures occurrences within the selected clusters. It does not estimate the percentage of all runs that failed, the number of affected users or financial loss.
 
 ## An issue
 
