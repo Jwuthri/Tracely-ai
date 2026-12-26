@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tracely · Video walkthroughs</title>
+  <style>
+    :root { color-scheme: dark; --mint: #68ecf1; --muted: #a8b6c9; --line: #26303f }
+    * { box-sizing: border-box }
+    body { margin: auto; max-width: 1600px; padding: 0 4vw 48px; background: #090d14; color: #eff5ff; font: 16px/1.55 system-ui, sans-serif }
+    header, .controls, nav a { display: flex; align-items: center; gap: 14px }
+    header { border-bottom: 1px solid var(--line); padding: 22px 0; color: var(--muted); font-size: 14px }
+    strong { font-size: 21px; letter-spacing: -.7px; color: white }
+    a { color: var(--mint); text-underline-offset: 4px }
+    header a, time, .controls a:last-child { margin-left: auto }
+    main { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 3vw; align-items: start; padding-top: 32px }
+    h1 { font-size: clamp(24px, 2.3vw, 38px); line-height: 1.18; letter-spacing: -.04em; margin: 8px 0 24px }
+    h2, #chapter { color: var(--muted); font: 600 12px/1.5 ui-monospace, monospace; letter-spacing: .09em; text-transform: uppercase }
+    h2 { margin: 24px 12px 8px }
+    h2:first-child { margin-top: 0 }
+    #chapter, nav a[aria-current] { color: var(--mint) }
+    nav { max-height: calc(100vh - 145px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; padding-right: 6px }
+    nav a { color: #e1e9f4; padding: 9px 12px; text-decoration: none; border-radius: 8px; font-size: 15px }
+    nav a:hover { background: #172130 }
+    nav a[aria-current] { background: #0c2b34; box-shadow: inset 3px 0 var(--mint) }
+    time, nav span:first-child { color: var(--muted); font: 13px ui-monospace, monospace }
+    video { width: 100%; aspect-ratio: 8 / 5; display: block; background: #05080c; border-radius: 12px; border: 1px solid var(--line) }
+    .controls { padding: 16px 0; font-size: 14px; border-bottom: 1px solid var(--line) }
+    .controls a:last-child { border-radius: 7px; padding: 8px 14px; background: var(--mint); color: #072028; font-weight: 650; text-decoration: none }
+    details { margin-top: 18px; color: #cedae9 }
+    summary { cursor: pointer; font-weight: 600 }
+    ol { padding-left: 24px }
+    li { margin: .5em 0 }
+    p { font-size: 14px; color: var(--muted) }
+    @media (max-width: 860px) {
+      main { grid-template-columns: 1fr; gap: 16px; padding-top: 22px }
+      nav { max-height: none; padding: 0 }
+      header { gap: 8px; font-size: 12px; padding: 14px 0 }
+      .controls { gap: 12px; font-size: 13px }
+      .controls a:last-child { padding: 7px 10px }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <svg width="27" height="27" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M12 2 22 12 12 22 2 12Z" fill="none" stroke="#22d3ee" stroke-width="2"/>
+      <circle cx="12" cy="12" r="3" fill="#22d3ee"/>
+    </svg>
+    <strong>Tracely</strong> Video walkthroughs
+    <a href="https://doc.tracely-ai.com/product">Docs ↗</a>
+  </header>
+  <main>
+    <section aria-labelledby="topic">
+      <div id="chapter"></div>
+      <h1 id="topic" aria-live="polite">Follow a refund across three agents</h1>
+      <video controls playsinline preload="metadata" aria-labelledby="topic" src="fleet.mp4"></video>
+      <div class="controls">
+        <a id="download" download href="fleet.mp4">Download MP4</a>
+        <a id="next" href="#traces">Next video →</a>
+      </div>
+      <details>
+        <summary>Read the steps</summary>
+        <ol></ol>
+      </details>
+      <p>Silent screen recordings with on-screen instructions. The demo uses synthetic traffic and sample judge scores.</p>
+    </section>
+    <nav aria-label="Walkthroughs">
+      <h2>Follow a conversation</h2>
+      <a href="#fleet" data-title="Follow a refund across three agents"><span>01</span><span class="label">Fleet</span><time datetime="PT17S">0:17</time></a>
+        <template>
+          <li>Restart Fleet to see which agent handled each part of the request.</li>
+          <li>The concierge hands the warranty question to the researcher.</li>
+          <li>The refund goes to billing. The red mark shows a failed step.</li>
+          <li>Select billing to inspect its tools and the failed refund.</li>
+        </template>
+      <a href="#traces" data-title="Find an order in failing conversations"><span>02</span><span class="label">Traces</span><time datetime="PT19S">0:19</time></a>
+        <template>
+          <li>Filter for failures, then search for the customer’s order number.</li>
+          <li>Open the first conversation to read the exchange in context.</li>
+          <li>The customer asked for a refund in the second turn.</li>
+          <li>Expand the failed call to inspect what the payment tool received.</li>
+        </template>
+      <a href="#timeline" data-title="Compare the failed refund with the retry"><span>03</span><span class="label">Timeline</span><time datetime="PT19S">0:19</time></a>
+        <template>
+          <li>Each bar is a step. Select the retriever to inspect the warranty lookup.</li>
+          <li>The policy covers transit damage. Follow the handoff to billing.</li>
+          <li>Open the red tool call to see why the first refund failed.</li>
+          <li>The processor returned a 503. Check the output of the retry.</li>
+          <li>The second call returned a refund ID. The retry worked.</li>
+        </template>
+      <a href="#replay" data-title="Jump to a failed tool call"><span>04</span><span class="label">Replay</span><time datetime="PT11S">0:11</time></a>
+        <template>
+          <li>Restart the recording to watch the handoffs in order.</li>
+          <li>The concierge asks the researcher to check the warranty.</li>
+          <li>On the second turn, billing takes over the refund.</li>
+          <li>Select a failed step to jump back to that moment.</li>
+        </template>
+      <h2>Test a change</h2>
+      <a href="#clusters" data-title="Turn a missing tool call into a test"><span>05</span><span class="label">Failure clusters</span><time datetime="PT20S">0:20</time></a>
+        <template>
+          <li>Start with a recurring failure. Here, the model asked for a tool.</li>
+          <li>Tool consistency caught the missing call even though the run finished.</li>
+          <li>Compare the requests and failure reasons across linked traces.</li>
+          <li>Promote the cluster to save the failure as a regression test.</li>
+          <li>The case records the original failure and the expected tool call.</li>
+        </template>
+      <a href="#cases" data-title="Check the rules and find the replay command"><span>06</span><span class="label">Regression cases</span><time datetime="PT19S">0:19</time></a>
+        <template>
+          <li>Open the promoted case to see what the original run got wrong.</li>
+          <li>The original trace failed because it skipped a required tool.</li>
+          <li>Review the rules a new run has to satisfy.</li>
+          <li>Keep the existing rules and find the command to replay this case.</li>
+        </template>
+      <a href="#gates" data-title="Compare a failed run with the fix"><span>07</span><span class="label">CI gates</span><time datetime="PT18S">0:18</time></a>
+        <template>
+          <li>Open a failed gate to see which check blocked the change.</li>
+          <li>The run finished without an error, but it skipped get_weather.</li>
+          <li>Return to CI gates and open the newer run for the same agent.</li>
+          <li>Both required checks now pass with the recorded inputs.</li>
+        </template>
+      <a href="#alerts" data-title="Configure a Slack alert for failed gates"><span>08</span><span class="label">Alerts</span><time datetime="PT21S">0:21</time></a>
+        <template>
+          <li>Choose the failed gate template to start with a Slack alert.</li>
+          <li>Select the trigger to narrow the rule to an agent or environment.</li>
+          <li>Select the Slack step to edit the destination and message.</li>
+          <li>Add the webhook URL. The template inserts the verdict and run link.</li>
+          <li>Check the destination first. Run test sends a real message.</li>
+        </template>
+      <h2>Evaluate behavior</h2>
+      <a href="#evaluators" data-title="See what an answer quality judge reads"><span>09</span><span class="label">Evaluators</span><time datetime="PT21S">0:21</time></a>
+        <template>
+          <li>Open Answer quality to inspect the judge that grades each reply.</li>
+          <li>Message means one grade per turn. The template supplies context.</li>
+          <li>The judge reads the request, tool results and retrieved evidence.</li>
+          <li>Review the instructions that tell the judge how to classify the reply.</li>
+          <li>Each label has a definition. Check which outcomes count as failures.</li>
+        </template>
+      <a href="#calibration" data-title="Compare a sample grade with your own"><span>10</span><span class="label">Calibration</span><time datetime="PT19S">0:19</time></a>
+        <template>
+          <li>Choose the answer quality judge to review its sample decisions.</li>
+          <li>Read the evidence before you reveal the judge’s verdict.</li>
+          <li>In this sample, the tool returned sunny weather and 64°F.</li>
+          <li>Reveal the sample verdict and compare its reasoning with yours.</li>
+          <li>Label the run to update agreement and track missed failures.</li>
+        </template>
+      <a href="#scenarios" data-title="Add an expectation to a conversation"><span>11</span><span class="label">Scenarios</span><time datetime="PT25S">0:25</time></a>
+        <template>
+          <li>Open a scripted conversation to edit the turns sent to your agent.</li>
+          <li>Add an expectation to the second turn to define a good answer.</li>
+          <li>Require specific tools if the answer needs evidence from a lookup.</li>
+          <li>Save the script, then register an endpoint before running it.</li>
+        </template>
+      <a href="#audits" data-title="Set up an audit for invented tool results"><span>12</span><span class="label">Audits</span><time datetime="PT21S">0:21</time></a>
+        <template>
+          <li>Start with a behaviour to probe, such as invented tool results.</li>
+          <li>Choose the model under test. The attacker plays the user.</li>
+          <li>Judges score the conversations. With several, the median score wins.</li>
+          <li>Open Advanced settings to set limits before starting a paid run.</li>
+        </template>
+      <h2>Explore the workspace</h2>
+      <a href="#trends" data-title="Compare failure rates and model costs"><span>13</span><span class="label">Trends</span><time datetime="PT18S">0:18</time></a>
+        <template>
+          <li>Choose a time window to compare traffic, failures and latency.</li>
+          <li>Select Failure rate to see the share of traces that failed.</li>
+          <li>Show the table to read the daily counts behind the chart.</li>
+          <li>Switch to Costs to see which days were expensive.</li>
+          <li>Scroll down to compare token use and spend by model.</li>
+        </template>
+      <a href="#analysis" data-title="Follow an outlier back to a conversation"><span>14</span><span class="label">Analysis</span><time datetime="PT19S">0:19</time></a>
+        <template>
+          <li>Open Analysis to see which metrics move together.</li>
+          <li>Re-run the analysis across all agents or choose just one.</li>
+          <li>Here, longer runs tend to use more tokens. Correlation is a clue.</li>
+          <li>Open an outlier to see the actual conversation behind a score.</li>
+        </template>
+      <a href="#search" data-title="Ask about a recurring failure"><span>15</span><span class="label">Search &amp; assistant</span><time datetime="PT20S">0:20</time></a>
+        <template>
+          <li>Search the workspace for a failure using its tool name.</li>
+          <li>Select the matching issue to open its linked traces and checks.</li>
+          <li>Open the assistant on the issue to ask about this failure.</li>
+          <li>The assistant uses the current page as context for your question.</li>
+        </template>
+      <a href="#settings" data-title="Find the right key and choose models"><span>16</span><span class="label">API keys &amp; models</span><time datetime="PT15S">0:15</time></a>
+        <template>
+          <li>Use the workspace ingest key in the SDK, CLI or OTLP exporter.</li>
+          <li>A separate OpenRouter key pays for model calls such as judging.</li>
+          <li>Search the catalog for a model to use in this workspace.</li>
+          <li>Compare prices and context sizes. Add puts a model in the pickers.</li>
+        </template>
+    </nav>
+  </main>
+  <script>
+    const links = [...document.querySelectorAll("nav a")];
+    const video = document.querySelector("video");
+    const next = document.querySelector("#next");
+
+    function selectVideo() {
+      const current = links.find(link => link.hash === location.hash) || links[0];
+      const index = links.indexOf(current);
+      const file = current.hash.slice(1) + ".mp4";
+      for (const link of links) link.removeAttribute("aria-current");
+      current.setAttribute("aria-current", "true");
+      document.querySelector("#chapter").textContent = current.querySelector(".label").textContent + " · " + (index + 1) + " / " + links.length;
+      document.querySelector("#topic").textContent = current.dataset.title;
+      document.querySelector("ol").replaceChildren(current.nextElementSibling.content.cloneNode(true));
+      document.querySelector("#download").href = file;
+      next.href = links[(index + 1) % links.length].hash;
+      next.textContent = index === links.length - 1 ? "First video ↑" : "Next video →";
+      if (video.getAttribute("src") !== file) {
+        video.src = file;
+        video.load();
+      }
+      if (matchMedia("(max-width: 860px)").matches) window.scrollTo(0, 0);
+      else if (!index) current.parentElement.scrollTop = 0;
+      else current.scrollIntoView({block: "nearest"});
+    }
+
+    addEventListener("hashchange", selectVideo);
+    selectVideo();
+  </script>
+</body>
+</html>

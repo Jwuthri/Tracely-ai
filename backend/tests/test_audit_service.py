@@ -375,7 +375,7 @@ def test_a_caller_cannot_raise_the_budget_above_the_audits_own(db, world):
     assert svc.start_run(PROJECT, aid, budget_usd=0.5).budget_usd == 0.5
 
 
-@pytest.mark.parametrize("budget", [float("nan"), float("inf"), -1.0])
+@pytest.mark.parametrize("budget", [float("nan"), float("inf"), -1.0, 0, True, False, 10**400])
 def test_a_budget_that_is_not_a_positive_finite_number_is_refused(db, world, budget):
     """`min(nan, cap)` is nan, nan is truthy, and every `spend >= nan` is False: a caller naming
     a budget of "nan" got a run with no USD brake at all, past the audit's own cap."""

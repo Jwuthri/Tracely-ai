@@ -293,3 +293,60 @@ def test_a_promote_records_who_created_the_case(db, blobs):
     case = svc.promote_trace(PROJECT, "src", created_by="cluster")
     assert case.created_by == "cluster"
     assert svc.promote_trace(PROJECT, "src").created_by == "cluster"
+
+
+def test_suite_preserves_instrumented_root_after_source_expires(db, blobs):
+    reader = _Reader()
+    reader.traces["src"][0]["name"] = "agent.run"
+    _svc(db, reader).promote_trace(PROJECT, "src")
+    reader.traces.clear()
+    [row] = _suite(db, reader)
+    assert row["root_name"] == "agent.run"
+
+
+def test_wrong_artifact_does_not_fall_back_to_legacy_fixtures(db, blobs):
+    reader = _Reader()
+    case = _svc(db, reader).promote_trace(PROJECT, "src")
+    data = json.loads(blobs[case.artifact_s3_key])
+    data["fixtures"]["tools"] = []
+    blobs[case.artifact_s3_key] = json.dumps(data).encode()
+    [row] = _suite(db, reader)
+    assert row["fixtures"] is None and "digest" in row["fixture_error"]
+
+
+async def test_case_list_batches_verdicts_and_gate_picker_reaches_old_cases(db, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import event
+    from sqlalchemy.orm import sessionmaker
+
+    from tracely.api.routers import cases, gate
+
+    now = datetime.now(timezone.utc)
+    for i in range(201):
+        db.add(models.EvaluationCase(
+            id=f"case{i}", project_id=PROJECT, agent_id="a1", status="PROMOTED",
+            title=f"Case {i}", input_digest=str(i), created_at=now - timedelta(minutes=i),
+        ))
+    db.add(models.EvaluationCase(id="draft", project_id=PROJECT, agent_id="a1", input_digest="d"))
+    db.add(models.EvaluationCase(
+        id="foreign", project_id="other", agent_id="a1", input_digest="f", status="PROMOTED",
+    ))
+    for i, verdict in enumerate(["FAIL", "PASS"]):
+        db.add(models.CaseReplay(
+            id=f"r{i}", case_id="case0", candidate_trace_id="t", verdict=verdict,
+            created_at=now + timedelta(seconds=i),
+        ))
+    db.commit()
+    engine = db.get_bind()
+    for router in (cases, gate):
+        monkeypatch.setattr(router, "SyncSessionLocal", sessionmaker(engine))
+    statements = []
+    event.listen(engine, "before_cursor_execute", lambda _c, _cur, sql, *_: statements.append(sql))
+    page = await cases.list_cases(limit=200, project_id=PROJECT)
+    assert len(statements) <= 5 and len(page["items"]) == 200
+    assert next(c for c in page["items"] if c["id"] == "case0")["last_verdict"] == "PASS"
+    statements.clear()
+    options = gate.gate_cases(PROJECT)
+    assert len(statements) == 1 and len(options) == 201
+    assert options[-1] == {"id": "case200", "agent_id": "a1", "title": "Case 200"}

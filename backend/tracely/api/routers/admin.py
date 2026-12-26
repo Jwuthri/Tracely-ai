@@ -392,6 +392,8 @@ async def set_llm_key(
     key = body.api_key.strip()
     if not key:
         raise HTTPException(status_code=400, detail="api_key is required")
+    if await run_in_threadpool(provider.openrouter_key_rejected, key):
+        raise HTTPException(status_code=400, detail="OpenRouter rejected this key — check that it is active.")
     try:
         encrypted = provider.encrypt_project_key(key)
     except RuntimeError as exc:

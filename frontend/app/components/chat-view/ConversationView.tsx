@@ -4,6 +4,7 @@ import clsx from "clsx";
 import { useMemo, useState, type ReactNode } from "react";
 import type { ConvNode, FullTurn } from "../../lib/api";
 import { fmtUsd } from "../../lib/usage";
+import { Markdown } from "../Markdown";
 import { CopyId } from "../CopyId";
 import { HighlightedJson, prettyJson } from "../JsonView";
 import { IconCheck, IconChevron, IconError, IconX } from "../icons";
@@ -284,9 +285,7 @@ function LongText({ text }: { text: string }) {
   const { head, hidden } = useMemo(() => clampText(text), [text]);
   return (
     <div>
-      <p className="whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-fg">
-        {open || hidden === 0 ? text : `${head}…`}
-      </p>
+      <Markdown className="trace-md text-[13.5px]" content={open || hidden === 0 ? text : `${head}…`} />
       {hidden > 0 && (
         <button
           onClick={() => setOpen((o) => !o)}

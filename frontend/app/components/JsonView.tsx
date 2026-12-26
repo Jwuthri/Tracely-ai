@@ -167,11 +167,13 @@ export function Pill({
   panel,
 }: {
   iconBox: ReactNode;
-  compact?: boolean;
+  compact?: "opening" | "message";
   summary: ReactNode;
   badge?: ReactNode;
   panel: (anchor: DOMRect, onClose: () => void) => ReactNode;
 }) {
+  // An expanded trace can mount thousands of pills. Backdrop filters here overwhelm
+  // the compositor and leave entire sections of the page unpainted on scroll.
   const btnRef = useRef<HTMLButtonElement>(null);
   const [rect, setRect] = useState<DOMRect | null>(null);
   return (
@@ -179,11 +181,11 @@ export function Pill({
       <button
         ref={btnRef}
         onClick={() => setRect((r) => (r ? null : btnRef.current?.getBoundingClientRect() ?? null))}
-        title={compact ? "Preview opening message" : undefined}
+        title={compact === "message" ? "Preview message" : compact ? "Preview opening message" : undefined}
         aria-expanded={!!rect}
         className={clsx("flex max-w-full items-center gap-2 rounded-md transition-colors", compact
           ? "min-w-0 flex-1 justify-between py-1 text-[13.5px] font-medium hover:underline"
-          : "border border-line/50 bg-ink-700/60 px-2.5 py-1.5 text-xs backdrop-blur-sm hover:border-line-bright hover:bg-ink-700/80 hover:shadow-lg hover:shadow-ink-950/50")}
+          : "border border-line/50 bg-ink-700/60 px-2.5 py-1.5 text-xs hover:border-line-bright hover:bg-ink-700/80 hover:shadow-lg hover:shadow-ink-950/50")}
       >
         {!compact && iconBox}
         <span className={clsx("truncate", !compact && "font-mono text-fg/90")}>{summary}</span>

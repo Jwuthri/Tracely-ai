@@ -34,11 +34,13 @@ function inline(text: string, keyp: string): ReactNode[] {
       out.push(<em key={key}>{tok.slice(1, -1)}</em>);
     } else {
       const lm = /\[([^\]]+)\]\(([^)]+)\)/.exec(tok)!;
-      out.push(
-        <a key={key} href={lm[2]} target="_blank" rel="noreferrer" className="text-signal hover:underline">
+      // Trace messages are untrusted. Leave unsupported destinations as text.
+      const href = lm[2].trim();
+      out.push(/^(https?:\/\/|\/(?![\/\\])|#)/i.test(href) ? (
+        <a key={key} href={href} target="_blank" rel="noreferrer" className="text-signal hover:underline">
           {lm[1]}
-        </a>,
-      );
+        </a>
+      ) : tok);
     }
     last = m.index + tok.length;
   }
@@ -67,14 +69,30 @@ const HEAD_CLS = [
   "text-[11px] font-semibold text-fg-faint mt-1 mb-0.5",
 ];
 
-const SPECIAL = /^(```|#{1,6}\s|>\s?|\s*[-*+]\s+|\s*\d+\.\s+|\s*\|)/;
+const SPECIAL = /^(```|#{1,6}\s|>\s?|\s*[-*+]\s+|\s*\d+\.\s+)/;
 const HR = /^\s*([-*_])\1{2,}\s*$/;
-const ROW = /^\s*\|/;
-const DIVIDER = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+const cells = (line: string) => line.trim().replace(/^\||(?<!\\)\|$/g, "").split(/(?<!\\)\|/).map(c => c.trim().replace(/\\\|/g, "|"));
 
-const cells = (line: string) => line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+function tableHeader(lines: string[], i: number): boolean {
+  const divider = lines[i + 1];
+  if (!lines[i].includes("|") || !divider?.includes("|")) return false;
+  const separators = cells(divider);
+  return separators.every(c => /^:?-+:?$/.test(c)) && separators.length === cells(lines[i]).length;
+}
 
-function parseBlocks(src: string): ReactNode[] {
+// Keep single-line message buttons readable without building a document for
+// every off-screen step. Only inspect a bounded prefix of the raw payload.
+export function messagePreview(text: string, limit: number): string {
+  const start = text.slice(0, 512).trimStart();
+  const lines = start.split("\n", 2);
+  const summary = tableHeader(lines, 0)
+    ? "Table · " + cells(lines[0]).join(" · ")
+    : start.replace(/^#{1,6}\s+/, "").replace(/\*\*([^*]+)\*\*|`([^`]+)`/g, "$1$2").replace(/\s+/g, " ");
+  return summary.length > limit ? summary.slice(0, limit).trimEnd() + "…" : summary;
+}
+
+function parseBlocks(src: string, depth = 0): ReactNode[] {
+  if (depth >= 10) return [src];
   const lines = src.replace(/\r\n/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
   let i = 0;
@@ -129,33 +147,34 @@ function parseBlocks(src: string): ReactNode[] {
       while (i < lines.length && /^>\s?/.test(lines[i])) buf.push(lines[i++].replace(/^>\s?/, ""));
       blocks.push(
         <blockquote key={k++} className="border-l-2 border-line pl-2.5 text-fg-faint">
-          {parseBlocks(buf.join("\n"))}
+          {parseBlocks(buf.join("\n"), depth + 1)}
         </blockquote>,
       );
       continue;
     }
 
-    // A pipe table. The first row is the header only when a |---| line follows it; every line
-    // that starts with a pipe is consumed here, so a stray one can never stall the loop.
-    if (ROW.test(line)) {
+    // GFM permits either outer pipe to be omitted. Require a matching
+    // separator so a shell pipeline or a stray pipe remains ordinary text.
+    if (tableHeader(lines, i)) {
+      const head = cells(line);
+      i += 2;
       const rows: string[][] = [];
-      while (i < lines.length && ROW.test(lines[i])) rows.push(cells(lines[i++]));
-      const head = rows.length > 1 && DIVIDER.test(`|${rows[1].join("|")}|`) ? rows.splice(0, 2)[0] : null;
+      while (i < lines.length && lines[i].includes("|") && !SPECIAL.test(lines[i])) {
+        rows.push(cells(lines[i++]));
+      }
       const tk = k++;
       blocks.push(
         <div key={tk} className="my-1.5 overflow-x-auto">
           <table className="w-full border-collapse text-left text-[11px] leading-snug text-fg-muted">
-            {head && (
-              <thead>
-                <tr>
-                  {head.map((c, j) => (
-                    <th key={j} className="whitespace-nowrap border-b border-line px-1.5 py-1 font-semibold text-fg">
-                      {inline(c, `th${tk}-${j}`)}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-            )}
+            <thead>
+              <tr>
+                {head.map((c, j) => (
+                  <th scope="col" key={j} className="whitespace-nowrap border-b border-line px-1.5 py-1 font-semibold text-fg">
+                    {inline(c, `th${tk}-${j}`)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
             <tbody>
               {rows.map((r, ri) => (
                 <tr key={ri}>
@@ -207,10 +226,13 @@ function parseBlocks(src: string): ReactNode[] {
       i < lines.length &&
       lines[i].trim() !== "" &&
       !SPECIAL.test(lines[i]) &&
-      !HR.test(lines[i])
+      !HR.test(lines[i]) &&
+      !tableHeader(lines, i)
     ) {
       buf.push(lines[i++]);
     }
+    // An incomplete block marker (e.g. "# ") still has to advance the cursor.
+    if (!buf.length) buf.push(lines[i++]);
     blocks.push(
       <p key={k++} className="text-[11px] leading-relaxed text-fg-muted">
         {multiline(buf.join("\n"), `p${k}`)}

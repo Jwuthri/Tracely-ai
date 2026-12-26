@@ -15,10 +15,11 @@ from datetime import datetime, timezone
 
 import structlog
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from tracely.config import settings
+from tracely.domain.evaluation.verdict import UNGRADED
 from tracely.domain.gate.score_drop import ScoreDrop, score_drops
 from tracely.domain.gate.warnings import delta_warnings
 from tracely.domain.regression.outcome import gate_status, worst_gate_status
@@ -59,7 +60,9 @@ from tracely.infrastructure.db.models import (
 )
 from tracely.infrastructure.llm.provider import llm_enabled, run_structured_agent, use_project_key
 from tracely.domain.regression.outcome import Execution
-from tracely.services.case_grading import grade_case, mark_verified, record_case_milestones
+from tracely.services.case_grading import (
+    candidate_problem, case_root_name, grade_case, mark_verified, record_case_milestones,
+)
 from tracely.services.evaluation_service import EvaluationService
 from tracely.services.introspection_service import record
 from tracely.services.simulation_service import SimulationService
@@ -214,6 +217,10 @@ class GateService:
             art, err = reg.load_artifact(c)
             if art is not None:
                 text, bundle, digest = art.input_text, art.fixtures, c.artifact_digest
+            elif c.artifact_s3_key:
+                # A pinned recording must not silently fall back to unversioned fixtures.
+                text = self._recover_input(project_id, c.source_trace_id)
+                bundle, digest = None, c.artifact_digest
             else:
                 # Legacy case with no artifact: the source spans + fixture bundle, while they
                 # still exist. Once the source is gone there is nothing to invent an input from.
@@ -232,6 +239,7 @@ class GateService:
                     "title": c.title,
                     "input": text,
                     "input_digest": c.input_digest,
+                    "root_name": case_root_name(c),
                     "case_version": c.version or 1,
                     "artifact_digest": digest,
                     # `fixtures` is None exactly when `fixture_error` says why — the CLI must
@@ -526,30 +534,31 @@ class GateService:
         }
         if not current:
             return []
-        baseline = self.session.execute(
-            select(GateRun)
-            .join(GateCase, GateCase.gate_run_id == GateRun.id)
+        # One baseline per scenario. A newer green gate for a different subset must not
+        # erase the last comparable result. Rank IDs only, then fetch the winning rows.
+        ranked = (
+            select(
+                GateCase.id,
+                func.row_number().over(
+                    partition_by=GateCase.scenario_id,
+                    order_by=(GateRun.created_at.desc(), GateRun.id.desc()),
+                ).label("position"),
+            )
+            .join(GateRun, GateCase.gate_run_id == GateRun.id)
             .where(
                 GateRun.project_id == gate.project_id,
                 GateRun.agent_id == gate.agent_id,
                 GateRun.status == "PASS",
                 GateRun.id != gate.id,
-                GateCase.scenario_id.is_not(None),
+                GateRun.created_at <= gate.created_at,
+                GateCase.scenario_id.in_(current.keys()),
+                GateCase.verdict.in_(("PASS", "FAIL")),
             )
-            .order_by(GateRun.created_at.desc())
-            .limit(1)
-        ).scalar_one_or_none()
-        if baseline is None:
-            return []
-        baseline_cases = [
-            gc
-            for gc in self.session.execute(
-                select(GateCase).where(
-                    GateCase.gate_run_id == baseline.id, GateCase.scenario_id.is_not(None)
-                )
-            ).scalars()
-            if gc.scenario_id in current
-        ]
+            .subquery()
+        )
+        baseline_cases = self.session.scalars(
+            select(GateCase).join(ranked, ranked.c.id == GateCase.id).where(ranked.c.position == 1)
+        ).all()
         previous = {
             gc.scenario_id: list((gc.detail or {}).get("trace_ids") or []) for gc in baseline_cases
         }
@@ -573,8 +582,7 @@ class GateService:
                 rows += thread_scores.get(threads.get(sid) or "", [])
                 for s in rows:
                     name, value = s.get("name") or "", s.get("value")
-                    # SKIP means "not graded" — its value says nothing about quality.
-                    if value is None or s.get("verdict") == "SKIP":
+                    if value is None or s.get("verdict") in UNGRADED:
                         continue
                     if name.startswith("tracely.scenario."):
                         continue
@@ -1149,11 +1157,11 @@ class GateService:
                 tid = candidates.get(case.id)
                 if tid:
                     spans = self.trace_reader.read_spans(project_id, tid)
-                    out[case.id] = Pairing(tid, spans, self._candidate_problem(case, spans, run_id), "run")
+                    out[case.id] = Pairing(tid, spans, candidate_problem(case, spans, run_id), "run")
                     continue
                 m = by_digest.get(case.input_digest)
                 if m:
-                    out[case.id] = Pairing(m[0], m[1], None, "run")
+                    out[case.id] = Pairing(m[0], m[1], candidate_problem(case, m[1], run_id), "run")
                 elif candidates:
                     continue  # explicit pairings given; this case simply wasn't run → SKIP
                 else:
@@ -1170,8 +1178,7 @@ class GateService:
                 tid = candidates.get(case.id)
                 if tid:
                     spans = self.trace_reader.read_spans(project_id, tid)
-                    if spans:
-                        out[case.id] = Pairing(tid, spans, None, "explicit-unscoped")
+                    out[case.id] = Pairing(tid, spans, candidate_problem(case, spans), "explicit-unscoped")
             return out
 
         trace_ids = self.trace_reader.latest_traces_for_env(project_id, agent_id, env, limit=300)
@@ -1185,20 +1192,8 @@ class GateService:
         for case in cases:
             m = digest_to_trace.get(case.input_digest)
             if m:
-                out[case.id] = Pairing(m[0], m[1], None, "digest-fallback")
+                out[case.id] = Pairing(m[0], m[1], candidate_problem(case, m[1]), "digest-fallback")
         return out
-
-    @staticmethod
-    def _candidate_problem(case: EvaluationCase, spans: list[dict], run_id: str) -> str | None:
-        if not spans:
-            return "candidate trace not found (not ingested yet, or not in this project)"
-        root = next((s for s in spans if s.get("parent_span_id", "") == "" or s.get("is_app_root")), spans[0])
-        stamped = str((root.get("metadata") or {}).get("tracely.replay.run_id") or "")
-        if stamped != run_id:
-            return "candidate trace was not produced by this run" + (f" (stamped {stamped})" if stamped else " (no run id on the trace)")
-        if input_digest(spans) != case.input_digest:
-            return "candidate input differs from the case input"
-        return None
 
     def _record_gate_cases(
         self,

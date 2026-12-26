@@ -190,7 +190,7 @@ async def traces_overview(project_id: str, limit: int, advisory: Sequence[str] =
     rows = [dict(zip(res.column_names, row)) for row in res.result_rows]
     ev = await client.query(
         "SELECT trace_id, maxIf(1, verdict = 'FAIL' AND name NOT IN {adv:Array(String)}) AS fail "
-        f"FROM scores FINAL WHERE project_id = {{p:String}} AND {_ONLINE} AND verdict != 'ERROR' "
+        f"FROM scores FINAL WHERE project_id = {{p:String}} AND {_ONLINE} AND verdict NOT IN ('ERROR', 'SKIP', 'NOT_RUN') "
         "GROUP BY trace_id",
         parameters={"p": project_id, "adv": list(advisory)},
     )
@@ -437,7 +437,7 @@ async def evaluator_catalog(project_id: str) -> list[dict]:
         "SELECT name, anyLast(evaluation_level) AS level, count() AS total, "
         "countIf(verdict = 'FAIL') AS fails "
         f"FROM scores FINAL WHERE project_id = {{p:String}} AND {_ONLINE} "
-        "AND verdict NOT IN ('', 'ERROR') "
+        "AND verdict NOT IN ('', 'ERROR', 'SKIP', 'NOT_RUN') "
         # Same filters as the queue below, or the header lies: "1 / 50" measured against rows the
         # reviewer will never be shown is a denominator nobody can ever finish.
         f"AND is_deleted = 0 AND {_REVIEWABLE} "
@@ -470,7 +470,7 @@ async def evaluator_score_queue(
         "SELECT trace_id, observation_id, session_id, evaluation_level, verdict, value, comment, "
         "toString(created_at) AS created_at "
         f"FROM scores FINAL WHERE project_id = {{p:String}} AND {_ONLINE} "
-        "AND name = {n:String} AND verdict NOT IN ('', 'ERROR') "
+        "AND name = {n:String} AND verdict NOT IN ('', 'ERROR', 'SKIP', 'NOT_RUN') "
         # `is_deleted` matters even under FINAL: it collapses versions of a row, it does not drop
         # tombstoned ones — without this a deleted score is still served for review.
         f"AND is_deleted = 0 AND {_REVIEWABLE} "

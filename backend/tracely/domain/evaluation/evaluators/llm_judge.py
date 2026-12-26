@@ -255,7 +255,7 @@ class LLMJudgeEvaluator(Evaluator):
         grade (scores converge by deterministic id), and "why is this cell empty?" gets an
         answer. Neutral, so it never fails anything."""
         return EvalResult(
-            "", self.level, "", data_type="TEXT", string_value="Not run",
+            "", self.level, "NOT_RUN", data_type="TEXT", string_value="Not run",
             comment=why[:500], target_span_id=span_id, graded=False,
         )
 
@@ -708,7 +708,7 @@ class LLMJudgeEvaluator(Evaluator):
         if has_fallback:
             note += " The fallback model's context is too small as well."
         return EvalResult(
-            "", self.level, "", data_type="TEXT",
+            "", self.level, "SKIP", data_type="TEXT",
             string_value="Skipped — input too long", comment=note[:500], graded=False,
         )
 

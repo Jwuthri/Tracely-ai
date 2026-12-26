@@ -85,5 +85,7 @@ async def otlp_traces(
         raise HTTPException(status_code=400, detail=f"not a valid OTLP trace export: {e}") from None
     # ingest_otlp does sync S3 put + Celery enqueue -> offload from the event loop
     await run_in_threadpool(ingest_otlp, project_id, content_type, raw)
-    # OTLP success = 200 with an (empty) ExportTraceServiceResponse
+    # An empty ExportTraceServiceResponse uses the same encoding as the request.
+    if "json" in content_type.lower():
+        return Response(status_code=200, media_type="application/json", content=b"{}")
     return Response(status_code=200, media_type="application/x-protobuf", content=b"")

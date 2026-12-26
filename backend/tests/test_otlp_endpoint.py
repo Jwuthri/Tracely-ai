@@ -86,6 +86,7 @@ async def test_json_ignores_unknown_fields_and_content_type_case(client, key, ca
     body = b'{"resourceSpans": [], "someFutureField": 1}'
     r = await client.post("/v1/traces", content=body, headers=_h(key, "Application/JSON"))
     assert r.status_code == 200, r.text
+    assert r.headers["content-type"] == "application/json" and r.json() == {}
     assert captured == [("Application/JSON", body)]
 
 

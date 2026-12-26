@@ -97,3 +97,10 @@ def test_a_failed_regrade_does_not_replace_a_fail():
     finally:
         sw_mod.insert_rows = orig
     assert client.queries == []
+
+
+def test_skipped_judges_are_not_grades_but_informational_labels_are():
+    skipped = [{"verdict": "NOT_RUN"}, {"verdict": "SKIP"}, {"verdict": "", "graded": False}]
+    assert rollup_verdict(skipped, []) is None
+    assert rollup_verdict(skipped + [{"verdict": "", "string_value": "refund"}], []) == "PASS"
+    assert rollup_verdict(skipped + [{"verdict": "FAIL"}], []) == "FAIL"

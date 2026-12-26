@@ -186,7 +186,7 @@ function SortGlyph({ active, order }: { active: boolean; order: SortOrder }) {
   );
 }
 
-const RSUMMARY_KEYS = new Set(["crsummary", "mrsummary", "srsummary"]);
+const RSUMMARY_KEYS = new Set(["summary", "crsummary", "mrsummary", "srsummary"]);
 
 export function HeaderRow({ cols, sort }: { cols: Col[]; sort?: SortHandle }) {
   const sel = useContext(SelectContext);
@@ -210,7 +210,7 @@ export function HeaderRow({ cols, sort }: { cols: Col[]; sort?: SortHandle }) {
         aria-sort={active ? (sort!.order === "asc" ? "ascending" : "descending") : undefined}
         className={clsx(
           HEAD_TH,
-          (col.evaluator || (i > 0 && cols[i - 1].group !== col.group)) && "border-l border-line-bright/60",
+          (col.evaluator || (!col.fields && i > 0 && cols[i - 1].group !== col.group)) && "border-l border-line-bright/60",
           col.tint?.th,
         )}
       >
@@ -232,7 +232,7 @@ export function HeaderRow({ cols, sort }: { cols: Col[]; sort?: SortHandle }) {
           ) : (
             label
           )}
-          {(col.evaluator || i === 0 || cols[i - 1].group !== col.group) && (
+          {(!col.fields && (col.evaluator || i === 0 || cols[i - 1].group !== col.group)) && (
             <span title={{ C: "Conversation", M: "Message", S: "Step" }[col.group]}
               className={clsx("rounded px-1.5 py-0.5 text-[10px] font-medium", LEVEL_BADGE[col.group])}>{col.group}</span>
           )}
@@ -242,7 +242,7 @@ export function HeaderRow({ cols, sort }: { cols: Col[]; sort?: SortHandle }) {
       </th>
     );
   });
-  const titleCell = cols[0]?.key === "conversation" ? cells.shift() : null;
+  const titleCell = (cols[0]?.key === "conversation" || cols[0]?.key === "activity") ? cells.shift() : null;
   return (
     <tr className="border-b border-line bg-ink-700">
       {sel.enabled && (

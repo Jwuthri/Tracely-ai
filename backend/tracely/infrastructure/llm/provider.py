@@ -269,6 +269,23 @@ def encrypt_project_key(plain: str) -> str:
     return encrypt_secret(plain)
 
 
+def openrouter_key_rejected(key: str) -> bool:
+    """True only when OpenRouter itself answers 401 for `key`. An outage or any other status is
+    not evidence against the key, so it never blocks saving one."""
+    import httpx
+
+    try:
+        resp = httpx.get(
+            f"{settings.openrouter_base_url.rstrip('/')}/key",
+            headers={"Authorization": f"Bearer {key}"},
+            timeout=10,
+        )
+    except (httpx.HTTPError, UnicodeEncodeError) as exc:
+        log.warning("openrouter_key_check_failed", error=type(exc).__name__)
+        return False
+    return resp.status_code == 401
+
+
 def _decrypt_project_key(token: str) -> str | None:
     return decrypt_secret(token)
 
@@ -1587,6 +1604,11 @@ def run_decision(
             detail = _error_message(resp)
             if resp.status_code in (400, 413) and (resp.status_code == 413 or is_context_overflow(detail)):
                 raise ContextOverflowError(f"{mid}: {detail}")
+            if resp.status_code == 401:
+                raise RuntimeError(
+                    f"OpenRouter rejected the API key (401: {detail}). It was probably deleted or "
+                    "disabled — set a new one in Settings -> OpenRouter key."
+                )
             raise RuntimeError(f"Decisions API {resp.status_code} for {mid}: {detail}")
         data = resp.json()
         answers = data.get("answers") or {}

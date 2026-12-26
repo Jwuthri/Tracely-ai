@@ -54,6 +54,15 @@ const FAIL: EvalScore = {
 };
 
 describe("ConversationView", () => {
+  it("renders Markdown tables in assistant messages", () => {
+    const output = "| Vendor | Cost |\n|---|---|\n| A | **$1,500/mo** |";
+    const turns = [turn({ output, spans: [] })];
+    render(<ConversationView conv={conv(turns)} turns={turns} onOpenDetailed={() => {}} />);
+    const table = within(screen.getByRole("table"));
+    expect(table.getByRole("columnheader", { name: "Vendor" })).toBeInTheDocument();
+    expect(table.getByRole("cell", { name: "$1,500/mo" }).querySelector("strong")).toBeTruthy();
+  });
+
   it("shows the messages, and a tool call as one line that opens", () => {
     const turns = [turn()];
     render(<ConversationView conv={conv(turns)} turns={turns} onOpenDetailed={() => {}} />);

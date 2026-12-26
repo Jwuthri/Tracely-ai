@@ -14,6 +14,45 @@ import json
 from tracely.config import settings
 from tracely.domain.regression.outcome import CaseOutcome, evaluate_contract, execution_evidence
 from tracely.domain.trajectory import build_trajectory
+from tracely.domain.traces.spans import input_digest, root_span
+
+
+def case_root_name(case) -> str | None:
+    """The original span name participates in input_digest, even when it differs from the slug."""
+    steps = (case.reference_trajectory or {}).get("steps", [])
+    return next((s.get("name") for s in steps if s.get("span_id") == case.source_span_id), None)
+
+
+def candidate_problem(case, spans: list[dict], run_id: str = "") -> str | None:
+    """Validate the trace before running any judge or recording verification, in UI and CI."""
+    if not spans:
+        return "candidate trace not found (not ingested yet, or not in this project)"
+    root = root_span(spans)
+    meta = root.get("metadata") or {}
+    stamped = str(meta.get("tracely.replay.run_id") or "")
+    if run_id and stamped != run_id:
+        suffix = f" (stamped {stamped})" if stamped else " (no run id on the trace)"
+        return "candidate trace was not produced by this run" + suffix
+    if input_digest(spans) != case.input_digest:
+        if root.get("agent_id") != case.agent_id:
+            return "candidate agent differs from the case agent"
+        name = case_root_name(case)
+        if name is not None and root.get("name") != name:
+            return "candidate root span name differs from the case root span"
+        return "candidate input differs from the case input"
+
+    # Ordinary production traces have no recording. Older replay clients stamped only a
+    # version. Once a recording changes, an unstamped recorded run cannot prove its version.
+    version = meta.get("tracely.replay.case_version")
+    if version is not None and str(version) != str(case.version or 1):
+        return f"candidate used case version {version}, expected {case.version or 1}. Replay again."
+    recorded = meta.get("tracely.replay.mode") in ("recorded", "lenient")
+    if version is None and (case.version or 1) > 1 and recorded:
+        return "candidate recording has no case version. Replay again."
+    digest = meta.get("tracely.replay.artifact_digest")
+    if digest is not None and digest != (case.artifact_digest or ""):
+        return "candidate recording differs from the current case artifact. Replay again."
+    return None
 
 
 def judge_identity(spec: dict) -> dict:

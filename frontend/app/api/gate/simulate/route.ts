@@ -11,7 +11,7 @@ export async function POST(req: NextRequest) {
   const r = await fetch(`${API}/api/gate/simulate`, {
     method: "POST",
     headers: { ...(await authHeaders()), "content-type": "application/json" },
-    // Either id list is omitted unless the launcher picked a subset — see the note in ../route.ts.
+    // Forward the displayed selection, including [] for a scenarios-only run.
     body: JSON.stringify({
       agent,
       env: env ?? "ci",

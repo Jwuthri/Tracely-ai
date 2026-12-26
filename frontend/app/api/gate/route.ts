@@ -9,8 +9,7 @@ export async function POST(req: NextRequest) {
     method: "POST",
     headers: { ...(await authHeaders()), "content-type": "application/json" },
     // no agent fallback — an unset agent is a 400 from the backend, not a guess at a slug
-    // `case_ids` only when the launcher picked a subset: absent means the whole suite, and
-    // forwarding an undefined would drop the key anyway — being explicit is the point.
+    // Keep explicit selections, including [] for an intentionally empty case list.
     body: JSON.stringify({ agent, env: env ?? "ci", ...(case_ids ? { case_ids } : {}) }),
   });
   const data = await r.json();

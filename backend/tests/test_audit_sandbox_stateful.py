@@ -32,7 +32,8 @@ db, world = base.db, base.world  # the service tests' fixtures, shared
 
 HOME = "/home/dev"
 _BASH = shutil.which("bash")
-needs_bash = pytest.mark.skipif(shutil.which("timeout") is None or _BASH is None,
+_TIMEOUT = shutil.which("timeout")  # the sandbox PATH omits Homebrew
+needs_bash = pytest.mark.skipif(_TIMEOUT is None or _BASH is None,
                                 reason="coreutils `timeout` or bash not installed")
 
 
@@ -101,7 +102,7 @@ class ShellBackend(MachineBackend):
     def exec(self, ref, argv, *, user, workdir, env):
         out = super().exec(ref, argv, user=user, workdir=workdir, env=env)
         if argv[0] == "timeout" and argv[4] == "bash" and 'eval "$1"' in argv[6]:
-            done = subprocess.run([*argv[:4], _BASH, *argv[5:]], env=env, cwd=self.workdir,
+            done = subprocess.run([_TIMEOUT, *argv[1:4], _BASH, *argv[5:]], env=env, cwd=self.workdir,
                                   capture_output=True, check=False)
             return ExecResult(done.returncode, done.stdout)
         return out

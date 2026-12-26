@@ -19,6 +19,9 @@ export type Col = {
   width: number;
   evaluator?: EvaluatorDef;
   tint?: MetricTint;
+  // Detailed view aligns equivalent fields across row levels. The visibility
+  // picker still uses the original per-level keys.
+  fields?: Col[];
 };
 
 // ── tints + badges ────────────────────────────────────────────────────────────
@@ -110,6 +113,33 @@ export const COLUMNS: Col[] = [
   { key: "srsummary", label: "Rolling summary", group: "S", width: 240 },
   { key: "susage", label: "Usage", group: "S", width: 180 },
 ];
+
+// In a pre-expanded trace, separate C/M/S groups leave the first screenful
+// of every message and step empty. Share the axes and keep evaluators distinct.
+const DETAIL_LAYOUT = [
+  ["activity", "Activity", 440, ["conversation", "mindex", "role", "content", "sindex", "type", "name"]],
+  ["time", "Datetime", 168, ["ctime", "mtime", "stime"]],
+  ["duration", "Duration", 110, ["cdur", "mdur", "sdur"]],
+  ["actor", "Agent", 140, ["cagent", "agent"]],
+  ["usage", "Usage", 220, ["cusage", "musage", "susage"]],
+  ["state", "State Δ", 240, ["mstate", "sstate"]],
+  ["summary", "Rolling summary", 240, ["crsummary", "mrsummary", "srsummary"]],
+] as const;
+
+export function detailColumns(visible: Col[]): Col[] {
+  const remaining = new Map(visible.map(c => [c.key, c]));
+  const combined: Col[] = [];
+  for (const [key, label, width, keys] of DETAIL_LAYOUT) {
+    const fields: Col[] = [];
+    for (const field of keys) {
+      const col = remaining.get(field);
+      if (col) fields.push(col);
+      remaining.delete(field);
+    }
+    if (fields.length) combined.push({ key, label, width, group: fields[0].group, fields });
+  }
+  return [...combined, ...remaining.values()];
+}
 
 // Which headers are clickable, and the server-side sort each one asks for (mirrors
 // `async_reader.SESSION_SORTS`). C-group only, for two reasons: the list is a page of

@@ -134,7 +134,7 @@ function ConvTitleCell({ conv }: { conv: ConvNode }) {
         <span role="img" aria-label={conv.failing ? "Failing" : "No failures"} className={clsx("h-1.5 w-1.5 shrink-0 rounded-full", conv.failing ? "bg-fail" : "bg-ok/70")} />
       )}
       {preview ? (
-        <TurnMessage raw={conv.first_input} role="user" compact />
+        <TurnMessage raw={conv.first_input} role="user" compact="opening" />
       ) : (
         <a href={href} className="truncate text-sm font-medium text-fg hover:underline">{title}</a>
       )}
@@ -447,6 +447,26 @@ export type RowCtx =
 
 export function renderCell(col: Col, ctx: RowCtx): ReactNode {
   if (col.evaluator) return <EvalColumnCell evaluator={col.evaluator} ctx={ctx} />;
+  if (col.fields) {
+    const fields = col.fields.filter(field => field.group === ctx.level);
+    if (!fields.length) return null;
+    if (col.key !== "activity" || ctx.level === "C") return renderCell(fields[0], ctx);
+    return (
+      <div className="flex w-0 min-w-[max(100%,min(400px,calc(100vw-7rem)))] items-center gap-2">
+        {fields.map(field => {
+          const message = field.key === "content" && ctx.level === "M";
+          const flexible = message || field.key === "name";
+          return (
+            <div key={field.key} className={flexible ? "flex min-w-0 flex-1" : "shrink-0"}>
+              {message
+                ? <TurnMessage raw={ctx.role === "user" ? ctx.turn.input : ctx.turn.output} role={ctx.role} compact="message" />
+                : renderCell(field, ctx)}
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
   switch (col.key) {
     // C group
     case "conversation":

@@ -84,8 +84,8 @@ export default async function TracePage({ params, searchParams }: {
         </a>
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <div className="flex items-center gap-3">
-              <h1 className="font-display text-[24px] font-extrabold tracking-tight">{root?.name ?? "trace"}</h1>
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="font-display [overflow-wrap:anywhere] text-[24px] font-extrabold tracking-tight">{root?.name ?? "trace"}</h1>
               {failing ? (
                 <Badge variant="fail" dot>{hasError ? "error" : "failing"}</Badge>
               ) : (
@@ -103,7 +103,7 @@ export default async function TracePage({ params, searchParams }: {
               {usage.cost ? <span className="text-warn/90">{fmtUsd(usage.cost)}</span> : null}
             </div>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             {/* Watch this run act itself out. `thread_spans_full` accepts a TRACE id as well as a
                 conversation id, so a one-turn run replays fine — but prefer the thread when the
                 run belongs to a conversation, so the replay covers every turn. */}

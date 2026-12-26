@@ -44,7 +44,7 @@ export function ConversationHeader({
         </div>
         {/* Only ACTIONS live up here — the lenses are tabs, and the grading hangs off the
             verdict pill. A header of eight equal ghost buttons said nothing was important. */}
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           {turns > 0 && agentRef && (
             <SaveAsScenarioButton
               threadId={threadId}
@@ -95,15 +95,15 @@ export function ConversationTabs({
   const lenses = !onMode || mode === "detailed";
   return (
     <div className="flex flex-wrap items-center justify-between gap-1 border-b border-line">
-      <div className="flex items-center gap-1">
+      <div className="flex flex-wrap items-center gap-1">
         {onMode && <span className="mr-2"><ViewSwitch mode={mode ?? null} onChange={onMode} /></span>}
         {lenses && local("table", "Table")}
         {lenses && local("timeline", <>Timeline <span className="font-mono text-[11px] text-fg-faint">{spans}</span></>)}
-        {lenses && <span className="mx-1 h-4 w-px bg-line" />}
+        {lenses && <span className="mx-1 hidden h-4 w-px bg-line sm:block" />}
         <Link href={`${base}/replay`} className={cls("replay")}>▶ Replay{active === "replay" && underline}</Link>
         <Link href={`${base}/fleet`} className={cls("fleet")}>⌂ Fleet{active === "fleet" && underline}</Link>
       </div>
-      <div className="flex items-center gap-2">{right}</div>
+      <div className="flex flex-wrap items-center gap-2">{right}</div>
     </div>
   );
 }

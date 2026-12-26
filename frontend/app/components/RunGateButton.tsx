@@ -48,10 +48,6 @@ export function RunGateButton({
   const pickedCases = myCases.filter((c) => !off.has(c.id));
   const pickedScenarios = myScenarios.filter((s) => !off.has(s.id));
   const picked = pickedCases.length + pickedScenarios.length;
-  // by_agent counts every promoted case; `cases` is one page of them. Only relevant to say so
-  // when it actually got cut off.
-  const hiddenCases = Math.max(0, (caseCounts[agent?.id ?? ""] ?? 0) - myCases.length);
-
   if (!agent) {
     return (
       <p className="max-w-xs text-right text-[12.5px] text-fg-faint">
@@ -85,13 +81,10 @@ export function RunGateButton({
     setErr(null);
     try {
       const body: Record<string, unknown> = { agent: agent.slug, env: "ci" };
-      // Send ids only when the pick is a real subset — omitting them means "the whole half",
-      // which stays right even if this page only listed the first page of cases.
-      if (pickedCases.length < myCases.length) body.case_ids = pickedCases.map((c) => c.id);
+      // Pin the displayed selection so a deleted case cannot turn into an empty green run.
+      body.case_ids = pickedCases.map((c) => c.id);
       const simulate = pickedScenarios.length > 0;
-      if (simulate && pickedScenarios.length < myScenarios.length) {
-        body.scenario_ids = pickedScenarios.map((s) => s.id);
-      }
+      if (simulate) body.scenario_ids = pickedScenarios.map((s) => s.id);
       const r = await fetch(simulate ? "/api/gate/simulate" : "/api/gate", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -162,7 +155,6 @@ export function RunGateButton({
             toggle={toggle}
             setAll={setAll}
             empty="Nothing promoted yet — promote a failing trace to gate on it."
-            note={hiddenCases > 0 ? `+${hiddenCases} more not listed — leave every box ticked to run all of them.` : undefined}
           />
           <Section
             label="Scenarios"

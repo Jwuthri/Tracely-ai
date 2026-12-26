@@ -161,6 +161,26 @@ function turnWith(spans: SpanOut[]): FullTurn {
   };
 }
 
+describe("Detailed trace table", () => {
+  it("aligns the conversation, messages and steps and opens formatted previews", () => {
+    push.mockClear();
+    const turn = turnWith([stateSpan()]);
+    turn.output = "| Vendor | Cost |\n|---|---|\n| A | $1,500/mo |";
+    const { container } = render(<TraceTable embedded conversations={[conv({ turnsData: [turn] })]} />);
+    const rows = Array.from(container.querySelectorAll("tbody tr"));
+    expect(rows).toHaveLength(4);
+    for (const [i, label] of ["Where is my order", "hi", "Table · Vendor · Cost", "planner"].entries()) {
+      expect(rows[i].children[1]).toHaveTextContent(label);
+    }
+    expect(screen.getAllByText("Datetime")).toHaveLength(1);
+    expect(screen.getAllByText("State Δ")).toHaveLength(1);
+    fireEvent.click(screen.getByText("Table · Vendor · Cost"));
+    expect(screen.getByRole("columnheader", { name: "Cost" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("cell", { name: "$1,500/mo" }));
+    expect(push).not.toHaveBeenCalled();
+  });
+});
+
 describe("TraceTable State Δ columns", () => {
   it("shows the written delta as a JSON object at step and message level", async () => {
     render(<TraceTable conversations={[conv({ turnsData: [turnWith([stateSpan()])] })]} />);

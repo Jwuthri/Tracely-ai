@@ -205,6 +205,10 @@ class TracelyContextSpanProcessor(SpanProcessor):
         run_id = os.environ.get("TRACELY_RUN_ID", "")
         if run_id:
             span.set_attribute("tracely.replay.run_id", run_id)
+            # A replay --cmd subprocess emits its own root span.
+            for field in ("case_version", "artifact_digest"):
+                if value := os.environ.get(f"TRACELY_REPLAY_{field.upper()}"):
+                    span.set_attribute(f"tracely.replay.{field}", value)
         # Sample/demo data (the seeder sets this) — kept apart from real activation server-side.
         if os.environ.get("TRACELY_SAMPLE"):
             span.set_attribute("tracely.sample", True)

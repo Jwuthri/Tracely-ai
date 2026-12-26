@@ -270,6 +270,10 @@ export type Page<T> = { items: T[]; total: number };
 
 export const PAGE_SIZE = 25;
 
+export function getGateCases(): Promise<Pick<EvalCase, "id" | "agent_id" | "title">[]> {
+  return getJson("/api/gate/cases");
+}
+
 export async function getCases(
   limit = PAGE_SIZE,
   offset = 0,

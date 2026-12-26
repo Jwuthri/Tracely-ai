@@ -115,3 +115,14 @@ def test_zero_max_score_drop_passes_unchanged_scores(db, monkeypatch):  # noqa: 
 def test_zero_max_score_drop_blocks_any_decrease(db, monkeypatch):  # noqa: F811
     gate = _run(db, monkeypatch, 0.0, old=0.9, new=0.85)
     assert gate.status == "FAIL"
+
+
+def test_an_intervening_run_of_another_subset_keeps_the_baseline(db, monkeypatch):  # noqa: F811
+    from datetime import datetime, timedelta, timezone
+
+    _gate(db, "unrelated", "PASS", ["t2"], datetime.now(timezone.utc) - timedelta(hours=1))
+    db.get(models.GateCase, "gc-unrelated").scenario_id = "sc2"
+    db.commit()
+    gate = _run(db, monkeypatch, 0.2)
+    assert gate.status == "FAIL"
+    assert any("goal -0.30" in w for w in gate.warnings)

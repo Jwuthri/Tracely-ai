@@ -981,7 +981,13 @@ def cmd_replay(args: argparse.Namespace) -> int:
             # live (or "nothing recorded") run as the recorded case.
             load_err = None if args.live else c.get("fixture_error")
             with t.fixtures(bundle, strict=not args.lenient) as rep, t.agent(agent) as span:
+                # Keep the original root name in the case identity, independently of the
+                # registry slug. An instrumented agent may have started as e.g. "agent.run".
+                if c.get("root_name") is not None:
+                    span.update_name(c["root_name"])
                 t.set_io(span, input=c["input"])
+                if c.get("artifact_digest"):
+                    span.set_attribute("tracely.replay.artifact_digest", c["artifact_digest"])
                 span.set_attribute("tracely.replay.mode", rep.mode)
                 span.set_attribute("tracely.replay.run_id", run_id)
                 span.set_attribute("tracely.replay.case_version", int(c.get("case_version") or 1))
@@ -1020,6 +1026,8 @@ def cmd_replay(args: argparse.Namespace) -> int:
                 "TRACELY_KEY": key,
                 "TRACELY_ENV": args.env,
                 "TRACELY_RUN_ID": run_id,
+                "TRACELY_REPLAY_CASE_VERSION": str(c.get("case_version") or 1),
+                "TRACELY_REPLAY_ARTIFACT_DIGEST": c.get("artifact_digest") or "",
             }
             # A failed or timed-out command is recorded as such: the gate must not let an older
             # trace with the same input stand in for the run that never finished.
@@ -1047,7 +1055,7 @@ def cmd_replay(args: argparse.Namespace) -> int:
         data = trigger_gate(
             api, key, agent, args.env, sha or "", pr, candidates=pairings or None,
             run_id=run_id, failed=failed or None, execution_mode=execution_mode,
-            case_ids=[c["id"] for c in cases] if only else None,
+            case_ids=[c["id"] for c in cases],
         )
     except urllib.error.HTTPError as e:
         detail = _error_body(e, 300)

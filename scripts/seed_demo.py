@@ -2,7 +2,8 @@
 
 ONE command populates every surface a visitor sees, in dependency order:
 
-  1. Observe / Triage  — rich conversations (`seed_conversations.py`): every trace shape, plus the
+  1. Observe / Triage  — a week of history (`seed_history.py`) and live SDK examples
+     (`seed_conversations.py`): every trace shape, plus the
      failures (tool error, hallucination, silent requested-but-not-executed tool, guardrail block)
   2. Triage            — cluster those failures into issues (`POST /api/clusters/rebuild`)
   3. Test / Ship       — promote failing traces into regression cases + run red→green CI gates
@@ -15,9 +16,8 @@ it was trivial to run the first and forget the second — leaving Cases + Gates 
 Test/Ship half is exactly the "looks like a Langfuse clone" state where Tracely's moat is invisible
 in its own running app. This guarantees the right half is always populated.
 
-Idempotent: each phase is skipped when its data already exists (promote dedupes by input digest;
-deterministic trace ids replace in place), so it is safe to run on every `docker compose up` — the
-`seed-demo` compose profile runs exactly this.
+Each phase is skipped when its data already exists. A forced run adds fresh conversations
+with independent IDs. The `seed-demo` compose profile runs this script.
 
     make demo
     # or:  docker compose --profile demo up -d --build --wait     (runs this inside the stack)
@@ -73,10 +73,17 @@ def _req(method: str, path: str, body: dict | None = None, timeout: float = 30.0
             return e.code, None
 
 
-def _run_example(script: str) -> int:
-    """Run an sdk/examples script as a child, streaming its output, with our API/KEY in env."""
-    env = {**os.environ, "TRACELY_API": API, "TRACELY_KEY": KEY}
-    proc = subprocess.run([sys.executable, str(_EXAMPLES / script)], env=env, check=False)
+def _run_script(script: Path) -> int:
+    # Keep all children on the workspace chosen by the launcher. The standalone SDK
+    # examples otherwise load a developer's root .env with override=True.
+    env = {
+        **os.environ,
+        "TRACELY_API": API,
+        "TRACELY_KEY": KEY,
+        "TRACELY_SAMPLE": "1",
+        "PYTHON_DOTENV_DISABLED": "1",
+    }
+    proc = subprocess.run([sys.executable, str(script)], env=env, check=False)
     return proc.returncode
 
 
@@ -98,9 +105,19 @@ def _rows(body) -> list[dict]:
     return body or []
 
 
-def _has_traces() -> bool:
-    _status, body = _req("GET", "/api/traces?limit=1")
-    return bool(_rows(body))
+def _seed_conversations() -> None:
+    if not FORCE:
+        status, body = _req("GET", "/api/traces?limit=1")
+        if status != 200 or body is None:
+            print(f"  {WARN}could not check existing traces — skipping{OFF}", file=sys.stderr)
+            return
+        if _rows(body):
+            print(f"  {DIM}↷ traces already present — skipping (pass --force to add more){OFF}")
+            return
+    # Check once for BOTH sources. Publish history before the slower real-time SDK walkthrough.
+    for script in (_HERE.with_name("seed_history.py"), _EXAMPLES / "seed_conversations.py"):
+        if _run_script(script) != 0:
+            print(f"  {WARN}{script.name} failed — continuing{OFF}", file=sys.stderr)
 
 
 def _promoted_cases() -> int:
@@ -191,10 +208,7 @@ def main() -> None:
 
     # ── 1. Observe / Triage — rich conversations + the raw failures ────────────────
     print(f"\n{BOLD}1/4 conversations{OFF} (traces, every shape + failures)")
-    if _has_traces() and not FORCE:
-        print(f"  {DIM}↷ traces already present — skipping (pass --force to add more){OFF}")
-    elif _run_example("seed_conversations.py") != 0:
-        print(f"  {WARN}seed_conversations.py failed — continuing{OFF}", file=sys.stderr)
+    _seed_conversations()
 
     # ── 2. Triage — cluster the failures into issues ───────────────────────────────
     print(f"\n{BOLD}2/4 failure clusters{OFF}")
@@ -212,7 +226,7 @@ def main() -> None:
     print(f"\n{BOLD}3/4 regression cases + CI gates{OFF} (the differentiated half)")
     if _promoted_cases() and not FORCE:
         print(f"  {DIM}↷ promoted cases already present — skipping (pass --force to add gate runs){OFF}")
-    elif _run_example("seed_regression.py") != 0:
+    elif _run_script(_EXAMPLES / "seed_regression.py") != 0:
         print(f"  {WARN}seed_regression.py failed — continuing{OFF}", file=sys.stderr)
 
     # ── 4. Test / Ship — scenarios, so /scenarios isn't an empty page on first open ──

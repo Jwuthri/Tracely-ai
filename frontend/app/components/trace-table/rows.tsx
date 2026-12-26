@@ -82,7 +82,7 @@ function DataRow({
       style={{ width: col.width, minWidth: 80 }}
       className={clsx(
         "px-2 py-2 align-middle text-sm text-fg sm:px-3",
-        (col.evaluator || (i > 0 && cols[i - 1].group !== col.group)) && "border-l border-line-bright/50",
+        (col.evaluator || (!col.fields && i > 0 && cols[i - 1].group !== col.group)) && "border-l border-line-bright/50",
         col.tint?.td,
       )}
     >
@@ -90,7 +90,7 @@ function DataRow({
     </td>
   ));
   // Leave the opening message in reach on narrow screens.
-  const titleCell = cols[0]?.key === "conversation" ? cells.shift() : null;
+  const titleCell = (cols[0]?.key === "conversation" || cols[0]?.key === "activity") ? cells.shift() : null;
   return (
     <tr
       // The conversation view's "open this turn in the detailed view" lands on this row.
@@ -99,6 +99,9 @@ function DataRow({
         isStep
           ? undefined
           : (e) => {
+              // React bubbles clicks from a portalled message preview back to this
+              // row. Selecting text in the preview must not open another trace.
+              if (!e.currentTarget.contains(e.target as Node)) return;
               if ((e.target as HTMLElement).closest("button, a, input, label")) return;
               router.push(href);
             }

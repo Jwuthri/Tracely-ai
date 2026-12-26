@@ -17,7 +17,7 @@ from tracely.infrastructure.spans import async_reader
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.db.models import EvaluationCase
-from tracely.services.regression_service import NotFound, RegressionService
+from tracely.services.regression_service import InvalidCandidate, NotFound, RegressionService
 
 router = APIRouter(prefix="/api")
 
@@ -121,16 +121,16 @@ async def list_cases(
         with SyncSessionLocal() as s:
             slugs = {a.id: a.slug for a in repo.agents_list(s, project_id)}
             items = []
-            for c in repo.cases_list(s, project_id, limit=limit, offset=offset):
-                last = repo.case_last_replay(s, c.id)
+            cases = repo.cases_list(s, project_id, limit=limit, offset=offset)
+            verdicts = repo.case_last_verdicts(s, project_id, [c.id for c in cases])
+            for c in cases:
                 d = _case_dict(c, agent_slug=slugs.get(c.agent_id))
-                d["last_verdict"] = last.verdict if last else None
+                d["last_verdict"] = verdicts.get(c.id)
                 items.append(d)
             return {
                 "items": items,
                 "total": repo.cases_count(s, project_id),
-                # Per-agent totals for the gate launcher's ranking — computed here so it never
-                # has to load every case just to count them.
+                # Project-wide totals, independent of this page.
                 "by_agent": repo.cases_count_by_agent(s, project_id),
             }
 
@@ -293,6 +293,8 @@ async def replay(
             tid = candidate or c.source_trace_id
             try:
                 r = RegressionService(s).replay_case(project_id, case_id, tid)
+            except InvalidCandidate as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
             except NotFound as e:
                 return ("err", str(e))
             return (

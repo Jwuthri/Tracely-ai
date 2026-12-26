@@ -34,6 +34,7 @@ import {
 import {
   type Col,
   COLUMNS,
+  detailColumns,
   type Group,
   KNOWN_SPAN_TYPES,
   METRIC_TINTS,
@@ -307,7 +308,10 @@ export function TraceTable({
     const fixed = anyState ? COLUMNS : COLUMNS.filter((c) => c.key !== "mstate" && c.key !== "sstate");
     return [...fixed, ...metric];
   }, [evaluators, anyState]);
-  const cols = useMemo(() => allColumns.filter((c) => !hidden.has(c.key)), [allColumns, hidden]);
+  const cols = useMemo(() => {
+    const visible = allColumns.filter((c) => !hidden.has(c.key));
+    return embedded ? detailColumns(visible) : visible;
+  }, [allColumns, hidden, embedded]);
 
   async function runScope(scope: RunScope, busy: { cols?: string[]; rows?: string[] }) {
     setRunError("");

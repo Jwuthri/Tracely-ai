@@ -1,7 +1,7 @@
 import { DocLink } from "@/app/components/DocLink";
 import {
   getAgents,
-  getCases,
+  getGateCases,
   getGates,
   getScenarios,
   PAGE_SIZE,
@@ -13,9 +13,6 @@ import { RowLink } from "@/app/components/RowLink";
 import { RunGateButton } from "@/app/components/RunGateButton";
 import { TimeAgo } from "@/app/components/TimeAgo";
 import { IconChevron } from "@/app/components/icons";
-
-/** How many cases the launcher's picker lists per project before it starts saying "+N more". */
-const PICKER_CASES = 200;
 
 function gateVariant(s: string): "ok" | "fail" | "warn" | "info" | "neutral" {
   if (s === "PASS") return "ok";
@@ -44,20 +41,11 @@ export default async function GatesPage({
   const [{ items: gates, total }, agents, cases, scenarios] = await Promise.all([
     getGates(PAGE_SIZE, (page - 1) * PAGE_SIZE),
     getAgents(),
-    // Enough to fill the launcher's picker without shipping a case table that only grows. Past
-    // this the picker says so, and "everything ticked" still runs the whole suite server-side.
-    getCases(PICKER_CASES),
+    getGateCases(),
     getScenarios(),
   ]);
-  // Default the launcher to an agent that can actually gate something — an agent with no promoted
-  // cases only ever returns NO_COVERAGE. (The picker itself lists agents A–Z.) Counts come from the server's GROUP BY, not from tallying the
-  // case list, which is now one page.
-  const caseCounts = cases.by_agent;
-  // Only what the picker renders — an EvaluationCase carries assertions and a reference
-  // trajectory, none of which belong in a client component's props.
-  const pickable = cases.items
-    .filter((c) => c.status === "PROMOTED")
-    .map((c) => ({ id: c.id, agent_id: c.agent_id, title: c.title }));
+  const caseCounts: Record<string, number> = {};
+  for (const c of cases) caseCounts[c.agent_id] = (caseCounts[c.agent_id] ?? 0) + 1;
   const runnableScenarios = scenarios
     .filter((s) => s.enabled)
     .map((s) => ({ id: s.id, agent_id: s.agent_id, title: s.title, kind: s.kind }));
@@ -76,7 +64,7 @@ export default async function GatesPage({
         <RunGateButton
           agents={ranked}
           caseCounts={caseCounts}
-          cases={pickable}
+          cases={cases}
           scenarios={runnableScenarios}
         />
       </header>

@@ -330,3 +330,23 @@ def test_a_failed_regrade_keeps_the_fail(store):
     ScoreWriter().write_eval_scores(P, "T1", "T1", [_Res("fresh", "ERROR")], thread_id="C")
     got = dict(store.query_rows("SELECT name, verdict FROM scores WHERE trace_id = 'T1'"))
     assert got["tool_ok"] == "FAIL" and got["fresh"] == "ERROR"
+
+
+@pytest.mark.parametrize("excluded", [True, False])
+def test_ungraded_judge_survives_storage_and_blocks_empty_scenario(store, excluded):
+    from tracely.domain.evaluation.evaluators.llm_judge import LLMJudgeEvaluator
+    from tracely.domain.simulation import ScenarioOutcome, conversation_verdict, gate_verdict
+    from tracely.infrastructure.spans.score_writer import ScoreWriter
+    from tracely.infrastructure.spans.trace_reader import TraceReader
+
+    judge = LLMJudgeEvaluator()
+    result = judge._not_run("condition false") if excluded else judge._skipped(
+        "context too large", has_fallback=False
+    )
+    result.name = "judge"
+    tid = "excluded" if excluded else "overflow"
+    ScoreWriter().write_eval_scores(P, tid, tid, [result])
+    scores = TraceReader().scores_by_trace(P, [tid])[tid]
+    verdict = conversation_verdict(scores, [])
+    assert verdict == "UNGRADED"
+    assert gate_verdict([ScenarioOutcome("s", "test", "c", [tid], verdict)])[0] == "NO_COVERAGE"

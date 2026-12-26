@@ -490,6 +490,26 @@
   .assistant-md pre code {
     overflow-wrap: normal;
   }
+  /* Trace messages share typography in chat and in the narrower table popover. */
+  .trace-md {
+    @apply min-w-0 max-w-full leading-relaxed text-fg;
+    overflow-wrap: anywhere;
+  }
+  .trace-md > * + * { @apply mt-2; }
+  .trace-md :is(p, ul, ol, table) {
+    font-size: inherit;
+    color: inherit;
+  }
+  .trace-md p { @apply whitespace-pre-wrap; }
+  .trace-md :is(h1, h2, h3) { @apply text-fg; font-size: 1.1em; }
+  .trace-md :is(pre, code) { font-size: 0.92em; }
+  .trace-md table {
+    @apply border border-line bg-ink-900/30 tabular-nums;
+    overflow-wrap: normal;
+  }
+  .trace-md :is(th, td) { @apply border border-line px-2.5 py-1.5; }
+  .trace-md th { @apply whitespace-normal bg-ink-700/70; }
+  .trace-md tr:nth-child(even) { @apply bg-ink-700/30; }
   .text-balance {
     text-wrap: balance;
   }

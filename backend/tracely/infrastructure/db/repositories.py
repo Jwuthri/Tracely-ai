@@ -661,17 +661,36 @@ def case_for_trace(s: Session, project_id: str, trace_id: str) -> EvaluationCase
     )
 
 
-def case_last_replay(s: Session, case_id: str) -> CaseReplay | None:
-    return (
-        s.execute(
-            select(CaseReplay)
-            .where(CaseReplay.case_id == case_id)
-            .order_by(desc(CaseReplay.created_at))
-            .limit(1)
+def case_last_verdicts(s: Session, project_id: str, case_ids: list[str]) -> dict[str, str]:
+    """Latest verdict for each case on the current page, without loading replay details."""
+    if not case_ids:
+        return {}
+    ranked = (
+        select(
+            CaseReplay.case_id,
+            CaseReplay.verdict,
+            func.row_number().over(
+                partition_by=CaseReplay.case_id,
+                order_by=(CaseReplay.created_at.desc(), CaseReplay.id.desc()),
+            ).label("position"),
         )
-        .scalars()
-        .first()
+        .join(EvaluationCase, EvaluationCase.id == CaseReplay.case_id)
+        .where(EvaluationCase.project_id == project_id, CaseReplay.case_id.in_(case_ids))
+        .subquery()
     )
+    return dict(s.execute(
+        select(ranked.c.case_id, ranked.c.verdict).where(ranked.c.position == 1)
+    ).all())
+
+
+def gate_case_options(s: Session, project_id: str) -> list[dict]:
+    """All promoted options, without trajectories, assertions or replay history."""
+    rows = s.execute(
+        select(EvaluationCase.id, EvaluationCase.agent_id, EvaluationCase.title)
+        .where(EvaluationCase.project_id == project_id, EvaluationCase.status == "PROMOTED")
+        .order_by(EvaluationCase.created_at.desc(), EvaluationCase.id)
+    )
+    return [dict(row) for row in rows.mappings()]
 
 
 def case_replays(s: Session, case_id: str, limit: int = 50) -> list[CaseReplay]:

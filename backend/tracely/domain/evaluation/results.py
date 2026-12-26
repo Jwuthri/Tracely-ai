@@ -24,7 +24,7 @@ from typing import Any
 class EvalResult:
     name: str
     level: str
-    verdict: str  # PASS | FAIL | "" (neutral — informational scores carry no verdict)
+    verdict: str  # PASS | FAIL | ERROR | SKIP | NOT_RUN | "" (neutral — informational scores carry no verdict)
     data_type: str = "BOOLEAN"
     value: float | None = None
     string_value: str = ""  # CATEGORICAL / TEXT / JSON payloads
