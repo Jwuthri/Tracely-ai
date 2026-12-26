@@ -33,10 +33,12 @@ from uuid import uuid4
 import structlog
 from pydantic import BaseModel
 from sqlalchemy import select
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from tracely.config import settings
 from tracely.domain.audit import judge, scanner, transcript
+from tracely.domain.audit import media
 from tracely.domain.audit import state as st
 from tracely.domain.audit.scanner import AuditQuestion
 from tracely.domain.evaluation import budget
@@ -46,10 +48,12 @@ from tracely.infrastructure.llm import provider
 
 # One pricing rule for all audit spend: the larger of the provider's figure and our estimate.
 from tracely.services.audit_service import AuditError, AuditService, _call_cost
+from tracely.services.audit_service import AuditConflict
 
 log = structlog.get_logger()
 
 RUNNING, DONE, BUDGET, FAILED = "RUNNING", "DONE", "BUDGET", "FAILED"
+CANCELLED = "CANCELLED"
 
 
 class AuditScanService:
@@ -156,6 +160,10 @@ class AuditScanService:
                                           "could not be read")
                 return {"more": False, "scanned": 0}
             for rollout in todo:
+                # A person cancelled it (`cancel`), on another session, since the last rollout:
+                # stop without closing it. What it already answered and spent stays.
+                if s.scalar(select(AuditScan.status).where(AuditScan.id == scan.id)) != RUNNING:
+                    return {"more": False, "scanned": scanned}
                 # Read fresh before every rollout: a run driven again meanwhile (a retry) has
                 # transcripts that are half re-driven or gone, and an answer would describe neither.
                 if s.scalar(select(AuditRun.status).where(AuditRun.id == scan.run_id)) == "RUNNING":
@@ -176,10 +184,36 @@ class AuditScanService:
         self._close(scan, DONE)
         return {"more": False, "scanned": scanned}
 
-    def _close(self, scan: AuditScan, status: str, error: str = "") -> None:
-        scan.status, scan.error, scan.finished_at = status, error, datetime.now(UTC)
-        self.session.commit()
-        log.info("audit_scan_finished", scan_id=scan.id, status=status, spend_usd=scan.spend_usd)
+    def _close(self, scan: AuditScan, status: str, error: str = "") -> bool:
+        """End a RUNNING scan as `status`; False, and nothing written, when it had already ended.
+        A compare-and-swap, not a write of the loaded object: a cancel lands on another session
+        while this one is asking, and the DONE, BUDGET or FAILED that follows must not undo it."""
+        s = self.session
+        closed = s.execute(
+            update(AuditScan).where(AuditScan.id == scan.id, AuditScan.status == RUNNING)
+            .values(status=status, error=error, finished_at=datetime.now(UTC))
+            # The loaded object may still read RUNNING while the row does not; the refresh below
+            # reads what the row really holds.
+            .execution_options(synchronize_session=False)
+        ).rowcount
+        s.commit()
+        s.refresh(scan)
+        log.info("audit_scan_finished" if closed else "audit_scan_already_finished",
+                 scan_id=scan.id, status=scan.status, spend_usd=scan.spend_usd)
+        return bool(closed)
+
+    def cancel(self, project_id: str, run_id: str, scan_id: str) -> AuditScan:
+        """Stop a running scan, for one started by mistake. The task stops before its next
+        rollout (`_slice` reads the status before each); an answer whose call is already in
+        flight is still stored and paid for, as is everything answered before. Raises
+        `LookupError` when the scan is not this project's run's, and `AuditConflict` when it is
+        not running."""
+        scan = self.session.get(AuditScan, scan_id)
+        if scan is None or scan.project_id != project_id or scan.run_id != run_id:
+            raise LookupError("scan not found")
+        if not self._close(scan, CANCELLED):
+            raise AuditConflict(f"this scan is not running (it is {scan.status}), so there is nothing to cancel")
+        return scan
 
     def _ask(
         self, scan: AuditScan, rollout: AuditRollout, question: AuditQuestion,
@@ -215,13 +249,30 @@ class AuditScanService:
         if not st.has_target_reply(state):
             result.error = "the target never replied, so there is nothing to scan"
             return
-        prompt = scanner.scan_prompt(transcript.render(state), question)
+        text = scanner.scan_prompt(transcript.render(state), question)
         model = scan.model
+        # A scan model that can see is shown the images the transcript only names, as a dimension
+        # judge is (`_Slice._ask`: the same images, at most `media.images`' count); one that
+        # cannot reads the markers. Audio is always read as its words.
+        shown = media.images(list(state.nodes.values()))
+        if shown and "image" in provider.model_modalities(model)["input"]:
+            text += "\n\nThe images named in the transcript follow, in order of first appearance."
+        else:
+            shown = []
         info = provider.model_info(model)
-        tokens = budget.estimate_tokens(scanner.SCAN_SYSTEM, prompt)
+        # A lower bound, as for a judge: the text only. No per-image figure holds across models;
+        # the provider's own context rejection is the exact check.
+        tokens = budget.estimate_tokens(scanner.SCAN_SYSTEM, text)
         if not budget.fits(info, tokens, settings.llm_max_output_tokens):
             result.error = budget.overflow_note(info["id"], tokens, info)
             return
+        prompt: str | list[dict] = text
+        if shown:
+            # The bytes join only as the request leaves (`media.wire`); reading them from the blob
+            # store touches no row.
+            audits = AuditService(self.session)
+            prompt = media.wire([{"content": media.blocks(text, shown)}],
+                                lambda asset: audits.get_asset(scan.project_id, asset))[0]["content"]
         # End the read transaction before a call that can take minutes: a connection left idle in
         # a transaction is what Postgres times out, and the commit after the call would then fail.
         # Nothing below reads the session until the call returns.

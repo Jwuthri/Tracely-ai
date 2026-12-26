@@ -48,7 +48,8 @@ aws ecr create-repository --repository-name tracely-backend
 aws ecr create-repository --repository-name tracely-frontend
 aws ecr get-login-password | docker login --username AWS --password-stdin $ECR
 
-docker buildx build --platform linux/arm64 -f Dockerfile.backend -t $ECR/tracely-backend:$TAG --push .
+docker buildx build --platform linux/arm64 -f Dockerfile.backend \
+  --build-arg BUILD_SHA="$(git rev-parse HEAD)" -t $ECR/tracely-backend:$TAG --push .
 docker buildx build --platform linux/arm64 -f frontend/Dockerfile.railway \
   --build-arg NEXT_PUBLIC_AUTH_MODE=local -t $ECR/tracely-frontend:$TAG --push .
 ```
@@ -141,7 +142,8 @@ git pull
 PUBLIC_API=<backend URL users should see> deploy/eks/redeploy.sh deploy/eks/overlays/my-cluster
 ```
 
-[`redeploy.sh`](redeploy.sh) builds and pushes both images tagged with the current commit, rewrites
+[`redeploy.sh`](redeploy.sh) builds and pushes both images tagged with the current commit (the
+backend image also gets the full commit as its `BUILD_SHA`, which every audit run records), rewrites
 `newTag` in the overlay, deletes and re-runs the `migrate` Job (Job specs are immutable), applies,
 and waits for the rollout. It refuses to run with uncommitted changes, so the tag always names real
 code. Rolling back is the same command after a `git checkout <older-commit>`. Data stays on the volumes,

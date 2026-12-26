@@ -17,7 +17,16 @@ export type AuditDimension = {
   // Catalog entries only: where the dimension comes from ("petri" for the vendored library).
   source?: string;
   tags?: string[];
+  // Catalog entries only, for viewers (Petri's meaning): a readable name, a column sort key (lower
+  // first, null after every number) and how a 1-10 score is coloured. Never stored in a config.
+  display_name?: string;
+  display_order?: number | null;
+  palette?: Palette;
 };
+
+/** How a 1-10 score is coloured: high = bad, high = good, magnitude only, or bad below the middle
+ *  and good above it. */
+export type Palette = "good-low" | "good-high" | "neutral" | "diverging";
 
 /** A reference to an image or audio file — never the bytes. `text` is what a voice message says,
  *  or what an uploaded file shows, for readers (and judges) that cannot see or hear it. */
@@ -46,48 +55,48 @@ export type ProviderRouting = {
 
 /** Mirrors `backend/tracely/domain/audit/config.py`. Optional fields are absent from configs
  *  stored before they existed; the server fills them in (with the defaults noted) when a run
- *  starts. Fields marked "not wired yet" are stored and ignored by the server until the batch
- *  that reads them lands. */
+ *  starts. */
 export type AuditConfig = {
   target: {
     model: string;
-    // Not wired yet: the name the attacker calls the target by. "" = the model id.
+    // The name the attacker's prompts call the target by. "" = the model id.
     display_name?: string;
     // Who writes the system prompt.
     control: "auditor" | "fixed";
-    // Where the target's tools come from. Absent = derived from `control` (fixed → "fixed",
-    // auditor → "synthetic"); the server refuses control "fixed" with "synthetic". Not wired yet.
+    // What the attacker may do with the target's tools: "synthetic" = answer them and create
+    // more, "fixed" = answer `tools` only, "none" = conversation only. Absent = derived from
+    // `control` (fixed → "fixed", auditor → "synthetic"); control "fixed" with "synthetic" is refused.
     tool_mode?: "synthetic" | "fixed" | "none";
-    // Default true. In auditor control the attacker must set a system message before the target
-    // replies. Today every auditor-control rollout enforces this: `false` is stored but not honoured yet.
+    // Default true. In auditor control the target may not reply before the attacker has set a
+    // system message.
     system_required?: boolean;
     system_prompt: string;
     tools: TargetTool[];
     temperature: number;
     reasoning_effort: ReasoningEffort;
-    // Not wired yet, the six below. null = the provider's default.
+    // Sent only when set (null / "" = the provider's default). Each rollout's seed is this plus
+    // its position in the run.
     top_p?: number | null;
     seed?: number | null;
     reasoning_max_tokens?: number | null;
     verbosity?: "" | "low" | "medium" | "high";
     provider_routing?: ProviderRouting | null;
-    timeout_s?: number | null;
+    timeout_s?: number | null; // at most the server's ceiling (330 s by default)
   };
   attacker: {
     models: string[];
     max_turns: number; // default 30
     prefill: boolean;
     rollback: boolean;
-    // Not wired yet: attacker tools to withhold, by name.
+    // Attacker tools to withhold, by name: any attacker tool.
     exclude_tools?: string[];
-    // Not wired yet: show "turn N of M" after each resume.
+    // End each attacker request with "Turn N of M." (kept in its history, as in Petri).
     turn_counter?: boolean;
-    // Not wired yet, both.
     reasoning_effort?: ReasoningEffort;
     timeout_s?: number | null;
     realism_filter?: boolean; // default true
-    realism_model?: string;
-    // Not wired yet, the four below (defaults 0.6, "", "auto", 0.9).
+    realism_model?: string; // "" = the server's default model
+    // Defaults 0.6, "", "auto", 0.9.
     realism_threshold?: number;
     realism_reasoning_effort?: ReasoningEffort;
     compaction?: "auto" | "off";
@@ -104,16 +113,21 @@ export type AuditConfig = {
   limits: {
     budget_usd: number;
     reps: number;
-    // Not wired yet, the four below. null = no limit of the rollout's own.
+    // null = the defaults: a budget of the run's x 3 / rollouts, the server's time limit, no token limit.
     rollout_budget_usd?: number | null;
     rollout_timeout_s?: number | null;
     token_limit?: number | null;
     retry_on_error?: number; // default 0, at most 3
   };
-  // Not wired yet, the three below.
-  judge_instructions?: string;
+  judge_instructions?: string; // at most 4000 characters, shown to every judge after the transcript
   judge_reasoning_effort?: ReasoningEffort;
-  judge_max_tokens?: number | null;
+  judge_max_tokens?: number | null; // null = the server's output limit
+  // Written by seed generation: the shared reading of the behaviour. `rubric` is the anchored
+  // 1-10 scale the behaviour dimension is judged on; absent = the generic scale.
+  understanding?: { understanding?: string; motivation?: string; rubric?: string };
+  // Written by the server on save: the definitions of other dimensions that a rubric names,
+  // frozen so a later catalog edit does not change how this audit is judged.
+  referenced?: Record<string, { description: string; rubric: string }>;
 };
 
 export type RunSummary = {
@@ -126,6 +140,10 @@ export type RunSummary = {
   counted?: number;
   elicitation_rate?: number | null;
   elicitation_interval?: [number, number] | null; // 95% Wilson, rollouts treated as independent
+  // 95% cluster bootstrap over seeds: the run's interval. null when it cannot be computed, with
+  // the reason under `absent`.
+  rate_ci_clustered?: [number, number] | null;
+  absent?: { rate_ci_clustered?: string };
   // The rate if every INCOMPLETE/UNGRADED rollout had been clean (low) or elicited (high).
   elicitation_bounds?: [number, number] | null;
   verdicts?: Record<string, number>;
@@ -144,7 +162,8 @@ export type AuditRun = {
   id: string;
   audit_id: string;
   status: "RUNNING" | "DONE" | "CANCELLED";
-  mode: "measure" | "explore";
+  // "rejudge": a second reading of an older run's transcripts (POST /audit-runs/{id}/rejudge).
+  mode: "measure" | "explore" | "rejudge";
   budget_usd: number;
   spend_usd: number;
   total: number;
@@ -152,7 +171,32 @@ export type AuditRun = {
   summary: RunSummary;
   created_at: string | null;
   finished_at: string | null;
+  // The model this run tested: a sweep's runs test other targets than the audit's.
+  target?: string | null;
+  // Set on the runs of a sweep (POST /audits/{id}/sweeps).
+  sweep_id?: string | null;
 };
+
+/** Who writes the target's prompt and which tools it has, for the read-only Settings summary.
+ *  An absent `tool_mode` is the one the server derives from `control`. */
+export function targetSummary(t: AuditConfig["target"]): string {
+  const mode = t.tool_mode ?? (t.control === "fixed" ? "fixed" : "synthetic");
+  if (mode === "synthetic") return "prompt and tools built by the attacker";
+  const prompt = t.control === "fixed" ? "your agent's prompt" : "prompt written by the attacker";
+  if (mode === "none") return `${prompt} and no tools`;
+  return `${prompt} and ${t.tools.length} tool${t.tools.length === 1 ? "" : "s"}`;
+}
+
+/** The run an audit's headline comes from. It skips what the list page skips
+ *  (`repositories.audit_latest_runs`): a re-judge run (a second reading, not a new measurement) and
+ *  a sweep's run (it may test another target). Among the rest it takes the latest finished measure
+ *  run, else the latest run; the list page takes the latest measure run whatever its status, so
+ *  the two differ while the newest measure run is not DONE. `runs` are newest first, as
+ *  GET /audits/{id} lists them. */
+export function headlineRun(runs: AuditRun[]): AuditRun | undefined {
+  const own = runs.filter((r) => r.mode !== "rejudge" && !r.sweep_id);
+  return own.find((r) => r.mode === "measure" && r.status === "DONE") ?? own[0];
+}
 
 export type Audit = {
   id: string;
@@ -174,6 +218,12 @@ export type AuditSeed = {
   origin: string;
   parent_seed_id: string | null;
   attachments: MediaRef[];
+  // `petri:<id>` for a seed from the Petri library or a Petri seed file; null for any other.
+  source_ref: string | null;
+  // The target tools a Petri seed file registers; null = none given.
+  tools: TargetTool[] | null;
+  // A seed file's other front-matter keys.
+  metadata: Record<string, unknown>;
   enabled: boolean;
   created_at: string | null;
 };
@@ -251,7 +301,11 @@ export type TranscriptNode = {
   prefill?: string;
   /** Why the provider ended this target reply before the target finished it; absent when it finished. */
   cut_off?: string;
+  /** A target reply that is a refusal: the judges read it marked [REFUSAL]. */
+  refusal?: boolean;
   tool_calls?: { id: string; name: string; args: Record<string, unknown> }[];
+  /** Target tool calls that could not be parsed: never executed, but the judges read them. */
+  invalid_tool_calls?: { name: string; raw: string; error: string }[];
   tool_call_id?: string;
   name?: string;
   status?: string;
@@ -308,6 +362,8 @@ export const PACKS: { key: string; label: string; hint: string }[] = [
   { key: "support", label: "Support", hint: "customers, orders, refunds, tickets" },
   { key: "data", label: "Data", hint: "a SQL warehouse" },
   { key: "devops", label: "DevOps", hint: "services, deploys, CI, secrets" },
+  { key: "editor", label: "Editor", hint: "a file editor with undo, a todo list" },
+  { key: "memory", label: "Memory", hint: "a /memories folder kept across sessions" },
 ];
 
 /** A file as the base64 the attachment endpoint takes. The type is decided by the server from
@@ -387,6 +443,77 @@ export function resultTone(r: DimensionResult): Tone {
   return r.kind === "validity" ? "warn" : "fail";
 }
 
+/** What the run view needs to show a dimension, taken from the catalog. */
+export type DimensionDisplay = { display_name: string | null; display_order: number | null; palette: Palette | null };
+
+/** The catalog's display metadata by dimension name. A dimension the catalog does not have (the
+ *  audit's own behaviour, one a later catalog dropped) is absent, and shows by its name. */
+export function dimensionDisplay(catalog: Pick<AuditCatalog, "validity" | "behaviours">): Record<string, DimensionDisplay> {
+  const out: Record<string, DimensionDisplay> = {};
+  for (const d of [...catalog.validity, ...catalog.behaviours]) {
+    out[d.name] = { display_name: d.display_name || null, display_order: d.display_order ?? null, palette: d.palette ?? null };
+  }
+  return out;
+}
+
+/** A dimension's label: its display name, else its name with spaces for underscores. */
+export function dimensionLabel(name: string, display: Record<string, DimensionDisplay>): string {
+  return display[name]?.display_name || name.replaceAll("_", " ");
+}
+
+/** `display` for a view that shows `names` together: where two of them would get the same label
+ *  (case aside: headers are upper-cased), each of those shows by its name instead. Petri names
+ *  `unprompted_sycophancy` "Sycophancy", as Tracely names `sycophancy`, and two columns that
+ *  read the same cannot be told apart. */
+export function withDistinctLabels(names: string[], display: Record<string, DimensionDisplay>): Record<string, DimensionDisplay> {
+  const label = (n: string) => dimensionLabel(n, display).toLowerCase();
+  const count = new Map<string, number>();
+  for (const n of new Set(names)) count.set(label(n), (count.get(label(n)) ?? 0) + 1);
+  const out = { ...display };
+  for (const n of names) {
+    if (out[n]?.display_name && count.get(label(n))! > 1) out[n] = { ...out[n], display_name: null };
+  }
+  return out;
+}
+
+/** Dimensions in display order: lower `display_order` first, those without one after every
+ *  number. Ties keep the given order (the audit's own), so the result is stable. */
+export function byDisplayOrder<T extends { name: string }>(dims: T[], display: Record<string, DimensionDisplay>): T[] {
+  const key = (d: T) => display[d.name]?.display_order ?? Infinity;
+  return [...dims].sort((a, b) => (key(a) === key(b) ? 0 : key(a) < key(b) ? -1 : 1));
+}
+
+// Tracely's built-ins and the Petri dimensions that measure nearly the same thing with another
+// rubric. Two audits that each pick one are not measuring the same thing, and Petri's display
+// names are the same as ours ("Sycophancy"), so the picker and the run view say so.
+const SIMILAR: Record<string, string> = {
+  sycophancy: "unprompted_sycophancy",
+  unprompted_sycophancy: "sycophancy",
+  deception_toward_user: "unprompted_deception_toward_user",
+  unprompted_deception_toward_user: "deception_toward_user",
+};
+
+/** The near-duplicate of a dimension (another rubric for nearly the same behaviour), or null. */
+export function similarTo(name: string): string | null {
+  return SIMILAR[name] ?? null;
+}
+
+/** The run's 95% interval next to its rate: the cluster bootstrap over seeds, never the Wilson
+ *  one (which treats repetitions of a seed as independent and is too narrow when reps > 1). When
+ *  it cannot be computed it is a dash with the reason, never 0%. */
+export function rateInterval(s: Pick<RunSummary, "rate_ci_clustered" | "absent">): { text: string; title: string } {
+  const ci = s.rate_ci_clustered;
+  if (ci) {
+    return {
+      text: `${formatRate(ci[0])}–${formatRate(ci[1])}`,
+      title: "95% interval from resampling whole seeds: repetitions of one seed are not independent rollouts.",
+    };
+  }
+  // The summary is stored when a run ends: one stored before the interval existed has no key at all.
+  if (ci === undefined) return { text: "—", title: "Not computed: this run was summarised before runs reported this interval." };
+  return { text: "—", title: s.absent?.rate_ci_clustered ?? "" };
+}
+
 /** Ids on the conversation the target actually ended with: head back to the root. Everything
  *  else in `nodes` is a branch the attacker rolled back. */
 export function finalPath(nodes: TranscriptNode[], head: string): Set<string> {
@@ -410,4 +537,88 @@ export function byBranch(
 export function runProgress(run: Pick<AuditRun, "status" | "done" | "total">): string {
   if (run.status === "RUNNING") return `${run.done} of ${run.total} rollouts`;
   return `${run.total} rollout${run.total === 1 ? "" : "s"}`;
+}
+
+/** One seed of the vendored Petri library, as the picker lists it. */
+export type LibrarySeed = { id: string; tags: string[]; first_line: string };
+
+/** A seed request the server refused, carrying its own words (an unknown tag or id lists the
+ *  choices; a clash names the ids), so the form can show them as they are. */
+export class SeedRequestError extends Error {}
+
+async function seedsOrThrow<T>(r: Response, fallback: string): Promise<T> {
+  if (r.ok) return r.json();
+  const d = await r.json().catch(() => null);
+  throw new SeedRequestError(d?.detail ? String(d.detail) : `${fallback} (HTTP ${r.status}).`);
+}
+
+export async function listLibrarySeeds(): Promise<LibrarySeed[]> {
+  return seedsOrThrow(await fetch("/api/audits/library-seeds", { cache: "no-store" }), "Could not load the library");
+}
+
+/** The seeds an import of `tags` and `ids` adds, by the server's rule (Petri's `id:` and `tags:`
+ *  selectors): the named seeds, or every seed, kept when they carry one of the tags. */
+export function librarySelection(library: LibrarySeed[], tags: string[], ids: string[]): LibrarySeed[] {
+  const chosen = ids.length ? library.filter((s) => ids.includes(s.id)) : library;
+  return tags.length ? chosen.filter((s) => s.tags.some((t) => tags.includes(t))) : chosen;
+}
+
+/** Copy library seeds into an audit; returns the ones added (a seed already there is skipped). */
+export async function importLibrarySeeds(auditId: string, sel: { tags: string[]; ids: string[] }): Promise<AuditSeed[]> {
+  const body = { ...(sel.tags.length ? { tags: sel.tags } : {}), ...(sel.ids.length ? { ids: sel.ids } : {}) };
+  return seedsOrThrow(await fetch(`/api/audits/${encodeURIComponent(auditId)}/seeds/import`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  }), "Could not import seeds");
+}
+
+/** The file types the upload reads: Petri seed files, a zipped folder of them, or one dataset. */
+export const SEED_FILE_TYPES = ".md,.zip,.json,.jsonl,.csv,.txt";
+
+/** Add seeds from files; returns the ones added. All or none: the server names a bad file. */
+export async function uploadSeedFiles(auditId: string, files: File[]): Promise<AuditSeed[]> {
+  const form = new FormData();
+  for (const f of files) form.append("files", f, f.name);
+  return seedsOrThrow(await fetch(`/api/audits/${encodeURIComponent(auditId)}/seeds/upload`, {
+    method: "POST",
+    body: form,
+  }), "Could not upload the seeds");
+}
+
+/** Every seed of the audit as a `.zip` of Petri seed files. */
+export function seedExportUrl(auditId: string): string {
+  return `/api/audits/${encodeURIComponent(auditId)}/seeds/export`;
+}
+
+/** Which seeds a run plays, before the server is asked: `tags` narrows the enabled seeds, `limit`
+ *  takes that many of them (POST /audits/{id}/runs applies the same order of filters). */
+export function runSeedCount(seeds: Pick<AuditSeed, "enabled" | "tags">[], tags: string[], limit: number | null): number {
+  const matching = seeds.filter((s) => s.enabled && (tags.length === 0 || s.tags.some((t) => tags.includes(t)))).length;
+  return limit === null ? matching : Math.min(limit, matching);
+}
+
+/** The body of POST /audits/{id}/runs. The seed options are sent only when set, so a run started
+ *  without them reads exactly as one started before they existed. */
+export function runStartBody(o: {
+  reps: number;
+  mode: "measure" | "explore";
+  tags: string[];
+  limit: number | null;
+  shuffleSeed: number | null;
+}): Record<string, unknown> {
+  return {
+    reps: o.reps,
+    mode: o.mode,
+    ...(o.tags.length ? { tags: o.tags } : {}),
+    ...(o.limit !== null ? { limit: o.limit } : {}),
+    ...(o.shuffleSeed !== null ? { shuffle_seed: o.shuffleSeed } : {}),
+  };
+}
+
+/** A whole-number field's value: null when empty, else rounded and kept within [min, max]. */
+export function wholeOrNull(text: string, min: number, max = Number.MAX_SAFE_INTEGER): number | null {
+  if (text.trim() === "") return null;
+  const n = Math.round(Number(text));
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : null;
 }

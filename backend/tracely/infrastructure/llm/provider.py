@@ -495,9 +495,11 @@ def _per_mtok(raw: Any) -> float | None:
 
 
 def _openrouter_models() -> dict[str, dict]:
-    """`{model_id: {name, prompt_per_mtok, completion_per_mtok}}` from OpenRouter's /models,
-    cached for an hour. On a failed refresh the last-known catalog keeps serving (with a 60s
-    retry cooldown so outages don't stack 10s-timeout fetches on every modal open).
+    """`{model_id: {name, prompt_per_mtok, completion_per_mtok, ...}}` from OpenRouter's /models,
+    cached for an hour. `supported_parameters` is the model's list as given, or None when the
+    catalog gives none (unknown, not "supports nothing"). On a failed refresh the last-known
+    catalog keeps serving (with a 60s retry cooldown so outages don't stack 10s-timeout fetches
+    on every modal open).
 
     Deliberately does NOT require a key: `/models` is a public catalog, and it is what prices
     every ingested span (`resolve_rate`). Gating it on a key meant a self-hosted deployment with
@@ -541,6 +543,10 @@ def _openrouter_models() -> dict[str, dict]:
                 ),
                 "input_modalities": list(
                     (m.get("architecture") or {}).get("input_modalities") or []
+                ),
+                "supported_parameters": (
+                    [str(x) for x in m["supported_parameters"]]
+                    if isinstance(m.get("supported_parameters"), list) else None
                 ),
             }
         _models_cache.update(ts=now, by_id=by_id)
@@ -700,6 +706,35 @@ def estimate_cost_usd(model_id: str, input_tokens: int, output_tokens: int) -> f
     if pin is None and pout is None:
         return 0.0
     return (input_tokens * (pin or 0.0) + output_tokens * (pout or 0.0)) / 1_000_000.0
+
+
+def estimate_cost_usd_cached(
+    model_id: str, input_tokens: int, output_tokens: int,
+    cache_read_tokens: int = 0, cache_write_tokens: int = 0,
+) -> float:
+    """`estimate_cost_usd` for a call whose input was partly served from, or written to, the
+    provider's prompt cache. `input_tokens` counts every input token, cached ones included (as
+    `run_chat`'s usage does); the cached parts are billed at the catalog's cache prices
+    (`resolve_cache_rate`), or at the input price where the catalog publishes none.
+
+    Without it a cached history is billed at the full input rate, and since the budget keeps the
+    larger of that and the provider's own figure, cache savings would never reach the brake."""
+    cached = cache_read_tokens + cache_write_tokens
+    if cache_read_tokens < 0 or cache_write_tokens < 0 or cached > input_tokens:
+        raise ValueError(
+            f"cache tokens (read {cache_read_tokens}, write {cache_write_tokens}) must be "
+            f"non-negative parts of the {input_tokens} input tokens"
+        )
+    uncached = estimate_cost_usd(model_id, input_tokens - cached, output_tokens)
+    if not cached:
+        return uncached
+    pin, pout = model_pricing(model_id)
+    if pin is None and pout is None:
+        return 0.0  # unpriced, as `estimate_cost_usd` reports it
+    read, write = resolve_cache_rate(model_id) or (None, None)
+    read = (pin or 0.0) if read is None else read
+    write = (pin or 0.0) if write is None else write
+    return uncached + (cache_read_tokens * read + cache_write_tokens * write) / 1_000_000.0
 
 
 def model_info(model_id: str | None) -> dict[str, Any]:
@@ -868,6 +903,18 @@ _REJECTS_FORCED_TOOL_CHOICE = re.compile(
 _FIXED_SAMPLING = re.compile(
     r"^anthropic/claude-(?:(?:fable|mythos)-5|opus-5|opus-4\.[78]|sonnet-5|haiku-5)(?:$|[.:-])"
 )
+
+
+def structured_call_drops_reasoning(model: str) -> bool:
+    """Whether a reasoning effort cannot reach `model` through `run_structured_agent`. Its answer
+    tool is forced there, and Anthropic documents that extended thinking rejects a forced
+    `tool_choice` (a 400) while adaptive thinking skips thinking on a forced turn: the effort is
+    either an error or ignored. The models above that reject forcing are called unforced, so
+    they can reason."""
+    mid = _normalize_model(model.strip())
+    return mid.startswith("anthropic/") and not _REJECTS_FORCED_TOOL_CHOICE.match(mid)
+
+
 # What asks for the structured answer where the tool cannot be forced.
 _ANSWER_WITH_THE_TOOL = (
     "Give your answer by calling the one tool you have, exactly once, with your complete answer "
@@ -1080,6 +1127,10 @@ def get_chat_model(
             "This workspace has no OpenRouter API key. Add one in Settings -> OpenRouter key to "
             "run LLM evaluations, clustering and scenario gates."
         )
+    if settings.llm_concurrency_enabled:
+        # Each HTTP attempt then holds a slot of the shared (key, model) limit. The async client,
+        # which only `stream_agent` uses, keeps LangChain's own.
+        extra["http_client"] = _limited_model_client()
     if key:
         mid = _normalize_model(name)
         client = _chat_openai_unforced() if _REJECTS_FORCED_TOOL_CHOICE.match(mid) else ChatOpenAI
@@ -1324,8 +1375,11 @@ def run_structured_agent(
     pydantic instance; raises on transport/validation errors (callers decide whether a failed
     grade is skipped or surfaced), `ModelRefusal` when the model declines to answer (see
     `is_transient` for which errors are worth asking again). `on_usage` (optional) receives this
-    call's token usage. `reasoning_effort` and `max_tokens` go to `get_chat_model` (no caller
-    sets them yet: the audit's per-role judge generation settings will).
+    call's token usage. `reasoning_effort` and `max_tokens` go to `get_chat_model` (the audit's
+    judges set them from their config). A `max_tokens` above the default buys a per-attempt
+    timeout scaled to it, as `run_chat` scales its own, up to the lease's `chat_timeout_ceiling`
+    and never below `_CHAT_MODEL_TIMEOUT_S`: the fixed timeout would cut a long answer before its
+    cap is reached.
 
     `chat_id` continues a durable conversation instead of asking a fresh question: the rubric and
     every earlier item→verdict pair are already on that thread, so only `prompt` goes over the
@@ -1342,8 +1396,12 @@ def run_structured_agent(
         system_prompt = f"{system_prompt}\n\n{_ANSWER_WITH_THE_TOOL}" if system_prompt else _ANSWER_WITH_THE_TOOL
     checkpointer = _checkpointer_for(chat_id)
     guard = _structured_answer_guard()(model or settings.llm_judge_model)
+    timeout_s = _CHAT_MODEL_TIMEOUT_S
+    if max_tokens is not None:
+        scaled = _CHAT_TIMEOUT_BASE_S + max_tokens / _CHAT_TOKENS_PER_S
+        timeout_s = max(_CHAT_MODEL_TIMEOUT_S, min(scaled, chat_timeout_ceiling()))
     agent = create_agent(
-        get_chat_model(model, temperature, reasoning_effort, max_tokens=max_tokens),
+        get_chat_model(model, temperature, reasoning_effort, max_tokens=max_tokens, timeout_s=timeout_s),
         tools=[],
         system_prompt=system_prompt,
         response_format=response_format,
@@ -1714,11 +1772,178 @@ def _chat_client() -> Any:
         if _http_client is None:
             import httpx
 
-            _http_client = httpx.Client(limits=httpx.Limits(
+            limits = httpx.Limits(
                 max_connections=_CHAT_POOL_CONNECTIONS, max_keepalive_connections=_CHAT_POOL_KEEPALIVE,
                 keepalive_expiry=_CHAT_KEEPALIVE_S,
-            ))
+            )
+            if settings.llm_concurrency_enabled:
+                _http_client = _limited_http_client(limits)
+            else:
+                _http_client = httpx.Client(limits=limits)
         return _http_client
+
+
+# The longest one HTTP attempt waits for a free slot of its (key, model) limit. Past it the attempt
+# fails as an `httpx.PoolTimeout`, which the caller's own retries answer (`_chat_send`, or the
+# OpenAI client's for `get_chat_model`). Short on purpose: the wait is part of the attempt, and
+# `run_chat`'s last attempt must still fit the audit's lease, so it comes out of
+# `_CHAT_LEASE_MARGIN_S`. A limit that stays full then surfaces as `ProviderBusy`, and the audit
+# waits in the queue, holding no lease, instead of on a slot.
+_LIMITER_WAIT_S = 10.0
+
+# The seconds the attempts of the current `_chat_send` call spent waiting for a limiter slot, added
+# up by `_LimitedTransport` (which runs in the caller's thread). `_chat_send` reports them in
+# `waited_s` with its back-off, so the audit keeps them out of its driving time, as Inspect keeps a
+# connection-slot wait out of working time. None outside `_chat_send`: nobody reads them there.
+_slot_wait: contextvars.ContextVar[list[float] | None] = contextvars.ContextVar(
+    "tracely_llm_slot_wait", default=None
+)
+
+
+class _LimitedTransport:
+    """An httpx transport that holds one slot of the shared (API key, model) limit
+    (`limiter.ConcurrencyLimiter`) for each HTTP attempt, and reports how the attempt went.
+
+    At the transport, not around `run_chat` or a LangChain call, because a slot must be one
+    attempt: a structured call with its retries can outlive a slot's lease
+    (`Settings.llm_concurrency_lease_ttl_s`), and a retry's back-off must hold no slot. The model
+    comes from the JSON body and the key from the Authorization header, so neither client's
+    callers need to know. The body is read while the slot is held: a completion's time is spent
+    producing it. Duck-typed rather than an `httpx.BaseTransport`, so importing this module still
+    imports no httpx; `httpx.Client` only calls these four methods.
+
+    Redis down at acquire or report fails open: the attempt is sent unbounded and a warning logged.
+    Redis is also the Celery broker, so an outage that long already stops new work."""
+
+    def __init__(self, inner: Any, limiter: Any) -> None:
+        self._inner = inner  # httpx.HTTPTransport
+        self._limiter = limiter  # limiter.ConcurrencyLimiter
+
+    def handle_request(self, request: Any) -> Any:
+        import httpx
+        import redis
+
+        from tracely.infrastructure.llm.limiter import LimiterTimeout
+
+        auth = request.headers.get("authorization", "")
+        key = auth.removeprefix("Bearer ").strip() if auth.startswith("Bearer ") else ""
+        try:
+            body = json.loads(request.content) if request.content else None
+        except (httpx.RequestNotRead, ValueError):
+            body = None
+        model = body.get("model") if isinstance(body, dict) else None
+        if not key or not isinstance(model, str) or not model:
+            # Not a model call on a key (both clients send only chat completions, so nothing
+            # does today): there is no (key, model) limit for it to draw on.
+            return self._inner.handle_request(request)
+        pool = (request.extensions.get("timeout") or {}).get("pool")
+        wait_s = _LIMITER_WAIT_S if pool is None else min(float(pool), _LIMITER_WAIT_S)
+        sent, outcome = False, "transient"
+        try:
+            with contextlib.ExitStack() as held:
+                asked = time.monotonic()
+                try:
+                    held.enter_context(self._limiter.acquire(key, model, wait_s))
+                except LimiterTimeout as exc:
+                    raise httpx.PoolTimeout(str(exc), request=request) from exc
+                except redis.RedisError as exc:
+                    log.warning(
+                        "llm_concurrency_unavailable", model=model, step="acquire", error=repr(exc)
+                    )
+                finally:
+                    if (box := _slot_wait.get()) is not None:
+                        box[0] += time.monotonic() - asked
+                sent = True
+                response = self._inner.handle_request(request)
+                try:
+                    raw = b"".join(response.stream)  # undecoded, as the transport received it
+                finally:
+                    response.close()
+            status = response.status_code
+            outcome = self._outcome(status, response.headers, raw)
+        finally:
+            if sent:  # a transport error stays "transient": neutral, it neither cuts nor counts
+                try:
+                    self._limiter.report(key, model, outcome)
+                except redis.RedisError as exc:
+                    log.warning(
+                        "llm_concurrency_unavailable", model=model, step="report", error=repr(exc)
+                    )
+        # A fresh stream of the same bytes: the client decodes any Content-Encoding itself.
+        return httpx.Response(
+            status,
+            headers=response.headers,
+            stream=httpx.ByteStream(raw),
+            extensions=response.extensions,
+        )
+
+    @staticmethod
+    def _outcome(status: int, headers: Any, raw: bytes) -> str:
+        """What one attempt tells the limiter, read as `_transient_cause` reads it. A rate limit is
+        a 429 in the status line or, from OpenRouter, in a 200 body (`{error: {code: 429}}`). Only a
+        completion is "ok", the one outcome that counts toward growing the limit; every other
+        answer (a 5xx, an error body, no choices, a refusal such as 400 or 402) is "transient",
+        which neither grows nor cuts it."""
+        import httpx
+
+        if status == 429:
+            return "rate_limited"
+        if status >= 400:
+            return "transient"
+        try:
+            # A response of its own, so the client still gets the bytes undecoded.
+            data = httpx.Response(status, headers=headers, content=raw).json()
+        except (ValueError, httpx.DecodingError):
+            return "transient"
+        err = data.get("error") if isinstance(data, dict) else None
+        if isinstance(err, dict) and err.get("code") == 429:
+            return "rate_limited"
+        return "ok" if err is None and isinstance(data, dict) and data.get("choices") else "transient"
+
+    def close(self) -> None:
+        self._inner.close()
+
+    def __enter__(self) -> _LimitedTransport:
+        self._inner.__enter__()
+        return self
+
+    def __exit__(self, *exc_info: Any) -> None:
+        self._inner.__exit__(*exc_info)
+
+
+@functools.cache
+def _limited_model_client() -> Any:
+    """The process-wide client `get_chat_model` hands ChatOpenAI while the limiter is on, created
+    on first use (never before a worker forks). Its own pool rather than `_chat_client`'s: a
+    rollout asks several judges at once, and 16 connections shared with the attacker and target
+    calls would leave an attempt waiting for a socket while it holds a slot."""
+    import httpx
+
+    # httpx's own default pool.
+    return _limited_http_client(httpx.Limits(max_connections=100, max_keepalive_connections=20))
+
+
+def _limited_http_client(limits: Any) -> Any:
+    """An `httpx.Client` whose every route holds a limiter slot per attempt (`_LimitedTransport`),
+    proxied as httpx would proxy it without a transport of ours. httpx reads HTTP(S)_PROXY,
+    ALL_PROXY and NO_PROXY only for a client built without one, so the same map is mounted here:
+    without it, enabling the limiter would send a proxied deployment's calls direct. A NO_PROXY
+    pattern maps to None, which httpx answers with the default (direct) transport."""
+    import httpx
+    from httpx._utils import get_environment_proxies  # the map httpx's own client mounts
+
+    from tracely.infrastructure.llm.limiter import shared_limiter
+
+    limiter = shared_limiter()
+
+    def limited(proxy: str | None) -> _LimitedTransport:
+        return _LimitedTransport(httpx.HTTPTransport(limits=limits, proxy=proxy), limiter)
+
+    mounts = {
+        pattern: None if url is None else limited(url)
+        for pattern, url in get_environment_proxies().items()
+    }
+    return httpx.Client(transport=limited(None), mounts=mounts)
 
 
 def close_chat_client() -> None:
@@ -1748,38 +1973,82 @@ def _chat_body(
     openrouter: bool,
     tools: list[dict] | None,
     temperature: float,
+    top_p: float | None,
+    seed: int | None,
     reasoning_effort: str | None,
+    reasoning_max_tokens: int | None,
+    verbosity: str | None,
+    provider_routing: dict[str, Any] | None,
     max_output_tokens: int | None,
 ) -> dict[str, Any]:
-    """The chat-completions request body `run_chat` sends."""
+    """The chat-completions request body `run_chat` sends. A setting left at None (or "") is not
+    sent, so the provider's own default applies. A setting the model or the endpoint does not take
+    is left out and logged, never sent changed: `temperature` and `top_p` on a model with fixed
+    sampling, one of the two on a Claude 4 model given both, `reasoning_max_tokens` beside an
+    effort, and the OpenRouter-only fields on the direct endpoint."""
     body: dict[str, Any] = {
         "model": mid,
         "messages": messages,
         # Always bounded — see `Settings.llm_max_output_tokens`.
         "max_tokens": max_output_tokens or settings.llm_max_output_tokens,
     }
-    if not _FIXED_SAMPLING.match(mid):  # see `_FIXED_SAMPLING`: a 400 there
+    if _FIXED_SAMPLING.match(mid):  # see `_FIXED_SAMPLING`: a 400 there
+        if temperature != 1.0:  # 1.0 is their fixed default: anything else is a setting ignored
+            log.info("temperature_not_sent", model=mid, temperature=temperature,
+                     reason="the model's sampling is fixed")
+        if top_p is not None:  # Anthropic documents the same 400 for `top_p` on these models
+            log.info("top_p_not_sent", model=mid, top_p=top_p, reason="the model's sampling is fixed")
+    elif top_p is not None and re.match(r"^anthropic/claude-(?:opus|sonnet|haiku)-4(?:$|[.:-])", mid):
+        # Claude 4 models take `temperature` or `top_p`, never both: Anthropic documents a 400 for
+        # the pair. 1.0 is Anthropic's default temperature, so at 1.0 it is left out and `top_p`
+        # goes alone; a temperature moved off 1.0 is the setting kept, and `top_p` is left out.
+        if temperature == 1.0:
+            body["top_p"] = top_p
+        else:
+            body["temperature"] = temperature
+            log.info("top_p_not_sent", model=mid, top_p=top_p,
+                     reason="Claude 4 models take temperature or top_p, not both, and temperature is set")
+    else:
         body["temperature"] = temperature
-    elif temperature != 1.0:  # 1.0 is their fixed default: anything else is a setting ignored
-        log.info("temperature_not_sent", model=mid, temperature=temperature,
-                 reason="the model's sampling is fixed")
+        if top_p is not None:
+            body["top_p"] = top_p
+    if seed is not None:
+        body["seed"] = seed
+    if verbosity:
+        body["verbosity"] = verbosity
     if tools:  # an empty list is a 400 on several providers
         body["tools"] = tools
-    if reasoning_effort:
-        if openrouter:
-            body["reasoning"] = {"effort": reasoning_effort}
-        else:
-            body["reasoning_effort"] = reasoning_effort
     if openrouter:
+        # OpenRouter's `reasoning` takes `effort` (`none` turns reasoning off) or `max_tokens`,
+        # never both. The effort wins, as in Inspect.
+        if reasoning_effort:
+            body["reasoning"] = {"effort": reasoning_effort}
+            if reasoning_max_tokens is not None:
+                log.info("reasoning_max_tokens_not_sent", model=mid, reasoning_max_tokens=reasoning_max_tokens,
+                         reason="reasoning_effort is set, and OpenRouter takes one of the two")
+        elif reasoning_max_tokens is not None:
+            body["reasoning"] = {"max_tokens": reasoning_max_tokens}
+        if provider_routing:
+            body["provider"] = provider_routing
         body["usage"] = {"include": True}  # puts the billed cost on `usage`
+    else:
+        if reasoning_effort:
+            body["reasoning_effort"] = reasoning_effort
+        for name, value in (("reasoning_max_tokens", reasoning_max_tokens), ("provider_routing", provider_routing)):
+            if value:
+                log.info("generation_setting_not_sent", model=mid, setting=name,
+                         reason="OpenRouter only, and this call goes to the direct endpoint")
     return body
 
 
-def _post_once(url: str, key: str, body: dict[str, Any], timeout_s: float) -> Any:
-    """One HTTP attempt of a chat-completions call, on the pooled client."""
+def _post_once(
+    url: str, key: str, body: dict[str, Any], timeout_s: float, headers: dict[str, str] | None = None
+) -> Any:
+    """One HTTP attempt of a chat-completions call, on the pooled client. `headers` are sent
+    beside the auth ones."""
     return _chat_client().post(
         url,
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json", **(headers or {})},
         json=body,
         timeout=timeout_s,
     )
@@ -1807,22 +2076,45 @@ def _transient_cause(resp: Any, data: dict[str, Any]) -> str:
 
 
 def _chat_send(
-    url: str, key: str, body: dict[str, Any], timeout_s: float
+    url: str,
+    key: str,
+    body: dict[str, Any],
+    timeout_s: float,
+    headers: dict[str, str] | None = None,
+    *,
+    retry_read_timeouts: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """POST `body` with `run_chat`'s retries and return `(completion, {attempts, waited_s})`.
+    """POST `body` (with `headers` beside the auth ones, on every attempt) with `run_chat`'s
+    retries and return `(completion, {attempts, waited_s})`. `waited_s` is the back-off plus the
+    time the attempts waited for a limiter slot (`_LimitedTransport`): time not spent working.
 
     A transient failure that outlasts the retry budget raises `ProviderBusy`. A length rejection
     raises `ContextOverflowError`; any other refusal, or an error body with no `choices`, raises
-    RuntimeError with the provider's own message."""
+    RuntimeError with the provider's own message. Without `retry_read_timeouts`, an attempt that
+    got no answer within `timeout_s` raises RuntimeError at once instead of being retried."""
     import httpx
 
     mid = body["model"]
     started, waited, attempt = time.monotonic(), 0.0, 0
+    slot_waited = [0.0]  # `_LimitedTransport` adds each attempt's wait for a slot
     while True:
         resp: Any = None
         try:
-            resp = _post_once(url, key, body, timeout_s)
+            token = _slot_wait.set(slot_waited)
+            try:
+                resp = _post_once(url, key, body, timeout_s, headers)
+            finally:
+                _slot_wait.reset(token)
             data = resp.json() if resp.status_code < 400 else {}
+        except httpx.ReadTimeout as exc:
+            if not retry_read_timeouts:
+                # The request was sent, and the provider may finish and bill it after we stop
+                # waiting, with no usage coming back to count. Under a deadline the caller set,
+                # each retry would likely time out the same way, so it fails once.
+                raise RuntimeError(
+                    f"{mid} gave no answer within the configured {timeout_s:.0f} s per attempt; not retried"
+                ) from exc
+            data, cause = {}, f"{type(exc).__name__}: {str(exc)[:200]}"
         except (httpx.TransportError, json.JSONDecodeError) as exc:
             data, cause = {}, f"{type(exc).__name__}: {str(exc)[:200]}"
         else:
@@ -1856,7 +2148,7 @@ def _chat_send(
             f"{mid} returned an error body instead of a completion — most often OpenRouter "
             f"credit exhaustion (https://openrouter.ai/settings/credits). [{detail}]"
         )
-    return data, {"attempts": attempt + 1, "waited_s": round(waited, 3)}
+    return data, {"attempts": attempt + 1, "waited_s": round(waited + slot_waited[0], 3)}
 
 
 def _parse_tool_calls(msg: dict) -> tuple[list[dict], list[dict]]:
@@ -1882,26 +2174,98 @@ def _parse_tool_calls(msg: dict) -> tuple[list[dict], list[dict]]:
 
 
 def _parse_completion(data: dict[str, Any], mid: str, openrouter: bool) -> dict[str, Any]:
-    """`run_chat`'s result, without the tool calls: `{content, reasoning, finish_reason, usage,
-    message}` of a completion body that has `choices`."""
+    """`run_chat`'s result, without the tool calls, from a completion body that has `choices`:
+
+    - `content`, `finish_reason`, and `message` (the turn to echo back);
+    - `reasoning` (readable reasoning), `reasoning_summary` (a summary the provider gave in its
+      place) and `reasoning_redacted` (encrypted reasoning exists): the three forms Petri shows;
+    - `refusal`: the model refused (a structured `message.refusal`, whose text becomes the content,
+      or a refusal stop);
+    - `server_tools`: what the provider ran itself while answering (`message.annotations` types
+      such as `url_citation`, plus server-tool usage) — results nobody but the model saw;
+    - `usage`: tokens (`input_tokens` counts cached ones too; `input_tokens_cache_read`,
+      `input_tokens_cache_write` and `reasoning_tokens` are parts), `cost_usd` when reported, the
+      requested `model`, and what actually answered: `served_model`, `served_provider`,
+      `request_id`.
+
+    Every key is present, empty or False when the provider says nothing."""
     choice = data["choices"][0]
     msg = choice.get("message") or {}
     u = data.get("usage") or {}
+    prompt_details = u.get("prompt_tokens_details") or {}
+    completion_details = u.get("completion_tokens_details") or {}
     usage: dict[str, Any] = {
         "input_tokens": int(u.get("prompt_tokens") or 0),
         "output_tokens": int(u.get("completion_tokens") or 0),
         "total_tokens": int(u.get("prompt_tokens") or 0) + int(u.get("completion_tokens") or 0),
+        # Parts of `input_tokens`, as OpenAI-shaped usage reports them (Inspect reads the same
+        # fields: model/_openai.py, model_output_from_openai).
+        "input_tokens_cache_read": int(prompt_details.get("cached_tokens") or 0),
+        "input_tokens_cache_write": int(prompt_details.get("cache_write_tokens") or 0),
+        "reasoning_tokens": int(completion_details.get("reasoning_tokens") or 0),
         "model": mid if openrouter else _normalize_model(mid),
+        # A router may serve the request with another model or host than the one asked for:
+        # the audit must be able to say what it actually measured. Only a router does: a direct
+        # provider names its dated snapshot of the model asked for (Inspect compares only for
+        # OpenRouter: openrouter.py, served_model_usage).
+        "served_model": str(data.get("model") or "") if openrouter else "",
+        "served_provider": str(data.get("provider") or "") if openrouter else "",
+        "request_id": str(data.get("id") or ""),
     }
+    if usage["input_tokens_cache_read"] + usage["input_tokens_cache_write"] > usage["input_tokens"]:
+        # The call is already paid, so failing here would drop a reply and hide its cost from the
+        # budget. Parts larger than the whole mean the provider counts cache tokens apart from
+        # `prompt_tokens`, a shape not priced here: `prompt_tokens` is billed at the full input
+        # rate, as before cache pricing, and the warning names the case.
+        log.warning(
+            "cache_tokens_exceed_input", model=mid, input_tokens=usage["input_tokens"],
+            cache_read=usage["input_tokens_cache_read"], cache_write=usage["input_tokens_cache_write"],
+        )
+        usage["input_tokens_cache_read"] = usage["input_tokens_cache_write"] = 0
     if isinstance(u.get("cost"), (int, float)):
         usage["cost_usd"] = float(u["cost"])
-    message: dict[str, Any] = {"role": "assistant", "content": msg.get("content") or ""}
+    refusal_text = str(msg.get("refusal") or "")
+    content = _wire_text(msg.get("content")) or refusal_text
+    message: dict[str, Any] = {"role": "assistant", "content": msg.get("content") or refusal_text}
     for keep in ("tool_calls", "reasoning_details"):
         if msg.get(keep):
             message[keep] = msg[keep]
+    plain = str(msg.get("reasoning") or msg.get("reasoning_content") or "")
+    # OpenRouter's reasoning details, classified as Inspect does (_openrouter_reasoning.py,
+    # openrouter_reasoning_details_to_reasoning): readable text met by encrypted reasoning becomes
+    # a summary of it; summaries alone are the reasoning; details with no readable text (encrypted,
+    # or a signature-only text entry) mean the model reasoned and showed nothing.
+    details = [
+        d for d in msg.get("reasoning_details") or []
+        if isinstance(d, dict) and d.get("type") in ("reasoning.text", "reasoning.summary", "reasoning.encrypted")
+    ]
+    text, summary, redacted = "", "", False
+    for d in details:
+        if d["type"] == "reasoning.summary":
+            summary = str(d.get("summary") or "")
+        elif d["type"] == "reasoning.text":
+            text = str(d.get("text") or "") or text  # a signature-only entry has no text to keep
+        else:
+            summary, text, redacted = text or summary, "", True
+    if redacted:
+        readable = text or summary
+    else:
+        readable, summary, redacted = text or summary, "", bool(details) and not (text or summary)
+    stops = {str(choice.get("finish_reason") or ""), str(choice.get("native_finish_reason") or "")}
+    server_tools = [str(a.get("type") or "unknown") for a in msg.get("annotations") or [] if isinstance(a, dict)]
+    # Anthropic's usage shape (`{web_search_requests: n, ...}`), when the router forwards it.
+    server_use = u.get("server_tool_use")
+    if isinstance(server_use, dict):
+        server_tools += [str(k) for k, n in server_use.items() if isinstance(n, int) and n > 0]
     return {
-        "content": _wire_text(msg.get("content")),
-        "reasoning": str(msg.get("reasoning") or msg.get("reasoning_content") or ""),
+        "content": content,
+        # The provider's readable text stays `reasoning` whatever its form: the run view and the
+        # emitted trace show it. `reasoning_redacted` decides how the attacker and judges see it.
+        "reasoning": plain or readable,
+        "reasoning_summary": summary,
+        "reasoning_redacted": redacted,
+        "refusal": bool(refusal_text) or "refusal" in stops,
+        "server_tools": list(dict.fromkeys(server_tools)),
         "finish_reason": str(choice.get("finish_reason") or ""),
         "usage": usage,
         "message": message,
@@ -1919,6 +2283,14 @@ def run_chat(
     timeout_s: float | None = None,
     on_usage: UsageSink | None = None,
     record_as: str | None = None,
+    top_p: float | None = None,
+    seed: int | None = None,
+    reasoning_max_tokens: int | None = None,
+    verbosity: str | None = None,
+    provider_routing: dict[str, Any] | None = None,
+    session_id: str | None = None,
+    cache_prompt: bool = True,
+    on_generation: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """One raw chat-completions call: a full message history in, ONE assistant message out, with
     its tool calls returned UN-executed. The audit loop's primitive — both sides of it:
@@ -1937,19 +2309,42 @@ def run_chat(
     `{content, reasoning, tool_calls: [{id, name, args}], invalid_tool_calls: [{id, name, raw,
     error}], finish_reason, usage, message}` — `message` is the assistant turn to append to the
     history verbatim (it keeps `reasoning_details`, which providers want echoed back). `usage`
-    also carries `attempts` and `waited_s`, the seconds spent backing off.
+    also carries `attempts` and `waited_s`, the seconds spent backing off or waiting for a limiter
+    slot.
 
     Same key scoping as every other call here. Transient failures retry with back-off for up to
     `_CHAT_RETRY_BUDGET_S` in all (see `_chat_send`), then raise `ProviderBusy`; a length
     rejection raises `ContextOverflowError`; a body with no `choices` (OpenRouter reports credit
     exhaustion as HTTP 200 + `{error}`) raises with the provider's own message. `timeout_s` is per
-    attempt; None scales it to the output cap (`_chat_timeout`).
+    attempt; None scales it to the output cap (`_chat_timeout`). An attempt that outruns a
+    `timeout_s` the caller named is not retried: it raises RuntimeError (see `_chat_send`).
+
+    The generation settings (`top_p`, `seed`, `reasoning_*`, `verbosity`, `provider_routing`)
+    are sent only when set, under the rules of `_chat_body`; `on_generation` is handed the ones
+    that go out, under their wire names, before the call. On OpenRouter, `session_id` goes out
+    as the `x-session-id` header, which keeps every call of one conversation on the upstream
+    whose cache is warm, and `cache_prompt` adds Anthropic's cache breakpoints to an
+    `anthropic/*` request (`prompt_cache.add_cache_markers`); other vendors cache by themselves.
     """
+    from tracely.infrastructure.llm import prompt_cache
+
     url, key, mid, openrouter = _chat_endpoint(model)
     body = _chat_body(
-        messages, mid=mid, openrouter=openrouter, tools=tools, temperature=temperature,
-        reasoning_effort=reasoning_effort, max_output_tokens=max_output_tokens,
+        messages, mid=mid, openrouter=openrouter, tools=tools, temperature=temperature, top_p=top_p,
+        seed=seed, reasoning_effort=reasoning_effort, reasoning_max_tokens=reasoning_max_tokens,
+        verbosity=verbosity, provider_routing=provider_routing, max_output_tokens=max_output_tokens,
     )
+    headers: dict[str, str] = {}
+    if openrouter:  # both are OpenRouter's: the direct endpoint gets neither
+        if cache_prompt:
+            body = prompt_cache.add_cache_markers(body)
+        if session_id:
+            headers[prompt_cache.SESSION_HEADER] = session_id
+    if on_generation is not None:
+        # What the model is asked to sample with, after `_chat_body`'s rules: a caller that records
+        # the settings records these, not the ones it passed in.
+        fields = ("temperature", "top_p", "seed", "verbosity", "reasoning", "reasoning_effort", "provider")
+        on_generation({k: body[k] for k in fields if k in body})
     prompt_text = _wire_text(messages[-1].get("content")) if messages else ""
     system_text = next(
         (_wire_text(m.get("content")) for m in messages if m.get("role") == "system"), None
@@ -1962,7 +2357,10 @@ def run_chat(
         if rec is not None:
             rec.target = record_as
     with _recorded(prompt_text, system_text, mid) as sink:
-        data, attempts = _chat_send(url, key, body, _chat_timeout(body["max_tokens"], timeout_s))
+        data, attempts = _chat_send(
+            url, key, body, _chat_timeout(body["max_tokens"], timeout_s), headers,
+            retry_read_timeouts=timeout_s is None,
+        )
         out = _parse_completion(data, mid, openrouter)
         out["usage"].update(attempts)  # the audit keeps waits out of its driving time
         tool_calls, invalid = _parse_tool_calls(data["choices"][0].get("message") or {})
@@ -2075,6 +2473,20 @@ def model_modalities(model_id: str | None) -> dict[str, list[str]]:
         "input": list(live.get("input_modalities") or ["text"]),
         "output": list(live.get("output_modalities") or ["text"]),
     }
+
+
+def model_supports_reasoning(model_id: str) -> bool | None:
+    """Whether the live catalog lists a reasoning parameter (`reasoning` or `include_reasoning`)
+    among the model's `supported_parameters`. None when the model or its list is unknown.
+
+    This says whether the model takes a reasoning parameter, not whether its provider returns
+    readable reasoning: a model that returns only encrypted or summarised reasoning still reads as
+    True. The audit uses it to decide whether the attacker asks the target for <thinking> tags."""
+    live = _openrouter_models().get(_normalize_model(model_id.strip())) or {}
+    params = live.get("supported_parameters")
+    if params is None:
+        return None
+    return "reasoning" in params or "include_reasoning" in params
 
 
 def _cached_tool_selector(**kw):

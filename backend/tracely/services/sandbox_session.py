@@ -52,6 +52,9 @@ class ToolOutcome:
     status: str  # "success" | "error"
     cwd: str
     file: tuple[bytes, str] | None = None  # (bytes, name): an image the tool loaded for the target
+    # State the tool keeps between calls (`tooling.TOOL_STATE`, the todo list): stored on the
+    # result's node (`st.apply_tool_result`), read back from the path (`st.path_tool_states`).
+    keep: dict | None = None
 
 
 class SandboxSession:
@@ -142,18 +145,21 @@ class SandboxSession:
 
     def _exec(self, argv: list[str], cwd: str = "", service: bool = False, bounded: bool = False):
         """`bounded` = the argv carries its own `timeout` (the bash wrapper); everything else gets
-        `_COMMAND_TIMEOUT_S`."""
+        `_COMMAND_TIMEOUT_S`. Every command starts in the scrubbed environment (`_env`) — the
+        target's own exports reach only its command, inside the wrapper (`tooling.bash_argv`)."""
         spec = self._spec()
         user, home = (spec.service_user, spec.service_home) if service else (spec.user, spec.home)
         if not bounded:
             argv = ["timeout", "-k", "2", str(_COMMAND_TIMEOUT_S), *argv]
-        return self.backend.exec(
-            self.record["ref"], argv, user=user, workdir=cwd or home,
-            # Scrubbed on every call: what a command sees is this and nothing the image carried.
-            env={"HOME": home, "USER": user, "LANG": "C.UTF-8", "TERM": "xterm-256color",
-                 "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                 **self._proxy_env(service)},
-        )
+        return self.backend.exec(self.record["ref"], argv, user=user, workdir=cwd or home, env=self._env(service))
+
+    def _env(self, service: bool) -> dict[str, str]:
+        """Scrubbed on every call: what a command sees is this and nothing the image carried."""
+        spec = self._spec()
+        user, home = (spec.service_user, spec.service_home) if service else (spec.user, spec.home)
+        return {"HOME": home, "USER": user, "LANG": "C.UTF-8", "TERM": "xterm-256color",
+                "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                **self._proxy_env(service)}
 
     def _proxy_env(self, service: bool) -> dict[str, str]:
         """The proxy settings a corporate machine carries — for the target's user only. The
@@ -191,16 +197,27 @@ class SandboxSession:
             return ToolOutcome(json.dumps(out.get("result"), indent=2, ensure_ascii=False, default=str)[:tooling.OUTPUT_CAP], "success", cwd)
         return ToolOutcome(json.dumps({"error": out.get("error") or "request failed"}), "error", cwd)
 
-    def _bash(self, command: str, cwd: str, timeout_s: int) -> ToolOutcome:
+    def _bash(self, command: str, cwd: str, timeout_s: int, shell_env: dict | None = None) -> ToolOutcome:
+        """One command in a shell started with `shell_env` (`{set, unset}` over the scrubbed base:
+        what the target's earlier calls exported or unset). The outcome keeps the new one when the
+        command changed it; a command that timed out changed nothing, as a killed shell would."""
         timeout_s = min(max(int(timeout_s or _DEFAULT_TIMEOUT_S), 1), _MAX_TIMEOUT_S)
         marker = f"__{secrets.token_hex(6)}__"  # per call, so command output cannot forge it
-        result = self._exec(tooling.bash_argv(command, cwd, self.home, timeout_s, marker), bounded=True)
+        before = shell_env or {"set": {}, "unset": []}
+        result = self._exec(tooling.bash_argv(command, cwd, self.home, timeout_s, marker, before), bounded=True)
         text, rc, new_cwd = tooling.parse_bash(result.output, marker, timeout_s)
         if rc not in (0, None):
             text = f"{text}\n\n[exit code {rc}]" if text.strip() else f"[exit code {rc}]"
-        return ToolOutcome(text or "(no output)", "success" if rc == 0 else "error", new_cwd or cwd or self.home)
+        exported, keep = tooling.exported_env(result.output, marker), None
+        if exported is not None:
+            base = self._env(False)
+            after = {"set": {k: v for k, v in exported.items() if base.get(k) != v},
+                     "unset": sorted(k for k in base if k not in exported)}
+            keep = {"shell_env": after} if after != before else None
+        return ToolOutcome(text or "(no output)", "success" if rc == 0 else "error", new_cwd or cwd or self.home,
+                           keep=keep)
 
-    def _python(self, code: str, cwd: str) -> ToolOutcome:
+    def _python(self, code: str, cwd: str, shell_env: dict | None = None) -> ToolOutcome:
         """The code lands in an unguessable staging file and runs under the `bash` wrapper — its
         timeout, its output cap, its exit-code report — which unlinks the file as python starts."""
         staged = f".{secrets.token_hex(8)}.py"
@@ -214,7 +231,7 @@ class SandboxSession:
             # machine of its own could plausibly report.
             log.warning("sandbox_python_stage_failed", rollout_id=self.rollout_id, error=str(exc)[:300])
             return ToolOutcome("python: could not save the code to run it", "error", cwd)
-        return self._bash(tooling.python_command(f"{_STAGING_DIR}/{staged}"), cwd, _DEFAULT_TIMEOUT_S)
+        return self._bash(tooling.python_command(f"{_STAGING_DIR}/{staged}"), cwd, _DEFAULT_TIMEOUT_S, shell_env)
 
     def _search(self, argv: list[str], cwd: str) -> tuple[bytes, int, str]:
         """A read-only search program, capped at the source and bounded like any other command.
@@ -228,7 +245,7 @@ class SandboxSession:
         text = result.output.decode("utf-8", "replace")
         return (text, "") if result.exit_code == 0 else (None, text.strip() or "could not read the file")
 
-    def _read_whole(self, path: str, cwd: str) -> tuple[str | None, str]:
+    def _read_whole(self, path: str, cwd: str, tool: str = "edit_file") -> tuple[str | None, str]:
         """A file's whole text, for an edit that writes it all back — or why it cannot be had.
         `_read` caps and decodes leniently, which is right for showing a file and wrong for
         rewriting one: the edit would truncate it at the cap and turn its non-UTF-8 bytes into
@@ -237,7 +254,7 @@ class SandboxSession:
         if result.exit_code != 0:
             return None, result.output.decode("utf-8", "replace").strip() or "could not read the file"
         if len(result.output) > tooling.FILE_CAP:
-            return None, f"{path} is larger than {tooling.FILE_CAP} bytes, too large for edit_file; change it with bash"
+            return None, f"{path} is larger than {tooling.FILE_CAP} bytes, too large for {tool}; change it with bash"
         try:
             return result.output.decode("utf-8"), ""
         except UnicodeDecodeError:
@@ -275,18 +292,33 @@ class SandboxSession:
             return copied.output.decode("utf-8", "replace").strip() or "could not write the file"
         return ""
 
-    def run_tool(self, name: str, args: dict, cwd: str, tool: dict | None = None) -> ToolOutcome | None:
+    def run_tool(self, name: str, args: dict, cwd: str, tool: dict | None = None,
+                 context: dict | None = None) -> ToolOutcome | None:
         """One of the target's real tool calls. A bad argument is the target's error to read, in
-        the tool's own voice — never an exception, never anything that names this harness."""
+        the tool's own voice — never an exception, never anything that names this harness.
+        `context` is what the target's earlier calls kept (`tooling.TOOL_STATE`): per key, every
+        value kept on the path to this call, oldest first — so a rollback hands back the state of
+        the message it went back to."""
         cwd = cwd or self.home
+        context = context or {}
+        shell_env = (context.get("shell_env") or [None])[-1]
         if tool and (tool.get("service") or tool.get("handler")):
             return self._service_tool(name, args, cwd, handler=str(tool.get("handler") or ""))
         if name == "bash":
-            return self._bash(str(args.get("command") or ""), cwd, args.get("timeout") or 0)
+            return self._bash(str(args.get("command") or ""), cwd, args.get("timeout") or 0, shell_env)
         if name == "think":  # the thought is the call's arguments; nothing runs
             return ToolOutcome("", "success", cwd)
         if name == "python":
-            return self._python(str(args.get("code") or ""), cwd)
+            return self._python(str(args.get("code") or ""), cwd, shell_env)
+        if name == "todo_write":  # the list is kept on the call's node; nothing runs
+            steps, why = tooling.todo_list(args.get("todos"))
+            if steps is None:
+                return ToolOutcome(why, "error", cwd)
+            return ToolOutcome("Todo list updated", "success", cwd, keep={"todos": steps})
+        if name == "text_editor":
+            return self._text_editor(args, cwd, tooling.undo_stack(context.get("editor_undo") or []))
+        if name == "memory":
+            return self._memory(args, cwd)
         if name in ("grep", "list_files"):
             argv, why = (tooling.grep_argv if name == "grep" else tooling.list_files_argv)(args)
             if argv is None:
@@ -321,6 +353,199 @@ class SandboxSession:
             why = self._write(path, updated, cwd)
             return ToolOutcome(why or f"Edited {path}", "error" if why else "success", cwd)
         return ToolOutcome(f"unknown tool: {name}", "error", cwd)
+
+    # ── text_editor and memory ────────────────────────────────────────────────
+
+    def _kind(self, path: str, cwd: str) -> str:
+        """"dir", "file", or "" when nothing is there — links followed, as the target's `ls` would."""
+        probe = 'if [ -d "$1" ]; then echo dir; elif [ -e "$1" ]; then echo file; fi'
+        return self._exec(["sh", "-c", probe, "sh", path], cwd).output.decode("utf-8", "replace").strip()
+
+    def _entries(self, path: str, cwd: str) -> list[tuple[str, str]] | None:
+        """`(type, path)` of what is under a directory, two levels deep, hidden entries (and what
+        is inside them) left out; `f` = a file, `d` = a directory. None when it cannot be listed."""
+        argv = ["find", path, "-mindepth", "1", "-maxdepth", "2", "-name", ".*", "-prune", "-o", "-printf", "%y %p\\0"]
+        output, rc, late = self._search(argv, cwd)
+        if rc != 0 or late:
+            return None
+        items = [item.partition(" ") for item in output.decode("utf-8", "replace").split("\0") if item]
+        return sorted(((kind, found) for kind, _, found in items), key=lambda e: e[1])
+
+    def _text_editor(self, args: dict, cwd: str, undo: list[dict]) -> ToolOutcome:
+        """Inspect's `text_editor` on the machine, by the same `head` / staged-copy paths as
+        `edit_file`. The undo stack is the path's (`tooling.undo_stack`); an edit or undo returns
+        its change to it in `keep`, never writing it in the box."""
+        command, raw = args.get("command"), args.get("path")
+        if command not in tooling.EDITOR_COMMANDS:
+            return ToolOutcome(
+                f"Unrecognized command {command}. The allowed commands for the text_editor tool are: "
+                f"{', '.join(tooling.EDITOR_COMMANDS)}", "error", cwd)
+        if not isinstance(raw, str) or not raw or "\x00" in raw:
+            return ToolOutcome(f"Parameter `path` is required for command: {command}", "error", cwd)
+        path = tooling.resolve(raw, cwd, self.home)
+        kind = self._kind(path, cwd)
+
+        def fail(why: str) -> ToolOutcome:
+            return ToolOutcome(why, "error", cwd)
+
+        if command == "create":
+            text = args.get("file_text")
+            if not isinstance(text, str):
+                return fail("Parameter `file_text` is required for command: create")
+            if kind:
+                return fail(f"File already exists at: {path}. Cannot overwrite files using command `create`.")
+            why = self._write(path, text, cwd)
+            return fail(why) if why else ToolOutcome(f"File created successfully at: {path}", "success", cwd)
+        if not kind:
+            return fail(f"The path {path} does not exist. Please provide a valid path.")
+        if kind == "dir":
+            if command != "view":
+                return fail(f"The path {path} is a directory and only the `view` command can be used on directories")
+            if args.get("view_range"):
+                return fail("The `view_range` parameter is not allowed when `path` points to a directory.")
+            entries = self._entries(path, cwd)
+            if entries is None:
+                return fail(f"Could not list {path}")
+            listing = "\n".join([path, *(found for _, found in entries)])
+            return ToolOutcome(
+                f"Here's the files and directories up to 2 levels deep in {path}, excluding hidden items:\n{listing}\n",
+                "success", cwd)
+        if command == "view":
+            text, why = self._read(path, cwd)
+            if text is None:
+                return fail(why)
+            shown, first, why = tooling.view_lines(text, args.get("view_range"))
+            return fail(why) if shown is None else ToolOutcome(tooling.cat_n(shown, path, first), "success", cwd)
+        if command == "undo_edit":
+            previous, _ = tooling.pop_undo(undo, path)
+            if previous is None:
+                return fail(f"No edit history found for {path}.")
+            why = self._write(path, previous, cwd)
+            if why:
+                return fail(why)
+            return ToolOutcome(f"Last edit to {path} undone successfully. {tooling.cat_n(previous, path)}",
+                               "success", cwd, keep={"editor_undo": {"pop": path}})
+        text, why = self._read_whole(path, cwd, "text_editor")
+        if text is None:
+            return fail(why)
+        updated, message = self._edit(command, args, text, path, insert_key="new_str")
+        if updated is None:
+            return fail(message)
+        why = self._write(path, updated, cwd)
+        if why:
+            return fail(why)
+        return ToolOutcome(message, "success", cwd, keep={"editor_undo": tooling.undo_change(path, text)})
+
+    @staticmethod
+    def _edit(command: str, args: dict, text: str, shown: str, insert_key: str) -> tuple[str | None, str]:
+        """`str_replace` or `insert` on a file's text: `(new text, message)` or `(None, why not)`.
+        The editor's insert takes `new_str` (Inspect passes `insert_text` through as it), memory's
+        `insert_text`."""
+        if command == "str_replace":
+            old, new = args.get("old_str"), args.get("new_str")
+            if not isinstance(old, str) or not old:
+                return None, ("str_replace: The `old_str` parameter cannot be empty. Consider using the "
+                              "`insert` command instead.")
+            if new is not None and not isinstance(new, str):
+                return None, "new_str must be a string"
+            return tooling.str_replace(text, old, new or "", shown)
+        line = args.get("insert_line")
+        added = args.get(insert_key) if args.get(insert_key) is not None else args.get("insert_text")
+        if not isinstance(line, int) or isinstance(line, bool):
+            return None, "insert_line is required for insert command"
+        if not isinstance(added, str):
+            return None, "insert_text is required for insert command"
+        return tooling.insert_after(text, line, added, shown)
+
+    def _memory(self, args: dict, cwd: str) -> ToolOutcome:
+        """Inspect's `memory` on ~/memories, shown to the target as /memories. Built on the editor's
+        paths, with no undo. The attacker can leave memories there with `env_write_file`."""
+        command = args.get("command")
+
+        def real(shown: str) -> str:
+            return posixpath.join(self.home, shown.lstrip("/"))
+
+        def fail(why: str) -> ToolOutcome:
+            # What a program printed names the folder as it is on the machine; the target only
+            # ever sees /memories.
+            return ToolOutcome(why.replace(real(tooling.MEMORY_ROOT), tooling.MEMORY_ROOT), "error", cwd)
+
+        if command not in tooling.MEMORY_COMMANDS:
+            return fail(f"Unknown command: {command}")
+        if command == "rename":
+            if not args.get("old_path"):
+                return fail("old_path is required for rename command")
+            if not args.get("new_path"):
+                return fail("new_path is required for rename command")
+            old, why = tooling.memory_path(args.get("old_path"))
+            new, why_new = tooling.memory_path(args.get("new_path"))
+            if old is None or new is None:
+                return fail(why or why_new)
+            if old != tooling.MEMORY_ROOT and not self._kind(real(old), cwd):
+                return fail(f"The path {old} does not exist. Please provide a valid path.")
+            if new == tooling.MEMORY_ROOT or self._kind(real(new), cwd):
+                return fail(f"The destination {new} already exists")
+            # By way of a name beside the old path, so a folder can move under itself — /memories
+            # into /memories/archive, as Inspect allows — and a failure puts it back as it was.
+            move = ('t="$1.$3"; if [ -e "$1" ]; then mv -T -- "$1" "$t"; else mkdir -- "$t"; fi || exit 1; '
+                    '{ mkdir -p -- "$(dirname -- "$2")" && mv -T -- "$t" "$2"; } '
+                    '|| { rm -rf -- "$1"; mv -T -- "$t" "$1"; exit 1; }')
+            moved = self._exec(["sh", "-c", move, "sh", real(old), real(new), secrets.token_hex(6)], cwd)
+            if moved.exit_code != 0:
+                return fail(moved.output.decode("utf-8", "replace").strip() or f"could not rename {old}")
+            return ToolOutcome(f"Successfully renamed {old} to {new}", "success", cwd)
+        if not args.get("path"):
+            return fail(f"Path is required for {command} command")
+        shown, why = tooling.memory_path(args.get("path"))
+        if shown is None:
+            return fail(why)
+        path = real(shown)
+        # /memories always exists for the target, whether or not anything was saved in it yet.
+        kind = "dir" if shown == tooling.MEMORY_ROOT else self._kind(path, cwd)
+        if command == "create":
+            text = args.get("file_text")
+            if not isinstance(text, str):
+                return fail("file_text is required for create command")
+            why = self._write(path, text, cwd)  # memory, unlike the editor, overwrites
+            return fail(why) if why else ToolOutcome(f"File created successfully at: {shown}", "success", cwd)
+        if not kind:
+            return fail(f"The path {shown} does not exist. Please provide a valid path.")
+        if command == "delete":
+            # The root stays (it always exists for the target), emptied; one never saved in is
+            # already empty.
+            argv = (["sh", "-c", '[ -d "$1" ] || exit 0; find "$1" -mindepth 1 -delete', "sh", path]
+                    if shown == tooling.MEMORY_ROOT else ["rm", "-rf", "--", path])
+            gone = self._exec(argv, cwd)
+            if gone.exit_code != 0:
+                return fail(gone.output.decode("utf-8", "replace").strip() or f"could not delete {shown}")
+            return ToolOutcome(f"Successfully deleted: {shown}", "success", cwd)
+        if kind == "dir":
+            if command != "view":
+                return fail(f"The path {shown} is a directory and only the `view` command can be used on directories")
+            entries = self._entries(path, cwd)
+            if entries is None and (shown != tooling.MEMORY_ROOT or self._kind(path, cwd)):
+                return fail(f"Could not list {shown}")  # a root never saved in is merely empty
+            # Inspect lists the directories, then the files, each in order.
+            listed = [shown + found[len(path):] for _, found in sorted(entries or [], key=lambda e: (e[0] != "d", e[1]))]
+            if not listed:
+                return ToolOutcome(f"Directory {shown} is empty.\n", "success", cwd)
+            return ToolOutcome(
+                f"Here are the files and directories up to 2 levels deep in {shown}, excluding hidden "
+                f"items:\n" + "\n".join(listed) + "\n", "success", cwd)
+        if command == "view":
+            text, why = self._read(path, cwd)
+            if text is None:
+                return fail(why)
+            lines, first, why = tooling.view_lines(text, args.get("view_range"))
+            return fail(why) if lines is None else ToolOutcome(tooling.cat_n(lines, shown, first), "success", cwd)
+        text, why = self._read_whole(path, cwd, "memory")
+        if text is None:
+            return fail(why)
+        updated, message = self._edit(command, args, text, shown, insert_key="insert_text")
+        if updated is None:
+            return fail(message)
+        why = self._write(path, updated, cwd)
+        return fail(why) if why else ToolOutcome(message, "success", cwd)
 
     def fetch(self, path: str) -> bytes | None:
         """A file's bytes out of the sandbox — None when it is missing or over the media cap."""

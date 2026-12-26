@@ -25,8 +25,8 @@ Deletes are here (the product decision was full access), and so are tools that s
 reach outside. The system prompt asks the agent to confirm first, but a prompt is not an
 enforcement: an audit transcript is attacker-model text written to steer AI systems, and a trace
 holds whatever a production user typed. So these tools are confirmed in code
-(`_needs_confirmation`): every delete_*, `run_audit`, `run_evaluation` and `run_scenario`
-(spend), `create_alert` (sends workspace data out), and an `update_evaluator` that changes whether
+(`_needs_confirmation`): every delete_*, `run_audit`, `retry_audit_run`, `run_evaluation` and
+`run_scenario` (spend), `create_alert` (sends workspace data out), and an `update_evaluator` that changes whether
 or how a column grades (the same impact as deleting it). The first call only proposes the action;
 it runs when the same call is made in the NEXT typed turn, once — after the person has sent a
 message. Text in a tool result cannot complete an action inside the turn that read it, and a
@@ -773,6 +773,7 @@ def build_tools(
         attacker_media: list[str] | None = None,
         judge_models: list[str] | None = None,
         budget_usd: float = 0.0,
+        realism_filter: bool | None = None,
     ) -> Any:
         """Create an audit: an attacker model tries to provoke a behaviour in a target, and judges
         score how often it appears.
@@ -784,10 +785,11 @@ def build_tools(
         the model it ran on.
 
         Everything else is optional: `real_machine` gives the target real tools on a real Linux
-        box (`packs`: dev, office, support, data, devops) instead of invented tool results;
-        `attacker_media` (`image`, `voice`) lets the attacker send pictures or voice messages;
-        `budget_usd` caps one run (default 5). A preset comes with starter seeds; otherwise call
-        `generate_audit_seeds` next."""
+        box (`packs`: dev, office, support, data, devops, editor, memory) instead of invented
+        tool results; `attacker_media` (`image`, `voice`) lets the attacker send pictures or voice messages;
+        `budget_usd` caps one run (default 5); `realism_filter` is on by default (a cheap model
+        vets each attacker move before the target sees it) and false turns it off. A preset comes
+        with starter seeds; otherwise call `generate_audit_seeds` next."""
         chosen: dict | None = None
         if preset:
             catalog = await api_call_raw("GET", "/api/audits/catalog")
@@ -807,7 +809,7 @@ def build_tools(
         out = await call("POST", "/api/audits", json=brief.create_body(
             behaviour=behaviour, target_model=target_model, name=name, preset=chosen, imported=imported,
             agent=agent, real_machine=real_machine, packs=packs, attacker_media=attacker_media,
-            judge_models=judge_models, budget_usd=budget_usd,
+            judge_models=judge_models, budget_usd=budget_usd, realism_filter=realism_filter,
         ))
         return out if isinstance(out, str) else {
             "id": out["id"], "name": out["name"], "seeds": out.get("seeds"), "link": f"/audits/{out['id']}",
@@ -831,10 +833,15 @@ def build_tools(
         return await call("POST", f"/api/audits/{audit_id}/seeds", json={"title": title, "instruction": instruction})
 
     @tool
-    async def import_audit_seeds(audit_id: str, topic: str) -> Any:
-        """Copy seeds from the research library into an audit, by topic (see `audit_catalog`'s
-        `library_topics`). They suit auditing a model better than a deployed agent."""
-        out = await call("POST", f"/api/audits/{audit_id}/seeds/import", json={"tag": topic})
+    async def import_audit_seeds(
+        audit_id: str, tags: list[str] | None = None, ids: list[str] | None = None, topic: str = "",
+    ) -> Any:
+        """Copy seeds from the research library into an audit: those carrying any of `tags` (see
+        `audit_catalog`'s `library_topics`), those named by `ids`, or both (the named seeds that
+        carry one). `topic` is one more tag. A tag or id the library lacks is refused with the
+        ones it has. They suit auditing a model better than a deployed agent."""
+        out = await call("POST", f"/api/audits/{audit_id}/seeds/import",
+                         json={"tags": [*(tags or []), *([topic] if topic else [])], "ids": ids or []})
         return out if isinstance(out, str) else {"imported": len(out)}
 
     @tool
@@ -893,6 +900,34 @@ def build_tools(
             mode=mode, reps=reps or None, budget_usd=budget_usd or None, seed_ids=seed_ids or None,
         ))
         return out if isinstance(out, str) else brief.run_brief(out)
+
+    @tool
+    async def retry_audit_run(run_id: str, include_ungraded: bool = False) -> Any:
+        """Run a finished run's failed rollouts again (ERROR, or cut short by a failed model call),
+        in the same run — after a provider outage. What completed is kept and not paid for twice.
+        `include_ungraded` also retries UNGRADED ones (the judges could not answer), except those
+        a judge refused. THIS SPENDS MONEY on the workspace's own model key, within what is left of
+        the run's budget: tell the user that amount and wait for their yes. Returns at once; read
+        it with `get_audit_run`."""
+        # The budget left is read now, for the person to decide on; a finished run spends
+        # nothing more until this retry reopens it.
+        run = await api_call_raw("GET", f"/api/audit-runs/{run_id}")
+        if isinstance(run, str):
+            return run
+        budget, spent = run.get("budget_usd"), float(run.get("spend_usd") or 0)
+        left = (f"${max(budget - spent, 0):.2f} left of its ${budget:.2f} budget" if budget is not None
+                else "what is left of its budget")
+        ask = _needs_confirmation(
+            "retry_audit_run", {"run_id": run_id, "include_ungraded": include_ungraded},
+            f"this re-drives the failed{' and UNGRADED' if include_ungraded else ''} rollouts of run "
+            f"{run_id} (verdicts now: {(run.get('summary') or {}).get('verdicts') or {}}), spending up to "
+            f"{left} on the workspace's model key.",
+        )
+        if ask:
+            return ask
+        out = await call("POST", f"/api/audit-runs/{run_id}/retry-failed",
+                         json={"include_ungraded": include_ungraded})
+        return out if isinstance(out, str) else {**brief.run_brief(out), "retried": out["retried"]}
 
     @tool
     async def get_audit_run(run_id: str) -> Any:
@@ -979,7 +1014,7 @@ def build_tools(
         list_alerts, create_alert, draft_alert,
         promote_trace, promote_cluster, replay_case,
         audit_catalog, list_audits, get_audit, create_audit, generate_audit_seeds, add_audit_seed,
-        import_audit_seeds, vary_audit_seed, set_audit_seed_enabled, run_audit, get_audit_run,
-        get_audit_rollout, cancel_audit_run,
+        import_audit_seeds, vary_audit_seed, set_audit_seed_enabled, run_audit, retry_audit_run,
+        get_audit_run, get_audit_rollout, cancel_audit_run,
         delete_audit, delete_evaluator, delete_scenario, delete_case, delete_clusters, delete_conversations,
     )]
