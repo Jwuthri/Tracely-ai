@@ -88,3 +88,33 @@ async def trend_versions(days: int = 14, project_id: str = Depends(get_project_i
 
     rows = await run_in_threadpool(registry)
     return {"project_id": project_id, "versions": rows}
+
+
+@router.get("/trends/version-metrics")
+async def compare_versions(
+    agent_id: str, days: int = 14, project_id: str = Depends(get_project_id)
+) -> list[dict]:
+    """Only versions seen on traces in this window, regardless of registration date."""
+    days = max(1, min(days, 90))
+
+    def registry():
+        with SyncSessionLocal() as s:
+            if not repo.agent_in_project(s, project_id, agent_id):
+                return {}, {}
+            return repo.agent_version_labels(s, agent_id), repo.recent_gate_candidates(
+                s, project_id, agent_id, days
+            )
+
+    labels, gates = await run_in_threadpool(registry)
+    if not labels:
+        return []
+    advisory = await advisory_score_names(project_id)
+    rows = await async_reader.version_metrics(project_id, agent_id, days, advisory, list(gates))
+    result = []
+    for row in rows:
+        if row["version_id"] not in labels:
+            continue
+        matches = set(row.pop("candidates") or [])
+        gate = next((g for trace_id, g in gates.items() if trace_id in matches), None)
+        result.append({**row, "version": labels[row["version_id"]], "gate": gate})
+    return result

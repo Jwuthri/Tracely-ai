@@ -4,8 +4,8 @@ import { EvalCostPanel } from "@/app/components/EvalCostPanel";
 import { MetaAnalysisPanel } from "@/app/components/MetaAnalysisPanel";
 import { getOps, getTrends } from "@/app/lib/api";
 import { DOCS_URL } from "@/app/lib/site";
-import { getAgentMetrics, getVersionHistory } from "@/app/lib/trends";
-import { Compare } from "./Compare";
+import { getAgentMetrics, getVersionHistory, getVersionMetrics } from "@/app/lib/trends";
+import { Compare, CompareRangeLink } from "./Compare";
 import { Explorer } from "./Explorer";
 import { Breakdown } from "./Breakdown";
 import { GateSummary, Workspace } from "./Overview";
@@ -15,12 +15,15 @@ export const metadata = { title: "Trends" };
 const views = ["Overview", "Performance", "Costs", "Compare", "Analysis"];
 const ranges = [7, 14, 30, 90];
 
+type Query = { view?: string; days?: string; mode?: string; agent?: string; a?: string; b?: string };
+
 export default async function TrendsPage({ searchParams }: {
-  searchParams: Promise<{ view?: string; days?: string }>;
+  searchParams: Promise<Query>;
 }) {
   const query = await searchParams;
   const view = views.find(v => v.toLowerCase() === query.view) ?? views[0];
   const days = ranges.find(d => String(d) === query.days) ?? 14;
+  const RangeLink = view === "Compare" ? CompareRangeLink : Link;
   const link = (v: string, d: number) => `/trends?view=${v.toLowerCase()}&days=${d}`;
 
   return (
@@ -29,11 +32,11 @@ export default async function TrendsPage({ searchParams }: {
         {view !== "Analysis" && (
           <nav aria-label="Time range" className="flex rounded-lg border border-line bg-ink-900 p-1 text-[13px] font-medium tabular-nums">
             {ranges.map(d => (
-              <Link key={d} prefetch={false} scroll={false} href={link(view, d)} aria-label={`Last ${d} days`}
+              <RangeLink key={d} prefetch={false} scroll={false} href={link(view, d)} aria-label={`Last ${d} days`}
                 aria-current={days === d ? "true" : undefined}
                 className={`rounded-md px-3 py-1.5 transition-colors ${days === d ? "bg-ink-600 text-fg shadow-sm" : "text-fg-muted hover:text-fg"}`}>
                 {d}d
-              </Link>
+              </RangeLink>
             ))}
           </nav>
         )}
@@ -47,18 +50,24 @@ export default async function TrendsPage({ searchParams }: {
         ))}
       </nav>
       {view === "Analysis" ? <MetaAnalysisPanel /> : (
-        <Dashboard key={view === "Compare" ? view : view + days} view={view} days={days} wider={link(view, 90)} />
+        <Dashboard query={query} key={view === "Compare" ? view : view + days} view={view} days={days} wider={link(view, 90)} />
       )}
     </div>
   );
 }
 
-async function Dashboard({ view, days, wider }: { view: string; days: number; wider: string }) {
+async function Dashboard({ query, view, days, wider }: { query: Query; view: string; days: number; wider: string }) {
   const overview = view === "Overview";
   const costs = view === "Costs";
   const now = new Date().toISOString();
   if (view === "Compare") {
-    return <Compare agents={await getAgentMetrics(days)} now={now} days={days} />;
+    const agents = await getAgentMetrics(days);
+    const agentId = query.mode === "versions" ? query.agent || agents[0]?.agent_id || "" : undefined;
+    const versions = agents.some(a => a.agent_id === agentId) && agentId
+      ? await getVersionMetrics(agentId, days) : [];
+    return <Compare key={JSON.stringify([days, agentId, query.a, query.b])}
+      agents={agents} now={now} days={days} agentId={agentId} versions={versions}
+      initialA={query.a} initialB={query.b} />;
   }
   const [trends, ops, history] = await Promise.all([
     overview ? getTrends(days) : null,
