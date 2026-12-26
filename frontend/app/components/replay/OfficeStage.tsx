@@ -7,7 +7,7 @@ import { alarmAt, breakPlan, librarySkills, narrate, phoneStateAt, poseAt, stati
 import { useOfficeSounds, verdictJingle } from "./sounds";
 import { IconActivity, IconBook, IconBolt, IconLayers, IconPlay, IconX } from "../icons";
 import { OfficeCanvas } from "./fleet/OfficeCanvas";
-import { accent, activity, studioLayout, type StudioPose } from "./fleet/frame";
+import { accent, activity, speakerAt, studioLayout, type StudioPose } from "./fleet/frame";
 import styles from "./fleet/office.module.css";
 import { fmtMs, isContainer, isCustomer, OFFICE_PACING, orderActors, realMsAt, toPlayEvents, type PlayEvent, type ReplayActor, type ReplayEvent } from "./timeline";
 import { usePlayClock } from "./useClock";
@@ -179,7 +179,10 @@ export function OfficeStage({ threadId, src, verdict = null, shared = false }: {
     }
     return cur ?? last;
   }, [events, t, alarm, done]);
-  const lead = narrated?.actor ?? staff.find(a => poses.get(a.id)?.working)?.id;
+  // A trace recorded as one enclosing turn may only have an answer on that
+  // envelope. Keep it attached to its author when playback stops.
+  const lead = narrated?.actor ?? staff.find(a => poses.get(a.id)?.working)?.id
+    ?? staff.find(a => poses.get(a.id)?.bubble)?.id;
   const handoff = narrated?.delegate_to && t < narrated.pt + narrated.pdur && !alarm
     ? `${nameOf(narrated.actor)} → ${nameOf(narrated.delegate_to)}`
     : null;
@@ -257,8 +260,14 @@ export function OfficeStage({ threadId, src, verdict = null, shared = false }: {
 
           {scene ? (
             <OfficeCanvas actors={actors} layout={layout} onPick={pick} skills={skills} tools={tools}
+              onRead={id => {
+                clock.setPlaying(false);
+                if (sel?.id !== id) pick("agent", id);
+                inspector.current?.scrollIntoView({ block: "nearest" });
+              }}
               onReady={onReady} onFail={onFail} reset={reset}
-              frame={{ poses, events, t, playing: clock.playing, followId: follow ? lead : undefined,
+              frame={{ poses, events, t, playing: clock.playing, speakerId: speakerAt(poses, lead, done),
+                followId: follow ? lead : undefined,
                 selectedId: sel?.id, alarmId: alarm?.actor, pong: pongOn }} />
           ) : (
             <div className={styles.activity}>

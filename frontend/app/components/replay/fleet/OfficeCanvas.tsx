@@ -6,13 +6,14 @@ import { accent, activity, type Frame } from "./frame";
 import type { createOffice } from "./render";
 import styles from "./office.module.css";
 
-export function OfficeCanvas({ actors, layout, frame, onPick, skills, tools, onReady, onFail, reset }: {
+export function OfficeCanvas({ actors, layout, frame, onPick, onRead, skills, tools, onReady, onFail, reset }: {
   actors: ReplayActor[];
   layout: OfficeLayout;
   frame: Frame;
   skills: string[];
   tools: { name: string; used: boolean }[];
   onPick: (kind: "agent" | "skill" | "tool", id: string) => void;
+  onRead: (id: string) => void;
   onReady: () => void;
   onFail: () => void;
   reset: number;
@@ -114,7 +115,8 @@ export function OfficeCanvas({ actors, layout, frame, onPick, skills, tools, onR
       })}
       {actors.map((actor, i) => {
         const p = frame.poses.get(actor.id)!;
-        const active = actor.id === frame.selectedId || p.working;
+        const speaking = actor.id === frame.speakerId;
+        const active = speaking || actor.id === frame.selectedId || p.working;
         const tint = actor.id === frame.alarmId ? "#ff91a1" : accent(actor, i);
         const b = p.bubble;
         const text = b ? b.text + (b.type === "chip" && b.sub ? " → " + b.sub : "") : "";
@@ -122,12 +124,22 @@ export function OfficeCanvas({ actors, layout, frame, onPick, skills, tools, onR
           <button key={actor.id} ref={el => {
             if (el) labels.current.set(actor.id, el);
             else labels.current.delete(actor.id);
-          }} className={styles.tag} data-active={active}
+          }} className={styles.tag} data-active={active} data-speaking={speaking}
             style={{ color: tint, visibility: ready ? "visible" : "hidden" }}
             aria-pressed={actor.id === frame.selectedId}
-            aria-label={`Inspect ${actor.name}, ${activity(p)}`} title={`${actor.name} · ${activity(p)}\n${text}`}
-            onClick={() => { setMenu(null); onPick("agent", actor.id); }}>
-            <span>{actor.name}</span>
+            aria-label={`Inspect ${actor.name}, ${activity(p)}`}
+            title={speaking ? "Pause and read the full message" : `${actor.name} · ${activity(p)}\n${text}`}
+            onClick={e => {
+              setMenu(null);
+              if (speaking && (e.detail === 0 || (e.target as Element).closest("[data-kind]"))) onRead(actor.id);
+              else onPick("agent", actor.id);
+            }}>
+            <span className={styles.name}>{actor.name}</span>
+            {speaking && b && (
+              <span className={styles.bubble} data-kind={b.type} aria-hidden="true">
+                <span dir="auto">{b.text}</span>
+              </span>
+            )}
           </button>
         );
       })}

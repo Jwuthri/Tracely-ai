@@ -8,11 +8,27 @@ export type Frame = {
   events: PlayEvent[];
   t: number;
   playing: boolean;
+  speakerId?: string;
   followId?: string;
   selectedId?: string;
   alarmId?: string;
   pong: boolean;
 };
+
+// Use the same speaker as the caption. A pause or a seek must always show the
+// same words, including the last reply once playback has finished.
+export function speakerAt(poses: Map<string, StudioPose>, lead: string | undefined, done: boolean) {
+  const bubble = lead && poses.get(lead)?.bubble;
+  if (!bubble || (bubble.faded && !done)) return;
+  if (bubble.type === "speech" || bubble.type === "thought") return lead;
+}
+
+// Leave room for three lines, a tail and the nameplate. Near the top of the
+// camera frame use the wider side of the robot instead of covering its face.
+export function bubbleSide(x: number, y: number, width: number) {
+  if (y >= (width < 540 ? 110 : 126)) return "above";
+  return x > width / 2 ? "left" : "right";
+}
 
 export function accent(actor: ReplayActor, index: number) {
   const colors = ["#60eaf2", "#b69aff", "#73edb4", "#ff96b4", "#85baff", "#ff925c"];

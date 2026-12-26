@@ -52,7 +52,7 @@
   padding: 3px 7px;
   white-space: nowrap;
 }
-.tag span { display: block; overflow: hidden; text-overflow: ellipsis }
+.name { display: block; overflow: hidden; text-overflow: ellipsis }
 .tag::after {
   content: "";
   position: absolute;
@@ -66,8 +66,76 @@
   border-color: currentColor;
   z-index: 2;
 }
-.tag:hover, .tag:focus-visible { max-width: none; z-index: 3 }
+.tag:not([data-speaking="true"]):is(:hover, :focus-visible) { max-width: none; z-index: 3 }
 .tag[aria-pressed="true"] { outline: 2px solid white; outline-offset: 1px }
+.tag[data-speaking="true"] {
+  z-index: 3;
+  background: #11192e;
+  box-shadow: 0 2px 12px #070c21a6;
+}
+.bubble {
+  --paper: #f8fbff;
+  position: absolute;
+  width: max-content;
+  max-width: min(272px, calc(var(--space-left) + var(--space-right)));
+  padding: 10px 14px;
+  border-radius: 15px;
+  background: var(--paper);
+  color: #121b33;
+  font: 600 14px/19px var(--font-sans), sans-serif;
+  text-align: start;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  box-shadow: 0 4px 18px #04082055, 0 1px 3px #04082033;
+  cursor: pointer;
+}
+.bubble > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.bubble[data-kind="thought"] {
+  --paper: #eee9ff;
+  color: #4a347d;
+  font-style: italic;
+  border-radius: 22px;
+}
+.bubble::before {
+  content: "";
+  position: absolute;
+  background: var(--paper);
+  width: 12px;
+  height: 12px;
+  rotate: 45deg;
+}
+.bubble[data-kind="thought"]::before { border-radius: 50% }
+.tag[data-side="above"] .bubble {
+  bottom: calc(100% + 12px);
+  left: 50%;
+  /* Shift only the paper at a wall. The tail stays over the nameplate. */
+  --shift: clamp(calc(-1 * var(--space-left)), -50%, calc(var(--space-right) - 100%));
+  translate: var(--shift) 0;
+}
+.tag[data-side="above"] .bubble::before {
+  bottom: -5px;
+  left: calc(-1 * var(--shift) - 6px);
+}
+.tag:is([data-side="left"], [data-side="right"]) .bubble {
+  top: -4px;
+  border-radius: 11px;
+}
+.tag:is([data-side="left"], [data-side="right"]) .bubble::before { top: 9px }
+.tag[data-side="left"] .bubble {
+  right: calc(100% + 13px);
+  max-width: min(272px, calc(var(--space-left) - 50% - 14px));
+}
+.tag[data-side="left"] .bubble::before { right: -5px }
+.tag[data-side="right"] .bubble {
+  left: calc(100% + 13px);
+  max-width: min(272px, calc(var(--space-right) - 50% - 14px));
+}
+.tag[data-side="right"] .bubble::before { left: -5px }
 .toolbar, .transport {
   display: flex;
   flex-wrap: wrap;
@@ -148,9 +216,11 @@
   .aside { height: auto; min-height: 0; max-height: 430px }
 }
 @container (max-width: 540px) {
+  .world { min-height: 326px }
   .toolbar, .transport { gap: 3px; padding: 8px }
   .toolbar button, .transport button { padding: 6px; font-size: 11px }
   .tag { max-width: 72px; font-size: 10px; padding: 2px 4px }
+  .bubble { padding: 8px 10px; font-size: 13px; line-height: 17px }
   .tag[data-active="false"]:not(:focus-visible,:hover) { opacity: 0.78; max-width: 53px }
   .caption { padding: 8px; flex-wrap: wrap }
 }

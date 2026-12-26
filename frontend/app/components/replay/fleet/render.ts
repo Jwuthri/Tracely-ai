@@ -1,7 +1,7 @@
 import * as T from "three";
 import type { OfficeLayout } from "../office";
 import { isCustomer, type ReplayActor } from "../timeline";
-import { accent, type Frame } from "./frame";
+import { accent, bubbleSide, type Frame } from "./frame";
 import { models, type Kit } from "./models";
 import { studio, worldX, worldZ } from "./studio";
 
@@ -20,6 +20,7 @@ function robot(k: Kit, tint: string, guest: boolean, scale: number) {
   const head = group(body, 0, 1.43, 0);
   shell(head, white, 0, 0, 0, 1.23, 0.99, 0.98);
   shell(head, "#101c34", 0, 0, 0.41, 1.08, 0.72, 0.34);
+  const mouth = strip(head, tint, 0, -0.19, 0.59, 0.23, 0.06, 0.06);
   if (guest) {
     drum(head, tint, 0, 0.49, 0, 1.57, 0.1, 1.57);
     drum(head, tint, 0, 0.63, 0, 1.08, 0.26, 1.08);
@@ -35,7 +36,7 @@ function robot(k: Kit, tint: string, guest: boolean, scale: number) {
     const foot = shell(body, ink, d * 0.23, 0.22, 0.08, 0.37, 0.33, 0.55);
     return { d, eye, hand, foot };
   });
-  return { base, halo, body, head, sides, tint, guest, scale };
+  return { base, halo, body, head, mouth, sides, tint, guest, scale };
 }
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
@@ -132,9 +133,10 @@ export function createOffice(canvas: HTMLCanvasElement, actors: ReplayActor[], l
       button.style.transform = `translate(${width * (1 + projected.x) / 2}px,${height * (1 - projected.y) / 2}px) translate(-50%, -100%)`;
     }
     let occupied = 0;
-    for (const { actor, base, body, head, sides, halo, tint, scale, guest } of bots) {
+    for (const { actor, base, body, head, mouth, sides, halo, tint, scale, guest } of bots) {
       const p = poses.get(actor.id)!;
-      const active = p.working || actor.id === selectedId || actor.id === alarmId;
+      const speaking = actor.id === frame.speakerId;
+      const active = speaking || p.working || actor.id === selectedId || actor.id === alarmId;
       const x = worldX(p.x), z = worldZ(p.y);
       const pos = base.position;
       pos.set(ease(pos.x, x), 0, ease(pos.z, z));
@@ -146,6 +148,10 @@ export function createOffice(canvas: HTMLCanvasElement, actors: ReplayActor[], l
       head.rotation.x = -0.22;
       head.rotation.z = p.working ? Math.sin(t / 180) * 0.1 : 0;
       const color = actor.id === alarmId || (guest && p.mood === "grumpy") ? "#ff6377" : tint;
+      if (speaking && p.bubble?.type === "speech" && p.working) {
+        mouth.userData.tint.set(color);
+        mouth.scale.set(0.24, 0.06 + Math.abs(wave) * 0.10, 0.06);
+      } else mouth.scale.setScalar(0);
       for (const { d, eye, hand, foot } of sides) {
         eye.userData.tint.set(color);
         eye.rotation.z = p.mood === "grumpy" ? d * 0.45 : 0;
@@ -168,6 +174,11 @@ export function createOffice(canvas: HTMLCanvasElement, actors: ReplayActor[], l
       anchor.x = clamp(left, radius, width - radius);
       anchor.y = Math.max(24, top);
       anchor.radius = radius;
+      if (speaking) {
+        label.dataset.side = bubbleSide(anchor.x, anchor.y, width);
+        label.style.setProperty("--space-left", `${anchor.x - 10}px`);
+        label.style.setProperty("--space-right", `${width - anchor.x - 10}px`);
+      }
       let crowded = width < 540 && !active;
       for (let i = 0; i < occupied; i++) {
         const other = anchors[i];
