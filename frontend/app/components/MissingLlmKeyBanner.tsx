@@ -7,7 +7,7 @@ import Link from "next/link";
 export function MissingLlmKeyBanner({ configured }: { configured: boolean }) {
   if (configured) return null;
   return (
-    <div className="mx-auto w-full max-w-[1240px] px-8 pt-6">
+    <div className="mx-auto w-full max-w-[1240px] px-4 pt-4 sm:px-6 lg:px-8">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border border-warn/30 bg-warn/10 px-4 py-3 text-[13px] text-warn">
         <span className="font-semibold">No OpenRouter key</span>
         <span className="text-fg-muted">

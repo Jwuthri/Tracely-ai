@@ -23,11 +23,8 @@ export const SelectContext = createContext<SelectView>({
   enabled: false, selected: new Set(), toggle: () => {}, toggleAll: () => {}, allSelected: false, someSelected: false,
 });
 
-// Control cells the table always renders, in order: chevron · run · copy · agents. The header, the
-// body rows and every colSpan all count off this ONE constant — they used to be three independent
-// hardcoded lists, so adding a control rendered a 4th body cell against a 3-cell header and shifted
-// every data column one to the left.
-export const CTRL_CELLS = 4;
+// The expand control and the action group flank the optional conversation title.
+export const CTRL_CELLS = 2;
 
 export function useCtrlCount(): number {
   return CTRL_CELLS + (useContext(SelectContext).enabled ? 1 : 0);

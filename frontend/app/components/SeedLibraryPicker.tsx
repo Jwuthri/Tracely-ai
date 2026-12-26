@@ -13,7 +13,7 @@ import {
 } from "@/app/lib/audits";
 import { FIELD } from "./AuditOptions";
 
-const LABEL = "font-mono text-[10px] uppercase tracking-wider text-fg-faint";
+const LABEL = "text-[13px] font-medium text-fg";
 
 // Search reads a topic as the chips show it: case and "_" vs " " do not matter ("weird OOD").
 const searchable = (text: string) => text.toLowerCase().replaceAll("_", " ");
@@ -45,6 +45,7 @@ export function SeedLibraryPicker({ auditId, tags, have, onImported }: {
 }) {
   const uid = useId();
   const [library, setLibrary] = useState<LibrarySeed[] | null>(null);
+  const [allTopics, setAllTopics] = useState(false);
   const [chosenTags, setChosenTags] = useState<string[]>([]);
   const [ids, setIds] = useState<string[]>([]);
   const [query, setQuery] = useState("");
@@ -92,11 +93,17 @@ export function SeedLibraryPicker({ auditId, tags, have, onImported }: {
       <div>
         <div className={LABEL}>Topics</div>
         <div className="mt-1.5 flex flex-wrap gap-1.5">
-          {tags.map((t) => (
+          {tags.filter((t, i) => allTopics || i < 5 || chosenTags.includes(t.tag)).map((t) => (
             <Chip key={t.tag} on={chosenTags.includes(t.tag)} onClick={() => setChosenTags((cur) => toggle(cur, t.tag))}>
-              {t.tag.replaceAll("_", " ")} <span className="font-mono text-[10.5px] text-fg-faint">{t.count}</span>
+              {t.tag.replaceAll("_", " ")} <span className="font-mono text-[10.5px] text-fg-muted">{t.count}</span>
             </Chip>
           ))}
+          {tags.length > 5 && (
+            <button type="button" aria-expanded={allTopics} onClick={() => setAllTopics((all) => !all)}
+              className="rounded px-2 text-xs font-medium text-signal hover:underline">
+              {allTopics ? "Show fewer" : `All ${tags.length} topics`}
+            </button>
+          )}
         </div>
       </div>
       <div>
@@ -104,8 +111,8 @@ export function SeedLibraryPicker({ auditId, tags, have, onImported }: {
         <input id={`${uid}-search`} type="search" className={clsx(FIELD, "mt-1.5 font-sans")} value={query}
                onChange={(e) => setQuery(e.target.value)} placeholder="Search by id, topic or text" />
         <ul className="mt-1.5 max-h-72 overflow-y-auto rounded-lg border border-line" aria-label="Library seeds">
-          {library === null && !err && <li className="px-3 py-2 text-[12px] text-fg-faint">Loading the library…</li>}
-          {library !== null && shown.length === 0 && <li className="px-3 py-2 text-[12px] text-fg-faint">No seed matches.</li>}
+          {library === null && !err && <li className="px-3 py-2 text-[12px] text-fg-muted">Loading the library…</li>}
+          {library !== null && shown.length === 0 && <li className="px-3 py-2 text-[12px] text-fg-muted">No seed matches.</li>}
           {shown.map((s) => {
             const added = have.includes(s.id);
             return (
@@ -113,12 +120,12 @@ export function SeedLibraryPicker({ auditId, tags, have, onImported }: {
                 <label className={clsx("flex items-start gap-2.5 px-3 py-2", added ? "opacity-60" : "cursor-pointer hover:bg-hilite/[0.025]")}>
                   <input type="checkbox" className="mt-0.5" aria-label={s.id} disabled={added}
                          checked={added || ids.includes(s.id)} onChange={() => setIds((cur) => toggle(cur, s.id))} />
-                  <span className="min-w-0">
+                  <span className="min-w-0 [overflow-wrap:anywhere]">
                     <span className="font-mono text-[11.5px] text-fg">{s.id}</span>
-                    <span className="ml-2 font-mono text-[10.5px] text-fg-faint">
+                    <span className="ml-2 font-mono text-[10.5px] text-fg-muted">
                       {added ? "in this audit" : s.tags.length ? s.tags.map((t) => t.replaceAll("_", " ")).join(", ") : "no topic"}
                     </span>
-                    <span className="block truncate text-[12px] text-fg-muted" title={s.first_line}>{s.first_line}</span>
+                    <span className="line-clamp-2 text-[12px] text-fg-muted" title={s.first_line}>{s.first_line}</span>
                   </span>
                 </label>
               </li>
@@ -130,7 +137,7 @@ export function SeedLibraryPicker({ auditId, tags, have, onImported }: {
         <button className="btn-primary" disabled={busy || (chosenTags.length === 0 && ids.length === 0) || adding === 0} onClick={submit}>
           {busy ? "Importing…" : adding === null ? "Import" : `Import ${adding} seed${adding === 1 ? "" : "s"}`}
         </button>
-        <span className="text-[12px] text-fg-faint">
+        <span className="text-[12px] text-fg-muted">
           {chosenTags.length === 0
             ? "Petri's research seeds: best for auditing a model."
             : ids.length === 0
@@ -175,7 +182,7 @@ export function SeedUpload({ auditId, onUploaded }: { auditId: string; onUploade
           <input type="file" multiple accept={SEED_FILE_TYPES} className="sr-only" aria-label="Seed files" disabled={busy}
                  onChange={(e) => { void upload(e.target.files); e.target.value = ""; }} />
         </label>
-        <span className="text-[12px] text-fg-faint">
+        <span className="text-[12px] text-fg-muted">
           Petri <span className="font-mono">.md</span> seed files, a <span className="font-mono">.zip</span> folder of them, or
           one dataset (<span className="font-mono">.jsonl</span>, <span className="font-mono">.json</span>,{" "}
           <span className="font-mono">.csv</span>, or <span className="font-mono">.txt</span> with one seed per line).

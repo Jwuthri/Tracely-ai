@@ -129,11 +129,11 @@ export function StatCard({
   delay?: number;
 }) {
   return (
-    <div className="reveal card p-5" style={{ animationDelay: `${delay}ms` }}>
-      <div className="font-mono text-[10.5px] uppercase tracking-[0.18em] text-fg-faint">{label}</div>
+    <div className="reveal card min-w-0 p-4 sm:p-5" style={{ animationDelay: `${delay}ms` }}>
+      <div className="text-[13px] font-medium text-fg-muted">{label}</div>
       <div
         className={clsx(
-          "mt-2.5 font-display text-[36px] font-extrabold leading-none tracking-tight tabular-nums",
+          "mt-2 font-display text-2xl font-bold sm:text-[32px] leading-none tracking-tight tabular-nums",
           accent ?? "text-fg",
         )}
       >

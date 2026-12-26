@@ -751,3 +751,12 @@
   .fleet-walk .fleet-leg-l, .fleet-walk .fleet-leg-r,
   .fleet-walk .fleet-arm-l, .fleet-walk .fleet-arm-r { animation: none; }
 }
+
+/* Keep the dashboard keyboard focus visible even on compact, borderless controls. */
+.workspace-shell :focus-visible {
+  outline: 2px solid rgb(var(--c-signal));
+  outline-offset: 2px;
+}
+body:has(.workspace-shell dialog[open]) {
+  overflow: hidden;
+}

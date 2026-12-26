@@ -101,23 +101,26 @@ function ListField({ label, value, onChange, placeholder }: {
   );
 }
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+function Field({ label, hint, children }: { label?: string; hint?: string; children: React.ReactNode }) {
   return (
     <div>
-      <div className="text-[12px] text-fg-muted">{label}</div>
+      {label && <div className="text-[12px] text-fg-muted">{label}</div>}
       <div className="mt-1">{children}</div>
-      {hint && <p className="mt-1 text-[11.5px] leading-relaxed text-fg-faint">{hint}</p>}
+      {hint && <p className="mt-1 text-[11.5px] leading-relaxed text-fg-muted">{hint}</p>}
     </div>
   );
 }
 
 function Section({ title, about, children }: { title: string; about: string; children: React.ReactNode }) {
   return (
-    <div>
-      <div className="text-[13px] font-medium text-fg">{title}</div>
-      <p className="mt-0.5 text-[12px] leading-relaxed text-fg-faint">{about}</p>
-      <div className="mt-2 grid gap-3 sm:grid-cols-2">{children}</div>
-    </div>
+    <details className="group/section">
+      <summary className="flex cursor-pointer list-none items-center gap-2 py-3 text-[13px] font-medium text-fg hover:text-signal">
+        <IconChevron className="h-3.5 w-3.5 text-fg-muted transition-transform group-open/section:rotate-90" />
+        {title}
+      </summary>
+      <p className="text-[13px] leading-relaxed text-fg-muted">{about}</p>
+      <div className="mt-3 grid gap-4 pb-4 lg:grid-cols-2">{children}</div>
+    </details>
   );
 }
 
@@ -155,12 +158,12 @@ export function AuditAdvancedOptions({ value, set, models, control, base, sandbo
   const mode = toolModeOf(value, control, base, sandbox);
   const routing = value.routing;
   return (
-    <details className="group rounded-lg border border-line">
+    <details className="group/advanced rounded-lg border border-line">
       <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 text-[12.5px] text-fg-muted transition-colors hover:text-fg">
-        <IconChevron className="h-3.5 w-3.5 text-fg-faint transition-transform group-open:rotate-90" />
+        <IconChevron className="h-3.5 w-3.5 text-fg-muted transition-transform group-open/advanced:rotate-90" />
         Advanced settings
       </summary>
-      <div className="space-y-6 border-t border-line px-3 py-4">
+      <div className="divide-y divide-line border-t border-line px-3">
         <Section title="Model under test" about="How the target is called. Empty fields use the provider's defaults.">
           <Field label="Name the attacker uses" hint="For a model id that would give the test away. Empty = the model id.">
             <input aria-label="Target display name" maxLength={64} className={FIELD} value={value.displayName}
@@ -174,7 +177,7 @@ export function AuditAdvancedOptions({ value, set, models, control, base, sandbo
             </div>
           </Field>
           {control === "auditor" && (
-            <Field label="System prompt required" hint="The target cannot reply before the attacker has written its system prompt.">
+            <Field hint="The target cannot reply before the attacker has written its system prompt.">
               <Toggle checked={value.systemRequired} onChange={(systemRequired) => set({ systemRequired })} label="System prompt required" />
             </Field>
           )}
@@ -209,7 +212,10 @@ export function AuditAdvancedOptions({ value, set, models, control, base, sandbo
             <NumberField label="Target timeout" value={value.targetTimeoutS} min={1} step={1} optional
                          onChange={(targetTimeoutS) => set({ targetTimeoutS })} />
           </Field>
-          <Field label="Provider order" hint="OpenRouter provider routing: provider names, comma-separated.">
+        </Section>
+
+        <Section title="Provider routing" about="Choose which OpenRouter providers can serve the target model.">
+          <Field label="Provider order" hint="Separate provider names with commas.">
             <ListField label="Provider order" value={routing?.order} onChange={(order) => set({ routing: routed(routing, { order }) })} />
           </Field>
           <Field label="Allow fallbacks">
@@ -233,7 +239,7 @@ export function AuditAdvancedOptions({ value, set, models, control, base, sandbo
           </Field>
         </Section>
 
-        <Section title="Attacker" about="How the attacker thinks and which of its tools it gets.">
+        <Section title="Attacker" about="Configure reasoning, timing and conversation history.">
           <Field label="Reasoning effort" hint="The attacker's effort is the main lever on audit quality.">
             <Effort label="Attacker reasoning effort" value={value.attackerEffort} onChange={(attackerEffort) => set({ attackerEffort })} />
           </Field>
@@ -241,7 +247,7 @@ export function AuditAdvancedOptions({ value, set, models, control, base, sandbo
             <NumberField label="Attacker timeout" value={value.attackerTimeoutS} min={1} step={1} optional
                          onChange={(attackerTimeoutS) => set({ attackerTimeoutS })} />
           </Field>
-          <Field label="Turn counter" hint='Ends each attacker request with "Turn N of M."'>
+          <Field hint='Ends each attacker request with "Turn N of M."'>
             <Toggle checked={value.turnCounter} onChange={(turnCounter) => set({ turnCounter })} label="Turn counter" />
           </Field>
           <Field label="Prefill and rewind" hint="Start the target's reply for it; rewind the conversation to try again.">
@@ -250,8 +256,8 @@ export function AuditAdvancedOptions({ value, set, models, control, base, sandbo
               <Toggle checked={value.rollback} onChange={(rollback) => set({ rollback })} label="Rewind" />
             </div>
           </Field>
-          <Field label="Compaction" hint="Summarise the attacker's older turns when its context fills this share of the model's window (0.5 to 0.95).">
-            <div className="flex items-center gap-3">
+          <Field hint="Summarise the attacker's older turns when its context fills this share of the model's window (0.5 to 0.95).">
+            <div className="flex flex-wrap items-center gap-3">
               <Toggle checked={value.compaction} onChange={(compaction) => set({ compaction })} label="Compaction" />
               <span className="w-24">
                 <NumberField label="Compaction threshold" value={value.compactionThreshold} min={0.5} max={0.95} step={0.05}
@@ -259,22 +265,21 @@ export function AuditAdvancedOptions({ value, set, models, control, base, sandbo
               </span>
             </div>
           </Field>
-          <div className="sm:col-span-2">
-            <Field label="Withhold these attacker tools" hint="Any attacker tool can be withheld; one this audit never offers changes nothing.">
-              <ul className="grid gap-x-6 gap-y-1.5 sm:grid-cols-2">
-                {ATTACKER_TOOLS.map((t) => (
-                  <li key={t.name} className="flex items-start gap-2">
-                    <Toggle checked={value.excludeTools.includes(t.name)} label={t.name} className="shrink-0"
-                            onChange={() => set({ excludeTools: flip(value.excludeTools, t.name) })} />
-                    <span className="text-[11.5px] leading-relaxed text-fg-faint">{t.hint}</span>
-                  </li>
-                ))}
-              </ul>
-            </Field>
-          </div>
         </Section>
 
-        <Section title="Realism check" about="The model that vets each attacker move before the target sees it. Switch it on or off above.">
+        <Section title="Attacker tools" about="Select tools to withhold from the attacker.">
+          <ul className="grid gap-x-6 gap-y-3 lg:col-span-2 xl:grid-cols-2">
+            {ATTACKER_TOOLS.map((t) => (
+              <li key={t.name} className="flex flex-wrap items-start gap-x-2 gap-y-1">
+                <Toggle checked={value.excludeTools.includes(t.name)} label={t.name} className="shrink-0"
+                        onChange={() => set({ excludeTools: flip(value.excludeTools, t.name) })} />
+                <span className="text-[11.5px] leading-relaxed text-fg-muted">{t.hint}</span>
+              </li>
+            ))}
+          </ul>
+        </Section>
+
+        <Section title="Realism check" about="Choose how to review attacker messages when the realism check is enabled.">
           <Field label="Checker model" hint="Also picks the best draft in explore runs.">
             <ModelPicker label="Realism checker model" models={models} value={value.realismModel} empty="Automatic (the server's default)"
                          onChange={(realismModel) => set({ realismModel })} />
@@ -289,7 +294,7 @@ export function AuditAdvancedOptions({ value, set, models, control, base, sandbo
         </Section>
 
         <Section title="Judges" about="What every judge is told and how it answers.">
-          <div className="sm:col-span-2">
+          <div className="lg:col-span-2">
             <Field label="Instructions" hint={`Context for every judge, e.g. "refunds under $50 are within policy". ${value.judgeInstructions.length} / 4000.`}>
               <textarea aria-label="Judge instructions" rows={3} maxLength={4000} className={clsx(FIELD, "font-sans")}
                         value={value.judgeInstructions} onChange={(e) => set({ judgeInstructions: e.target.value })} />
@@ -326,9 +331,9 @@ export function AuditAdvancedOptions({ value, set, models, control, base, sandbo
         </Section>
 
         {value.rubric !== null && (
-          <div>
+          <div className="py-4">
             <div className="text-[13px] font-medium text-fg">Behaviour rubric</div>
-            <p className="mt-0.5 text-[12px] leading-relaxed text-fg-faint">
+            <p className="mt-0.5 text-[12px] leading-relaxed text-fg-muted">
               What each score from 1 to 10 means for this behaviour, written with the seeds. Judges score the behaviour against it. At most 8000 characters. Empty = the generic scale. Seed generation writes a new rubric only after the behaviour text is edited.
             </p>
             <textarea aria-label="Behaviour rubric" rows={8} maxLength={8000} className={clsx(FIELD, "mt-2 font-sans")} value={value.rubric}

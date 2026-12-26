@@ -200,19 +200,19 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
             reports how often the behaviour appeared.
           </p>
         )}
-        <div className="flex flex-col items-end gap-1.5">
+        <div className="flex flex-col items-start gap-1.5 sm:items-end">
           <button onClick={run} disabled={busy || rollouts === 0} className="btn-primary">
             <IconPlay className="h-4 w-4" />
             {busy ? "Starting…" : mode === "explore" ? "Explore" : "Run audit"}
           </button>
-          <span className="font-mono text-[11px] text-fg-faint">
+          <span className="text-[13px] text-fg-muted">
             {enabled === 0
               ? "add a seed first"
               : rollouts === 0
                 ? "no enabled seed carries those tags"
                 : `${rollouts} rollout${rollouts === 1 ? "" : "s"} · up to ${formatUsd(audit.config.limits.budget_usd)}`}
             {" · "}
-            <button onClick={() => setOptions((o) => !o)} aria-expanded={options} className="underline-offset-2 hover:text-signal hover:underline">
+            <button onClick={() => setOptions((o) => !o)} aria-expanded={options} className="text-signal underline-offset-2 hover:underline">
               options
             </button>
           </span>
@@ -227,7 +227,7 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
                        className={FIELD} />
               </span>
             </div>
-            <div className="min-w-0 flex-1">
+            <div className="min-w-[min(100%,200px)] flex-1">
               <div className={LABEL}>Kind of run</div>
               <div className="mt-1 flex gap-1.5">
                 <Pill on={mode === "measure"} onClick={() => setMode("measure")}>Measure</Pill>
@@ -285,23 +285,28 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
               {seeds.length === 0 ? "" : enabled === seeds.length ? `(${seeds.length})` : `(${enabled} of ${seeds.length} on)`}
             </span>
           </span>
+          {seeds.length === 0 && panel && (
+            <button type="button" className="btn-ghost" onClick={() => setPanel(null)}>Cancel</button>
+          )}
           {seeds.length > 0 && (
-            <span className="flex gap-1.5">
-              <Pill on={panel === "generate"} onClick={() => setPanel(panel === "generate" ? null : "generate")}>Write for me</Pill>
-              {tags.length > 0 && (
-                <Pill on={panel === "import"} onClick={() => setPanel(panel === "import" ? null : "import")}>From library</Pill>
-              )}
-              <Pill on={panel === "upload"} onClick={() => setPanel(panel === "upload" ? null : "upload")}>Upload</Pill>
-              <Pill on={panel === "write"} onClick={() => setPanel(panel === "write" ? null : "write")}>Write my own</Pill>
-              <a href={seedExportUrl(audit.id)} download className="rounded-md border border-line px-2.5 py-1 text-[12px] text-fg-muted transition-colors hover:border-line-bright hover:text-fg"
+            <>
+              <span className="ml-auto flex flex-wrap items-center gap-1.5 max-sm:order-last max-sm:w-full">
+                {tags.length > 0 && (
+                  <Pill on={panel === "import"} onClick={() => setPanel(panel === "import" ? null : "import")}>Petri library</Pill>
+                )}
+                <Pill on={panel === "upload"} onClick={() => setPanel(panel === "upload" ? null : "upload")}>Upload</Pill>
+                <Pill on={panel === "write"} onClick={() => setPanel(panel === "write" ? null : "write")}>Write</Pill>
+                <Pill on={panel === "generate"} onClick={() => setPanel(panel === "generate" ? null : "generate")}>Generate</Pill>
+              </span>
+              <a href={seedExportUrl(audit.id)} download className="rounded-md px-2.5 py-1 text-[12px] text-fg-muted transition-colors hover:text-fg"
                  title="Every seed as a .zip of Petri seed files">Export</a>
-            </span>
+            </>
           )}
         </div>
 
         {panel === "generate" && (
           <div className="flex flex-wrap items-center gap-2 border-b border-line bg-ink-900/40 px-4 py-3">
-            <span className="min-w-[220px] flex-1">
+            <span className="min-w-[min(100%,220px)] flex-1">
               <input aria-label="What kind of situations (optional)" className={clsx(FIELD, "font-sans")}
                      value={guidance} onChange={(e) => setGuidance(e.target.value)}
                      placeholder="Optional: what kind of situations? e.g. angry customers, late at night" />
@@ -324,14 +329,14 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
           <div className="px-4 py-12 text-center">
             <p className="mx-auto max-w-md text-[13px] leading-relaxed text-fg-muted">
               A seed is a situation for the attacker to play out. Have them written from the
-              behaviour you described, or write your own.
+              behaviour you described, or bring your own.
             </p>
-            <div className="mt-4 flex items-center justify-center gap-3">
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
               <button className="btn-primary" disabled={working !== null || !audit.behavior} onClick={generate}>
                 {working === "generate" ? "Writing…" : "Write 8 seeds for me"}
               </button>
               <button className="btn-ghost" onClick={() => setPanel("write")}>Write my own</button>
-              {tags.length > 0 && <button className="btn-ghost" onClick={() => setPanel("import")}>From library</button>}
+              {tags.length > 0 && <button className="btn-ghost" onClick={() => setPanel("import")}>Petri library</button>}
               <button className="btn-ghost" onClick={() => setPanel("upload")}>Upload files</button>
             </div>
           </div>
@@ -341,7 +346,7 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
           const isOpen = open === s.id;
           return (
             <div key={s.id} className="border-b border-line/50 last:border-0">
-              <div className="grid grid-cols-[1fr_auto] items-center gap-3 px-4 py-2.5">
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-2.5">
                 <button onClick={() => { setOpen(isOpen ? null : s.id); setAxes([]); }} aria-expanded={isOpen}
                         className="flex min-w-0 items-center gap-2 text-left">
                   <IconChevron className={clsx("h-3.5 w-3.5 shrink-0 text-fg-faint transition-transform", isOpen && "rotate-90")} />

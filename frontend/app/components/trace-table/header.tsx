@@ -9,7 +9,7 @@ import { TypeChip } from "../ui";
 import { fmtTokens } from "./format";
 import { type Col, CTRL, HEAD_TH, LEVEL_BADGE, SORTABLE } from "./columns";
 import { DotsIcon, Play } from "./icons";
-import { CTRL_CELLS, EvalViewContext, SelectContext } from "./contexts";
+import { EvalViewContext, SelectContext } from "./contexts";
 import { RollingSummarySettings } from "./RollingSummarySettings";
 
 /** How the table asks its owner to re-sort. Lives here, with the header that renders it, so the
@@ -32,35 +32,32 @@ function fmtCostCents(cents: number): string {
   return `$${(cents / 100).toFixed(cents < 10_000 ? 2 : 0)}`;
 }
 
-export function ColumnsMenu({ all, hidden, cost, onToggle, onClose }: { all: Col[]; hidden: Set<string>; cost: Record<string, EvaluatorCost>; onToggle: (k: string) => void; onClose: () => void }) {
+export function ColumnsMenu({ all, hidden, cost, onToggle }: { all: Col[]; hidden: Set<string>; cost: Record<string, EvaluatorCost>; onToggle: (k: string) => void }) {
   return (
-    <>
-      <div className="fixed inset-0 z-20" onClick={onClose} />
-      <div className="absolute right-0 top-full z-30 mt-1 w-64 rounded-lg border border-line bg-ink-900 p-2 shadow-xl shadow-ink-950/50">
-        <div className="px-2 py-1 text-[10px] uppercase tracking-wider text-fg-faint">Toggle columns · judge cost (30d)</div>
-        <div className="max-h-72 overflow-auto">
-          {all.map((col) => {
-            const c = col.evaluator ? cost[col.evaluator.score_name] : undefined;
-            return (
-              <label key={col.key} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm text-fg hover:bg-ink-700">
-                <input type="checkbox" checked={!hidden.has(col.key)} onChange={() => onToggle(col.key)} className="accent-signal" />
-                <span className="truncate">{col.label}</span>
-                {col.evaluator && <span className="rounded bg-signal/15 px-1 text-[9px] font-medium uppercase text-signal">eval</span>}
-                {c && (
-                  <span
-                    className="rounded bg-ink-600/60 px-1 font-mono text-[9px] text-fg-muted"
-                    title={`${c.runs} run(s) · ${c.total_tokens.toLocaleString()} tokens · ${fmtCostCents(c.cost_usd_cents)} over 30d${c.model ? ` · ${c.model}` : ""}`}
-                  >
-                    {fmtCostCents(c.cost_usd_cents)} · {fmtTokens(c.total_tokens)}
-                  </span>
-                )}
-                <span className={clsx("ml-auto rounded px-1 text-[10px] font-medium", LEVEL_BADGE[col.group])}>{col.group}</span>
-              </label>
-            );
-          })}
-        </div>
+    <div>
+      <div className="px-2 py-1 text-[11px] font-medium text-fg-muted">Visibility · judge cost (30d)</div>
+      <div className="max-h-[min(18rem,42dvh)] overflow-auto overscroll-contain">
+        {all.map((col) => {
+          const c = col.evaluator ? cost[col.evaluator.score_name] : undefined;
+          return (
+            <label key={col.key} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm text-fg hover:bg-ink-700">
+              <input type="checkbox" checked={!hidden.has(col.key)} onChange={() => onToggle(col.key)} className="accent-signal" />
+              <span className="truncate">{col.label}</span>
+              {col.evaluator && <span className="rounded bg-signal/15 px-1 text-[9px] font-medium uppercase text-signal">eval</span>}
+              {c && (
+                <span
+                  className="rounded bg-ink-600/60 px-1 font-mono text-[9px] text-fg-muted"
+                  title={`${c.runs} run(s) · ${c.total_tokens.toLocaleString()} tokens · ${fmtCostCents(c.cost_usd_cents)} over 30d${c.model ? ` · ${c.model}` : ""}`}
+                >
+                  {fmtCostCents(c.cost_usd_cents)} · {fmtTokens(c.total_tokens)}
+                </span>
+              )}
+              <span className={clsx("ml-auto rounded px-1 text-[10px] font-medium", LEVEL_BADGE[col.group])}>{col.group}</span>
+            </label>
+          );
+        })}
       </div>
-    </>
+    </div>
   );
 }
 
@@ -68,54 +65,51 @@ export function ColumnsMenu({ all, hidden, cost, onToggle, onClose }: { all: Col
 // Hide noisy span types (e.g. the many CHAIN spans some frameworks emit) from the step rows.
 // The filter has two layers: a WORKSPACE default everyone starts from, and this browser's own
 // override once the user touches it — the footer moves the current set between the two.
-export function TypesMenu({ types, hidden, source, onToggle, onReset, onUseDefault, onSaveDefault, onClose }: {
+export function TypesMenu({ types, hidden, source, onToggle, onReset, onUseDefault, onSaveDefault }: {
   types: string[]; hidden: Set<string>; source?: "local" | "workspace";
   onToggle: (t: string) => void; onReset: () => void;
-  onUseDefault?: () => void; onSaveDefault?: () => void; onClose: () => void;
+  onUseDefault?: () => void; onSaveDefault?: () => void;
 }) {
   return (
-    <>
-      <div className="fixed inset-0 z-20" onClick={onClose} />
-      <div className="absolute right-0 top-full z-30 mt-1 w-56 rounded-lg border border-line bg-ink-900 p-2 shadow-xl shadow-ink-950/50">
-        <div className="flex items-center justify-between px-2 py-1 text-[10px] uppercase tracking-wider text-fg-faint">
-          <span>Filter step types</span>
-          {hidden.size > 0 && (
-            <button onClick={onReset} className="rounded px-1.5 py-0.5 text-[10px] normal-case tracking-normal text-signal hover:bg-ink-700 hover:text-signal" title="Show all types">
-              Reset
-            </button>
-          )}
-        </div>
-        <div className="max-h-72 overflow-auto">
-          {types.map((t) => (
-            <label key={t} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm text-fg hover:bg-ink-700">
-              <input type="checkbox" checked={!hidden.has(t)} onChange={() => onToggle(t)} className="accent-signal" />
-              <TypeChip type={t} />
-            </label>
-          ))}
-        </div>
-        {(onSaveDefault || onUseDefault) && (
-          <div className="mt-1 space-y-0.5 border-t border-line pt-1.5">
-            {onSaveDefault && source === "local" && (
-              <button onClick={onSaveDefault}
-                title="Make the current filter the default for everyone in this workspace"
-                className="block w-full rounded px-2 py-1 text-left text-[11px] text-fg-muted hover:bg-ink-700 hover:text-fg">
-                Save as workspace default
-              </button>
-            )}
-            {onUseDefault && source === "local" && (
-              <button onClick={onUseDefault}
-                title="Drop this browser's override and follow the workspace default"
-                className="block w-full rounded px-2 py-1 text-left text-[11px] text-fg-muted hover:bg-ink-700 hover:text-fg">
-                Use workspace default
-              </button>
-            )}
-            {source === "workspace" && (
-              <p className="px-2 py-1 text-[10px] text-fg-faint">following the workspace default</p>
-            )}
-          </div>
+    <div>
+      <div className="flex items-center justify-between px-2 py-1 text-[11px] font-medium text-fg-muted">
+        <span>Filter step types</span>
+        {hidden.size > 0 && (
+          <button onClick={onReset} className="rounded px-1.5 py-0.5 text-[10px] normal-case tracking-normal text-signal hover:bg-ink-700 hover:text-signal" title="Show all types">
+            Reset
+          </button>
         )}
       </div>
-    </>
+      <div className="max-h-[min(18rem,42dvh)] overflow-auto overscroll-contain">
+        {types.map((t) => (
+          <label key={t} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm text-fg hover:bg-ink-700">
+            <input type="checkbox" checked={!hidden.has(t)} onChange={() => onToggle(t)} className="accent-signal" />
+            <TypeChip type={t} />
+          </label>
+        ))}
+      </div>
+      {(onSaveDefault || onUseDefault) && (
+        <div className="mt-1 space-y-0.5 border-t border-line pt-1.5">
+          {onSaveDefault && source === "local" && (
+            <button onClick={onSaveDefault}
+              title="Make the current filter the default for everyone in this workspace"
+              className="block w-full rounded px-2 py-1 text-left text-[11px] text-fg-muted hover:bg-ink-700 hover:text-fg">
+              Save as workspace default
+            </button>
+          )}
+          {onUseDefault && source === "local" && (
+            <button onClick={onUseDefault}
+              title="Drop this browser's override and follow the workspace default"
+              className="block w-full rounded px-2 py-1 text-left text-[11px] text-fg-muted hover:bg-ink-700 hover:text-fg">
+              Use workspace default
+            </button>
+          )}
+          {source === "workspace" && (
+            <p className="px-2 py-1 text-[10px] text-fg-faint">following the workspace default</p>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -196,10 +190,63 @@ const RSUMMARY_KEYS = new Set(["crsummary", "mrsummary", "srsummary"]);
 
 export function HeaderRow({ cols, sort }: { cols: Col[]; sort?: SortHandle }) {
   const sel = useContext(SelectContext);
+  const cells = cols.map((col, i) => {
+    // Sorting reorders the whole list server-side, so it is only offered where the parent owns
+    // the query (the /traces list). Embedded and shared views get plain headers.
+    const sortKey = sort ? SORTABLE[col.key] : undefined;
+    const active = sortKey !== undefined && sort!.sort === sortKey;
+    const label = (
+      <span
+        className={clsx(col.evaluator && "max-w-[150px] truncate")}
+        title={col.evaluator ? `${col.label} — ${col.evaluator.description || "evaluation column"}` : undefined}
+      >
+        {col.label}
+      </span>
+    );
+    return (
+      <th
+        key={col.key}
+        style={{ width: col.width, minWidth: 80 }}
+        aria-sort={active ? (sort!.order === "asc" ? "ascending" : "descending") : undefined}
+        className={clsx(
+          HEAD_TH,
+          (col.evaluator || (i > 0 && cols[i - 1].group !== col.group)) && "border-l border-line-bright/60",
+          col.tint?.th,
+        )}
+      >
+        <div className="flex items-center gap-1">
+          {sortKey ? (
+            <button
+              type="button"
+              onClick={() => sort!.onSort(sortKey)}
+              disabled={sort!.busy}
+              title={`Sort every conversation by ${col.label.toLowerCase()}${active ? (sort!.order === "desc" ? " (ascending)" : " (descending)") : ""}`}
+              className={clsx(
+                "group -mx-1 flex items-center gap-1 rounded px-1 py-0.5 transition-colors hover:bg-ink-600 disabled:opacity-50",
+                active ? "text-signal" : "text-fg-muted hover:text-fg",
+              )}
+            >
+              {label}
+              <SortGlyph active={active} order={sort!.order} />
+            </button>
+          ) : (
+            label
+          )}
+          {(col.evaluator || i === 0 || cols[i - 1].group !== col.group) && (
+            <span title={{ C: "Conversation", M: "Message", S: "Step" }[col.group]}
+              className={clsx("rounded px-1.5 py-0.5 text-[10px] font-medium", LEVEL_BADGE[col.group])}>{col.group}</span>
+          )}
+          {col.evaluator && <HeaderEvalControls evaluator={col.evaluator} />}
+          {RSUMMARY_KEYS.has(col.key) && <RollingSummarySettings />}
+        </div>
+      </th>
+    );
+  });
+  const titleCell = cols[0]?.key === "conversation" ? cells.shift() : null;
   return (
     <tr className="border-b border-line bg-ink-700">
       {sel.enabled && (
-        <th style={CTRL} className={HEAD_TH}>
+        <th style={CTRL} className="py-3 pl-3 pr-1 text-left">
           <SelectBox
             checked={sel.allSelected}
             indeterminate={sel.someSelected && !sel.allSelected}
@@ -208,58 +255,10 @@ export function HeaderRow({ cols, sort }: { cols: Col[]; sort?: SortHandle }) {
           />
         </th>
       )}
-      {Array.from({ length: CTRL_CELLS }, (_, i) => (
-        <th key={`ctrl-${i}`} style={CTRL} className={HEAD_TH} />
-      ))}
-      {cols.map((col, i) => {
-        // Sorting reorders the whole list server-side, so it is only offered where the parent owns
-        // the query (the /traces list). Embedded and shared views get plain headers.
-        const sortKey = sort ? SORTABLE[col.key] : undefined;
-        const active = sortKey !== undefined && sort!.sort === sortKey;
-        const label = (
-          <span
-            className={clsx(col.evaluator && "max-w-[150px] truncate")}
-            title={col.evaluator ? `${col.label} — ${col.evaluator.description || "evaluation column"}` : undefined}
-          >
-            {col.label}
-          </span>
-        );
-        return (
-          <th
-            key={col.key}
-            style={{ width: col.width, minWidth: 80 }}
-            aria-sort={active ? (sort!.order === "asc" ? "ascending" : "descending") : undefined}
-            className={clsx(
-              HEAD_TH,
-              (col.evaluator || (i > 0 && cols[i - 1].group !== col.group)) && "border-l border-line-bright/60",
-              col.tint?.th,
-            )}
-          >
-            <div className="flex items-center gap-1">
-              {sortKey ? (
-                <button
-                  type="button"
-                  onClick={() => sort!.onSort(sortKey)}
-                  disabled={sort!.busy}
-                  title={`Sort every conversation by ${col.label.toLowerCase()}${active ? (sort!.order === "desc" ? " (ascending)" : " (descending)") : ""}`}
-                  className={clsx(
-                    "group -mx-1 flex items-center gap-1 rounded px-1 py-0.5 uppercase tracking-wider transition-colors hover:bg-ink-600 disabled:opacity-50",
-                    active ? "text-signal" : "text-fg-muted hover:text-fg",
-                  )}
-                >
-                  {label}
-                  <SortGlyph active={active} order={sort!.order} />
-                </button>
-              ) : (
-                label
-              )}
-              <span className={clsx("rounded px-1.5 py-0.5 text-[10px] font-medium", LEVEL_BADGE[col.group])}>{col.group}</span>
-              {col.evaluator && <HeaderEvalControls evaluator={col.evaluator} />}
-              {RSUMMARY_KEYS.has(col.key) && <RollingSummarySettings />}
-            </div>
-          </th>
-        );
-      })}
+      <th className="w-8" aria-label="Expand rows" />
+      {titleCell}
+      <th className="w-[96px]" aria-label="Row actions" />
+      {cells}
     </tr>
   );
 }

@@ -1,4 +1,5 @@
 import { getOps, type Ops } from "@/app/lib/api";
+import { IconChevron } from "./icons";
 import { StatCard } from "@/app/components/ui";
 import { Spark, Legend } from "@/app/components/Bars";
 import { dur, modelCost, pct, tokens, totalCost, ttft, usd } from "@/app/components/ops-format";
@@ -25,8 +26,15 @@ export async function OpsPanel({ days = 14 }: { days?: number }) {
         : "no LLM calls in this window";
 
   return (
-    <>
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+    <details className="group">
+      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-line bg-ink-800 px-4 py-4 text-sm font-semibold hover:border-line-bright [&::-webkit-details-marker]:hidden">
+        <IconChevron className="h-4 w-4 text-fg-muted transition-transform group-open:rotate-90" />
+        Performance &amp; usage
+        <span className="text-[13px] font-normal text-fg-muted">
+          {dur(s.p50)} median latency · {tokens(s.tokens)} tokens · {cost > 0 ? usd(cost) : costSub}
+        </span>
+      </summary>
+      <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard label="Latency (p50)" value={dur(s.p50)} sub="median trace, end-to-end" delay={40} />
         <StatCard label="Latency (p95)" value={dur(s.p95)} accent="text-warn" sub="slow tail" delay={70} />
         <StatCard label="Latency (p99)" value={dur(s.p99)} accent="text-fail" sub="worst 1%" delay={100} />
@@ -39,7 +47,7 @@ export async function OpsPanel({ days = 14 }: { days?: number }) {
         />
       </div>
 
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard label="Throughput" value={s.traces_per_day} sub={`traces / day · ${s.traces} total`} delay={40} />
         <StatCard
           label="Error rate"
@@ -62,7 +70,7 @@ export async function OpsPanel({ days = 14 }: { days?: number }) {
         />
       </div>
 
-      <section className="reveal card p-5" style={{ animationDelay: "150ms" }}>
+      <section className="card mt-4 p-5">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-[13px] font-semibold text-fg">Latency over time</h2>
           <span className="font-mono text-[10px] uppercase tracking-wider text-fg-faint">
@@ -83,7 +91,7 @@ export async function OpsPanel({ days = 14 }: { days?: number }) {
         <Legend items={[["bg-signal", "p50"], ["bg-warn/70", "p95"], ["bg-fail/70", "p99"]]} />
       </section>
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="mt-4 grid gap-4 xl:grid-cols-2">
         <Table
           title="By model"
           note="latency of the generation span itself"
@@ -115,7 +123,7 @@ export async function OpsPanel({ days = 14 }: { days?: number }) {
           empty="No spans in this window."
         />
       </div>
-    </>
+    </details>
   );
 }
 
@@ -135,7 +143,7 @@ function Table({
   empty: string;
 }) {
   return (
-    <section className="reveal card p-5" style={{ animationDelay: "170ms" }}>
+    <section className="card min-w-0 p-5">
       <div className="mb-4 flex items-center justify-between gap-3">
         <h2 className="text-[13px] font-semibold text-fg">{title}</h2>
         <span className="font-mono text-[10px] uppercase tracking-wider text-fg-faint">{note}</span>

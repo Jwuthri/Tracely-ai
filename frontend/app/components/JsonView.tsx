@@ -110,7 +110,7 @@ export function FloatingPanel({
   }, [onClose]);
   if (typeof window === "undefined") return null;
 
-  const W = 460;
+  const W = Math.min(460, window.innerWidth - 24);
   let left = anchor.left;
   if (left + W > window.innerWidth - 12) left = window.innerWidth - W - 12;
   if (left < 12) left = 12;
@@ -161,11 +161,13 @@ export function FloatingPanel({
 // Collapsed pill that opens a floating panel. `panel` renders the panel given the anchor + close.
 export function Pill({
   iconBox,
+  compact,
   summary,
   badge,
   panel,
 }: {
   iconBox: ReactNode;
+  compact?: boolean;
   summary: ReactNode;
   badge?: ReactNode;
   panel: (anchor: DOMRect, onClose: () => void) => ReactNode;
@@ -177,14 +179,22 @@ export function Pill({
       <button
         ref={btnRef}
         onClick={() => setRect((r) => (r ? null : btnRef.current?.getBoundingClientRect() ?? null))}
-        className="flex max-w-full items-center gap-2 rounded-md border border-line/50 bg-ink-700/60 px-2.5 py-1.5 text-xs backdrop-blur-sm transition-all duration-200 hover:border-line-bright hover:bg-ink-700/80 hover:shadow-lg hover:shadow-ink-950/50"
+        title={compact ? "Preview opening message" : undefined}
+        aria-expanded={!!rect}
+        className={clsx("flex max-w-full items-center gap-2 rounded-md transition-colors", compact
+          ? "min-w-0 flex-1 justify-between py-1 text-[13.5px] font-medium hover:underline"
+          : "border border-line/50 bg-ink-700/60 px-2.5 py-1.5 text-xs backdrop-blur-sm hover:border-line-bright hover:bg-ink-700/80 hover:shadow-lg hover:shadow-ink-950/50")}
       >
-        {iconBox}
-        <span className="truncate font-mono text-fg/90">{summary}</span>
-        {badge}
-        <div className={clsx("transition-transform duration-200", rect && "rotate-90")}>
-          <ChevronR className="h-3.5 w-3.5 text-fg-faint" />
-        </div>
+        {!compact && iconBox}
+        <span className={clsx("truncate", !compact && "font-mono text-fg/90")}>{summary}</span>
+        {compact ? iconBox : (
+          <>
+            {badge}
+            <span className={clsx("transition-transform duration-200", rect && "rotate-90")}>
+              <ChevronR className="h-3.5 w-3.5 text-fg-faint" />
+            </span>
+          </>
+        )}
       </button>
       {rect && panel(rect, () => setRect(null))}
     </>

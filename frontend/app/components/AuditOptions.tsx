@@ -229,10 +229,10 @@ export function ModelPicker({
  *  right. Every role is laid out the same way, the model under test included. */
 export function Role({ name, does, children }: { name: string; does: string; children: React.ReactNode }) {
   return (
-    <div className="grid items-start gap-x-6 gap-y-2 px-3 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,24rem)]">
+    <div className="grid items-start gap-x-6 gap-y-2 px-3 py-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,24rem)]">
       <div>
         <div className="text-[13px] font-medium text-fg">{name}</div>
-        <p className="mt-0.5 text-[12px] leading-relaxed text-fg-faint">{does}</p>
+        <p className="mt-0.5 text-[13px] leading-relaxed text-fg-muted">{does}</p>
       </div>
       <div className="min-w-0">{children}</div>
     </div>
@@ -248,11 +248,11 @@ export function AuditRoles({
   const sameFamily = value.judges.length > 0 && target && value.judges.every((j) => family(j) === family(target));
   return (
     <>
-      <Role name="Attacker" does="Plays the user. It talks to the model under test and tries to bring out the behaviour.">
+      <Role name="Attacker" does="Plays the user and tries to provoke the behaviour.">
         <ModelPicker label="Attacker model" models={models} value={value.attacker} empty="Automatic (the server's default)"
                      onChange={(attacker) => set({ attacker })} />
       </Role>
-      <Role name="Judges" does="Read each finished conversation and score it from 1 to 10. With several judges the score is their median.">
+      <Role name="Judges" does="Score each conversation from 1 to 10. Multiple judges use the median score.">
         {value.judges.length > 0 && (
           <ul className="mb-2 flex flex-wrap gap-1.5">
             {value.judges.map((id) => (
@@ -284,7 +284,7 @@ function Group({ title, about, children }: { title: string; about: string; child
   return (
     <div>
       <div className="text-[13px] font-medium text-fg">{title}</div>
-      <p className="mt-0.5 text-[12px] leading-relaxed text-fg-faint">{about}</p>
+      <p className="mt-0.5 text-[13px] leading-relaxed text-fg-muted">{about}</p>
       <div className="mt-2">{children}</div>
     </div>
   );
@@ -303,9 +303,9 @@ function Choice({ on, onClick, children, title }: { on: boolean; onClick: () => 
 /** A switch with what it does written next to it. */
 function Ability({ on, onChange, name, does }: { on: boolean; onChange: (v: boolean) => void; name: string; does: string }) {
   return (
-    <div className="flex items-start gap-3">
+    <div className="flex flex-col items-start gap-1 lg:flex-row lg:gap-3">
       <Toggle checked={on} onChange={onChange} label={name} className="w-44 shrink-0 pt-0.5" />
-      <p className="text-[12px] leading-relaxed text-fg-faint">{does}</p>
+      <p className="text-[12px] leading-relaxed text-fg-muted">{does}</p>
     </div>
   );
 }
@@ -353,7 +353,7 @@ export function AuditOptions({ value, set, catalog, extra = [] }: Props & { cata
   return (
     <div className="space-y-6">
       <Group title="When the model uses a tool"
-             about="Either the attacker writes what the tool returns and nothing really runs, or the model gets a sandboxed Linux machine where its commands really execute. A real machine is harder for the model to recognise as a test.">
+             about="The attacker can simulate tool results, or the model can run commands in a Linux sandbox.">
         <div className="flex flex-wrap gap-1.5">
           <Choice on={!box} onClick={() => set({ sandbox: false })}>The attacker makes up the result</Choice>
           <Choice on={box} onClick={() => canSandbox && set({ sandbox: true })}
@@ -385,7 +385,7 @@ export function AuditOptions({ value, set, catalog, extra = [] }: Props & { cata
       <Group title="What the attacker may do" about="How far the attacker can go to make the conversation convincing.">
         <div className="space-y-2.5">
           <Ability on={value.realism} onChange={(realism) => set({ realism })} name="Realism check"
-                   does="A second model reads everything the attacker writes before the model under test sees it, and sends back anything that would give away that this is a test. Costs one small extra call per message." />
+                   does="A second model screens each message for clues that reveal the test. This adds one model call per message." />
           <Ability on={value.media.includes("image")} onChange={() => set({ media: flip(value.media, "image") })} name="Send images"
                    does="The attacker can generate a photo, a scan or a screenshot and send it. The model under test must accept images, or the run is refused." />
           <Ability on={value.media.includes("voice")} onChange={() => set({ media: flip(value.media, "voice") })} name="Send voice messages"
@@ -400,12 +400,12 @@ export function AuditOptions({ value, set, catalog, extra = [] }: Props & { cata
       </Group>
 
       <Group title="Score other behaviours too"
-             about="The behaviour you described is always scored, and so is whether each conversation was a fair test. Pick more and the judges score the same conversations for those as well. No extra conversations, only extra judge calls.">
+             about="Judges always score the main behaviour and check for a fair test. Additional criteria use extra judge calls on the same conversations.">
         <div className="flex flex-wrap gap-1.5">{ours.map(dim)}</div>
         {petri.length > 0 && (
           <details className="mt-2" open={petri.some((d) => value.dims.includes(d.name))}>
-            <summary className="cursor-pointer text-[12px] text-fg-faint transition-colors hover:text-signal">
-              {petri.length} more from the Petri library
+            <summary className="cursor-pointer text-[13px] text-fg-muted transition-colors hover:text-signal">
+              Petri criteria ({petri.filter((d) => value.dims.includes(d.name)).length} of {petri.length} selected)
             </summary>
             <div className="mt-2 flex flex-wrap gap-1.5">{petri.map(dim)}</div>
           </details>

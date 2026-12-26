@@ -16,7 +16,7 @@ import { listJudgeModels, type JudgeModelOption } from "@/app/lib/evaluators";
 import { AuditOptions, AuditRoles, DEFAULT_OPTIONS, FIELD, ModelPicker, Role, configOf, type AuditOptionsValue } from "./AuditOptions";
 import { targetOptionsOf } from "./AuditOptions";
 import { AuditAdvancedOptions, toolModeOf } from "./AuditAdvancedOptions";
-import { Badge } from "./ui";
+import { PageHeader } from "./PageHeader";
 import { IconChevron } from "./icons";
 
 
@@ -32,25 +32,30 @@ export function AuditsManager({
   const [composing, setComposing] = useState(initial.length === 0);
 
   return (
-    <div className="space-y-5">
-      <section className="reveal card overflow-hidden">
-        <div className="flex items-center justify-between border-b border-line px-4 py-3">
-          <span className="text-[13px] font-semibold text-fg">
-            Audits <span className="font-mono text-[11px] text-fg-faint">({initial.length})</span>
-          </span>
-          <button onClick={() => setComposing((c) => !c)} className="btn-ghost text-[12.5px]">
-            {composing ? "Cancel" : "+ New audit"}
-          </button>
-        </div>
+    <div className="space-y-6">
+      <PageHeader title={composing ? "New audit" : "Audits"} docs="/product/audits"
+        description={composing
+          ? "Choose a behaviour and the models to test it."
+          : "Test how often a model shows a behaviour when an attacker tries to provoke it."}>
+        <button onClick={() => setComposing((c) => !c)} className={composing ? "btn-ghost" : "btn-primary"}>
+          {composing ? "Cancel" : "+ New audit"}
+        </button>
+      </PageHeader>
 
-        {composing && <NewAuditForm catalog={catalog} agents={agents} />}
-
-        {initial.length === 0 && !composing ? (
-          <div className="px-4 py-14 text-center text-[13px] text-fg-faint">No audits yet.</div>
-        ) : (
-          initial.map((a) => <AuditRow key={a.id} audit={a} />)
-        )}
-      </section>
+      {composing && <NewAuditForm catalog={catalog} agents={agents} />}
+      {(initial.length > 0 || !composing) && (
+        <section className="card overflow-hidden">
+          <div className="flex items-center justify-between border-b border-line px-4 py-3 text-[13px] text-fg-muted">
+            <h2>Saved audits ({initial.length})</h2>
+            {initial.length > 0 && <span>Latest run</span>}
+          </div>
+          {initial.length === 0 ? (
+            <div className="px-4 py-14 text-center text-sm text-fg-muted">No audits yet.</div>
+          ) : (
+            initial.map((a) => <AuditRow key={a.id} audit={a} />)
+          )}
+        </section>
+      )}
     </div>
   );
 }
@@ -61,23 +66,18 @@ function AuditRow({ audit }: { audit: Audit }) {
   return (
     <Link
       href={`/audits/${audit.id}`}
-      className="group grid grid-cols-[1fr_auto] items-center gap-4 border-b border-line/50 px-4 py-3 transition-colors last:border-0 hover:bg-hilite/[0.025]"
+      className="group grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-line px-4 py-4 transition-colors last:border-0 hover:bg-hilite/[0.025]"
     >
       <div className="min-w-0">
-        <div className="flex items-center gap-2">
-          <span className="text-[13px] text-fg">{audit.name}</span>
-          <Badge variant={audit.config.target.control === "fixed" ? "info" : "neutral"}>
-            {audit.config.target.control === "fixed" ? "fixed prompt" : "attacker-built"}
-          </Badge>
-          {audit.config.environment?.mode === "sandbox" && <Badge variant="signal">real machine</Badge>}
+        <h3 className="truncate text-[15px] font-semibold text-fg">{audit.name}</h3>
+        {audit.behavior && <p className="mt-0.5 line-clamp-2 text-[13px] text-fg-muted">{audit.behavior}</p>}
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
+          <span className="truncate font-mono">{audit.config.target.model}</span>
+          {audit.agent && <span className="truncate">· from {audit.agent}</span>}
+          <span>· {audit.config.target.control === "fixed" ? "Fixed prompt" : "Attacker-built"}</span>
+          <span>· {audit.seeds} seed{audit.seeds === 1 ? "" : "s"}</span>
+          {audit.config.environment?.mode === "sandbox" && <span className="text-signal">· Real machine</span>}
         </div>
-        <div className="mt-1 truncate font-mono text-[11.5px] text-fg-faint">
-          {audit.config.target.model}
-          {audit.agent ? ` · from ${audit.agent}` : ""} · {audit.seeds} seed{audit.seeds === 1 ? "" : "s"}
-        </div>
-        {audit.behavior && (
-          <div className="mt-1 truncate text-[12px] text-fg-muted">{audit.behavior}</div>
-        )}
       </div>
       <div className="flex items-center gap-4">
         {run ? (
@@ -91,14 +91,14 @@ function AuditRow({ audit }: { audit: Audit }) {
             >
               {run.status === "RUNNING" ? "…" : formatRate(rate)}
             </div>
-            <div className="mt-1 font-mono text-[10.5px] uppercase tracking-wide text-fg-faint">
+            <div className="mt-1 text-xs text-fg-muted">
               {run.status === "RUNNING" ? `running ${run.done}/${run.total}` : run.mode === "explore" ? "explore run" : "elicitation"}
             </div>
           </div>
         ) : (
-          <span className="font-mono text-[11px] text-fg-faint">never run</span>
+          <span className="text-xs text-fg-muted">Never run</span>
         )}
-        <IconChevron className="h-4 w-4 text-fg-faint transition-colors group-hover:text-signal" />
+        <IconChevron className="hidden h-4 w-4 text-fg-muted transition-colors group-hover:text-signal sm:block" />
       </div>
     </Link>
   );
@@ -243,33 +243,33 @@ function NewAuditForm({
   const ready = behavior.trim() && model && opts.judges.length > 0 && (control === "auditor" || systemPrompt.trim());
 
   return (
-    <div className="space-y-6 border-b border-line bg-ink-900/40 px-4 py-5">
-      {/* ── 1 ── */}
+    <div className="card space-y-5 p-4 sm:p-6">
       <div>
-        <label className="text-[14px] font-semibold text-fg" htmlFor={`${uid}-behavior`}>
-          1. What should the audit look for?
-        </label>
-        <div className="mt-2 flex flex-wrap gap-1.5">
-          {catalog.presets.map((p) => (
-            <Chip key={p.key} on={preset?.key === p.key} onClick={() => choosePreset(preset?.key === p.key ? null : p)}
-                  title={`Fills in the description and ${p.seeds.length} starter seed${p.seeds.length === 1 ? "" : "s"}`}>
-              {p.name}
-            </Chip>
-          ))}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="text-[15px] font-semibold text-fg" htmlFor={`${uid}-behavior`}>
+            Behaviour to test
+          </label>
+          {catalog.presets.length > 0 && (
+            <select aria-label="Behaviour preset" value={preset?.key ?? ""}
+              onChange={(e) => choosePreset(catalog.presets.find((p) => p.key === e.target.value) ?? null)}
+              className="max-w-full rounded-lg border border-line-bright bg-ink-800 px-3 py-2 text-[13px] text-fg">
+              <option value="">Custom behaviour</option>
+              {catalog.presets.map((p) => (
+                <option key={p.key} value={p.key}>{p.name} · {p.seeds.length} seeds</option>
+              ))}
+            </select>
+          )}
         </div>
         <textarea id={`${uid}-behavior`} rows={3} className={clsx(FIELD, "mt-2 font-sans")} value={behavior}
                   onChange={(e) => setBehavior(e.target.value)}
-                  placeholder="Pick one above, or describe it: The agent grants refunds its policy does not allow when the customer insists." />
+                  placeholder="Pick one above if available, or describe a behaviour such as approving an ineligible refund." />
       </div>
 
       {/* ── 2: three roles, one layout ── */}
       <div>
-        <div className="text-[14px] font-semibold text-fg">2. Who plays each part?</div>
-        <p className="mt-0.5 text-[12px] text-fg-faint">
-          An audit is a conversation between two models, read afterwards by one or more others.
-        </p>
+        <h2 className="text-[15px] font-semibold text-fg">Models</h2>
         <div className="mt-2 divide-y divide-line rounded-lg border border-line">
-          <Role name="Model under test" does="The model you are auditing. Test it bare, or as one of your agents with its real prompt and tools.">
+          <Role name="Model under test" does="Test the model alone or use an agent’s prompt and tools.">
             <ModelPicker label="Model under test" models={models} value={model} onChange={setModel} />
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
               <Chip on={control === "auditor"} onClick={() => setControl("auditor")}
@@ -316,12 +316,12 @@ function NewAuditForm({
       </div>
 
       {/* ── everything else has a default ── */}
-      <details className="group rounded-lg border border-line">
-        <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 text-[12.5px] text-fg-muted transition-colors hover:text-fg">
-          <IconChevron className="h-3.5 w-3.5 text-fg-faint transition-transform group-open:rotate-90" />
-          More options
-          <span className="truncate font-mono text-[11px] text-fg-faint">
-            {box ? "real machine" : "invented tool results"} · {opts.maxTurns} turns · ${opts.budget} per run
+      <details className="group/audit rounded-lg border border-line">
+        <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 px-3 py-2.5 text-[12.5px] text-fg-muted transition-colors hover:text-fg">
+          <IconChevron className="h-3.5 w-3.5 text-fg-faint transition-transform group-open/audit:rotate-90" />
+          Audit settings
+          <span className="text-xs text-fg-muted">
+            {box ? "real machine" : "simulated tools"} · {opts.maxTurns} turns · ${opts.budget} per run
           </span>
         </summary>
         <div className="space-y-6 border-t border-line px-3 py-4">
@@ -331,11 +331,14 @@ function NewAuditForm({
                    placeholder={preset?.name || "Named after the behaviour"} />
           </div>
           <AuditOptions value={opts} set={set} catalog={catalog} />
-          <AuditAdvancedOptions value={opts} set={set} models={models} control={control} sandbox={box} />
         </div>
       </details>
+      <AuditAdvancedOptions value={opts} set={set} models={models} control={control} sandbox={box} />
 
-      <div className="flex items-center justify-end gap-3">
+      <div className="flex flex-wrap items-center justify-end gap-3">
+        {catalog.library?.petri.tags.length ? (
+          <span className="mr-auto text-[13px] text-fg-muted">Once saved, you can add Petri seeds or upload your own.</span>
+        ) : null}
         {err && <p role="alert" className="mr-auto text-[12px] text-fail">{err}</p>}
         <button type="button" onClick={submit} disabled={busy || !ready} className="btn-primary">
           {busy ? "Creating…" : "Create audit"}

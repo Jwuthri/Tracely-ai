@@ -42,7 +42,6 @@ import {
 import {
   ChevronsUpDown,
   Eye,
-  FilterIcon,
   Play,
   PlusIcon,
   Trash,
@@ -116,8 +115,23 @@ export function TraceTable({
     hidden: hiddenTypes, source: typesSource, toggle: toggleType, reset: resetTypes,
     useWorkspaceDefault, saveAsWorkspaceDefault,
   } = useHiddenTypes();
-  const [colMenu, setColMenu] = useState(false);
-  const [typeMenu, setTypeMenu] = useState(false);
+  const [viewMenu, setViewMenu] = useState<"columns" | "types" | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menuRoot = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!viewMenu) return;
+    // Clicking a checkbox label blurs the last control before the input receives focus.
+    // Only dismiss when the pointer or keyboard focus actually leaves the menu.
+    const outside = (e: Event) => {
+      if (!menuRoot.current?.contains(e.target as Node)) setViewMenu(null);
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+    };
+  }, [viewMenu]);
   const [wide, setWide] = useWide();
   const [agentsThread, setAgentsThread] = useState<string | null>(null);
 
@@ -398,19 +412,19 @@ export function TraceTable({
       <SelectContext.Provider value={selectView}>
       <div
         style={!embedded && wide ? WIDE_STYLE : undefined}
-        className="overflow-hidden rounded-lg border border-line transition-[width,margin] duration-200"
+        className="rounded-xl border border-line bg-ink-800 transition-[width,margin] duration-200"
       >
-        <div className="flex items-center justify-between border-b border-line bg-ink-700/50 px-4 py-2">
-          <div className="flex items-center gap-1">
-            <button onClick={toggleAll} className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs text-fg-muted transition-colors hover:bg-ink-700 hover:text-fg">
+        <div className="flex flex-wrap items-center justify-between gap-1 border-b border-line p-2">
+          <div className="flex flex-wrap items-center gap-1">
+            <button onClick={toggleAll} title={allOpen ? "Collapse all" : "Expand all"} className="inline-flex items-center gap-1.5 rounded-lg px-2 sm:px-3 py-1.5 text-xs text-fg-muted transition-colors hover:bg-ink-700 hover:text-fg">
               <ChevronsUpDown className="h-3.5 w-3.5" />
-              <span>{allOpen ? "Collapse All" : "Expand All"}</span>
+              <span className="max-sm:sr-only">{allOpen ? "Collapse all" : "Expand all"}</span>
             </button>
             {!shared && evaluators.length > 0 && conversations.length > 0 && (
               <button
                 onClick={runAllEvals}
                 disabled={anyRunning}
-                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs text-fg-muted transition-colors hover:bg-ink-700 hover:text-ok disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs text-fg-muted transition-colors hover:bg-ink-700 hover:text-ok disabled:opacity-50"
                 title="Run every evaluation column on all loaded rows"
               >
                 {anyRunning ? (
@@ -443,37 +457,48 @@ export function TraceTable({
               </>
             )}
           </div>
-          <div className="flex items-center gap-1">
+          <div className="ml-auto flex items-center gap-1">
             {!shared && (
               <button
                 onClick={() => setColumnModal({ open: true, editing: null })}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-signal/40 bg-signal/15 px-3 py-1.5 text-xs font-medium text-signal transition-all hover:bg-signal/25 hover:shadow-glow"
+                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-signal transition-colors hover:bg-signal/10"
                 title="Add an evaluation column"
               >
                 <PlusIcon className="h-3.5 w-3.5" />
-                <span>Add Column</span>
+                <span>Add column</span>
               </button>
             )}
             {!embedded && <WideToggle wide={wide} onToggle={() => setWide(!wide)} />}
-            <div className="relative">
-              <button onClick={() => setTypeMenu((o) => !o)} className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs text-fg-muted transition-colors hover:bg-ink-700 hover:text-fg" title="Filter step types">
-                <FilterIcon className="h-3.5 w-3.5" />
-                <span>Types</span>
-                {hiddenTypes.size > 0 && <span className="rounded bg-signal/20 px-1.5 text-[10px] font-medium text-signal">{hiddenTypes.size}</span>}
-              </button>
-              {typeMenu && (
-                <TypesMenu types={spanTypes} hidden={hiddenTypes} source={typesSource}
-                  onToggle={toggleType} onReset={resetTypes}
-                  onUseDefault={useWorkspaceDefault} onSaveDefault={saveAsWorkspaceDefault}
-                  onClose={() => setTypeMenu(false)} />
-              )}
-            </div>
-            <div className="relative">
-              <button onClick={() => setColMenu((o) => !o)} className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs text-fg-muted transition-colors hover:bg-ink-700 hover:text-fg" title="Manage Column Visibility">
+            <div className="relative" ref={menuRoot}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") { setViewMenu(null); trigger.current?.focus(); }
+              }}>
+              <button ref={trigger} aria-expanded={!!viewMenu} onClick={() => setViewMenu(viewMenu ? null : "columns")}
+                className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs text-fg-muted transition-colors hover:bg-ink-700 hover:text-fg aria-expanded:bg-ink-700"
+                title="Manage columns and step types">
                 <Eye className="h-3.5 w-3.5" />
-                <span>Columns</span>
+                View
+                {hiddenTypes.size > 0 && <span className="rounded bg-signal/20 px-1.5 text-[10px] text-signal">{hiddenTypes.size} hidden</span>}
               </button>
-              {colMenu && <ColumnsMenu all={allColumns} hidden={hidden} cost={evalCost} onToggle={toggleCol} onClose={() => setColMenu(false)} />}
+              {viewMenu && (
+                <div className="absolute right-0 top-full z-10 mt-1 w-72 max-w-[calc(100vw-3rem)] rounded-xl border border-line-bright bg-ink-900 p-2 shadow-pop">
+                  <div className="mb-2 flex rounded-lg bg-ink-800 p-1">
+                    {(["columns", "types"] as const).map((key) => (
+                      <button key={key} aria-pressed={viewMenu === key} onClick={() => setViewMenu(key)}
+                        className="flex-1 rounded-md py-1.5 text-xs text-fg-muted hover:text-fg aria-pressed:bg-ink-600 aria-pressed:text-fg">
+                        {key === "columns" ? "Columns" : "Step types"}
+                      </button>
+                    ))}
+                  </div>
+                  {viewMenu === "columns" ? (
+                    <ColumnsMenu all={allColumns} hidden={hidden} cost={evalCost} onToggle={toggleCol} />
+                  ) : (
+                    <TypesMenu types={spanTypes} hidden={hiddenTypes} source={typesSource}
+                      onToggle={toggleType} onReset={resetTypes}
+                      onUseDefault={useWorkspaceDefault} onSaveDefault={saveAsWorkspaceDefault} />
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -487,7 +512,7 @@ export function TraceTable({
           </div>
         )}
 
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto rounded-b-xl" role="region" aria-label="Conversation table" tabIndex={0}>
           <table className="w-full min-w-[800px] border-collapse">
             <thead>
               <HeaderRow cols={cols} sort={sort} />

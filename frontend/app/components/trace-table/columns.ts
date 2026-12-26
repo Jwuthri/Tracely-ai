@@ -42,7 +42,7 @@ export const LEVEL_BADGE: Record<Group, string> = {
 };
 
 export const ROW_BG: Record<number, string> = {
-  0: "bg-ink-700/50 border-l-info",
+  0: "bg-ink-800 border-l-transparent",
   1: "bg-ink-700/30 border-l-ok",
   2: "bg-ink-700/10 border-l-t_think",
 };
@@ -50,7 +50,7 @@ export const ROW_BG: Record<number, string> = {
 // ── static layout tokens ──────────────────────────────────────────────────────
 export const CTRL = { width: 40, minWidth: 20 };
 export const HEAD_TH =
-  "text-left text-xs font-medium text-fg-muted uppercase tracking-wider px-2 sm:px-3 py-3 first:pl-2 sm:first:pl-4 whitespace-nowrap";
+  "text-left text-[13px] font-medium text-fg-muted px-2 sm:px-3 py-3 first:pl-2 sm:first:pl-4 whitespace-nowrap";
 
 // Persisted view preferences (hidden columns). The full-width toggle lives in ../../lib/useWide so
 // the Timeline + Evaluations tabs share one Enlarge/Concise control with the table.
@@ -82,7 +82,7 @@ export const KNOWN_SPAN_TYPES = [
 // The static C/M/S columns; the runtime evaluator columns get appended in TraceTable's `allColumns`
 // memo. Order matters — it's the left-to-right order in the rendered table.
 export const COLUMNS: Col[] = [
-  { key: "conversation", label: "Conversation", group: "C", width: 260 },
+  { key: "conversation", label: "Conversation", group: "C", width: 320 },
   { key: "cagent",       label: "Agent",        group: "C", width: 140 },
   { key: "ctime",        label: "Datetime",     group: "C", width: 160 },
   { key: "cdur",         label: "Duration",     group: "C", width: 96 },

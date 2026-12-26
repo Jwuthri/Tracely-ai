@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentRow, ConvNode, SessionSort } from "../lib/api";
 import { DEFAULT_SORT, DEFAULT_VIEW, PRESETS, paramsFromView, queryFromView, viewFromParams, type SortBy, type View } from "../lib/tracesView";
 export { DEFAULT_VIEW, paramsFromView, queryFromParams, queryFromView, viewFromParams, type View } from "../lib/tracesView";
+import { IconSearch } from "./icons";
 import { AgentPicker } from "./AgentPicker";
 import { DateRangePicker } from "./DateRangePicker";
 import { TraceTable } from "./TraceTable";
@@ -157,35 +158,47 @@ export function TracesExplorer({
 
   return (
     <div className="space-y-3">
-      <div className="reveal flex flex-wrap items-center gap-2" suppressHydrationWarning>
-        <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-fg-faint">Range</span>
-        <div className="flex items-center gap-1.5">
-          {PRESETS.map((p) => (
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex rounded-lg bg-ink-700 p-1" role="group" aria-label="Status filter">
+          {(["all", "failing", "multi"] as const).map((f) => (
             <button
-              key={p.key}
-              onClick={() => applyPreset(p)}
+              key={f}
+              onClick={() => apply({ ...view, filter: f })}
               disabled={loading}
+              aria-pressed={view.filter === f}
               className={clsx(
-                "rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition-colors disabled:opacity-50",
-                view.preset === p.key ? "border-signal/50 bg-signal/15 text-signal" : "border-line bg-ink-800 text-fg-muted hover:text-fg",
+                "flex-1 whitespace-nowrap rounded-md px-2 sm:px-3 py-1 text-[13px] font-medium transition-colors disabled:opacity-60",
+                view.filter === f ? "bg-ink-600 text-fg shadow-sm" : "text-fg-muted hover:text-fg",
               )}
             >
-              {p.label}
+              {f === "all" ? "All" : f === "failing" ? "Failing" : "Multi-turn"}
             </button>
           ))}
         </div>
-        <span className="h-5 w-px bg-line" aria-hidden />
-        <DateRangePicker
-          from={view.preset === "custom" ? view.range.from : null}
-          to={view.preset === "custom" ? view.range.to : null}
-          disabled={loading}
-          onApply={applyCustom}
-        />
-        {agents.length > 0 && (
-          <>
-            <span className="h-5 w-px bg-line" aria-hidden />
-            <label className="flex items-center gap-2">
-              <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-fg-faint">Agent</span>
+        <span className="px-1 text-xs tabular-nums text-fg-muted sm:text-[13px]" aria-live="polite">
+          {total == null ? "" : total.toLocaleString("en-US") + (filtered ? " matching" : total === 1 ? " conversation" : " conversations")}
+        </span>
+        {filtered && (
+          <button className="rounded text-xs text-signal hover:underline"
+            onClick={() => { setQText(""); apply({ ...DEFAULT_VIEW, sortBy: view.sortBy }); }}>
+            Clear filters
+          </button>
+        )}
+        <div className="ml-auto flex w-full flex-wrap items-center gap-2 xl:w-auto xl:flex-1">
+          <label className="relative min-w-0 basis-full sm:flex-1 sm:basis-40 xl:ml-auto xl:max-w-64">
+            <IconSearch className="pointer-events-none absolute left-3 top-3 h-3.5 w-3.5 text-fg-muted" />
+            <input
+              type="search"
+              value={qText}
+              onChange={(e) => setQText(e.target.value)}
+              placeholder="Search conversations"
+              aria-label="Search conversations"
+              title="Search input, answer, model, metadata or agent"
+              className="h-9 w-full rounded-lg border border-line-bright bg-ink-800 pl-9 pr-3 text-[13px] text-fg placeholder:text-fg-muted focus:border-signal"
+            />
+          </label>
+          {agents.length > 0 && (
+            <div className="min-w-[7rem] flex-1 sm:max-w-44 sm:basis-32">
               <AgentPicker
                 agents={agents}
                 value={view.agentId}
@@ -194,50 +207,27 @@ export function TracesExplorer({
                 ariaLabel="Filter by agent"
                 id="traces-agent"
                 disabled={loading}
-                className="w-52 rounded-lg border border-line bg-ink-800 px-2 py-1.5 font-mono text-[12px] text-fg placeholder:text-fg-faint transition-colors focus:border-signal/40 focus:outline-none disabled:opacity-50"
+                className="h-9 w-full rounded-lg border border-line-bright bg-ink-800 pl-3 text-[13px] text-fg placeholder:text-fg-muted transition-colors focus:border-signal disabled:opacity-50"
               />
-            </label>
-          </>
-        )}
-      </div>
-
-      {/* Status + text filters — server-side over the whole set, like the range. */}
-      <div className="reveal flex flex-wrap items-center justify-between gap-3" style={{ animationDelay: "60ms" }} suppressHydrationWarning>
-        <div className="flex items-center gap-1.5" role="group" aria-label="Status filter">
-          {(["all", "failing", "multi"] as const).map((f) => (
-            <button
-              key={f}
-              onClick={() => apply({ ...view, filter: f })}
-              disabled={loading}
-              aria-pressed={view.filter === f}
-              className={clsx(
-                "rounded-lg border px-3 py-1.5 text-[12px] font-medium transition-colors disabled:opacity-50",
-                view.filter !== f ? "border-line bg-ink-800 text-fg-muted hover:text-fg" : "border-signal/50 bg-signal/15 text-signal",
-              )}
-            >
-              {f === "all" ? "All" : f === "failing" ? "Failing" : "Multi-turn"}
-            </button>
-          ))}
-          <span className="ml-2 font-mono text-[10.5px] text-fg-faint" aria-live="polite">
-            {total == null ? "" : `${total.toLocaleString("en-US")} matching`}
-          </span>
+            </div>
+          )}
+          <DateRangePicker
+            preset={view.preset}
+            onPreset={applyPreset}
+            from={view.preset === "custom" ? view.range.from : null}
+            to={view.preset === "custom" ? view.range.to : null}
+            disabled={loading}
+            onApply={applyCustom}
+          />
         </div>
-        <input
-          value={qText}
-          onChange={(e) => setQText(e.target.value)}
-          placeholder="Search input, answer, model, metadata, agent…"
-          aria-label="Search conversations"
-          className="w-64 rounded-lg border border-line bg-ink-800 px-3 py-1.5 text-[12.5px] text-fg placeholder:text-fg-faint focus:border-signal/40 focus:outline-none"
-          suppressHydrationWarning
-        />
       </div>
 
       {rows.length === 0 ? (
-        <div className="card px-4 py-14 text-center text-[13px] text-fg-faint">
+        <div className="card px-4 py-14 text-center text-sm text-fg-muted">
           {loading ? (
             "Loading…"
           ) : filtered ? (
-            <>No conversations match these filters across the whole workspace{total === 0 ? "" : ` (${total ?? 0} counted)`} — clear a filter or widen the range.</>
+            "No conversations match. Clear a filter or widen the date range."
           ) : (
             <>
               No traces yet — send one with the SDK or point an OTLP exporter at <code className="text-fg-muted">/v1/traces</code>.
@@ -245,9 +235,9 @@ export function TracesExplorer({
           )}
         </div>
       ) : (
-        <div className="reveal space-y-3" style={{ animationDelay: "80ms" }}>
+        <div className="space-y-3">
           <TraceTable conversations={rows} onDeleted={onDeleted} sort={{ ...view.sortBy, onSort, busy: loading }} />
-          <div className="flex items-center justify-center gap-3 pt-1">
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
             {hasMore ? (
               <button
                 onClick={() => void fetchPage(view, rows.length, false)}
@@ -257,11 +247,9 @@ export function TracesExplorer({
                 {loading ? "Loading…" : "Load more"}
               </button>
             ) : null}
-            <span className="font-mono text-[10.5px] text-fg-faint">
-              {rows.length} of {total ?? "?"} loaded
-            </span>
+            {hasMore && <span className="text-xs text-fg-muted">{rows.length} of {total ?? "?"} loaded</span>}
             {shareUrl && (
-              <a href={`?${shareUrl}`} className="font-mono text-[10.5px] text-fg-faint hover:text-signal" title="This URL reproduces the current view">
+              <a href={`?${shareUrl}`} className="text-xs text-fg-muted hover:text-signal" title="This URL reproduces the current view">
                 link to this view
               </a>
             )}

@@ -5,8 +5,8 @@ import { useEffect, useState, type CSSProperties } from "react";
 // Full-width breakout, derived from the app shell (244px sidebar, main max-w 1240 + px-8, 24px
 // gutter). Shared by the trace Table / Timeline / Evaluations so "Enlarge" widens every tab alike.
 export const WIDE_STYLE: CSSProperties = {
-  marginLeft: "calc(734px - 50vw)",
-  width: "calc(100vw - 292px)",
+  marginLeft: "min(0px, 734px - 50vw)",
+  width: "max(100%, 100vw - 292px)",
   maxWidth: "none",
 };
 
@@ -50,7 +50,8 @@ export function WideToggle({ wide, onToggle }: { wide: boolean; onToggle: () => 
   return (
     <button
       onClick={onToggle}
-      className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs text-fg-muted transition-colors hover:bg-ink-700 hover:text-fg"
+      aria-pressed={wide}
+      className="hidden min-[1485px]:inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs text-fg-muted transition-colors hover:bg-ink-700 hover:text-fg"
       title={wide ? "Fit to content" : "Expand to full width"}
     >
       {wide ? (

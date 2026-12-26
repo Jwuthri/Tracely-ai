@@ -507,7 +507,7 @@ export function Assistant() {
   return (
     <>
       {open && (
-        <div className="animate-fadeup fixed bottom-[84px] right-5 z-40 flex max-h-[min(620px,calc(100vh-130px))] w-[380px] flex-col overflow-hidden rounded-xl border border-line bg-ink-900 shadow-2xl">
+        <div className="animate-fadeup fixed bottom-[84px] right-5 z-40 flex max-h-[min(620px,calc(100vh-130px))] w-[380px] max-w-[calc(100vw-2.5rem)] flex-col overflow-hidden rounded-xl border border-line bg-ink-900 shadow-2xl">
           <div className="flex items-center justify-between border-b border-line px-3 py-3">
             <div className="flex min-w-0 items-center gap-2">
               {view === "chat" ? (

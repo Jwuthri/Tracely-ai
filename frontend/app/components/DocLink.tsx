@@ -11,7 +11,7 @@ export function DocLink({ path, className }: { path: string; className?: string 
       rel="noreferrer"
       title="Open the documentation for this feature"
       className={clsx(
-        "inline-flex shrink-0 items-center gap-1 rounded-md border border-line px-2 py-[3px] font-mono text-[10.5px] font-medium uppercase tracking-wide text-fg-faint transition-colors hover:border-signal/40 hover:text-signal",
+        "inline-flex shrink-0 items-center gap-1 rounded py-1 text-xs font-medium text-fg-muted transition-colors hover:text-signal",
         className,
       )}
     >

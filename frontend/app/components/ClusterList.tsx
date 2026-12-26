@@ -11,7 +11,7 @@ import { Badge } from "./ui";
 import { ClusterMeter, TaxonomyChip, clusterTone, compactCount } from "./ClusterMeter";
 import { IgnoreCluster } from "./IgnoreCluster";
 
-const GRID = "grid grid-cols-[32px_64px_1fr_120px_120px_52px] items-center gap-3";
+const GRID = "grid min-w-[680px] grid-cols-[32px_64px_1fr_120px_120px_52px] items-center gap-3";
 
 function clusterVariant(s: string): "warn" | "ok" | "neutral" {
   if (s === "OPEN") return "warn";
@@ -63,7 +63,7 @@ export function ClusterList({ clusters }: { clusters: FailureCluster[] }) {
   }
 
   return (
-    <div className="reveal card overflow-hidden" style={{ animationDelay: "80ms" }}>
+    <div className="reveal card overflow-x-auto" style={{ animationDelay: "80ms" }}>
       <div className={`${GRID} border-b border-line bg-ink-900/50 px-4 py-2.5 font-mono text-[10.5px] uppercase tracking-wider text-fg-faint`}>
         {clusters.length > 0 ? (
           <SelectBox

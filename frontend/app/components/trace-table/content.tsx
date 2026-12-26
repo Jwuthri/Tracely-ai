@@ -246,7 +246,7 @@ function ChatBody({ msgs }: { msgs: ChatMsg[] }) {
 }
 
 // A chat transcript shown as a compact pill (role + last message preview) → conversation popover.
-function ChatPill({ msgs }: { msgs: ChatMsg[] }) {
+function ChatPill({ msgs, compact }: { msgs: ChatMsg[]; compact?: boolean }) {
   const n = msgs.length;
   // Prefer the last *conversational* turn for the collapsed preview: a prompt history that ends in a
   // tool result should still headline with the user/assistant turn, not a raw tool-result dump.
@@ -275,10 +275,11 @@ function ChatPill({ msgs }: { msgs: ChatMsg[] }) {
   return (
     <Pill
       iconBox={icon}
+      compact={compact}
       summary={
         <span className="flex items-center gap-1.5 truncate">
-          <span className="uppercase text-fg-muted">{(last.role || "msg").toString()}</span>
-          {preview && <span className="truncate text-fg-faint">{preview}</span>}
+          <span className={compact && preview ? "sr-only" : "uppercase text-fg-muted"}>{(last.role || "msg").toString()}</span>
+          {preview && <span className={compact ? "truncate text-fg" : "truncate text-fg-muted"}>{preview}</span>}
         </span>
       }
       badge={<span className="rounded bg-ink-600/60 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-fg-muted">{n}</span>}
@@ -317,7 +318,7 @@ function TextPill({ text }: { text: string }) {
 
 // The universal renderer used for every message/step input & output, so the same
 // content reads the same way at any level (and attachments/multi-part work everywhere).
-export function MessageContent({ raw }: { raw: string | null }) {
+export function MessageContent({ raw, compact }: { raw: string | null; compact?: boolean }) {
   if (raw == null || raw === "") return <span className="text-fg-faint">—</span>;
   const t = raw.trim();
   let parsed: unknown = null;
@@ -331,19 +332,19 @@ export function MessageContent({ raw }: { raw: string | null }) {
   if (parsed === null) return raw.length > 56 ? <TextPill text={raw} /> : <Plain text={raw} />;
   // chat transcript -> compact pill that opens a clean conversation view
   if (Array.isArray(parsed) && parsed.length > 0 && parsed.every(isChatMsg)) {
-    return <ChatPill msgs={parsed as Array<{ role?: string; content?: unknown }>} />;
+    return <ChatPill compact={compact} msgs={parsed as Array<{ role?: string; content?: unknown }>} />;
   }
   // a single chat / completion message object {role, …} -> compact message pill (click to expand).
   // Assistant completions are included: content renders by type and tool_calls / finish_reason are
   // surfaced. Raw structured data with no `role` (tool args/results, output-schema) stays JSON below.
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && "role" in (parsed as object)) {
-    return <ChatPill msgs={[parsed as ChatMsg]} />;
+    return <ChatPill compact={compact} msgs={[parsed as ChatMsg]} />;
   }
   // a {messages:[…]} wrapper (a LangGraph state object / an OpenAI-style request) -> conversation
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
     const inner = (parsed as Record<string, unknown>).messages;
     if (Array.isArray(inner) && inner.length > 0 && inner.every(isChatMsg)) {
-      return <ChatPill msgs={inner as ChatMsg[]} />;
+      return <ChatPill compact={compact} msgs={inner as ChatMsg[]} />;
     }
   }
   // one message's multimodal parts (no roles) -> text + image/file chips
@@ -376,17 +377,17 @@ export function MessageContent({ raw }: { raw: string | null }) {
 // (LangGraph) or a full chat array — not just this turn's one message. At the message (M) level we
 // show only THIS side: the last user message on the user row, the last assistant message on the
 // assistant row. (Steps keep their full raw I/O.)
-export function TurnMessage({ raw, role }: { raw: string | null; role: "user" | "assistant" }) {
+export function TurnMessage({ raw, role, compact }: { raw: string | null; role: "user" | "assistant"; compact?: boolean }) {
   const msg = useMemo(() => lastTurnMessage(raw, role), [raw, role]);
-  if (msg === undefined) return <MessageContent raw={asRoleMessage(role, raw)} />;
+  if (msg === undefined) return <MessageContent compact={compact} raw={asRoleMessage(role, raw)} />;
   if (msg === null) return <span className="text-fg-faint">—</span>;
   const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
-  if (calls.length > 0) return <ChatPill msgs={[msg]} />; // assistant tool call(s) → keep them visible
+  if (calls.length > 0) return <ChatPill compact={compact} msgs={[msg]} />; // assistant tool call(s) → keep them visible
   const c = msg.content;
   if (c == null || c === "" || (Array.isArray(c) && c.length === 0)) return <span className="text-fg-faint">—</span>;
   // Render as a chat pill with the role badge — symmetric across user/assistant. Multimodal content
   // (URLs/base64 attachments) survives as the pill's content array and renders in the popover.
-  return <ChatPill msgs={[msg]} />;
+  return <ChatPill compact={compact} msgs={[msg]} />;
 }
 
 // ── badges ──────────────────────────────────────────────────────────────────────

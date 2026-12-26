@@ -1,4 +1,4 @@
-import { DocLink } from "@/app/components/DocLink";
+import { PageHeader } from "@/app/components/PageHeader";
 import { getCases, PAGE_SIZE } from "@/app/lib/api";
 import { Badge, statusVariant, verdictVariant } from "@/app/components/ui";
 import { CopyId } from "@/app/components/CopyId";
@@ -15,21 +15,13 @@ export default async function CasesPage({
   const { items: cases, total } = await getCases(PAGE_SIZE, (page - 1) * PAGE_SIZE);
   return (
     <div className="space-y-6">
-      <header className="reveal flex items-end justify-between">
-        <div>
-          <div className="flex items-center gap-3"><h1 className="font-display text-[26px] font-extrabold tracking-tight">Regression cases</h1><DocLink path="/product/cases" /></div>
-          <p className="mt-1.5 text-[14px] text-fg-muted">
-            Each case is a production trace promoted into a forever-running regression test,
-            attached to the agent it came from — <a href="/gates" className="text-signal">the gate</a>{" "}
-            replays one agent&apos;s cases at a time.
-          </p>
-        </div>
-        {/* the project-wide count, not this page's — a COUNT(*), so it stays true as the list pages */}
-        <Badge variant="signal">{total} cases</Badge>
-      </header>
+      <PageHeader title="Regression cases" docs="/product/cases"
+        description={<>Replay production traces in <a href="/gates" className="text-signal hover:underline">CI gates</a> to catch regressions for each agent.</>}>
+        <span className="text-[13px] text-fg-muted">{total} cases</span>
+      </PageHeader>
 
-      <div className="reveal card overflow-hidden" style={{ animationDelay: "80ms" }}>
-        <div className="grid grid-cols-[1fr_130px_120px_90px_36px] items-center gap-3 border-b border-line bg-ink-900/50 px-4 py-2.5 font-mono text-[10.5px] uppercase tracking-wider text-fg-faint">
+      <div className="card overflow-x-auto">
+        <div className="grid min-w-[680px] grid-cols-[1fr_130px_120px_90px_36px] items-center gap-3 border-b border-line bg-ink-900/50 px-4 py-2.5 font-mono text-[10.5px] uppercase tracking-wider text-fg-faint">
           <span>Case</span>
           <span>Status</span>
           <span>Contract</span>
@@ -45,7 +37,7 @@ export default async function CasesPage({
             <RowLink
               key={c.id}
               href={`/cases/${c.id}`}
-              className="group grid grid-cols-[1fr_130px_120px_90px_36px] items-center gap-3 border-b border-line/50 px-4 py-3 transition-colors last:border-0 hover:bg-hilite/[0.025]"
+              className="group grid min-w-[680px] grid-cols-[1fr_130px_120px_90px_36px] items-center gap-3 border-b border-line/50 px-4 py-3 transition-colors last:border-0 hover:bg-hilite/[0.025]"
             >
               <span className="flex min-w-0 flex-col gap-0.5">
                 <span className="truncate text-[13.5px] text-fg">{c.title || "case"}</span>

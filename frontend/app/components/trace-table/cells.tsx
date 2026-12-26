@@ -93,13 +93,12 @@ export function CopyConvButton({ thread }: { thread: string }) {
 
   return (
     <button
-      tabIndex={-1}
       onClick={copy}
       title="Copy this conversation as JSON"
       className={clsx(
-        "inline-flex h-6 w-6 items-center justify-center rounded-lg transition-opacity hover:bg-ink-600",
+        "inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg transition-opacity hover:bg-ink-600",
         // Stays visible once it has something to say; otherwise it is hover-only like its neighbours.
-        state === "idle" ? "opacity-0 group-hover:opacity-100" : "opacity-100",
+        state === "idle" ? "[@media(hover:hover)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100" : "opacity-100",
       )}
     >
       {state === "done" ? (
@@ -121,27 +120,23 @@ function ConvTitleCell({ conv }: { conv: ConvNode }) {
   const href = convHref(conv);
   const kind = conv.internal_kind;
   const title = deriveTitle(conv.first_input);
-  // The title always reads as the opening message's pill — the one the Content column shows — so
-  // every row looks the same regardless of length. (A list with no user message has no pill.)
-  const pill = lastTurnMessage(conv.first_input, "user") !== null;
+  const preview = conv.first_input && lastTurnMessage(conv.first_input, "user") !== null;
   return (
     // `w-0` + a floor: the table is auto-layout, so a cell's widest unbreakable run sets its
     // column's width — one pasted URL stretched this column across the screen. Sized to nothing,
-    // it holds the column's 260px (less padding) and still grows when the table has room to spare.
-    <div className="flex w-0 min-w-[max(100%,236px)] items-center gap-2" title={conv.subject_id ? `${kind} of ${conv.subject_id}` : conv.thread}>
+    // it holds the column's 320px (less padding) and still grows when the table has room to spare.
+    <div className="flex w-0 min-w-[max(100%,min(296px,calc(100vw-10rem)))] items-center gap-2" title={conv.subject_id ? `${kind} of ${conv.subject_id}` : conv.thread}>
       {kind ? (
         <span className={clsx("shrink-0 rounded border px-1.5 py-[1px] font-mono text-[9.5px] font-semibold uppercase tracking-wide", INTERNAL_TAG[kind] ?? INTERNAL_TAG.eval)}>
           {kind}
         </span>
       ) : (
-        <span className={clsx("h-1.5 w-1.5 shrink-0 rounded-full", conv.failing ? "bg-fail" : "bg-ok/70")} />
+        <span role="img" aria-label={conv.failing ? "Failing" : "No failures"} className={clsx("h-1.5 w-1.5 shrink-0 rounded-full", conv.failing ? "bg-fail" : "bg-ok/70")} />
       )}
-      {pill ? (
-        <TurnMessage raw={conv.first_input} role="user" />
+      {preview ? (
+        <TurnMessage raw={conv.first_input} role="user" compact />
       ) : (
-        <a href={href} className="truncate text-sm font-medium text-fg hover:underline">
-          {title}
-        </a>
+        <a href={href} className="truncate text-sm font-medium text-fg hover:underline">{title}</a>
       )}
     </div>
   );
@@ -458,7 +453,7 @@ export function renderCell(col: Col, ctx: RowCtx): ReactNode {
       return ctx.level === "C" ? <ConvTitleCell conv={ctx.conv} /> : null;
     case "ctime":
       return ctx.level === "C"
-        ? <span className="font-mono text-xs text-fg-muted">{fmtDateTime(ctx.conv.first_ts)}</span>
+        ? <span className="whitespace-nowrap font-mono text-xs text-fg-muted">{fmtDateTime(ctx.conv.first_ts)}</span>
         : null;
     case "cdur": {
       if (ctx.level !== "C") return null;
@@ -498,7 +493,7 @@ export function renderCell(col: Col, ctx: RowCtx): ReactNode {
     case "mindex":
       return ctx.level === "M" ? <span className="font-mono text-xs tabular-nums text-fg-faint">{ctx.index}</span> : null;
     case "mtime":
-      return ctx.level === "M" ? <span className="font-mono text-xs text-fg-muted">{fmtDateTime(ctx.turn.ts)}</span> : null;
+      return ctx.level === "M" ? <span className="whitespace-nowrap font-mono text-xs text-fg-muted">{fmtDateTime(ctx.turn.ts)}</span> : null;
     case "mdur":
       return ctx.level === "M" && ctx.role === "assistant"
         ? <span className="font-mono text-xs tabular-nums text-fg-muted">{fmtMs(ctx.turn.latency_ms)}</span>
@@ -521,7 +516,7 @@ export function renderCell(col: Col, ctx: RowCtx): ReactNode {
     case "type":
       return ctx.level === "S" ? <TypeChip type={ctx.span.type} /> : null;
     case "stime":
-      return ctx.level === "S" ? <span className="font-mono text-xs text-fg-muted">{fmtDateTime(ctx.span.start_time)}</span> : null;
+      return ctx.level === "S" ? <span className="whitespace-nowrap font-mono text-xs text-fg-muted">{fmtDateTime(ctx.span.start_time)}</span> : null;
     // Wall time, plus SELF time when this span wraps others. A `thinking()` block around an LLM
     // call shows the call's 3.4s on both rows; without the second number there is no way to read
     // which one actually spent it.

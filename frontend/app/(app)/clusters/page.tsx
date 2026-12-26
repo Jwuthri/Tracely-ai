@@ -1,4 +1,4 @@
-import { DocLink } from "@/app/components/DocLink";
+import { PageHeader } from "@/app/components/PageHeader";
 import { getClusters, getLlmKeyConfigured, PAGE_SIZE } from "@/app/lib/api";
 import { Badge } from "@/app/components/ui";
 import { ClusterList } from "@/app/components/ClusterList";
@@ -28,15 +28,9 @@ export default async function ClustersPage({
     }).toString()}`;
   return (
     <div className="space-y-6">
-      <header className="reveal flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-3"><h1 className="font-display text-[26px] font-extrabold tracking-tight">Failure clusters</h1><DocLink path="/product/clusters" /></div>
-          <p className="mt-1.5 max-w-2xl text-[14px] text-fg-muted">
-            Auto-detected failures grouped into issues — run <span className="text-fg">Analyze</span> to
-            cluster with embeddings + LLM agents, then promote an issue into a regression test.
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
+      <PageHeader title="Failure clusters" docs="/product/clusters"
+        description="Analyze similar failures together and turn recurring issues into regression tests.">
+        <div className="flex flex-wrap items-center gap-3">
           <form className="flex items-center gap-2 text-[13px] text-fg-muted">
             <label htmlFor="min_size">Min occurrences</label>
             <input
@@ -55,7 +49,7 @@ export default async function ClustersPage({
           <Badge variant="warn">{open} open</Badge>
           <RebuildButton hasLlmKey={hasLlmKey} />
         </div>
-      </header>
+      </PageHeader>
 
       {/* rows + multi-select delete (client) */}
       <ClusterList clusters={clusters} />

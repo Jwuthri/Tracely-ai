@@ -23,13 +23,13 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     getBillingUsage(),
   ]);
   return (
-    <div className="flex min-h-screen">
+    <div className="workspace-shell flex min-h-screen bg-ink">
       <Sidebar me={me} />
-      <div className="bg-grid relative flex min-h-screen flex-1 flex-col">
-        <Topbar />
+      <div className="relative flex min-h-screen min-w-0 flex-1 flex-col">
+        <Topbar me={me} />
         <MissingLlmKeyBanner configured={llmConfigured} />
         <QuotaBanner usage={usage} />
-        <main className="mx-auto w-full max-w-[1240px] flex-1 px-8 py-8">{children}</main>
+        <main className="mx-auto w-full max-w-[1240px] min-w-0 flex-1 px-4 pb-24 pt-5 sm:px-6 sm:pt-7 lg:px-8">{children}</main>
       </div>
       <CommandPalette />
       <Assistant />

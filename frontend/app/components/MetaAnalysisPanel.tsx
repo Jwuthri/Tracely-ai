@@ -148,7 +148,7 @@ export function MetaAnalysisPanel() {
             recommendations across all its evaluations.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <AgentPicker
             agents={agents}
             value={agentId === ALL ? "" : agentId}
@@ -196,7 +196,7 @@ export function MetaAnalysisPanel() {
 
           {(res.metric_shifts?.length ?? 0) > 0 && (
             <Block title="Since last run">
-              <div className="overflow-hidden rounded-lg border border-line">
+              <div className="overflow-x-auto rounded-lg border border-line">
                 <table className="w-full text-[12.5px]">
                   <thead className="bg-hilite/[0.03] text-fg-faint">
                     <tr>
@@ -247,7 +247,7 @@ export function MetaAnalysisPanel() {
 
           {res.correlations.length > 0 && (
             <Block title="Correlations">
-              <div className="overflow-hidden rounded-lg border border-line">
+              <div className="overflow-x-auto rounded-lg border border-line">
                 <table className="w-full text-[12.5px]">
                   <thead className="bg-hilite/[0.03] text-fg-faint">
                     <tr>

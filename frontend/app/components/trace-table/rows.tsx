@@ -1,6 +1,7 @@
 "use client";
 
 import clsx from "clsx";
+import Link from "next/link";
 import { memo, useContext, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import type { ConvNode, FullTurn, SpanOut } from "../../lib/api";
@@ -8,7 +9,7 @@ import { SelectBox } from "../SelectBox";
 import { normalizeType } from "../ui";
 import { agentLabel, deriveTitle, sortSpans } from "./format";
 import { type Col, CTRL, ROW_BG } from "./columns";
-import { Bot, ChevronR, Play } from "./icons";
+import { Bot, ChevronR, ExternalLink, Play } from "./icons";
 import { EvalViewContext, SelectContext, useCtrlCount } from "./contexts";
 import { convHref, CopyConvButton, renderCell, type RowCtx } from "./cells";
 import type { Cache } from "./useConversationTree";
@@ -29,20 +30,19 @@ function RowRunButton({ ctx }: { ctx: RowCtx }) {
         (ctx.level === "M" && view.busyRows.has(`th:${ctx.conv.thread}`));
   if (busy) {
     return (
-      <span className="inline-flex h-6 w-6 items-center justify-center" title="Evaluating…">
+      <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center" title="Evaluating…">
         <span className="h-3 w-3 animate-spin rounded-full border-2 border-line border-t-signal" />
       </span>
     );
   }
   return (
     <button
-      tabIndex={-1}
       onClick={(e) => {
         e.stopPropagation();
         if (ctx.level === "C") view.runThread(ctx.conv.thread);
         else view.runTrace(ctx.turn.trace_id);
       }}
-      className="inline-flex h-6 w-6 items-center justify-center rounded-lg opacity-0 transition-opacity hover:bg-ink-600 group-hover:opacity-100"
+      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg transition-opacity hover:bg-ink-600 [@media(hover:hover)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
       title={ctx.level === "C" ? "Run all evaluations for this conversation" : "Run all evaluations for this turn"}
     >
       <Play className="h-3 w-3 text-fg-muted" />
@@ -76,6 +76,21 @@ function DataRow({
   // work on their own. Clicks on interactive elements (chevron, pills, links) are always left alone.
   const isStep = ctx.level === "S";
   const href = ctx.level === "C" ? convHref(ctx.conv) : `/traces/${ctx.turn.trace_id}`;
+  const cells = cols.map((col, i) => (
+    <td
+      key={col.key}
+      style={{ width: col.width, minWidth: 80 }}
+      className={clsx(
+        "px-2 py-2 align-middle text-sm text-fg sm:px-3",
+        (col.evaluator || (i > 0 && cols[i - 1].group !== col.group)) && "border-l border-line-bright/50",
+        col.tint?.td,
+      )}
+    >
+      {renderCell(col, ctx)}
+    </td>
+  ));
+  // Leave the opening message in reach on narrow screens.
+  const titleCell = cols[0]?.key === "conversation" ? cells.shift() : null;
   return (
     <tr
       // The conversation view's "open this turn in the detailed view" lands on this row.
@@ -95,7 +110,7 @@ function DataRow({
       )}
     >
       {sel.enabled && (
-        <td style={CTRL} className="px-2 py-2 align-top first:pl-2 sm:px-3 sm:first:pl-4">
+        <td style={CTRL} className="px-1 py-2 align-middle first:pl-3">
           {ctx.level === "C" ? (
             <SelectBox
               checked={sel.selected.has(ctx.conv.thread)}
@@ -105,49 +120,42 @@ function DataRow({
           ) : null}
         </td>
       )}
-      <td style={CTRL} className="px-2 py-2 align-top first:pl-2 sm:px-3 sm:first:pl-4">
+      <td style={CTRL} className="px-1 py-2 align-middle first:pl-3">
         {canExpand ? (
-          <button onClick={onToggle} className="rounded p-1 transition-colors hover:bg-ink-600" aria-label={open ? "Collapse" : "Expand"}>
+          <button aria-expanded={!!open} onClick={onToggle} className="rounded p-1 transition-colors hover:bg-ink-600" aria-label={open ? "Collapse" : "Expand"}>
             <ChevronR className={clsx("h-4 w-4 text-fg-muted transition-transform", open && "rotate-90")} />
           </button>
         ) : (
           <div className="w-4" />
         )}
       </td>
-      <td style={CTRL} className="px-2 py-2 align-top sm:px-3">
-        <RowRunButton ctx={ctx} />
-      </td>
-      <td style={CTRL} className="px-2 py-2 align-top sm:px-3">
-        {ctx.level === "C" ? <CopyConvButton thread={ctx.conv.thread} /> : null}
-      </td>
-      <td style={CTRL} className="px-2 py-2 align-top sm:px-3">
-        {ctx.level === "C" ? (
-          <button
-            tabIndex={-1}
-            onClick={(e) => {
-              e.stopPropagation();
-              onShowAgents?.(ctx.conv.thread);
-            }}
-            className="inline-flex h-6 w-6 items-center justify-center rounded-lg opacity-0 transition-opacity hover:bg-ink-600 group-hover:opacity-100"
-            title={`View ${agentCount ?? 1} agent${(agentCount ?? 1) === 1 ? "" : "s"}`}
-          >
-            <Bot className="h-3 w-3 text-fg-muted" />
-          </button>
-        ) : null}
-      </td>
-      {cols.map((col, i) => (
-        <td
-          key={col.key}
-          style={{ width: col.width, minWidth: 80 }}
-          className={clsx(
-            "px-2 py-2 align-top text-sm text-fg sm:px-3",
-            (col.evaluator || (i > 0 && cols[i - 1].group !== col.group)) && "border-l border-line-bright/50",
-            col.tint?.td,
+      {titleCell}
+      <td className="w-[96px] py-2 align-middle">
+        <div className="flex text-fg-muted">
+          {!isStep && (
+            <Link href={href} aria-label={ctx.level === "C" ? "Open conversation" : "Open trace"}
+              title={ctx.level === "C" ? "Open conversation" : "Open trace"}
+              className="grid h-6 w-6 shrink-0 place-items-center rounded-md transition-opacity hover:bg-ink-600 hover:text-signal [@media(hover:hover)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
+              <ExternalLink className="h-3 w-3" />
+            </Link>
           )}
-        >
-          {renderCell(col, ctx)}
-        </td>
-      ))}
+          <RowRunButton ctx={ctx} />
+          {ctx.level === "C" && <>
+            <CopyConvButton thread={ctx.conv.thread} />
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onShowAgents?.(ctx.conv.thread);
+              }}
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg transition-opacity hover:bg-ink-600 [@media(hover:hover)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+              title={`View ${agentCount ?? 1} agent${(agentCount ?? 1) === 1 ? "" : "s"}`}
+            >
+              <Bot className="h-3 w-3 text-fg-muted" />
+            </button>
+          </>}
+        </div>
+      </td>
+      {cells}
     </tr>
   );
 }

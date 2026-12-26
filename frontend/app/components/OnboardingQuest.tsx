@@ -151,7 +151,6 @@ export function OnboardingQuest() {
   const [open, setOpen] = useState(false);
   const [openRow, setOpenRow] = useState<string | null>(null);
   const [confetti, setConfetti] = useState(false);
-  const autoOpened = useRef(false);
   const panel = useRef<HTMLDivElement>(null);
   const launcher = useRef<HTMLButtonElement>(null);
 
@@ -231,14 +230,6 @@ export function OnboardingQuest() {
     if (settled) setLocal(settled);
   }, [local, loaded, dailies, today]);
 
-  // fresh workspaces get the panel once, uninvited; everyone else just sees the launcher
-  useEffect(() => {
-    if (!loaded || !local || local.opened || autoOpened.current) return;
-    autoOpened.current = true;
-    setLocal((l) => (l ? { ...l, opened: true } : l));
-    if (complete < 3) setOpen(true);
-  }, [loaded, local, complete]);
-
   // one celebration, ever
   useEffect(() => {
     if (!loaded || !local || !allDone || local.celebrated) return;
@@ -267,7 +258,7 @@ export function OnboardingQuest() {
       {confetti && <Confetti />}
 
       {open && (
-        <div ref={panel} className="animate-fadeup fixed right-8 top-[64px] z-40 flex max-h-[min(680px,calc(100vh-80px))] w-[360px] flex-col overflow-hidden rounded-xl border border-line bg-ink-900 shadow-2xl">
+        <div ref={panel} className="animate-fadeup fixed right-8 top-[64px] z-40 flex max-h-[min(680px,calc(100vh-80px))] w-[360px] max-w-[calc(100vw-2rem)] max-sm:right-4 flex-col overflow-hidden rounded-xl border border-line bg-ink-900 shadow-2xl">
           <div className="border-b border-line px-4 py-3">
             <div className="flex items-center justify-between">
               <h2 className="text-[13.5px] font-semibold text-fg">
@@ -389,17 +380,22 @@ export function OnboardingQuest() {
       <button
         ref={launcher}
         type="button"
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => {
+          setOpen((o) => !o);
+          if (!local.opened) setLocal((l) => l && { ...l, opened: true });
+        }}
+        aria-expanded={open}
         aria-label={`Onboarding quest — ${complete} of ${total} steps done`}
         title={allDone ? "Quest complete" : `Tracely quest — ${complete}/${total}`}
-        className="relative grid h-8 w-8 place-items-center rounded-lg border border-line bg-ink-800 transition-colors hover:border-signal/40"
+        className="relative flex h-8 min-w-8 items-center rounded-lg border border-line bg-ink-800 transition-colors hover:border-signal/40"
       >
-        <span className="absolute inset-[2px]">
+        <span className="pointer-events-none absolute left-[2px] top-[2px]">
           <Ring fraction={total ? complete / total : 0} />
         </span>
-        <span className={clsx("font-mono text-[10px] font-semibold", allDone ? "text-ok" : "text-signal")}>
+        <span className={clsx("w-[30px] font-mono text-[10px] font-semibold", allDone ? "text-ok" : "text-signal")}>
           {allDone ? (streak > 1 ? `🔥${streak}` : "✓") : complete}
         </span>
+        {!local.opened && !allDone && <span className="hidden pr-2 text-xs text-fg-muted sm:inline">Get started</span>}
       </button>
     </>
   );

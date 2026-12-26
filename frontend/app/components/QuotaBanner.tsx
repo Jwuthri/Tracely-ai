@@ -12,7 +12,7 @@ export function QuotaBanner({ usage }: { usage: BillingUsage | null }) {
   const over = frac >= 1;
   const tone = over ? "border-fail/30 bg-fail/10 text-fail" : "border-warn/30 bg-warn/10 text-warn";
   return (
-    <div className="mx-auto w-full max-w-[1240px] px-8 pt-6">
+    <div className="mx-auto w-full max-w-[1240px] px-4 pt-4 sm:px-6 lg:px-8">
       <div
         className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border px-4 py-3 text-[13px] ${tone}`}
       >

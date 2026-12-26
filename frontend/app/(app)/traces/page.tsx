@@ -1,4 +1,4 @@
-import { DocLink } from "@/app/components/DocLink";
+import { PageHeader } from "@/app/components/PageHeader";
 import { getAgents, getSessions, getSessionsCount } from "@/app/lib/api";
 import { TracesExplorer } from "@/app/components/TracesExplorer";
 import { queryFromView, viewFromParams } from "@/app/lib/tracesView";
@@ -17,12 +17,7 @@ export default async function TracesPage({ searchParams }: { searchParams: Promi
   ]);
   return (
     <div className="space-y-6">
-      <header className="reveal">
-        <div className="flex items-center gap-3"><h1 className="font-display text-[26px] font-extrabold tracking-tight">Traces</h1><DocLink path="/product/traces" /></div>
-        <p className="mt-1.5 text-[14px] text-fg-muted">
-          Agent runs grouped into conversation threads — expand any conversation into its messages and steps.
-        </p>
-      </header>
+      <PageHeader title="Traces" docs="/product/traces" />
 
       <TracesExplorer initial={threads} initialTotal={total} initialView={view} pageSize={PAGE} hasMore={threads.length === PAGE} agents={agents} />
     </div>

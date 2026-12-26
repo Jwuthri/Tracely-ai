@@ -43,7 +43,7 @@ export function EvaluatorsManager() {
 
   return (
     <section className="reveal card overflow-hidden">
-      <div className="flex items-center justify-between border-b border-line px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
         <span className="text-[13px] font-semibold text-fg">
           Evaluators {rows ? <span className="font-mono text-[11px] text-fg-faint">({rows.length})</span> : null}
         </span>
@@ -74,7 +74,7 @@ export function EvaluatorsManager() {
         <div className="divide-y divide-line">
           {rows.map((ev) => (
             <div key={ev.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3.5">
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 basis-full sm:flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     onClick={() => setModal({ open: true, editing: ev })}
@@ -91,7 +91,7 @@ export function EvaluatorsManager() {
                   <p className="mt-1 truncate text-[12px] text-fg-muted">{ev.description}</p>
                 ) : null}
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <Toggle checked={ev.enabled} onChange={(next) => toggle(ev, next)} label={ev.enabled ? "on" : "off"} />
                 <Link
                   href={`/settings/alerts/new?recipe=${EVALUATOR_RECIPE}&score=${encodeURIComponent(ev.score_name)}&name=${encodeURIComponent(ev.name)}`}
