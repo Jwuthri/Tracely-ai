@@ -3,7 +3,7 @@
 import clsx from "clsx";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
-import { IconSearch, IconX } from "./icons";
+import { IconPlay, IconSearch, IconTrend, IconX } from "./icons";
 import { primary, secondary, type Destination } from "./workspaceNavigation";
 
 type Result = { type: string; label: string; sub: string; href: string; Icon?: Destination["Icon"] };
@@ -20,6 +20,12 @@ const pages = [
   ...secondary,
 ].flatMap(({ label: sub, items }) => items.map((item) => ({ ...item, type: "page", sub })));
 
+// Subviews stay out of the unfiltered menu and appear when searched for directly.
+const shortcuts = [
+  { type: "page", sub: "Trends", label: "Compare versions", href: "/trends?view=compare&mode=versions", Icon: IconTrend, keywords: "releases version comparison" },
+  { type: "page", sub: "Setup", label: "Explore demo", href: "/demo", Icon: IconPlay, keywords: "sample workspace" },
+];
+
 function Search({ close }: { close: () => void }) {
   const router = useRouter();
   const input = useRef<HTMLInputElement>(null);
@@ -32,9 +38,10 @@ function Search({ close }: { close: () => void }) {
   const query = q.trim();
   const needle = query.toLowerCase();
   // Prefer visible names to aliases, so "judge" opens Judge calibration before Evaluators.
-  const matches = pages.filter(({ label }) => label.toLowerCase().includes(needle));
+  const candidates = needle.length > 1 ? [...pages, ...shortcuts] : pages;
+  const matches = candidates.filter(({ label }) => label.toLowerCase().includes(needle));
   if (needle.length > 1) {
-    for (const page of pages) {
+    for (const page of candidates) {
       const terms = `${page.sub} ${page.label} ${page.keywords ?? ""} ${page.href}`;
       if (!matches.includes(page) && terms.toLowerCase().includes(needle)) matches.push(page);
     }

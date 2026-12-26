@@ -97,7 +97,8 @@ describe("Workspace search", () => {
     ["dashboard", "/overview"],
     ["quickstart", "/setup"],
     ["diagnostics", "/settings/ingestion"],
-    ["versions", "/trends"],
+    ["versions", "/trends?view=compare&mode=versions"],
+    ["demo", "/demo"],
   ])("finds %s by keyboard", (query, url) => {
     render(<CommandPalette />);
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
