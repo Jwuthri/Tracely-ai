@@ -38,7 +38,7 @@ async function redirectIfSignedOut(res: Response): Promise<void> {
 }
 
 /** GET + parse JSON; throws `ApiError` on any non-2xx (→ error boundary). */
-async function getJson<T>(path: string): Promise<T> {
+export async function getJson<T>(path: string): Promise<T> {
   const res = await apiGet(path);
   await redirectIfSignedOut(res);
   if (!res.ok) throw new ApiError(res.status, path);

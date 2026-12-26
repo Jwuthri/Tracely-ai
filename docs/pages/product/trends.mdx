@@ -1,5 +1,5 @@
 ---
-description: "The Trends page: failure rate, gate pass-rate, MTTR, operations (latency, cost, throughput), judge column cost — and the cross-metric analysis: Spearman correlations, z-score outliers and LLM recommendations across an agent's evaluations."
+description: "Explore trace volume, failures, latency and usage. Investigate anomalies, mark deployments, compare agents and analyze evaluation scores."
 ---
 
 import { Callout } from "nextra/components";
@@ -20,6 +20,31 @@ Select **Traces**, **Failure rate**, **p95 latency** or **Tokens** to change the
 The window rolls back from the time you load the page. The first and last UTC dates cover partial days, so a 7-day window usually shows 8 dates.
 
 **CI gates** shows the number of passed runs divided by all runs. The bars show passed and failed runs per day. Other outcomes count separately. **Workspace** shows current issue and test counts across the project, independent of the time range, and the average time from a failure to its regression test when available.
+
+## Automatic anomalies
+
+Amber dots flag unusual days on the selected metric. Open **Anomalies** below the chart to see findings across the metrics in this view. Choose one to see the day on the chart and follow its trace link. The list shows the observed value, the historical median, the number of baseline days and that day’s trace count.
+
+Tracely compares each complete UTC day with eligible days from the preceding 14 calendar days inside the selected range. It needs at least five earlier days. Both the day under review and each baseline day need at least 30 traces, or 100 for p99 latency. Missing values and the two partial dates are skipped. Cost and token checks also skip zeroes because some SDKs omit usage or pricing. In a 7-day range, only the last complete day can have enough history. Try a wider range to check more days.
+
+A change must exceed four times the scaled median absolute deviation (MAD × 1.4826) and a minimum change for that metric. Rates must move by more than five percentage points and clear a threshold based on sample size. Other metrics need a positive baseline and a change of more than 40%, with additional minimums for small values. A similar value on the same weekday a week earlier suppresses a repeat flag.
+
+Use these findings to start an investigation. A day with very little traffic can go unchecked, and changes in instrumentation or evaluator coverage can move the chart.
+
+## Deployment markers
+
+Diamonds mark UTC dates with recorded versions or manual notes. Open **Deployments** and select an entry to inspect the chart on that day.
+
+- **First registered** shows when Tracely first recorded a version for that agent. Send a version with the SDK, for example `tracely.agent("planner", version="v3")`. A delayed first trace can move the marker later than deployment. Reusing a version does not create a new registration.
+- **Manual** marks a date you supply. Select a day, enter a deployment label and choose **Add note**. Use **Remove** to delete it. Notes stay in this browser for the current project and are absent from shared links. If storage or version history is unavailable, the panel explains that notes are temporary.
+
+A marker near an anomaly gives you a change to investigate. Check the traces before attributing the change to the release.
+
+## Compare agents
+
+Open **Compare** and choose two distinct agents with traces in the selected range. The two busiest agents appear first. Each trace belongs to its root agent and includes work by child spans. Tracely excludes its internal runs. Latency percentiles use individual traces across the whole range.
+
+The last column subtracts A from B. For example, a failure rate of 4% for A and 6% for B gives **+2 pp**. Each agent’s rates and tokens per trace use its own trace count. Check the sample sizes and evaluator coverage before drawing conclusions, then follow either agent’s trace link to inspect its traffic.
 
 ## Performance
 

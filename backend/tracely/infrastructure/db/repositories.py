@@ -784,6 +784,29 @@ def clusters_count(
     return int(s.execute(q).scalar_one())
 
 
+def recent_agent_versions(s: Session, project_id: str, days: int) -> list[dict]:
+    now = datetime.now(UTC)
+    rows = s.execute(
+        select(Agent.slug, AgentVersion)
+        .join(AgentVersion, AgentVersion.agent_id == Agent.id)
+        .where(
+            Agent.project_id == project_id,
+            AgentVersion.created_at >= now - timedelta(days=days),
+            AgentVersion.created_at <= now,
+        )
+        .order_by(AgentVersion.created_at.desc(), AgentVersion.id)
+    )
+    return [
+        {
+            "agent": slug,
+            "version": version.label or version.config_hash,
+            "registered_at": version.created_at,
+        }
+        for slug, version in rows
+        if version.label or version.config_hash
+    ]
+
+
 def agent_version_labels(s: Session, agent_id: str) -> dict[str, str]:
     """`{version_id: label}` for one agent — the label the SDK sent (`version="v3"`, stored as
     `config_hash`) unless a friendlier `label` was set."""
