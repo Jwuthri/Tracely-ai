@@ -131,7 +131,7 @@ function VerdictBanner({ gate: g }: { gate: SharedGate }) {
   const tone =
     g.status === "PASS"
       ? { box: "border-ok/30 bg-ok/[0.04]", text: "text-ok" }
-      : g.status === "NO_COVERAGE" || g.status === "INCOMPLETE"
+      : g.status === "NO_COVERAGE" || g.status === "INCOMPLETE" || g.status === "INCONCLUSIVE"
         ? { box: "border-warn/30 bg-warn/[0.05]", text: "text-warn" }
         : g.status === "FAIL" || g.status === "ERROR"
           ? { box: "border-fail/30 bg-fail/[0.05]", text: "text-fail" }
@@ -151,6 +151,12 @@ function VerdictBanner({ gate: g }: { gate: SharedGate }) {
         {g.status}
       </div>
       <div className="mt-3 font-mono text-[12px] text-fg-muted">{line.join(" · ")}</div>
+      {g.status === "INCONCLUSIVE" && (
+        <p className="mt-3 max-w-xl text-[12.5px] leading-snug text-warn">
+          Merge blocked. A required evaluation or score comparison could not run.
+          The workspace gate report lists the missing evidence.
+        </p>
+      )}
       {g.status === "INCOMPLETE" && (
         <p className="mt-3 max-w-xl text-[12.5px] leading-snug text-warn/90">
           Some case(s) could not be fully checked — a required judge or the replay did not

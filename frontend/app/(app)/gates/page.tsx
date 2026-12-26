@@ -17,7 +17,7 @@ import { IconChevron } from "@/app/components/icons";
 function gateVariant(s: string): "ok" | "fail" | "warn" | "info" | "neutral" {
   if (s === "PASS") return "ok";
   if (s === "FAIL") return "fail";
-  if (s === "NO_COVERAGE" || s === "INCOMPLETE") return "warn"; // blocking non-pass, not green
+  if (s === "NO_COVERAGE" || s === "INCOMPLETE" || s === "INCONCLUSIVE") return "warn"; // blocking non-pass, not green
   if (s === "RUNNING") return "info";
   return "neutral";
 }
@@ -70,7 +70,7 @@ export default async function GatesPage({
       </header>
 
       <div className="reveal card overflow-hidden" style={{ animationDelay: "80ms" }}>
-        <div className="grid grid-cols-[92px_1fr_150px_120px_28px] items-center gap-3 border-b border-line bg-ink-900/50 px-4 py-2.5 font-mono text-[10.5px] uppercase tracking-wider text-fg-faint">
+        <div className="grid grid-cols-[122px_1fr_150px_120px_28px] items-center gap-3 border-b border-line bg-ink-900/50 px-4 py-2.5 font-mono text-[10.5px] uppercase tracking-wider text-fg-faint">
           <span>Result</span>
           <span>Agent / ref</span>
           <span>Cases</span>
@@ -87,7 +87,7 @@ export default async function GatesPage({
             <RowLink
               key={g.id}
               href={`/gates/${g.id}`}
-              className="group grid grid-cols-[92px_1fr_150px_120px_28px] items-center gap-3 border-b border-line/50 px-4 py-3 transition-colors last:border-0 hover:bg-hilite/[0.025]"
+              className="group grid grid-cols-[122px_1fr_150px_120px_28px] items-center gap-3 border-b border-line/50 px-4 py-3 transition-colors last:border-0 hover:bg-hilite/[0.025]"
             >
               <Badge variant={gateVariant(g.status)} dot>
                 {g.status}

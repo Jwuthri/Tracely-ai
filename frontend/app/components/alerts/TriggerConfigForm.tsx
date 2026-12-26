@@ -24,6 +24,8 @@ export function TriggerConfigForm({
   onChange: (patch: Partial<Draft>) => void;
 }) {
   const meta = TRIGGERS[draft.type];
+  const inactive = draft.type === "agent_inactive";
+  const points = draft.type === "failure_spike";
   const has = (f: string) => meta.fields.includes(f as never);
   return (
     <div className="flex min-h-0 flex-col overflow-hidden">
@@ -45,7 +47,14 @@ export function TriggerConfigForm({
             <select
               id="tr-type"
               value={draft.type}
-              onChange={(e) => onChange({ type: e.target.value as TriggerId })}
+              onChange={(e) => {
+                const type = e.target.value as TriggerId;
+                onChange({ type, ...(TRIGGERS[type].incident && {
+                  threshold: type === "failure_spike" ? 0.05 : 0.5,
+                  min_samples: Math.max(5, draft.min_samples),
+                  window_minutes: Math.max(5, Math.min(1440, draft.window_minutes)),
+                }) });
+              }}
               className={FIELD}
             >
               {(Object.keys(TRIGGERS) as TriggerId[]).map((t) => (
@@ -65,11 +74,11 @@ export function TriggerConfigForm({
               value={draft.target_agent}
               onChange={(v) => onChange({ target_agent: v })}
               by="slug"
-              allLabel="all agents"
+              allLabel={meta.incident ? undefined : "all agents"}
               className={FIELD}
             />
           </div>
-          <div className="space-y-1">
+          {meta.incident ? null : <div className="space-y-1">
             <label htmlFor="tr-interval" className={LABEL}>
               Rate limit
             </label>
@@ -87,7 +96,7 @@ export function TriggerConfigForm({
                   </option>
                 ))}
             </select>
-          </div>
+          </div>}
 
           {has("score_name") ? (
             <div className="space-y-1">
@@ -143,15 +152,15 @@ export function TriggerConfigForm({
           {has("threshold") ? (
             <div className="space-y-1">
               <label htmlFor="tr-threshold" className={LABEL}>
-                {meta.unit === "percent" ? "Over (%)" : "Below (score)"}
+                {points ? "Rise over (percentage points)" : meta.incident ? "Rise over (%)" : meta.unit === "percent" ? "Over (%)" : "Below (score)"}
               </label>
               <input
                 id="tr-threshold"
                 type="number"
                 min={0}
-                step={meta.unit === "percent" ? 1 : 0.05}
-                max={meta.unit === "percent" ? 100 : 1}
-                value={meta.unit === "percent" ? Math.round(draft.threshold * 100) : draft.threshold}
+                step={meta.incident ? "any" : meta.unit === "percent" ? 1 : 0.05}
+                max={meta.incident && !points ? 10000 : meta.unit === "percent" ? 100 : 1}
+                value={meta.unit === "percent" ? Number((draft.threshold * 100).toFixed(6)) : draft.threshold}
                 onChange={(e) => {
                   const n = Number(e.target.value);
                   onChange({ threshold: meta.unit === "percent" ? n / 100 : n });
@@ -164,12 +173,13 @@ export function TriggerConfigForm({
           {has("window") ? (
             <div className="space-y-1">
               <label htmlFor="tr-window" className={LABEL}>
-                Window (min)
+                {inactive ? "Silent for (min)" : "Window (min)"}
               </label>
               <input
                 id="tr-window"
                 type="number"
-                min={1}
+                min={meta.incident ? 5 : 1}
+                max={meta.incident ? (inactive ? 43200 : 1440) : undefined}
                 value={draft.window_minutes}
                 onChange={(e) => onChange({ window_minutes: Number(e.target.value) })}
                 className={FIELD}
@@ -185,12 +195,12 @@ export function TriggerConfigForm({
               <input
                 id="tr-samples"
                 type="number"
-                min={1}
+                min={meta.incident ? 5 : 1}
                 value={draft.min_samples}
                 onChange={(e) => onChange({ min_samples: Number(e.target.value) })}
                 className={FIELD}
               />
-              <p className="text-[11px] text-fg-faint">1 of 1 is not a 100% failure rate.</p>
+              <p className="text-[11px] text-fg-faint">{meta.incident ? "Required in both windows." : "1 of 1 is not a 100% failure rate."}</p>
             </div>
           ) : null}
         </div>
@@ -198,7 +208,9 @@ export function TriggerConfigForm({
         <p className="text-[11.5px] leading-snug text-fg-muted">
           {meta.blurb}{" "}
           <span className="text-fg-faint">
-            {meta.family === "event"
+            {meta.incident
+              ? "Checked every 5 minutes. The flow runs once when the alert opens and once on recovery."
+              : meta.family === "event"
               ? "Fires the moment it happens, and the flow runs inline."
               : "Evaluated every 5 minutes by the worker."}
           </span>

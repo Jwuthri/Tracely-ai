@@ -18,7 +18,11 @@ export type TriggerId =
   | "cluster_new"
   | "fail_rate_over"
   | "score_below"
-  | "trace_failure_rate";
+  | "trace_failure_rate"
+  | "agent_inactive"
+  | "latency_spike"
+  | "cost_spike"
+  | "failure_spike";
 
 export type FieldId = "contains" | "score_name" | "env" | "threshold" | "window" | "samples";
 
@@ -30,13 +34,15 @@ export type TriggerMeta = {
   fields: FieldId[];
   /** Threshold triggers only: is the number a percentage (rate) or a raw score? */
   unit?: "percent" | "score";
+  /** Agent health rules run the flow once when the incident opens, then once on recovery. */
+  incident?: boolean;
 };
 
 export const TRIGGERS: Record<TriggerId, TriggerMeta> = {
   gate_failed: {
     label: "CI gate failed",
     family: "event",
-    blurb: "A gate run finished FAIL — or NO_COVERAGE / INCOMPLETE, a suite that could not run or be fully checked.",
+    blurb: "A CI gate finished with FAIL, NO_COVERAGE, INCOMPLETE or INCONCLUSIVE.",
     fields: ["env", "contains"],
   },
   trace_failed: {
@@ -65,6 +71,37 @@ export const TRIGGERS: Record<TriggerId, TriggerMeta> = {
     fields: ["score_name", "threshold", "window", "samples"],
     unit: "score",
   },
+  agent_inactive: {
+    label: "Agent stopped sending traces",
+    family: "threshold",
+    incident: true,
+    blurb: "Measures time since the last live receipt across environments. Requires a retained trace.",
+    fields: ["window"],
+  },
+  latency_spike: {
+    label: "Agent latency increased",
+    family: "threshold",
+    incident: true,
+    blurb: "Compare production p95 trace latency to the preceding window of equal length.",
+    fields: ["threshold", "window", "samples"],
+    unit: "percent",
+  },
+  cost_spike: {
+    label: "Agent cost increased",
+    family: "threshold",
+    incident: true,
+    blurb: "Compare mean cost per fully priced production trace to the preceding window of equal length.",
+    fields: ["threshold", "window", "samples"],
+    unit: "percent",
+  },
+  failure_spike: {
+    label: "Agent failure rate increased",
+    family: "threshold",
+    incident: true,
+    blurb: "Compare graded production traces with the preceding window. From 2% to 12% is a 10-point increase.",
+    fields: ["threshold", "window", "samples"],
+    unit: "percent",
+  },
   trace_failure_rate: {
     label: "Overall failure rate over",
     family: "threshold",
@@ -82,8 +119,7 @@ export type Draft = {
   contains: string;
   score_name: string;
   env: string;
-  /** Always 0..1 in the draft, exactly as the API stores it. The form renders percent triggers
-   *  ×100 — converting in the input, not in the state, is what keeps 0.2 from becoming 0.002. */
+  /** Percentages use fractions in the draft and API. A 150% increase is 1.5. */
   threshold: number;
   window_minutes: number;
   min_samples: number;
@@ -225,6 +261,18 @@ export const RECIPES: { title: string; why: string; draft: Partial<Draft>; steps
       },
     ],
   },
+  {
+    title: "An agent went quiet",
+    why: "Get one message after an hour of silence and another when traces resume.",
+    draft: { name: "Agent inactive", type: "agent_inactive", window_minutes: 60 },
+    steps: [slackStep("Post to Slack", "{{ alert.summary }}\n<{{ alert.url }}|View last trace>")],
+  },
+  {
+    title: "Agent performance changed",
+    why: "Watch for a spike in p95 latency, cost per trace or failure rate against a prior window.",
+    draft: { name: "Agent performance", type: "latency_spike", threshold: 0.5, window_minutes: 60 },
+    steps: [slackStep("Post to Slack", "{{ alert.summary }}\n<{{ alert.url }}|Investigate traces>")],
+  },
 ];
 
 /** The recipe an evaluator's "Alert on fail" opens (`?recipe=…&score=<score_name>`). Found by
@@ -264,9 +312,9 @@ export function toBody(d: Draft) {
   if (meta.fields.includes("score_name") && d.score_name.trim()) condition.score_name = d.score_name.trim();
   if (meta.fields.includes("env") && d.env.trim()) condition.env = d.env.trim();
   if (meta.family === "threshold") {
-    condition.threshold = d.threshold;
+    if (meta.fields.includes("threshold")) condition.threshold = d.threshold;
     condition.window_minutes = d.window_minutes;
-    condition.min_samples = d.min_samples;
+    if (meta.fields.includes("samples")) condition.min_samples = d.min_samples;
   }
   return {
     name: d.name.trim(),
@@ -274,7 +322,7 @@ export function toBody(d: Draft) {
     target_agent: d.target_agent.trim(),
     condition,
     enabled: d.enabled,
-    min_interval_seconds: d.min_interval_seconds,
+    min_interval_seconds: meta.incident ? 0 : d.min_interval_seconds,
   };
 }
 
@@ -283,6 +331,18 @@ export function toBody(d: Draft) {
 export function draftProblem(d: Draft): string | null {
   if (!d.name.trim()) return "Name the alert.";
   const meta = TRIGGERS[d.type];
+  if (meta.incident) {
+    if (!d.target_agent.trim()) return "Pick one agent to watch.";
+    const maxMinutes = d.type === "agent_inactive" ? 43200 : 1440;
+    if (!Number.isInteger(d.window_minutes) || d.window_minutes < 5 || d.window_minutes > maxMinutes)
+      return `Choose a window between 5 and ${maxMinutes} minutes.`;
+    if (d.type !== "agent_inactive") {
+      if (!Number.isInteger(d.min_samples) || d.min_samples < 5 || d.min_samples > 1_000_000)
+        return "Choose 5 to 1,000,000 samples per window.";
+      if (!(d.threshold > 0 && d.threshold <= (d.type === "failure_spike" ? 1 : 100)))
+        return d.type === "failure_spike" ? "Choose a rise above 0 and up to 100 points." : "Choose a rise above 0 and up to 10,000%.";
+    }
+  }
   if (meta.fields.includes("score_name") && meta.family === "threshold" && !d.score_name.trim())
     return "Pick the evaluator to watch.";
   return null;
@@ -302,6 +362,12 @@ export function triggerSummary(d: {
 }): string {
   const meta = TRIGGERS[d.type];
   const parts: string[] = [];
+  if (meta?.incident) {
+    const when = d.type === "agent_inactive"
+      ? `silent for ${d.window_minutes} min`
+      : `rise > ${Number(((d.threshold ?? 0) * 100).toFixed(3))}${d.type === "failure_spike" ? " pp" : "%"} · ${d.window_minutes} min`;
+    return `${d.target_agent || "Choose agent"} · ${when}`;
+  }
   if (d.env) parts.push(`env ${d.env}`);
   if (d.score_name) parts.push(d.score_name);
   if (d.contains) parts.push(`“${d.contains}”`);

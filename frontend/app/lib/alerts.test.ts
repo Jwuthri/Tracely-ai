@@ -137,3 +137,26 @@ describe("EVALUATOR_RECIPE", () => {
     expect(r?.draft).toHaveProperty("score_name");
   });
 });
+
+describe("per-agent incidents", () => {
+  it("requires a specific agent and omits hidden thresholds on inactivity", () => {
+    const draft = emptyDraft({ name: "Silent", type: "agent_inactive", window_minutes: 45 });
+    expect(draftProblem(draft)).toContain("agent");
+    draft.target_agent = "writer";
+    expect(draftProblem(draft)).toBeNull();
+    expect(toBody(draft).condition).toEqual({ type: "agent_inactive", window_minutes: 45 });
+    expect(toBody(draft).min_interval_seconds).toBe(0);
+    expect(triggerSummary(draft)).toBe("writer · silent for 45 min");
+  });
+
+  it("preserves fractional increases and enforces sample counts in both windows", () => {
+    const draft = emptyDraft({ name: "Slow", type: "latency_spike", target_agent: "writer", threshold: 1.5 });
+    expect(draftProblem(draft)).toBeNull();
+    expect(triggerSummary(draft)).toBe("writer · rise > 150% · 60 min");
+    expect(draftProblem({ ...draft, type: "failure_spike" })).toContain("100 points");
+    expect(draftProblem({ ...draft, min_samples: 3 })).toContain("samples");
+    expect(triggerSummary({ ...draft, type: "failure_spike", threshold: 0.035 })).toContain("3.5 pp");
+    const condition = { type: "cost_spike", threshold: 0.2, window_minutes: 30, min_samples: 25 };
+    expect(toBody(fromMonitor(monitor({ condition }))).condition).toEqual(condition);
+  });
+});

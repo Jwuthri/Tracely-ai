@@ -38,7 +38,7 @@ export default async function OverviewPage() {
     trends?.daily.find(d => d.date === date) ?? { date, traces: 0, failures: 0 });
   const active = !!trends?.summary.total_traces;
   const latest = gates?.items[0];
-  const blocking = latest && ["FAIL", "INCOMPLETE", "NO_COVERAGE"].includes(latest.status) ? latest : null;
+  const blocking = latest && ["FAIL", "INCOMPLETE", "INCONCLUSIVE", "NO_COVERAGE"].includes(latest.status) ? latest : null;
   const open = clusters?.items.filter(c => c.status === "OPEN") ?? [];
   const showInvestigations = active || !!blocking || !!clusters?.open;
   const hasRows = !!blocking || open.length > 0 || !!trends?.summary.total_failures;
@@ -226,6 +226,7 @@ function Changes({ before, yesterday, now }: { before: Day; yesterday: Day; now:
 
 function BlockingGate({ gate }: { gate: GateRun }) {
   const title = gate.status === "FAIL" ? "Latest CI gate failed"
+    : gate.status === "INCONCLUSIVE" ? "Latest CI gate inconclusive"
     : gate.status === "INCOMPLETE" ? "Latest CI gate incomplete" : "Latest CI gate had no coverage";
   const detail = [gate.agent, gate.pr_number ? `PR #${gate.pr_number}` : gate.git_ref,
     gate.failed ? `${count(gate.failed)} failed ${gate.failed === 1 ? "case" : "cases"}` : gate.env].filter(Boolean).join(" · ");

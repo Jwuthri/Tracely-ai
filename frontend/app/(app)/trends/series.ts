@@ -72,7 +72,7 @@ export function metrics(dates: string[], trends: Trends | null, ops: Ops | null,
   const map = new Map(ops.daily.map(d => [d.date, d]));
   const daily = dates.map(d => map.get(d));
   if (costs && s.cost > 0) {
-    result.push({ label: "Trace cost", total: s.cost, format: usd, color: "signal",
+    result.push({ label: "Application cost", total: s.cost, format: usd, color: "signal",
       detail: usd(s.cost * 1000 / s.traces) + " per 1k traces",
       values: daily.map(d => d?.cost ?? 0) });
   }

@@ -7,6 +7,8 @@ import { DOCS_URL } from "@/app/lib/site";
 import { getAgentMetrics, getVersionHistory, getVersionMetrics } from "@/app/lib/trends";
 import { Compare, CompareRangeLink } from "./Compare";
 import { Explorer } from "./Explorer";
+import { getCosts } from "@/app/lib/costs";
+import { MonthlyBudget } from "./MonthlyBudget";
 import { Breakdown } from "./Breakdown";
 import { GateSummary, Workspace } from "./Overview";
 import { calendar } from "./series";
@@ -69,15 +71,19 @@ async function Dashboard({ query, view, days, wider }: { query: Query; view: str
       agents={agents} now={now} days={days} agentId={agentId} versions={versions}
       initialA={query.a} initialB={query.b} />;
   }
-  const [trends, ops, history] = await Promise.all([
+  const [trends, ops, history, report] = await Promise.all([
     overview ? getTrends(days) : null,
     getOps(days).catch(() => null),
     getVersionHistory(days).catch(() => null),
+    costs ? getCosts(days).catch(() => null) : null,
   ]);
   const dates = calendar(now, days);
   const hasData = trends ? trends.summary.total_traces > 0 : !!ops?.summary.traces;
   return (
     <>
+      {costs && (report ? (
+        <MonthlyBudget key={report.project_id} project_id={report.project_id} can_edit={report.can_edit} month={report.month} />
+      ) : <p role="status" className="text-sm text-warn">Spend breakdown and budget couldn’t load. Refresh to try again.</p>)}
       {!ops && <p role="status" className="text-sm text-warn">Performance and usage data couldn’t load. Refresh to try again.</p>}
       {hasData ? (
         <Explorer key={history?.project_id ?? now} history={history} dates={dates} now={now} days={days} trends={trends} ops={ops} costs={costs} />
@@ -88,8 +94,9 @@ async function Dashboard({ query, view, days, wider }: { query: Query; view: str
           <Workspace summary={trends.summary} />
         </div>
       )}
-      {!overview && ops && hasData && <Breakdown ops={ops} costs={costs} />}
-      {costs && <EvalCostPanel days={days} />}
+      {!overview && !costs && ops && hasData && <Breakdown ops={ops} />}
+      {report && report.application.calls > 0 && <Breakdown ops={ops} costs={report} />}
+      {costs && <EvalCostPanel days={days} evaluation={report?.evaluation} />}
     </>
   );
 }
