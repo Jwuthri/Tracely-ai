@@ -3,10 +3,10 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-// A provider key is optional for connecting agents, checking ingestion and using the demo.
+// These pages work without a model key. Trends analysis has a statistics-only fallback.
 export function MissingLlmKeyBanner({ configured }: { configured: boolean }) {
   const path = usePathname();
-  if (configured || path === "/overview" || path === "/settings/ingestion"
+  if (configured || path === "/overview" || path === "/trends" || path === "/settings/ingestion"
     || path === "/setup" || path.startsWith("/setup/") || path === "/demo") return null;
   return (
     <div className="mx-auto w-full max-w-[1240px] px-4 pt-4 sm:px-6 lg:px-8">

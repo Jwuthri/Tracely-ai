@@ -6,7 +6,7 @@ let path = "/setup";
 vi.mock("next/navigation", () => ({ usePathname: () => path }));
 
 describe("Workspace entry", () => {
-  it.each(["/overview", "/setup", "/setup/demo", "/settings/ingestion"])(
+  it.each(["/overview", "/setup", "/trends", "/settings/ingestion"])(
     "does not ask for an optional model key on %s", url => {
       path = url;
       render(<MissingLlmKeyBanner configured={false} />);
