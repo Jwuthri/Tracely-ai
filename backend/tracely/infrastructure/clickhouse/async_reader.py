@@ -200,6 +200,32 @@ async def traces_overview(project_id: str, limit: int, advisory: Sequence[str] =
     return rows
 
 
+async def latest_ingestion(project_id: str, agent_ids: list[str]) -> list[dict]:
+    """Keep all fields from the same last written span, including on timestamp ties."""
+    client = await get_async_client()
+    result = await client.query(
+        """
+        SELECT agent_id, latest.1 AS trace_id, latest.2 AS created_at,
+               latest.3 AS telemetry_sdk_language, latest.4 AS telemetry_sdk_name,
+               latest.5 AS telemetry_sdk_version
+        FROM (
+            SELECT agent_id,
+                   argMax(tuple(trace_id, created_at, telemetry_sdk_language,
+                                telemetry_sdk_name, telemetry_sdk_version),
+                          tuple(created_at, start_time, trace_id, span_id)) AS latest
+            FROM events FINAL
+            PREWHERE project_id = {p:String} AND internal_kind = ''
+            WHERE is_deleted = 0 AND agent_id IN {agents:Array(String)}
+              AND scope_name != 'tracely.simulation' AND is_sample = 0
+              AND trace_id != ''
+            GROUP BY agent_id
+        )
+        """,
+        parameters={"p": project_id, "agents": agent_ids},
+    )
+    return [dict(zip(result.column_names, row)) for row in result.result_rows]
+
+
 async def trace_spans(project_id: str, trace_id: str) -> list[dict]:
     """One trace's spans (ordered), as raw dicts with derived tokens/cost per span."""
     client = await get_async_client()

@@ -350,3 +350,41 @@ def test_ungraded_judge_survives_storage_and_blocks_empty_scenario(store, exclud
     verdict = conversation_verdict(scores, [])
     assert verdict == "UNGRADED"
     assert gate_verdict([ScenarioOutcome("s", "test", "c", [tid], verdict)])[0] == "NO_COVERAGE"
+
+
+async def test_latest_ingestion_uses_write_time_and_excludes_synthetic_spans(store):
+    from tracely.infrastructure.spans import reads, writer
+
+    def event(t, offset, **kw):
+        return _span(t, t, agent_id="agent", created_at=NOW + timedelta(seconds=offset), **kw)
+
+    writer.insert_events([
+        event("old", -1),
+        event("latest", 0, start_time=NOW - timedelta(days=1), telemetry_sdk_version="1.2.3"),
+        event("sample", 1, metadata={"tracely.sample": "True"}),
+        event("demo", 2, env="demo"),
+        event("internal", 3, internal_kind="ingestion_check"),
+        event("simulation", 4, scope_name="tracely.simulation"),
+        event("other", 5, project_id="other"),
+    ])
+    [row] = await reads.latest_ingestion(P, ["agent", "unknown"])
+    assert row["trace_id"] == "latest"
+    assert row["telemetry_sdk_version"] == "1.2.3"
+    assert row["created_at"] == NOW.replace(tzinfo=None)
+    assert not await reads.latest_ingestion(P, ["another"])
+
+
+async def test_ingestion_probe_can_be_read_but_never_advances_activity(store, monkeypatch):
+    import json
+
+    from tracely.infrastructure.spans import reads, writer
+    from tracely.otel import decode_request, events_from_request
+    from tracely.services import ingestion_diagnostics as diagnostics
+
+    monkeypatch.setattr(diagnostics, "async_reader", reads)
+    tid, sid, payload = diagnostics.probe_payload()
+    request = decode_request(json.dumps(payload).encode(), "application/json")
+    writer.insert_events(events_from_request(request, "check-project"))
+    assert await diagnostics.verify_probe("check-project", tid, sid) == "verified"
+    assert await reads.latest_ingestion("check-project", [""]) == []
+    assert not await reads.trace_spans("another-project", tid)
