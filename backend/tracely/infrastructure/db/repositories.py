@@ -13,7 +13,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from sqlalchemy import delete, desc, func, or_, select, update
+from sqlalchemy import case, delete, desc, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -749,22 +749,38 @@ def cases_without_artifact(s: Session, project_id: str | None = None) -> list[Ev
 
 def clusters_list_with_agent(
     s: Session, project_id: str, min_size: int = 1,
-    limit: int | None = None, offset: int = 0,
-) -> list[tuple[FailureCluster, str]]:
-    """`min_size` hides clusters with fewer members — a failure seen once is noise, not an issue."""
+    limit: int | None = None, offset: int = 0, *,
+    sort: str = "frequency", ascending: bool = False, open_only: bool = False,
+) -> list[tuple[FailureCluster, str, int]]:
+    """Rank across all matches before paging. The per-agent denominator includes closed
+    clusters even in the open-only view, so toggling that filter cannot change impact."""
+    cl = FailureCluster
+    eligible = (cl.project_id == project_id, cl.count >= min_size)
+    totals = (
+        select(cl.agent_id, func.sum(cl.count).label("occurrences"))
+        .where(*eligible).group_by(cl.agent_id).subquery()
+    )
     q = (
-        select(FailureCluster, Agent.slug)
-        .join(Agent, FailureCluster.agent_id == Agent.id)
-        .where(
-            FailureCluster.project_id == project_id,
-            FailureCluster.count >= min_size,
-        )
-        # `id` breaks ties so LIMIT/OFFSET paging can't repeat or skip a cluster between pages.
-        .order_by(desc(FailureCluster.count), desc(FailureCluster.last_seen_at), FailureCluster.id)
+        select(cl, Agent.slug, totals.c.occurrences)
+        .join(Agent, cl.agent_id == Agent.id)
+        .join(totals, cl.agent_id == totals.c.agent_id)
+        .where(*eligible, Agent.project_id == project_id)
+    )
+    if open_only:
+        q = q.where(cl.status == "OPEN")
+    if sort == "severity":
+        key = case({"low": 1, "medium": 2, "high": 3}, value=func.lower(func.trim(cl.severity)))
+    elif sort == "impact":
+        key = cl.count / func.nullif(totals.c.occurrences, 0)
+    else:
+        key = cl.count
+    q = q.order_by(
+        (key.asc() if ascending else key.desc()).nulls_last(),
+        cl.count.desc(), cl.last_seen_at.desc(), cl.id,
     )
     if limit is not None:
         q = q.limit(limit).offset(max(offset, 0))
-    return [(cl, slug) for cl, slug in s.execute(q).all()]
+    return [(cluster, slug, total) for cluster, slug, total in s.execute(q)]
 
 
 def clusters_count(
@@ -776,6 +792,7 @@ def clusters_count(
         .join(Agent, FailureCluster.agent_id == Agent.id)
         .where(
             FailureCluster.project_id == project_id,
+            Agent.project_id == project_id,
             FailureCluster.count >= min_size,
         )
     )

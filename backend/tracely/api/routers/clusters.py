@@ -10,7 +10,7 @@ Slim wrapper: HTTP shaping only. Business logic lives in:
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -82,8 +82,11 @@ async def list_clusters(
     min_size: int = Query(default=None, ge=2, description="hide clusters with fewer members"),
     limit: int = 50,
     offset: int = 0,
+    sort: Literal["frequency", "severity", "impact"] = "frequency",
+    direction: Literal["asc", "desc"] = "desc",
+    open_only: bool = False,
 ) -> dict:
-    """One page of failure clusters (biggest first) plus the `total` matching `min_size`.
+    """One page of failure clusters (biggest first by default) plus the `total` matching `min_size`.
 
     `open` is counted project-wide too, not derived from the page — the header badge would
     otherwise read "3 open" when it means "3 open on page 1 of 9"."""
@@ -91,15 +94,17 @@ async def list_clusters(
 
     def work():
         with SyncSessionLocal() as s:
+            opened = repo.clusters_count(s, project_id, floor, status="OPEN")
             return {
                 "items": [
-                    _cluster_dict(cl, slug)
-                    for cl, slug in repo.clusters_list_with_agent(
-                        s, project_id, floor, limit=limit, offset=offset
+                    {**_cluster_dict(cl, slug), "agent_total": total}
+                    for cl, slug, total in repo.clusters_list_with_agent(
+                        s, project_id, floor, limit=limit, offset=offset,
+                        sort=sort, ascending=direction == "asc", open_only=open_only,
                     )
                 ],
-                "total": repo.clusters_count(s, project_id, floor),
-                "open": repo.clusters_count(s, project_id, floor, status="OPEN"),
+                "total": opened if open_only else repo.clusters_count(s, project_id, floor),
+                "open": opened,
             }
 
     return await run_in_threadpool(work)

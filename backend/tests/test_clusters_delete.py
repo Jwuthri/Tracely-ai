@@ -111,3 +111,45 @@ async def test_delete_clusters_is_project_scoped_and_idempotent(client, sync_db)
 
     with sync_db() as s:
         assert s.get(models.FailureCluster, other) is not None
+
+
+async def test_cluster_triage_sorts_before_paging_and_keeps_denominators(client, sync_db):
+    headers = {"Authorization": "Bearer " + await _owner_token(client)}
+    pid = (await client.get("/auth/me", headers=headers)).json()["project_id"]
+    with sync_db() as s:
+        for agent in ("a", "b"):
+            s.add(models.Agent(id=agent, project_id=pid, slug=agent))
+        for key, agent, count, severity, status in [
+            ("big", "a", 30, "medium", "OPEN"),
+            ("small", "b", 8, "HIGH", "OPEN"),
+            ("closed", "a", 70, "low", "PROMOTED"),
+            ("unrated", "b", 12, "", "OPEN"),
+            ("noise", "b", 3, "high", "OPEN"),
+        ]:
+            s.add(models.FailureCluster(
+                id=key, agent_id=agent, project_id=pid, cluster_key=key,
+                count=count, severity=severity, status=status,
+            ))
+        s.commit()
+    _seed_cluster(sync_db, "other", "not ours")
+
+    async def page(**params):
+        response = await client.get(
+            "/api/clusters", params={"min_size": 5, "limit": 1, **params}, headers=headers
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    default = await page()
+    assert default["total"] == 4 and default["open"] == 3
+    assert default["items"][0]["id"] == "closed"
+    impact = await page(sort="impact", open_only=True)
+    assert impact["total"] == impact["open"] == 3
+    assert impact["items"][0]["id"] == "unrated"
+    assert impact["items"][0]["agent_total"] == 20
+    last = await page(sort="impact", open_only=True, offset=2)
+    assert last["items"][0]["id"] == "big" and last["items"][0]["agent_total"] == 100
+    assert (await page(sort="severity"))["items"][0]["id"] == "small"
+    low = await page(sort="severity", direction="asc", open_only=True)
+    assert low["items"][0]["id"] == "big"
+    assert (await page(sort="frequency", direction="asc"))["items"][0]["id"] == "small"
