@@ -224,6 +224,23 @@ async def test_readers_apply_the_verdict_policy_and_hide_internal_runs(store):
     assert ops["summary"]["traces"] == 2 and ops["models"][0]["model"] == "m"
 
 
+async def test_agent_metrics_use_whole_traces_and_online_scores(store):
+    from tracely.infrastructure.spans import reads, writer
+
+    _seed(store)
+    writer.insert_events([
+        _span("old", "o", agent_id="a", start_time=NOW - timedelta(days=30)),
+        _span("internal", "i", agent_id="a", internal_kind="sim"),
+        _span("other", "b", agent_id="b", usage_details={"input": 42}),
+    ])
+    first, second = await reads.agent_metrics(P, 14)
+    assert (first["agent_id"], first["traces"], first["tokens"]) == ("a", 2, 15)
+    assert (first["failures"], first["errors"]) == (1, 1)
+    assert (second["agent_id"], second["traces"], second["tokens"]) == ("b", 1, 42)
+    advisory = await reads.agent_metrics(P, 14, ["quality", "tool_ok"])
+    assert advisory[0]["failures"] == 0
+
+
 async def test_trend_totals_cover_only_the_window(store):
     from tracely.infrastructure.spans import reads, writer
 

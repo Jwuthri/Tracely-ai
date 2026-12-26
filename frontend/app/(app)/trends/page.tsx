@@ -4,13 +4,15 @@ import { EvalCostPanel } from "@/app/components/EvalCostPanel";
 import { MetaAnalysisPanel } from "@/app/components/MetaAnalysisPanel";
 import { getOps, getTrends } from "@/app/lib/api";
 import { DOCS_URL } from "@/app/lib/site";
+import { getAgentMetrics, getVersionHistory } from "@/app/lib/trends";
+import { Compare } from "./Compare";
 import { Explorer } from "./Explorer";
 import { Breakdown } from "./Breakdown";
 import { GateSummary, Workspace } from "./Overview";
 import { calendar } from "./series";
 
 export const metadata = { title: "Trends" };
-const views = ["Overview", "Performance", "Costs", "Analysis"];
+const views = ["Overview", "Performance", "Costs", "Compare", "Analysis"];
 const ranges = [7, 14, 30, 90];
 
 export default async function TrendsPage({ searchParams }: {
@@ -36,7 +38,7 @@ export default async function TrendsPage({ searchParams }: {
           </nav>
         )}
       </PageHeader>
-      <nav className="flex justify-between gap-2 border-b border-line text-[13px] sm:justify-start sm:gap-7 sm:text-sm" aria-label="Trends views">
+      <nav className="flex flex-wrap gap-x-4 gap-y-1 border-b border-line text-[13px] sm:justify-start sm:gap-7 sm:text-sm" aria-label="Trends views">
         {views.map(v => (
           <Link key={v} prefetch={false} scroll={false} href={link(v, days)} aria-current={view === v ? "page" : undefined}
             className={`-mb-px border-b-2 pb-3 pt-1 font-medium transition-colors ${v === view ? "border-signal text-fg" : "border-transparent text-fg-muted hover:text-fg"}`}>
@@ -45,7 +47,7 @@ export default async function TrendsPage({ searchParams }: {
         ))}
       </nav>
       {view === "Analysis" ? <MetaAnalysisPanel /> : (
-        <Dashboard key={view + days} view={view} days={days} wider={link(view, 90)} />
+        <Dashboard key={view === "Compare" ? view : view + days} view={view} days={days} wider={link(view, 90)} />
       )}
     </div>
   );
@@ -55,9 +57,13 @@ async function Dashboard({ view, days, wider }: { view: string; days: number; wi
   const overview = view === "Overview";
   const costs = view === "Costs";
   const now = new Date().toISOString();
-  const [trends, ops] = await Promise.all([
+  if (view === "Compare") {
+    return <Compare agents={await getAgentMetrics(days)} now={now} days={days} />;
+  }
+  const [trends, ops, history] = await Promise.all([
     overview ? getTrends(days) : null,
     getOps(days).catch(() => null),
+    getVersionHistory(days).catch(() => null),
   ]);
   const dates = calendar(now, days);
   const hasData = trends ? trends.summary.total_traces > 0 : !!ops?.summary.traces;
@@ -65,7 +71,7 @@ async function Dashboard({ view, days, wider }: { view: string; days: number; wi
     <>
       {!ops && <p role="status" className="text-sm text-warn">Performance and usage data couldn’t load. Refresh to try again.</p>}
       {hasData ? (
-        <Explorer dates={dates} now={now} days={days} trends={trends} ops={ops} costs={costs} />
+        <Explorer key={history?.project_id ?? now} history={history} dates={dates} now={now} days={days} trends={trends} ops={ops} costs={costs} />
       ) : (trends || ops) && <NoTraces days={days} wider={wider} />}
       {trends && (
         <div className="grid gap-5 lg:grid-cols-[1.25fr_1fr]">

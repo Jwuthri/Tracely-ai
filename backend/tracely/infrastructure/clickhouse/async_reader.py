@@ -1318,6 +1318,40 @@ async def ops_metrics(project_id: str, days: int) -> dict:
     }
 
 
+async def agent_metrics(
+    project_id: str, days: int, advisory: Sequence[str] = ()
+) -> list[dict]:
+    """Attribute the entire trace to its root, including work done by child agents."""
+    client = await get_async_client()
+    res = await client.query(
+        f"""
+        SELECT owner_id AS agent_id, count() AS traces,
+               countIf(trace_id IN (
+                   SELECT trace_id FROM scores FINAL WHERE project_id = {{p:String}}
+                   AND {_ONLINE} AND verdict = 'FAIL' AND name NOT IN {{adv:Array(String)}}
+               )) AS failures,
+               countIf(errs > 0) AS errors,
+               toUInt64(quantile(0.5)(ms)) AS p50,
+               toUInt64(quantile(0.95)(ms)) AS p95,
+               toUInt64(sum(trace_tokens)) AS tokens
+        FROM (
+            SELECT trace_id, {_TRACE_AGENT} AS owner_id,
+                   dateDiff('millisecond', min(start_time), max(coalesce(end_time, start_time))) AS ms,
+                   countIf(level = 'ERROR') AS errs,
+                   sum(arraySum(mapValues(usage_details))) AS trace_tokens
+            FROM events FINAL
+            WHERE project_id = {{p:String}} AND {_REAL}
+            {_started_in("subtractDays(now(), {d:UInt32})")}
+            GROUP BY trace_id
+        )
+        WHERE owner_id != ''
+        GROUP BY owner_id ORDER BY traces DESC, owner_id
+        """,
+        parameters={"p": project_id, "d": days, "adv": list(advisory)},
+    )
+    return [dict(zip(res.column_names, row)) for row in res.result_rows]
+
+
 async def daily_trace_failures(
     project_id: str, days: int, advisory: Sequence[str] = ()
 ) -> list[dict]:

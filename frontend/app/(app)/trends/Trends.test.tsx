@@ -2,11 +2,14 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Ops, Trends } from "@/app/lib/api";
 import { getOps, getTrends } from "@/app/lib/api";
+import { Compare } from "./Compare";
+import { detectAnomalies } from "./anomalies";
 import { Explorer } from "./Explorer";
 import { Breakdown } from "./Breakdown";
 import { GateSummary } from "./Overview";
 import { calendar, metrics, tracesLink, weeklyChange } from "./series";
 
+vi.mock("@/app/lib/trends", () => ({ getVersionHistory: vi.fn().mockResolvedValue(null) }));
 vi.mock("@/app/lib/api", () => ({ getOps: vi.fn(), getTrends: vi.fn() }));
 
 const now = "2026-01-07T12:30:00.000Z";
@@ -107,5 +110,109 @@ describe("Trends", () => {
     expect(screen.getByText("No traces in the last 7 days")).toBeVisible();
     expect(screen.queryByRole("slider")).toBeNull();
     expect(screen.getByText("Regression tests")).toBeVisible();
+  });
+});
+
+const steady: Trends = {
+  ...trends,
+  daily: dates.map((date, i) => ({ date, traces: 100, failures: i === 12 ? 40 : 2 })),
+  summary: { ...trends.summary, total_traces: 1500, total_failures: 68 },
+};
+const history = {
+  project_id: "project-a",
+  versions: [{ agent: "writer", version: "v3", registered_at: dates[12] + "T05:00:00Z" }],
+};
+const props = { dates, now, days: 14, trends: steady, ops: null, costs: false, history };
+
+describe("automatic anomalies", () => {
+  const [volume, rate] = metrics(dates, steady, null, false);
+  const samples = volume.values as number[];
+
+  it("compares only complete days to earlier data and suppresses repeated weekly peaks", () => {
+    const values = samples.map((v, i) => [0, 2, 6, 13, 14].includes(i) ? 500 : v);
+    expect(detectAnomalies({ ...volume, values }, values).anomalies).toEqual([
+      { day: 6, observed: 500, baseline: 100, history: 5, samples: 500 },
+    ]);
+  });
+
+  it("rejects gaps, tiny samples, noisy histories and small changes on flat series", () => {
+    expect(detectAnomalies(rate, samples.map(() => 10)).checked).toBe(0);
+    expect(detectAnomalies(rate, samples.map((v, i) => i === 12 ? 20 : v)).anomalies).toEqual([]);
+    expect(detectAnomalies({ ...rate, values: rate.values.map((v, i) => i < 10 ? null : v) }, samples).checked).toBe(0);
+    const noisy = [0, 100, 200, 300, 400, 500, 600, 0];
+    expect(detectAnomalies({ ...volume, values: noisy }, noisy).anomalies).toEqual([]);
+    const flat = [0, 100, 100, 100, 100, 100, 115, 0];
+    expect(detectAnomalies({ ...volume, values: flat }, flat).anomalies).toEqual([]);
+  });
+
+  it("handles p99 sample sizes and avoids treating unreported costs as a drop", () => {
+    const daily = dates.map((date, i) => ({
+      ...ops.daily[0], date, traces: i === 12 ? 99 : 100, p99: i === 12 ? 4000 : 200, cost: i === 11 ? 0 : 5,
+    }));
+    const data = { ...ops, daily, summary: { ...ops.summary, cost: 70 } };
+    const latency = metrics(dates, null, data, false)[2];
+    const cost = metrics(dates, null, data, true)[0];
+    expect(detectAnomalies(latency, daily.map(d => d.traces)).anomalies).toEqual([]);
+    expect(detectAnomalies(latency, samples).anomalies[0].observed).toBe(4000);
+    expect(detectAnomalies(cost, samples).anomalies).toEqual([]);
+  });
+
+  it("opens the flagged metric and day, exposing the baseline and filtered trace link", () => {
+    render(<Explorer {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: /Anomalies/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Median 2% over 11 days/ }));
+    expect(screen.getByRole("slider")).toHaveAttribute("aria-valuetext", expect.stringContaining("40%, ↑ 38 pp vs last week, Anomaly · median 2%, Registered · writer · v3"));
+    expect(screen.getByRole("link", { name: /Failing traces/ })).toHaveAttribute("href", tracesLink(now, 14, dates[12], true));
+  });
+});
+
+describe("deployment markers", () => {
+  it("keeps registration and manual notes distinct and stores notes only for the active project", () => {
+    const view = render(<Explorer key="a" {...props} />);
+    const open = () => fireEvent.click(screen.getByRole("button", { name: /Deployments/ }));
+    open();
+    expect(screen.getByText("First registered")).toBeVisible();
+    fireEvent.change(screen.getByLabelText("Deployment label"), { target: { value: "Canary" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+    expect(screen.getByRole("slider")).toHaveAttribute("aria-valuetext", expect.stringContaining("Manual · Canary"));
+    view.rerender(<Explorer key="b" {...props} history={{ project_id: "project-b", versions: [] }} />);
+    open();
+    expect(screen.queryByText("Canary")).toBeNull();
+    view.rerender(<Explorer key="a" {...props} />);
+    open();
+    fireEvent.click(screen.getByRole("button", { name: "Remove Canary" }));
+    expect(screen.queryByText("Canary")).toBeNull();
+    expect(screen.getByText("First registered")).toBeVisible();
+  });
+
+  it("explains temporary storage if version history fails", () => {
+    render(<Explorer {...props} history={null} />);
+    fireEvent.click(screen.getByRole("button", { name: /Deployments/ }));
+    expect(screen.getByText(/Manual notes last until/)).toBeVisible();
+  });
+});
+
+describe("agent comparisons", () => {
+  const agents = ["one", "two", "three"].map((slug, i) => ({
+    agent_id: "id-" + i, slug, traces: 100 * (i + 1), failures: 12, errors: i, p50: 50, p95: 300, tokens: 600,
+  }));
+
+  it("changes agents, keeps them distinct and uses each agent’s own denominator", () => {
+    render(<Compare agents={agents} now={now} days={14} />);
+    const [a, b] = screen.getAllByRole("combobox");
+    expect(within(a).getByRole("option", { name: "two" })).toBeDisabled();
+    expect(screen.getByText("−6 pp")).toBeVisible();
+    fireEvent.change(b, { target: { value: "id-2" } });
+    expect(screen.getByText("−8 pp")).toBeVisible();
+    expect(screen.getByRole("link", { name: /View 300 traces/ })).toHaveAttribute("href", tracesLink(now, 14) + "&agent=id-2");
+    expect(screen.getByRole("row", { name: /Tokens \/ trace/ })).toHaveTextContent("62−4");
+    fireEvent.click(screen.getByRole("button", { name: "Swap" }));
+    expect(screen.getByText("+8 pp")).toBeVisible();
+  });
+
+  it("explains the minimum without inventing a second agent", () => {
+    render(<Compare agents={agents.slice(0, 1)} now={now} days={7} />);
+    expect(screen.getByText(/Comparison needs two agents/)).toBeVisible();
+    expect(screen.queryByRole("table")).toBeNull();
   });
 });

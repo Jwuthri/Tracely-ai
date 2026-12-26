@@ -806,6 +806,25 @@ async def ops_metrics(project_id: str, days: int) -> dict:
     }
 
 
+async def agent_metrics(
+    project_id: str, days: int, advisory: Sequence[str] = ()
+) -> list[dict]:
+    """One row per trace owner, with percentiles over individual whole traces."""
+    return await aquery(
+        f"""
+        SELECT agent_id, count(*) AS traces,
+               count(*) FILTER (WHERE trace_id IN ({_FAILING})) AS failures,
+               count(*) FILTER (WHERE has_error) AS errors,
+               {_pct(0.5, 'latency_ms')} AS p50, {_pct(0.95, 'latency_ms')} AS p95,
+               sum(tokens)::bigint AS tokens
+        FROM traces
+        WHERE project_id = :p AND ts_min >= {_days_ago()} AND {_REAL} AND agent_id <> ''
+        GROUP BY agent_id ORDER BY traces DESC, agent_id
+        """,
+        {"p": project_id, "d": days, "adv": list(advisory)},
+    )
+
+
 async def daily_trace_failures(
     project_id: str, days: int, advisory: Sequence[str] = ()
 ) -> list[dict]:

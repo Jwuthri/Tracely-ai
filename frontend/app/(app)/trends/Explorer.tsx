@@ -3,10 +3,13 @@
 import Link from "next/link";
 import { useId, useState } from "react";
 import type { Ops, Trends } from "@/app/lib/api";
+import type { VersionHistory } from "@/app/lib/trends";
+import { detectAnomalies, type Anomaly } from "./anomalies";
+import { Timeline, useMarkers, type Marker } from "./Timeline";
 import { dur, tokens, usd } from "@/app/components/ops-format";
 import { axis, count, dateLabel, metrics, tracesLink, weeklyChange, type Metric } from "./series";
 
-type Props = { dates: string[]; now: string; days: number; trends: Trends | null; ops: Ops | null; costs: boolean };
+type Props = { history?: VersionHistory | null; dates: string[]; now: string; days: number; trends: Trends | null; ops: Ops | null; costs: boolean };
 
 function paths(m: Metric, max: number) {
   const segments: string[][] = [];
@@ -59,7 +62,8 @@ function axisText(metric: Metric, n: number) {
   return metric.format(n);
 }
 
-function Chart({ metric, dates, selected, onSelect }: {
+function Chart({ metric, dates, selected, onSelect, markers, anomalies }: {
+  markers: Marker[]; anomalies: Anomaly[];
   metric: Metric; dates: string[]; selected: number | null; onSelect: (day: number | null) => void;
 }) {
   const [hover, setHover] = useState<number | null>(null);
@@ -68,6 +72,13 @@ function Chart({ metric, dates, selected, onSelect }: {
   const i = active ?? last;
   const val = metric.values[i];
   const change = weeklyChange(metric, i);
+  const anomaly = anomalies.find(a => a.day === i);
+  const events = markers.filter(m => m.date === dates[i]);
+  const eventDates = new Set(markers.map(m => m.date));
+  const event = events[0];
+  const note = event && ((event.manual ? "Manual" : "Registered") + " · " + event.label +
+    (events.length > 1 ? " +" + (events.length - 1) : ""));
+  const warning = anomaly && "Anomaly · median " + metric.format(anomaly.baseline);
   function pointerIndex(e: React.MouseEvent<HTMLDivElement>) {
     const box = e.currentTarget.getBoundingClientRect();
     return Math.min(last, Math.max(0, Math.round((e.clientX - box.left) / box.width * last)));
@@ -84,7 +95,17 @@ function Chart({ metric, dates, selected, onSelect }: {
             <span className="absolute right-full mr-3 -translate-y-1/2 whitespace-nowrap">{axisText(metric, max * tick / 4)}</span>
           </div>
         ))}
+        {dates.map((date, n) => eventDates.has(date) && (
+          <div key={date} aria-hidden="true" style={{ left: x(n) }}
+            className={`absolute inset-y-0 border-l border-dashed ${eventDates.size > 12 && n !== active ? "border-transparent" : "border-t_agent/60"}`}>
+            <span className="absolute -left-px -top-1 h-2 w-2 -translate-x-1/2 rotate-45 bg-t_agent" />
+          </div>
+        ))}
         <Plot metric={metric} />
+        {anomalies.map(a => (
+          <span key={a.day} aria-hidden="true" style={{ left: x(a.day), top: (1 - a.observed / max) * 100 + "%" }}
+            className="absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-ink-800 bg-warn" />
+        ))}
         {dates.map((date, n) => {
           const ticks = last === 7 ? 7 : 6;
           const pos = Math.round(n * ticks / last);
@@ -97,7 +118,7 @@ function Chart({ metric, dates, selected, onSelect }: {
           );
         })}
         <div role="slider" tabIndex={0} aria-label={metric.label + " by day, UTC"} aria-valuemin={1} aria-valuemax={dates.length}
-          aria-valuenow={i + 1} aria-valuetext={[dates[i], label, change && change + " vs last week"].filter(Boolean).join(", ")}
+          aria-valuenow={i + 1} aria-valuetext={[dates[i], label, change && change + " vs last week", warning, note].filter(Boolean).join(", ")}
           className="absolute inset-0 cursor-crosshair touch-pan-y"
           onPointerMove={e => setHover(pointerIndex(e))}
           onPointerLeave={() => setHover(null)}
@@ -123,6 +144,8 @@ function Chart({ metric, dates, selected, onSelect }: {
                 {dateLabel(dates[i])}{i === last || !i ? " · Partial" : ""}
                 <div className="mt-1 text-sm font-semibold text-fg">{label}</div>
                 {metric.counts && val !== null && <div>{count(metric.counts.values[i])} {metric.counts.label.toLowerCase()}</div>}
+                {warning && <div className="mt-1 text-warn">{warning}</div>}
+                {note && <div className="mt-1 line-clamp-2 break-all text-t_agent">{note}</div>}
                 {change && <div className="mt-1 border-t border-line-bright pt-1">{change}<br />vs {dateLabel(dates[i - 7])}</div>}
               </div>
             </div>
@@ -133,12 +156,19 @@ function Chart({ metric, dates, selected, onSelect }: {
   );
 }
 
-export function Explorer({ dates, now, days, trends, ops, costs }: Props) {
+export function Explorer({ history = null, dates, now, days, trends, ops, costs }: Props) {
   const [index, setIndex] = useState(0);
   const [selected, setSelected] = useState<number | null>(null);
   const [table, setTable] = useState(false);
   const series = metrics(dates, trends, ops, costs);
   const metric = series[index] ?? series[0];
+  const timeline = useMarkers(history, dates);
+  const volume = new Map(trends?.daily.map(d => [d.date, d.traces]));
+  const opsVolume = new Map(ops?.daily.map(d => [d.date, d.traces]));
+  const results = series.map(m => detectAnomalies(m,
+    dates.map(date => (m.format === count || m.failing ? volume : opsVolume).get(date) ?? 0)));
+  const findings = results.flatMap((result, i) => result.anomalies.map(anomaly => ({ metric: series[i], anomaly })))
+    .sort((a, b) => b.anomaly.day - a.anomaly.day);
   const peak = Math.max(...metric.values.filter(v => v !== null));
   const selectedDate = selected === null ? undefined : dates[selected];
   const href = (date?: string) => tracesLink(now, days, date, metric.failing);
@@ -196,7 +226,15 @@ export function Explorer({ dates, now, days, trends, ops, costs }: Props) {
             ))}</tbody>
           </table>
         </div>
-      ) : <Chart metric={metric} dates={dates} selected={selected} onSelect={setSelected} />}
+      ) : <Chart metric={metric} dates={dates} selected={selected} onSelect={setSelected}
+        markers={timeline.markers} anomalies={results[series.indexOf(metric)].anomalies} />}
+      <Timeline dates={dates} selected={selected} timeline={timeline} findings={findings}
+        checked={results.reduce((sum, r) => sum + r.checked, 0)}
+        focus={(day, target) => {
+          if (target) setIndex(series.indexOf(target));
+          setTable(false);
+          setSelected(day);
+        }} />
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-line px-4 py-3 text-[13px] text-fg-muted sm:px-6">
         {selectedDate ? <button onClick={() => setSelected(null)} className="text-fg transition-colors hover:text-signal">Clear {dateLabel(selectedDate)} ×</button> :
           <span>{Number.isFinite(peak) && peak > 0 && <>Peak <b className="font-semibold text-fg">{metric.format(peak)}</b> on {dateLabel(dates[metric.values.indexOf(peak)])} · </>}First and last days are partial</span>}

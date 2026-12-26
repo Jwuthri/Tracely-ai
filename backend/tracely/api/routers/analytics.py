@@ -61,3 +61,30 @@ async def trends(days: int = 14, project_id: str = Depends(get_project_id)) -> d
             **rollups,
         },
     }
+
+
+@router.get("/trends/agents")
+async def compare_agents(days: int = 14, project_id: str = Depends(get_project_id)) -> list[dict]:
+    """Whole-window metrics for registered agents with traces in this project."""
+    days = max(1, min(days, 90))
+    advisory = await advisory_score_names(project_id)
+    rows = await async_reader.agent_metrics(project_id, days, advisory)
+
+    def registry():
+        with SyncSessionLocal() as s:
+            return {a.id: a.slug for a in repo.agents_list(s, project_id)}
+
+    names = await run_in_threadpool(registry)
+    return [{**r, "slug": names[r["agent_id"]]} for r in rows if r["agent_id"] in names]
+
+
+@router.get("/trends/versions")
+async def trend_versions(days: int = 14, project_id: str = Depends(get_project_id)) -> dict:
+    """Version registration time is an observation, never a confirmed rollout time."""
+
+    def registry():
+        with SyncSessionLocal() as s:
+            return repo.recent_agent_versions(s, project_id, max(1, min(days, 90)))
+
+    rows = await run_in_threadpool(registry)
+    return {"project_id": project_id, "versions": rows}
