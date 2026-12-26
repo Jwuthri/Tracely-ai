@@ -6,34 +6,32 @@ import { Callout } from "nextra/components";
 
 # Trends & cross-metric analysis
 
-Trends is the *over time* view of the workspace, for the last 14 days (30 for cost). Everything on it is derived from traces and scores — nothing is entered by hand.
+Choose **7, 14, 30 or 90 days** in Trends. The URL keeps the view and range, so you can share them with a teammate. **Analysis** uses the latest conversations for the selected agent independently of that range.
 
-<img className="screenshot" src="/screenshots/trends.png" alt="Trends: stat cards, operations, traces and failures per day, gate runs per day" />
+## Overview
 
-## Stat cards
+Select **Traces**, **Failure rate**, **p95 latency** or **Tokens** to change the chart. Failure rate counts traces with at least one failing non-advisory evaluation. A gap in the rate or latency line means there were no traces to measure that day.
 
-| Card | Meaning |
-|---|---|
-| **Failure rate** | failing traces ÷ all traces in the window (one verdict policy: a `FAIL` on a non-advisory evaluator) |
-| **Gate pass-rate** | passed gate runs ÷ all gate runs |
-| **Open issues** | failure clusters not yet resolved or ignored; the sub-line counts resolved ones |
-| **Regression tests** | promoted cases; the sub-line is the mean time from a failure landing to it becoming a test |
+- Hover or tap a point to inspect a UTC day. With the chart focused, use the arrow keys, Home and End. Escape clears the selection.
+- When both days are complete and there is a baseline, the tooltip compares the selected day with the same weekday one week earlier. Rates show the difference in percentage points (pp).
+- Select a day and follow **View traces** to investigate. **Failure rate** links directly to failing traces. Clear the day to inspect the whole range.
+- **Show table** displays daily values. **CSV** downloads the daily series for this view, including the raw counts behind rates.
 
-## Operations
+The window rolls back from the time you load the page. The first and last UTC dates cover partial days, so a 7-day window usually shows 8 dates.
 
-Latency **p50 / p95 / p99**, **time to first token**, **throughput**, **error rate**, **tokens** and **cost**, then **latency over time** per day, **by model** (latency of the generation spans themselves) and the **slowest operations** by p95 across every span. Cost is derived from model name × token counts through a price table; you never trace a price.
+**CI gates** shows the number of passed runs divided by all runs. The bars show passed and failed runs per day. Other outcomes count separately. **Workspace** shows current issue and test counts across the project, independent of the time range, and the average time from a failure to its regression test when available.
 
-<img className="screenshot" src="/screenshots/trends-ops.png" alt="The operations panel" />
+## Performance
 
-## Traces & failures · gate runs
+Compare median (p50), p95 and p99 end-to-end trace latency and the error rate. A trace with an ERROR span contributes to the error rate even if no evaluator failed. The operations table lists the slowest operations by p95. Select a numeric column to sort the displayed rows, then select it again to reverse the order.
 
-Two bar charts: traces per day with the failing ones highlighted, and gate runs per day split passed / failed.
+## Costs
+
+Inspect token usage and daily trace costs when prices are available. The model table includes calls, tokens, cost, generation latency and time to first token (TTFT) for the most frequently called models. Where a reported model cost is missing, the table estimates it from model prices and token counts. These estimates do not fill in the daily cost chart.
 
 ## Judge column cost
 
-What each LLM-judge column has cost to run over the last 30 days — the calls are priced from OpenRouter when reachable, otherwise from a static table. This is where you notice a step-level judge quietly grading thousands of spans; the fix is a **sampling** rate or a narrower **target** on that column ([Add Column](/product/traces#add-column)).
-
-<img className="screenshot" src="/screenshots/trends-cost.png" alt="Judge column cost" />
+In **Costs**, review what each LLM judge cost over the selected range. Prices come from OpenRouter when reachable, with a static fallback. To limit spend on a frequent judge, adjust the sampling rate or narrow its target in [Add Column](/product/traces#add-column).
 
 ## Cross-metric analysis
 

@@ -1,78 +1,109 @@
+import Link from "next/link";
 import { PageHeader } from "@/app/components/PageHeader";
-import { getTrends } from "@/app/lib/api";
-import { StatCard } from "@/app/components/ui";
-import { Bars, Legend } from "@/app/components/Bars";
-import { MetaAnalysisPanel } from "@/app/components/MetaAnalysisPanel";
 import { EvalCostPanel } from "@/app/components/EvalCostPanel";
-import { OpsPanel } from "@/app/components/OpsPanel";
+import { MetaAnalysisPanel } from "@/app/components/MetaAnalysisPanel";
+import { getOps, getTrends } from "@/app/lib/api";
+import { DOCS_URL } from "@/app/lib/site";
+import { Explorer } from "./Explorer";
+import { Breakdown } from "./Breakdown";
+import { GateSummary, Workspace } from "./Overview";
+import { calendar } from "./series";
 
-const pct = (x: number) => `${Math.round(x * 100)}%`;
-const mmdd = (d: string) => d.slice(5); // YYYY-MM-DD -> MM-DD
+export const metadata = { title: "Trends" };
+const views = ["Overview", "Performance", "Costs", "Analysis"];
+const ranges = [7, 14, 30, 90];
 
-export default async function TrendsPage() {
-  const t = await getTrends(14);
-  const s = t.summary;
+export default async function TrendsPage({ searchParams }: {
+  searchParams: Promise<{ view?: string; days?: string }>;
+}) {
+  const query = await searchParams;
+  const view = views.find(v => v.toLowerCase() === query.view) ?? views[0];
+  const days = ranges.find(d => String(d) === query.days) ?? 14;
+  const link = (v: string, d: number) => `/trends?view=${v.toLowerCase()}&days=${d}`;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader title="Trends" docs="/product/trends">
-        <span className="text-[13px] text-fg-muted">Last {t.days} days</span>
+        {view !== "Analysis" && (
+          <nav aria-label="Time range" className="flex rounded-lg border border-line bg-ink-900 p-1 text-[13px] font-medium tabular-nums">
+            {ranges.map(d => (
+              <Link key={d} prefetch={false} scroll={false} href={link(view, d)} aria-label={`Last ${d} days`}
+                aria-current={days === d ? "true" : undefined}
+                className={`rounded-md px-3 py-1.5 transition-colors ${days === d ? "bg-ink-600 text-fg shadow-sm" : "text-fg-muted hover:text-fg"}`}>
+                {d}d
+              </Link>
+            ))}
+          </nav>
+        )}
       </PageHeader>
-
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatCard label="Failure rate" value={pct(s.failure_rate)} accent="text-fail"
-          sub={`${s.total_failures} of ${s.total_traces} traces`} delay={40} />
-        <StatCard label="Gate pass rate" value={pct(s.gate_pass_rate)} accent="text-ok"
-          sub={`${s.gate_runs} gate runs`} delay={70} />
-        <StatCard label="Open issues" value={s.open_clusters} accent={s.open_clusters ? "text-warn" : "text-fg"}
-          sub={`${s.resolved_clusters} resolved`} delay={100} />
-        <StatCard label="Regression tests" value={s.cases} accent="text-signal"
-          sub={s.mttr_hours != null ? `~${s.mttr_hours}h failure → test` : "in the test suite"} delay={130} />
-      </div>
-
-      <div className="grid gap-4 lg:grid-cols-2">
-        <section className="reveal card p-5" style={{ animationDelay: "150ms" }}>
-          <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-[15px] font-semibold text-fg">Traces &amp; failures</h2>
-            <span className="text-xs text-fg-muted">per day</span>
-          </div>
-          <Bars
-            color="bg-signal/20"
-            subColor="bg-fail/70"
-            data={t.daily.map((d) => ({
-              label: mmdd(d.date),
-              value: d.traces,
-              sub: d.failures,
-              title: `${d.date}: ${d.failures} failing of ${d.traces} traces`,
-            }))}
-          />
-          <Legend items={[["bg-signal/20", "traces"], ["bg-fail/70", "failing"]]} />
-        </section>
-
-        <section className="reveal card p-5" style={{ animationDelay: "170ms" }}>
-          <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-[15px] font-semibold text-fg">Gate runs</h2>
-            <span className="text-xs text-fg-muted">per day</span>
-          </div>
-          <Bars
-            color="bg-ok/30"
-            subColor="bg-fail/70"
-            data={t.gates_daily.map((g) => ({
-              label: mmdd(g.date),
-              value: g.passed + g.failed,
-              sub: g.failed,
-              title: `${g.date}: ${g.passed} passed, ${g.failed} failed`,
-            }))}
-          />
-          <Legend items={[["bg-ok/30", "passed"], ["bg-fail/70", "failed"]]} />
-        </section>
-      </div>
-
-      <OpsPanel days={t.days} />
-
-      <EvalCostPanel days={30} />
-
-      <MetaAnalysisPanel />
+      <nav className="flex justify-between gap-2 border-b border-line text-[13px] sm:justify-start sm:gap-7 sm:text-sm" aria-label="Trends views">
+        {views.map(v => (
+          <Link key={v} prefetch={false} scroll={false} href={link(v, days)} aria-current={view === v ? "page" : undefined}
+            className={`-mb-px border-b-2 pb-3 pt-1 font-medium transition-colors ${v === view ? "border-signal text-fg" : "border-transparent text-fg-muted hover:text-fg"}`}>
+            {v}
+          </Link>
+        ))}
+      </nav>
+      {view === "Analysis" ? <MetaAnalysisPanel /> : (
+        <Dashboard key={view + days} view={view} days={days} wider={link(view, 90)} />
+      )}
     </div>
+  );
+}
+
+async function Dashboard({ view, days, wider }: { view: string; days: number; wider: string }) {
+  const overview = view === "Overview";
+  const costs = view === "Costs";
+  const now = new Date().toISOString();
+  const [trends, ops] = await Promise.all([
+    overview ? getTrends(days) : null,
+    getOps(days).catch(() => null),
+  ]);
+  const dates = calendar(now, days);
+  const hasData = trends ? trends.summary.total_traces > 0 : !!ops?.summary.traces;
+  return (
+    <>
+      {!ops && <p role="status" className="text-sm text-warn">Performance and usage data couldn’t load. Refresh to try again.</p>}
+      {hasData ? (
+        <Explorer dates={dates} now={now} days={days} trends={trends} ops={ops} costs={costs} />
+      ) : (trends || ops) && <NoTraces days={days} wider={wider} />}
+      {trends && (
+        <div className="grid gap-5 lg:grid-cols-[1.25fr_1fr]">
+          <GateSummary trends={trends} dates={dates} />
+          <Workspace summary={trends.summary} />
+        </div>
+      )}
+      {!overview && ops && hasData && <Breakdown ops={ops} costs={costs} />}
+      {costs && <EvalCostPanel days={days} />}
+    </>
+  );
+}
+
+function NoTraces({ days, wider }: { days: number; wider: string }) {
+  return (
+    <section className="card relative isolate overflow-hidden px-6 py-9 sm:px-10 sm:py-16">
+      <svg aria-hidden="true" viewBox="0 0 600 300" preserveAspectRatio="xMaxYMid slice"
+        className="absolute inset-y-0 right-0 -z-10 h-full w-full text-signal opacity-20 sm:w-[55%] sm:opacity-100">
+        <defs>
+          <linearGradient id="wave" x1="0" x2="1" y1="0" y2="0">
+            <stop stopColor="currentColor" stopOpacity="0" />
+            <stop offset=".65" stopColor="currentColor" />
+            <stop offset="1" stopColor="rgb(var(--c-t-agent))" />
+          </linearGradient>
+        </defs>
+        {Array.from({ length: 35 }, (_, i) => (
+          <path key={i} stroke="url(#wave)" fill="none" strokeOpacity={0.72 - i * .018}
+            d={`M0 150 C160 150 190 ${268 - i * 4} 290 ${150 + i * 2} S410 ${-70 + i * 10} 505 ${105 + i * 4} Q555 ${185 + i * 2} 620 150`} />
+        ))}
+      </svg>
+      <h2 className="font-display text-xl font-semibold tracking-tight sm:text-2xl">No traces in the last {days} days</h2>
+      <p className="mt-2 max-w-sm text-sm leading-6 text-fg-muted">
+        {days < 90 ? "Try a longer range or connect your agent to see volume, failure rates and latency." : "Connect your agent or check the workspace receiving your traces."}
+      </p>
+      <div className="mt-6 flex flex-wrap items-center gap-5">
+        <Link prefetch={false} className="btn-primary" href={days < 90 ? wider : "/traces"}>{days < 90 ? "Show 90 days" : "All traces"}</Link>
+        <a className="text-sm font-medium text-fg transition-colors hover:text-signal" href={DOCS_URL + "/quickstart"} target="_blank" rel="noreferrer">Connect an agent ↗</a>
+      </div>
+    </section>
   );
 }

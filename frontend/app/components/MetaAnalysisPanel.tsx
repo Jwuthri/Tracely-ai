@@ -136,10 +136,10 @@ export function MetaAnalysisPanel() {
   const res = analysis?.result;
 
   return (
-    <section className="reveal card p-5" style={{ animationDelay: "190ms" }}>
+    <section className="card min-w-0 p-5">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="flex items-center gap-2 text-[13px] font-semibold text-fg">
+          <h2 className="flex items-center gap-2 text-[15px] font-semibold text-fg">
             <Spark /> Cross-metric analysis
             <DocLink path="/product/trends#cross-metric-analysis" />
           </h2>

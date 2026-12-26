@@ -33,7 +33,7 @@ export async function EvalCostPanel({ days = 30 }: { days?: number }) {
   try {
     data = await getEvaluatorCost(days);
   } catch {
-    return null; // never block the Trends page on a cost-fetch hiccup
+    return <p role="status" className="text-sm text-warn">Judge costs couldn’t load. Refresh to try again.</p>;
   }
 
   const entries = Object.entries(data.evaluators)
@@ -44,10 +44,10 @@ export async function EvalCostPanel({ days = 30 }: { days?: number }) {
   const empty = entries.length === 0;
 
   return (
-    <section className="reveal card p-5" style={{ animationDelay: "210ms" }}>
+    <section className="card min-w-0 p-5">
       <div className="mb-4 flex flex-wrap items-baseline justify-between gap-3">
         <div>
-          <h2 className="flex items-center gap-2 text-[13px] font-semibold text-fg">
+          <h2 className="flex items-center gap-2 text-[15px] font-semibold text-fg">
             Judge column cost <DocLink path="/product/trends#judge-column-cost" />
           </h2>
           <p className="mt-1 text-[12px] text-fg-muted">
