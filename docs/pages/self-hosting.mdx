@@ -72,7 +72,7 @@ On Railway, the template asks for `SESSION_SECRET` and `SECRETS_ENCRYPTION_KEY`.
 | `OPENROUTER_API_KEY` | none | A model key for the whole deployment. A workspace's own key takes priority. |
 | `ALLOW_PUBLIC_SIGNUP` | `false` | Let anyone register |
 | `RESEND_API_KEY`, `EMAIL_FROM` | none | Send invitations and email alerts |
-| `SEED_NEW_WORKSPACES` | `true` | Fill new workspaces with sample data |
+| `SEED_NEW_WORKSPACES` | `false` | Opt in to adding sample data to new workspaces. The interactive demo works without this setting. |
 | `SPAN_RETENTION_DAYS` | `90` | How long spans are kept when stored in Postgres |
 | `SPAN_STORE` | `clickhouse` | Where spans are stored: `clickhouse` or `postgres`. The API and worker must match. |
 | `CELERY_POOL`, `CELERY_CONCURRENCY` | `solo`, `1` | Worker parallelism. Raise both in production. |

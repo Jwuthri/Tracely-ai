@@ -7,7 +7,7 @@ import { Callout } from "nextra/components";
 
 # Trends
 
-The app opens here. Trends shows whether your agents are getting better, and which day to look at when they aren't.
+Trends shows whether your agents are getting better, and which day to look at when they aren't.
 
 ![Trends overview](/screenshots/trends.png)
 
@@ -59,6 +59,12 @@ A marker near an anomaly is a lead, not proof. Check the traces.
 A trace counts toward its root agent and includes the work of its sub-agents. Check the sample sizes and which evaluators cover each agent before you conclude anything.
 
 ![Comparing two agents](/screenshots/trends-compare.png)
+
+## Compare versions
+
+In **Compare**, switch to versions and choose one agent. Select two versions that handled traffic in the same time range. Set a version on the root agent with `tracely.agent("planner", version="v3")`. A registration alone won't put a version on the list.
+
+Check trace counts and evaluation coverage first. A trace can have an execution error even if no evaluator graded it. Open the example traces to inspect individual failures. A gate link appears only when the run used a matching candidate trace.
 
 ## Performance
 

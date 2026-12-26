@@ -7,6 +7,14 @@ import { Callout } from "nextra/components";
 
 # Settings
 
+## Ingestion health
+
+Open **Settings → Ingestion health** to see when each agent last sent a live trace. Tracely uses the time the span reached storage. Sample runs and internal checks don't count. **Warn after inactivity** is off by default. Set it to flag previously active agents on the dashboard. It doesn't send notifications.
+
+**Check connection** sends an internal span through the server's authenticated OTLP endpoint, queue and worker, then checks storage for that span. A verified result confirms that path. If your own traces are missing, check the exporter endpoint, credentials and network on the machine running your agent.
+
+The error list shows the latest occurrence of each recorded problem in the last 24 hours. A retry may already have succeeded. Tracely can't attribute requests with invalid keys to a workspace.
+
 ## API keys
 
 ![API keys](/screenshots/settings-api-keys.png)
@@ -46,7 +54,6 @@ Removing a model takes it out of the pickers. Anything already using it keeps wo
 - See how many traces, spans, agents and cases the workspace holds.
 - **Seed demo data** adds sample conversations, clusters, cases and gates, so you can explore every screen.
 - **Unused agents** removes agents with no traces from the pickers.
-- **Restart onboarding** restarts the Get started checklist.
 - **Danger zone** deletes all project data, after you type to confirm. Keys and members are kept.
 
 <Callout type="error">
