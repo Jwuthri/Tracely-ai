@@ -129,9 +129,7 @@ def test_ci_check_completed_needs_a_real_scoped_graded_gate(calls):
 
 
 def test_a_real_occurrence_replaces_a_sample_one(db):
-    """New workspaces are seeded with demo data, so the first trace and first check they record
-    are SAMPLE. Keyed on (project, name) alone, the customer's own first trace was then a no-op
-    and the quest's "Send your first trace" never ticked."""
+    """A workspace with seeded demo data must still register its first real trace and check."""
     assert milestones.record(db, PROJECT, "first_trace_received", sample=True) is True
     demo = db.get(models.ProjectMilestone, (PROJECT, "first_trace_received"))
     demo.first_at = datetime.now(timezone.utc) - timedelta(minutes=5)
@@ -154,3 +152,26 @@ def test_a_real_occurrence_replaces_a_sample_one(db):
     f = milestones.funnel(db)
     step = next(x for x in f["steps"] if x["name"] == "first_trace_received")
     assert (step["real"], step["sample"]) == (1, 0) and f["projects_started"] == 1
+
+
+def test_new_projects_do_not_seed_demo_data_by_default():
+    from tracely.config import Settings
+
+    assert Settings.model_fields["seed_new_workspaces"].default is False
+
+
+def test_setup_links_only_to_the_first_real_trace(db, monkeypatch):
+    from tracely.infrastructure.db import engine
+    from tracely.services.ingestion_service import IngestionService
+
+    monkeypatch.setattr(engine, "SyncSessionLocal", lambda: Session(db.get_bind()))
+    record = IngestionService._milestone_first_trace
+    record(PROJECT, [{"trace_id": "seed", "env": "demo"}])
+    assert milestones.for_project(db, PROJECT)[0]["trace_id"] is None
+
+    record(PROJECT, [{"trace_id": "live-1"}])
+    record(PROJECT, [{"trace_id": "live-2"}])
+    record(PROJECT, [{"trace_id": "seed-2", "metadata": {"tracely.sample": "true"}}])
+    first = milestones.for_project(db, PROJECT)[0]
+    assert first["trace_id"] == "live-1" and first["sample"] is False
+    assert milestones.for_project(db, "other")[0]["trace_id"] is None

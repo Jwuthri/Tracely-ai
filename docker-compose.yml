@@ -115,7 +115,7 @@ x-app-env: &app-env
   INTROSPECTION_ENABLED: ${INTROSPECTION_ENABLED:-true}
   EVAL_CHAT_ENABLED: ${EVAL_CHAT_ENABLED:-true}
   EVAL_CHAT_POOL_SIZE: ${EVAL_CHAT_POOL_SIZE:-8}
-  # Where the worker reaches this API (the Data page's "Seed demo data" runs the seeder there).
+  # Where the worker reaches this API (the optional demo seeder runs there).
   INTERNAL_API_URL: ${INTERNAL_API_URL:-http://backend:8000}
   # Failure clustering. CLUSTER_MERGE_SIMILARITY: token overlap at which a new failure joins an
   # existing cluster instead of starting one (higher = tighter/more clusters, >1 = exact-signature
@@ -182,7 +182,7 @@ x-app-env: &app-env
   INGESTION_DELAY_SECONDS: ${INGESTION_DELAY_SECONDS:-0}
   MAX_INGEST_BYTES: ${MAX_INGEST_BYTES:-16777216}
   DEFAULT_AGENT_SLUG: ${DEFAULT_AGENT_SLUG:-default}
-  SEED_NEW_WORKSPACES: ${SEED_NEW_WORKSPACES:-true}
+  SEED_NEW_WORKSPACES: ${SEED_NEW_WORKSPACES:-false}
   # Evaluation and LLM endpoints.
   EVAL_LATENCY_BUDGET_MS: ${EVAL_LATENCY_BUDGET_MS:-60000}
   EVAL_DEBOUNCE_SECONDS: ${EVAL_DEBOUNCE_SECONDS:-4}

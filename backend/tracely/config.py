@@ -105,10 +105,9 @@ class Settings(BaseSettings):
     # loopback/private/link-local addresses. Unset = allowed everywhere except prod, where the
     # worker shares a network with the datastores (see `infrastructure/net.py`).
     allow_private_urls: bool | None = None
-    # Populate every new workspace with the demo dataset (traces, clusters, cases, gates) so it
-    # opens on a working product instead of empty pages. Best-effort and detached — it never
-    # blocks or fails workspace creation. Turn off for deployments that want clean workspaces.
-    seed_new_workspaces: bool = True
+    # Only opt-in deployments populate new projects with synthetic traces. The interactive
+    # sample workspace is self-contained and does not need a database seed.
+    seed_new_workspaces: bool = False
     # Hosted-cloud hard gate: when true, the server-wide LLM/embedding credentials
     # (OPENROUTER_API_KEY / LLM_JUDGE_API_KEY / OPENAI_API_KEY) never apply to ANY call — scoped
     # or not. Every AI feature then runs exclusively on the workspace's own OpenRouter key
@@ -449,9 +448,8 @@ class Settings(BaseSettings):
     # worker runs --pool=solo locally, and the API's on-demand run grades in a threadpool.
     eval_chat_pool_size: int = 8
 
-    # Where a worker-side task reaches this API (the Data page's "Seed demo data" runs the seeder
-    # there, and it drives the product through its own HTTP API). Container DNS in compose; the
-    # host port when the worker runs on the host.
+    # Where the optional seeder reaches this API. Container DNS in compose, or the host
+    # port when the worker runs on the host.
     internal_api_url: str = "http://backend:8000"
 
     # ── Auth & multi-tenancy ──────────────────────────────────────────────────────

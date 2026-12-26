@@ -5,8 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import type { Me } from "@/app/lib/auth/types";
-import { IconChevron, IconSearch } from "./icons";
-import { OnboardingQuest } from "./OnboardingQuest";
+import { IconBolt, IconChevron, IconSearch } from "./icons";
 import { MobileNavigation } from "./Sidebar";
 import { ThemePicker } from "./ThemePicker";
 import { currentDestination, type Destination } from "./workspaceNavigation";
@@ -69,7 +68,17 @@ export function Topbar({ me }: { me: Me | null }) {
         </kbd>
       </button>
       <div className={clsx("flex shrink-0 items-center gap-2", !detail && "md:ml-auto")}>
-        <OnboardingQuest />
+        <Link
+          href="/setup"
+          aria-current={path === "/setup" ? "page" : undefined}
+          className={clsx(
+            "inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors md:min-h-9",
+            path === "/setup" ? "bg-signal/10 text-signal" : "text-fg-muted hover:bg-ink-700 hover:text-fg",
+          )}
+        >
+          <IconBolt aria-hidden className="hidden h-4 w-4 sm:block" />
+          Setup
+        </Link>
         <ThemePicker />
       </div>
     </header>
