@@ -169,9 +169,15 @@ def test_setup_links_only_to_the_first_real_trace(db, monkeypatch):
     record(PROJECT, [{"trace_id": "seed", "env": "demo"}])
     assert milestones.for_project(db, PROJECT)[0]["trace_id"] is None
 
-    record(PROJECT, [{"trace_id": "live-1"}])
+    record(PROJECT, [
+        {"trace_id": "simulation", "scope_name": "tracely.simulation"},
+        {"trace_id": "seed-1"},
+        {"trace_id": "seed-1", "metadata": {"tracely.sample": True}},
+        {"trace_id": "live-1", "scope_name": "customer"},
+    ])
     record(PROJECT, [{"trace_id": "live-2"}])
     record(PROJECT, [{"trace_id": "seed-2", "metadata": {"tracely.sample": "true"}}])
     first = milestones.for_project(db, PROJECT)[0]
+    assert first["integration"] == "customer"
     assert first["trace_id"] == "live-1" and first["sample"] is False
     assert milestones.for_project(db, "other")[0]["trace_id"] is None

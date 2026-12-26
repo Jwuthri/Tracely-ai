@@ -2,6 +2,7 @@ import { DocLink } from "@/app/components/DocLink";
 import { getStats } from "@/app/lib/api";
 import { DeleteWorkspacePanel } from "@/app/components/DeleteWorkspacePanel";
 import Link from "next/link";
+import { SeedDataPanel } from "@/app/components/SeedDataPanel";
 import { WipeDataPanel } from "@/app/components/WipeDataPanel";
 import { PruneAgentsPanel } from "@/app/components/PruneAgentsPanel";
 import { getMe } from "@/app/lib/auth";
@@ -43,6 +44,13 @@ export default async function DataSettingsPage() {
           <Link href="/setup" className="btn-ghost">Set up an agent</Link>
         </div>
       </section>
+
+      <details>
+        <summary className="cursor-pointer py-2 text-sm font-medium text-fg-muted transition-colors hover:text-fg">
+          Add sample data to this workspace
+        </summary>
+        <SeedDataPanel empty={stats.traces === 0} />
+      </details>
 
       <PruneAgentsPanel />
 

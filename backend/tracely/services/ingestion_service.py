@@ -139,11 +139,18 @@ class IngestionService:
             from tracely.infrastructure.db.engine import SyncSessionLocal
             from tracely.services import milestones
 
+            # One OTLP batch can carry several traces. A sample tag on any span marks
+            # its whole trace, but must not hide a separate live trace in the same batch.
+            samples = {
+                e["trace_id"] for e in events
+                if e.get("scope_name") == "tracely.simulation" or milestones.is_sample([e])
+            }
+            first = next((e for e in events if e["trace_id"] not in samples), events[0])
             with SyncSessionLocal() as s:
                 milestones.record(
                     s, project_id, "first_trace_received",
-                    sample=milestones.is_sample(events), integration=milestones.integration_of(events),
-                    meta={"trace_id": events[0]["trace_id"]},
+                    sample=first["trace_id"] in samples, integration=milestones.integration_of([first]),
+                    meta={"trace_id": first["trace_id"]},
                 )
         except Exception as exc:  # noqa: BLE001
             log.warning("milestone_first_trace_failed", error=str(exc))
