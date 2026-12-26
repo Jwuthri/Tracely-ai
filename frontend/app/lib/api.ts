@@ -499,6 +499,7 @@ export type SuggestedEvaluator = {
 };
 
 export type FailureCluster = {
+  agent_total?: number; // all matching occurrences for this agent, before the status filter
   id: string;
   agent: string | null;
   label: string;
@@ -532,8 +533,14 @@ export async function getClusters(
   minSize?: number,
   limit = PAGE_SIZE,
   offset = 0,
+  order?: import("./clusterPriority").ClusterQuery,
 ): Promise<Page<FailureCluster> & { open: number }> {
   const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  if (order) {
+    qs.set("sort", order.sort);
+    qs.set("direction", order.direction);
+    if (order.openOnly) qs.set("open_only", "true");
+  }
   if (minSize) qs.set("min_size", String(minSize));
   return getJson<Page<FailureCluster> & { open: number }>(`/api/clusters?${qs.toString()}`);
 }

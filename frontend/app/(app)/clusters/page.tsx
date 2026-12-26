@@ -6,11 +6,21 @@ import { ClusterList } from "@/app/components/ClusterList";
 import { Pager, pageParam } from "@/app/components/Pager";
 import { RebuildButton } from "@/app/components/RebuildButton";
 
-// The endpoint pages by count. Read list evidence in batches on the server so a severe
-// issue on a later page can rank first, without fetching any member traces or analyses by ID.
-async function loadClusters(query: ClusterQuery) {
+async function loadClusters(query: ClusterQuery, page: number) {
+  const start = (page - 1) * PAGE_SIZE;
+  const result = await getClusters(query.minSize, PAGE_SIZE, start, query);
+  if (!result.items.length || result.items[0].agent_total !== undefined) {
+    const rows = result.items.map(({ id, label, agent, taxonomy, count, status, severity, last_seen_at, agent_total }) => ({
+      id, label, agent, taxonomy, count, status, severity, last_seen_at,
+      agentTotal: agent_total ?? 0, impact: agent_total ? count / agent_total : null,
+    }));
+    return { rows, open: result.open, total: result.total };
+  }
+
+  // During a rolling deploy the old API ignores sorting and omits agent_total.
+  // Only that API needs the entire matching set to rank issues across pages.
   const batch = 250;
-  const first = await getClusters(query.minSize, batch, 0);
+  const first = start === 0 ? result : await getClusters(query.minSize, batch, 0);
   const evidence = new Map<string, ClusterEvidence>();
   let items = first.items;
   let offset = 0;
@@ -23,7 +33,8 @@ async function loadClusters(query: ClusterQuery) {
     if (offset >= first.total) break;
     items = (await getClusters(query.minSize, batch, offset)).items;
   }
-  return { rows: rankClusters([...evidence.values()], query), open: first.open };
+  const rows = rankClusters([...evidence.values()], query);
+  return { rows: rows.slice(start, start + PAGE_SIZE), open: first.open, total: rows.length };
 }
 
 export default async function ClustersPage({
@@ -34,9 +45,9 @@ export default async function ClustersPage({
   const sp = await searchParams;
   const query = clusterQuery(sp);
   const page = pageParam(sp.page);
-  const [{ rows, open }, hasLlmKey] = await Promise.all([loadClusters(query), getLlmKeyConfigured()]);
-  const start = (page - 1) * PAGE_SIZE;
-  const clusters = rows.slice(start, start + PAGE_SIZE);
+  const [{ rows: clusters, open, total }, hasLlmKey] = await Promise.all([
+    loadClusters(query, page), getLlmKeyConfigured(),
+  ]);
   return (
     <div className="space-y-5">
       <PageHeader title="Failure clusters" docs="/product/clusters"
@@ -82,7 +93,7 @@ export default async function ClustersPage({
         </div>
         <ClusterList key={clusterHref(query, page)} clusters={clusters} query={query} />
       </div>
-      <Pager page={page} pageSize={PAGE_SIZE} total={rows.length} label="clusters" href={(p) => clusterHref(query, p)} />
+      <Pager page={page} pageSize={PAGE_SIZE} total={total} label="clusters" href={(p) => clusterHref(query, p)} />
     </div>
   );
 }

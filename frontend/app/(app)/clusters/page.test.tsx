@@ -57,3 +57,15 @@ it("keeps keyboard selection and confirmed bulk deletion scoped to visible clust
     method: "DELETE", body: JSON.stringify({ cluster_ids: ["a"] }),
   }));
 });
+
+it("loads just the requested page when the API supplies the impact denominator", async () => {
+  vi.mocked(getClusters).mockClear().mockResolvedValueOnce({
+    items: [{ ...example, agent_total: 80 }], total: 26, open: 26,
+  });
+  render(await ClustersPage({ searchParams: Promise.resolve({ page: "2", status: "open", sort: "impact" }) }));
+  expect(getClusters).toHaveBeenCalledTimes(1);
+  expect(getClusters).toHaveBeenCalledWith(undefined, 25, 25, {
+    minSize: undefined, openOnly: true, sort: "impact", direction: "desc",
+  });
+  expect(screen.getByTitle("10 of 80 occurrences for support")).toHaveTextContent("12.5%");
+});
