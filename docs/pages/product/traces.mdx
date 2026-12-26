@@ -1,14 +1,28 @@
 ---
-description: "The Traces table — conversation → message → step, evaluator columns as grades, filters, the Add Column flow, and the five lenses on one conversation: table, timeline, replay, fleet and evals."
+description: "Find failing conversations, inspect evaluator feedback and individual turns, and customize the detailed traces table."
 ---
 
 import { Callout } from "nextra/components";
 
 # Traces & conversations
 
-Everything in Tracely is derived from this screen. A **trace** is one agent run (one turn); traces that share a `conversation` id form a **conversation** (a thread). The table shows the whole workspace as conversations you expand into messages, and messages you expand into steps.
+A **trace** records one agent run. Runs with the same conversation ID form a **conversation**. Traces opens in **List**, with one row per conversation and the most recently active conversations first.
 
-<img className="screenshot" src="/screenshots/traces.png" alt="The Traces table in list mode" />
+## Investigate a failure
+
+1. Select **Failing** and search for a request, answer, model, agent ID or metadata value. Open **Filters** to choose an agent or date range. Use the sort menu to find long or token-heavy conversations.
+2. Expand a row to see the last response and any failed conversation checks. If individual turns failed, the list focuses on those turns and keeps their original numbers. Read the evaluator comments, then select a turn number to open that exchange or **Inspect steps** to see its timeline.
+3. Select **Open conversation** for the whole thread, **Timeline** for its spans or **Evaluations** for the judge runs. The arrow at the right of a collapsed row goes straight to the conversation.
+
+**Failing** means a non-advisory evaluator returned `FAIL`. **No failures** also includes conversations that have yet to be graded. **Multi-turn** selects conversations with more than one turn.
+
+Filters and sorting apply to the whole workspace, including conversations beyond the loaded page. **Clear filters** keeps the sort order. **Copy link** copies the current query and layout, for example `/traces?range=7d&agent=…&filter=failing&q=refund`. Relative periods such as seven days move with the time the link is opened. Choose a custom range to share fixed dates.
+
+## Detailed table
+
+Select **Table** beside the sort menu to keep the current results and switch to the spreadsheet. Use **View → Columns** to choose fields, **View → Step types** to filter steps, and **Add column** to create an evaluator. The browser remembers column visibility. On small screens, scroll horizontally inside the table to reach later columns.
+
+<img className="screenshot" src="/screenshots/traces.png" alt="The detailed Traces table" />
 
 ## The three levels
 
@@ -22,17 +36,7 @@ Rows load lazily: a conversation's turns are fetched the first time you open it,
 
 **Rich cells.** A message object renders as a role pill that opens the full bubble; raw JSON as a `{ }` pill with a highlighted panel; multimodal content as text plus image/file chips; usage as a **Σ** pill with a tokens / cost breakdown. Nothing is truncated in place — click the pill.
 
-**Controls** (top-right of the table, remembered per browser): **Expand / Collapse all**, **Columns** (hide what you do not read), **Enlarge** (the table breaks out of the page width), and **+ Add Column**.
-
-## Filters
-
-- **All · Failing · Multi-turn** — refine the loaded rows. *Failing* is the one verdict policy: a conversation fails iff some non-advisory evaluator scored one of its levels `FAIL`.
-- **Agent** — one agent at a time.
-- **Range** — a date range.
-- **Search** — free text over content, model, agent and metadata.
-- **Evals** — the one filter that asks the server for different rows: Tracely's *own* work. Every evaluation run and every scenario run is itself recorded as a trace (tagged `EVAL` / `SIM`) — the judge's prompt and its reply, the attacker's move, the POST to your endpoint. They are hidden from every list, count and metric unless you ask for them here.
-
-<img className="screenshot" src="/screenshots/traces-evals.png" alt="The Evals filter shows Tracely's own evaluation runs as traces" />
+Use **Expand all** to load the entire tree for the visible results. **Run evals** runs every evaluation column on the loaded conversations. Select rows to reveal bulk deletion.
 
 ## Evaluator columns — the grades
 
@@ -85,7 +89,3 @@ Open a conversation and the same thread is available in five views, sharing one 
 ## A single trace
 
 `/traces/<trace id>` is one turn on its own: spans, latency, usage totals, the same Table / Timeline tabs — and a **Promote** button when the trace is failing, which turns it into a [regression case](/product/cases).
-
-## Filtering (2026-09)
-
-Every filter on the traces list — time range, agent, sort, **Failing**, **Multi-turn** and the text box — is a server query over the whole workspace, never a pass over the rows already on screen: a matching conversation past the first page is found, the **N matching** count, the empty state and the pages all describe the same result set, and a slow older query can never overwrite a newer one. The text box searches, case-insensitively, the first user input, the last answer, the model id, user metadata (keys and values) and the agent id. The view lives in the URL (`?range=7d&agent=…&filter=failing&q=refund`), so a link reproduces it; *link to this view* under the table copies it. Cross-workspace results cannot appear: every query carries the workspace the ingest key resolves to.

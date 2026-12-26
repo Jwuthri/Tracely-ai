@@ -90,6 +90,18 @@ describe("TraceTable (render safety net)", () => {
     expect(screen.queryByText(/selected/)).not.toBeInTheDocument();
   });
 
+  it("retains selections when paging and drops them when the query hides the row", async () => {
+    const onDeleted = vi.fn();
+    const first = conv();
+    const second = conv({ thread: "thread-2" });
+    const { rerender } = render(<TraceTable conversations={[first]} onDeleted={onDeleted} />);
+    fireEvent.click((await screen.findAllByRole("checkbox"))[1]);
+    rerender(<TraceTable conversations={[first, second]} onDeleted={onDeleted} />);
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+    rerender(<TraceTable conversations={[second]} onDeleted={onDeleted} />);
+    expect(screen.queryByText("Delete")).not.toBeInTheDocument();
+  });
+
   it("has no checkboxes without onDeleted", async () => {
     render(<TraceTable conversations={[conv()]} />);
     await screen.findByText("Conversation");
