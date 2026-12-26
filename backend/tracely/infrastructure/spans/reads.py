@@ -846,6 +846,53 @@ async def agent_metrics(
     )
 
 
+async def version_metrics(
+    project_id: str, agent_id: str, days: int, advisory: Sequence[str], candidates: Sequence[str]
+) -> list[dict]:
+    """Attribute once per trace. Ignore other agents' versions and ambiguous owner versions."""
+    return await aquery(
+        f"""
+        WITH observed AS (
+            SELECT t.trace_id, t.ts_min, t.latency_ms, t.has_error, t.tokens, t.cost,
+                   min(e.agent_version_id) FILTER (WHERE e.agent_id = :a
+                       AND e.agent_version_id <> '') AS version_id,
+                   bool_or(e.cost_details <> '{{}}'::jsonb) AND
+                       NOT bool_or(e.tokens > 0 AND e.cost_details = '{{}}'::jsonb) AS priced
+            FROM traces t JOIN events e USING (project_id, trace_id)
+            WHERE t.project_id = :p AND t.agent_id = :a AND t.{_REAL}
+              AND t.ts_min >= {_days_ago()} AND t.ts_min < now()
+            GROUP BY t.project_id, t.trace_id
+            HAVING count(DISTINCT e.agent_version_id) FILTER (
+                WHERE e.agent_id = :a AND e.agent_version_id <> '') = 1
+        ), grades AS (
+            SELECT trace_id, bool_or(verdict = 'FAIL') AS failed
+            FROM scores WHERE project_id = :p AND {_ONLINE}
+              AND verdict IN ('PASS', 'FAIL') AND name <> ALL(:adv)
+            GROUP BY trace_id
+        )
+        SELECT version_id, count(*) AS traces, count(failed) AS evaluated,
+               count(*) FILTER (WHERE failed) AS failures,
+               count(*) FILTER (WHERE has_error) AS errors,
+               {_pct(0.5, "latency_ms")} AS p50, {_pct(0.95, "latency_ms")} AS p95,
+               sum(tokens)::bigint AS tokens, count(*) FILTER (WHERE priced) AS priced,
+               sum(cost) FILTER (WHERE priced) AS cost,
+               (array_agg(trace_id ORDER BY ts_min DESC, trace_id DESC))[1] AS latest_trace,
+               (array_agg(trace_id ORDER BY ts_min DESC, trace_id DESC)
+                   FILTER (WHERE failed))[1] AS failing_trace,
+               array_agg(trace_id) FILTER (WHERE trace_id = ANY(:candidates)) AS candidates
+        FROM observed LEFT JOIN grades USING (trace_id)
+        GROUP BY version_id ORDER BY max(ts_min) DESC, version_id
+        """,
+        {
+            "p": project_id,
+            "a": agent_id,
+            "d": days,
+            "adv": list(advisory),
+            "candidates": list(candidates),
+        },
+    )
+
+
 async def daily_trace_failures(
     project_id: str, days: int, advisory: Sequence[str] = ()
 ) -> list[dict]:

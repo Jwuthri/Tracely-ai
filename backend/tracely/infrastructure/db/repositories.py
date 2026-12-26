@@ -851,6 +851,33 @@ def recent_agent_versions(s: Session, project_id: str, days: int) -> list[dict]:
     ]
 
 
+def recent_gate_candidates(
+    s: Session, project_id: str, agent_id: str, days: int
+) -> dict[str, dict]:
+    """Recent candidate trace -> latest CI run, newest first. Bound the cross-store
+    trace ID parameter. Scenario candidates are thread IDs and cannot be matched this way."""
+    now = datetime.now(UTC)
+    rows = s.execute(
+        select(GateCase.candidate_trace_id, GateRun.id, GateRun.status, GateRun.created_at)
+        .join(GateRun, GateCase.gate_run_id == GateRun.id)
+        .where(
+            GateRun.project_id == project_id,
+            GateRun.agent_id == agent_id,
+            GateRun.env == "ci",
+            GateRun.created_at.between(now - timedelta(days=days), now),
+            GateCase.scenario_id.is_(None),
+            GateCase.candidate_trace_id != "",
+        )
+        .distinct()
+        .order_by(GateRun.created_at.desc(), GateRun.id, GateCase.candidate_trace_id)
+        .limit(200)
+    )
+    candidates: dict[str, dict] = {}
+    for trace_id, gate_id, status, _ in rows:
+        candidates.setdefault(trace_id, {"id": gate_id, "status": status})
+    return candidates
+
+
 def agent_version_labels(s: Session, agent_id: str) -> dict[str, str]:
     """`{version_id: label}` for one agent — the label the SDK sent (`version="v3"`, stored as
     `config_hash`) unless a friendlier `label` was set."""

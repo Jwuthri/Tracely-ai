@@ -1378,6 +1378,56 @@ async def agent_metrics(
     return [dict(zip(res.column_names, row)) for row in res.result_rows]
 
 
+async def version_metrics(
+    project_id: str, agent_id: str, days: int, advisory: Sequence[str], candidates: Sequence[str]
+) -> list[dict]:
+    """Whole traces, with exactly one observed version belonging to the trace owner."""
+    owner_version = "agent_id = {a:String} AND agent_version_id != ''"
+    client = await get_async_client()
+    res = await client.query(
+        f"""
+        SELECT version_id, count() AS traces, countIf(graded) AS evaluated,
+               countIf(failed) AS failures, countIf(errs > 0) AS errors,
+               toUInt64(quantile(0.5)(ms)) AS p50, toUInt64(quantile(0.95)(ms)) AS p95,
+               toUInt64(sum(trace_tokens)) AS tokens, countIf(has_price) AS priced,
+               toFloat64(sumOrNullIf(trace_cost, has_price)) AS cost,
+               argMax(trace_id, (ts, trace_id)) AS latest_trace,
+               nullIf(argMaxIf(trace_id, (ts, trace_id), failed), '') AS failing_trace,
+               groupArrayIf(trace_id, trace_id IN {{candidates:Array(String)}}) AS candidates
+        FROM (
+            SELECT trace_id, {_TRACE_AGENT} AS owner_id,
+                   minIf(agent_version_id, {owner_version}) AS version_id,
+                   min(start_time) AS ts,
+                   dateDiff('millisecond', ts, max(coalesce(end_time, start_time))) AS ms,
+                   countIf(level = 'ERROR') AS errs,
+                   sum(arraySum(mapValues(usage_details))) AS trace_tokens,
+                   sum(arraySum(mapValues(cost_details))) AS trace_cost,
+                   countIf(notEmpty(cost_details)) > 0 AND
+                     countIf(arraySum(mapValues(usage_details)) > 0 AND empty(cost_details)) = 0 AS has_price
+            FROM events FINAL
+            WHERE project_id = {{p:String}} AND {_REAL} AND is_deleted = 0
+            {_started_in("subtractDays(now(), {d:UInt32})", "now()")}
+            GROUP BY trace_id
+            HAVING owner_id = {{a:String}} AND uniqExactIf(agent_version_id, {owner_version}) = 1
+        ) AS observed LEFT JOIN (
+            SELECT trace_id, toUInt8(1) AS graded, max(verdict = 'FAIL') AS failed
+            FROM scores FINAL WHERE project_id = {{p:String}} AND {_ONLINE} AND is_deleted = 0
+              AND verdict IN ('PASS', 'FAIL') AND name NOT IN {{adv:Array(String)}}
+            GROUP BY trace_id
+        ) AS grades USING (trace_id)
+        GROUP BY version_id ORDER BY max(ts) DESC, version_id
+        """,
+        parameters={
+            "p": project_id,
+            "a": agent_id,
+            "d": days,
+            "adv": list(advisory),
+            "candidates": list(candidates),
+        },
+    )
+    return [dict(zip(res.column_names, row)) for row in res.result_rows]
+
+
 async def daily_trace_failures(
     project_id: str, days: int, advisory: Sequence[str] = ()
 ) -> list[dict]:

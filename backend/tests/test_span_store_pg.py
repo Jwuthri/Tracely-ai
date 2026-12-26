@@ -388,3 +388,84 @@ async def test_ingestion_probe_can_be_read_but_never_advances_activity(store, mo
     assert await diagnostics.verify_probe("check-project", tid, sid) == "verified"
     assert await reads.latest_ingestion("check-project", [""]) == []
     assert not await reads.trace_spans("another-project", tid)
+
+
+async def test_version_comparison_groups_whole_owned_traces_once(store):
+    from tracely.infrastructure.spans import reads, writer
+    from tracely.infrastructure.spans.score_writer import ScoreWriter
+
+    def root(trace, version="v1", age=10, **kw):
+        return _span(
+            trace,
+            "root",
+            agent_id="writer",
+            agent_version_id=version,
+            start_time=NOW - timedelta(seconds=age),
+            end_time=NOW - timedelta(seconds=age - 1),
+            **kw,
+        )
+
+    writer.insert_events(
+        [
+            root("fail"),
+            _span(
+                "fail",
+                "child",
+                agent_id="other",
+                agent_version_id="v2",
+                parent_span_id="root",
+                level="ERROR",
+                start_time=NOW - timedelta(seconds=9),
+                end_time=NOW - timedelta(seconds=7),
+                usage_details={"input": 20},
+                cost_details={"input": 0.005},
+            ),
+            root("pass", age=9, parent_span_id="external", is_app_root=True),
+            root("ungraded", age=8, usage_details={"input": 50}),
+            root("advisory", "v2"),
+            root("untagged", ""),
+            _span(
+                "untagged", "child", agent_id="other", agent_version_id="v1", parent_span_id="root"
+            ),
+            root("ambiguous"),
+            _span(
+                "ambiguous",
+                "child",
+                agent_id="writer",
+                agent_version_id="v2",
+                parent_span_id="root",
+            ),
+            root("eval", internal_kind="eval"),
+            root("old", age=25 * 3600),
+            root("future", age=-3600),
+            root("foreign", project_id="another"),
+        ]
+    )
+    sw = ScoreWriter()
+    for trace, verdict in [
+        ("fail", "FAIL"),
+        ("pass", "PASS"),
+        ("ungraded", "SKIP"),
+        ("advisory", "ERROR"),
+    ]:
+        sw.write_eval_scores(P, trace, trace, [_Res("check", verdict), _Res("quality", "FAIL")])
+    sw.write_eval_scores("another", "pass", "pass", [_Res("check", "FAIL")])
+    first, second = await reads.version_metrics(P, "writer", 1, ["quality"], ["pass", "foreign"])
+    assert first == {
+        "version_id": "v1",
+        "traces": 3,
+        "evaluated": 2,
+        "failures": 1,
+        "errors": 1,
+        "p50": 1000,
+        "p95": 2800,
+        "tokens": 70,
+        "priced": 1,
+        "cost": pytest.approx(0.005),
+        "latest_trace": "ungraded",
+        "failing_trace": "fail",
+        "candidates": ["pass"],
+    }
+    assert second["version_id"] == "v2" and second["traces"] == 1
+    assert second["evaluated"] == second["failures"] == second["priced"] == 0
+    assert second["failing_trace"] is second["cost"] is None
