@@ -86,13 +86,57 @@ def _normalize_message(m: Any) -> dict[str, Any]:
     return msg
 
 
+def _split_tool_parts(msg: dict[str, Any]) -> list[dict[str, Any]]:
+    """OTel GenAI messages carry tool traffic as content parts: `{type:'tool_call', id, name,
+    arguments}` for a request, `{type:'tool_call_response', id, response}` for its result. Move
+    requests to `tool_calls` and give each result its own `{role:'tool', tool_call_id}` message, the
+    shape every reader looks in. Left as parts, a turn that only calls a tool counts as empty."""
+    content = msg["content"]
+    if not isinstance(content, list):
+        return [msg]
+    calls: list[Any] = []
+    results: list[dict[str, Any]] = []
+    rest: list[Any] = []
+    for p in content:
+        kind = p.get("type") if isinstance(p, dict) else None
+        if kind == "tool_call" and p.get("name"):
+            args = p.get("arguments")
+            calls.append({
+                "id": str(p.get("id") or ""),
+                "type": "function",
+                "function": {
+                    "name": str(p["name"]),
+                    "arguments": args if isinstance(args, str) else json.dumps({} if args is None else args),
+                },
+            })
+        elif kind == "tool_call_response":
+            # `response` in the semconv JSON schema, `result` in its older examples.
+            value = next((p[k] for k in ("response", "result") if p.get(k) is not None), "")
+            result: dict[str, Any] = {
+                "role": "tool",
+                "content": value if isinstance(value, str) else json.dumps(value),
+            }
+            if p.get("id"):
+                result["tool_call_id"] = str(p["id"])
+            results.append(result)
+        else:
+            rest.append(p)
+    if not calls and not results:
+        return [msg]
+    if calls:
+        msg = {**msg, "tool_calls": [*(msg.get("tool_calls") or []), *calls]}
+    if rest or calls:
+        return [*results, {**msg, "content": rest or ""}]
+    return results
+
+
 def _structured_messages(val: Any) -> list[dict[str, Any]] | None:
     obj = _as_obj(val)
     if isinstance(obj, dict):
         obj = [obj]
     if not isinstance(obj, list):
         return None
-    msgs = [_normalize_message(m) for m in obj]
+    msgs = [part for m in obj for part in _split_tool_parts(_normalize_message(m))]
     return msgs or None
 
 
