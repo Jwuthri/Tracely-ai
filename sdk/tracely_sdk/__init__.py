@@ -1214,8 +1214,19 @@ def skill(
         yield span
 
 
+def _json_default(v: Any) -> Any:
+    """The provider SDKs' own objects (OpenAI's `choices[0].message`, Anthropic's `resp.content`
+    blocks, Gemini's `Content`) are pydantic models, and the usual tool loop appends them to
+    `messages` as they are: dump them, or the next call records their repr as the message."""
+    try:
+        dumped = v.model_dump(mode="json", exclude_none=True)
+    except Exception:
+        return str(v)
+    return dumped if isinstance(dumped, (dict, list)) else str(v)
+
+
 def _as_str(v: Any) -> str:
-    return v if isinstance(v, str) else json.dumps(v, default=str)
+    return v if isinstance(v, str) else json.dumps(v, default=_json_default)
 
 
 def set_io(span: Span, *, input: Any = None, output: Any = None) -> None:
