@@ -19,6 +19,7 @@ from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
 from tracely.config import settings
+from tracely.domain.evaluation.verdict import ERROR
 from tracely.domain.gate.score_drop import ScoreDrop, score_drops
 from tracely.domain.gate.warnings import delta_warnings
 from tracely.domain.regression.outcome import gate_status, worst_gate_status
@@ -367,7 +368,8 @@ class GateService:
 
         `max_score_drop` (0..1, from `tracely simulate --max-score-drop`): an evaluator whose mean
         fell at least that much vs the last green gate FAILs the run, even when every conversation
-        passed. Without it a drop past `gate_score_drop_warn` is only a warning.
+        passed. Without it a drop past `gate_score_drop_warn` is only a warning. An evaluator that
+        errored, so its drop could not be checked, makes a run with `max_score_drop` INCOMPLETE.
 
         Separate task on purpose. The agent's own spans reach Tracely as ordinary OTLP, so their
         ingest is a Celery task — and under the default `--pool=solo --concurrency=1` those tasks
@@ -453,16 +455,19 @@ class GateService:
         gate.skipped += sum(o.verdict == "SKIP" for o in outcomes) + len(orphaned)
         # A gate is only as good as its worst half.
         gate.status = _worst(case_status, scenario_status)
-        drops = self._score_drops(gate, outcomes, max_score_drop)
-        if drops:
+        drops, unchecked = self._score_drops(gate, outcomes, max_score_drop)
+        if drops or unchecked:
             gate.warnings = list(dict.fromkeys([
-                *(gate.warnings or []), *(f"score drop: {d.message()}" for d in drops),
+                *(gate.warnings or []), *(f"score drop: {d.message()}" for d in drops), *unchecked,
             ]))
             blocking = max_score_drop is not None and any(
                 -d.delta >= max_score_drop - 1e-9 for d in drops
             )
-            if blocking or settings.gate_block_on_warnings:
+            if blocking or (drops and settings.gate_block_on_warnings):
                 gate.status = _worst(gate.status, "FAIL")
+            # Not measured is neither a drop nor a pass. `_worst` keeps a real FAIL on top.
+            if unchecked and (max_score_drop is not None or settings.gate_block_on_warnings):
+                gate.status = _worst(gate.status, "INCOMPLETE")
         gate.finished_at = datetime.now(timezone.utc)
         self.session.commit()
         log.info("scenario_gate", gate_id=gate.id, status=gate.status, **summary)
@@ -471,8 +476,9 @@ class GateService:
 
     def _score_drops(
         self, gate: GateRun, outcomes: list[ScenarioOutcome], max_score_drop: float | None
-    ) -> list[ScoreDrop]:
-        """Evaluators whose mean fell vs the last green scenario gate, per shared scenario.
+    ) -> tuple[list[ScoreDrop], list[str]]:
+        """Evaluators whose mean fell vs the last green scenario gate, per shared scenario, plus a
+        warning for each one that could not be compared because it only errored in this run.
 
         Read from ClickHouse for BOTH runs rather than stored on the row: the baseline's
         conversations are still there (`detail["trace_ids"]`), and re-reading them means a judge
@@ -488,7 +494,7 @@ class GateService:
             o.scenario_id: o.conversation_id for o in outcomes if o.scenario_id in current
         }
         if not current:
-            return []
+            return [], []
         baseline = self.session.execute(
             select(GateRun)
             .join(GateCase, GateCase.gate_run_id == GateRun.id)
@@ -503,7 +509,7 @@ class GateService:
             .limit(1)
         ).scalar_one_or_none()
         if baseline is None:
-            return []
+            return [], []
         baseline_cases = [
             gc
             for gc in self.session.execute(
@@ -518,7 +524,7 @@ class GateService:
         }
         previous_threads = {gc.scenario_id: gc.candidate_trace_id for gc in baseline_cases}
         if not previous:
-            return []
+            return [], []
         scores = self.trace_reader.scores_by_trace(
             gate.project_id, [t for tids in (*current.values(), *previous.values()) for t in tids]
         )
@@ -528,7 +534,9 @@ class GateService:
         )
 
         def table(
-            by_scenario: dict[str, list[str]], threads: dict[str, str]
+            by_scenario: dict[str, list[str]],
+            threads: dict[str, str],
+            errored: set[tuple[str, str]] | None = None,
         ) -> dict[str, dict[str, list[float]]]:
             out: dict[str, dict[str, list[float]]] = {}
             for sid, tids in by_scenario.items():
@@ -536,21 +544,37 @@ class GateService:
                 rows += thread_scores.get(threads.get(sid) or "", [])
                 for s in rows:
                     name, value = s.get("name") or "", s.get("value")
+                    if name.startswith("tracely.scenario."):
+                        continue
+                    if s.get("verdict") == ERROR:
+                        if errored is not None:
+                            errored.add((sid, name))
+                        continue
                     # SKIP means "not graded" — its value says nothing about quality.
                     if value is None or s.get("verdict") == "SKIP":
-                        continue
-                    if name.startswith("tracely.scenario."):
                         continue
                     out.setdefault(sid, {}).setdefault(name, []).append(float(value))
             return out
 
         advisory = repositories.advisory_score_names(self.session, gate.project_id)
-        return score_drops(
-            table(current, current_threads),
-            table(previous, previous_threads),
-            threshold,
-            exclude=advisory,
-        )
+        errored: set[tuple[str, str]] = set()
+        now = table(current, current_threads, errored)
+        before = table(previous, previous_threads)
+
+        unchecked: dict[str, int] = {}  # evaluator name -> scenarios it could not be compared on
+        for sid, name in sorted(errored):
+            base = before.get(sid, {}).get(name)
+            # Another turn's valid score still gets compared; off-unit scales never are.
+            if name in advisory or name in now.get(sid, {}) or not base:
+                continue
+            if all(0.0 <= v <= 1.0 for v in base):
+                unchecked[name] = unchecked.get(name, 0) + 1
+
+        return score_drops(now, before, threshold, exclude=advisory), [
+            f"score drop not checked: {name} errored in this run "
+            f"({n} scenario{'s' if n != 1 else ''}), nothing to compare with the last green gate"
+            for name, n in unchecked.items()
+        ]
 
     def _milestone_ci(self, gate: GateRun, candidate_spans: list[list]) -> None:
         """`ci_check_completed` — a REAL CI run graded the suite against a specific revision: it

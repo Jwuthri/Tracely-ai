@@ -6,9 +6,11 @@ Pure-function cases for `domain.gate.score_drop`, plus the service path through
 
 from __future__ import annotations
 
+import pytest
+
 from tracely.config import settings
 from tracely.domain.gate.score_drop import score_drops
-from tracely.infrastructure.db import models
+from tracely.infrastructure.db import models, repositories
 
 from tests.test_scenario_hardening import PROJECT, _Reader, _svc, db  # noqa: F401  (fixture)
 
@@ -115,3 +117,81 @@ def test_zero_max_score_drop_passes_unchanged_scores(db, monkeypatch):  # noqa: 
 def test_zero_max_score_drop_blocks_any_decrease(db, monkeypatch):  # noqa: F811
     gate = _run(db, monkeypatch, 0.0, old=0.9, new=0.85)
     assert gate.status == "FAIL"
+
+
+# ── an evaluator that errored cannot be compared ─────────────────────────────
+
+_NOT_CHECKED = (
+    "score drop not checked: goal errored in this run (1 scenario), "
+    "nothing to compare with the last green gate"
+)
+_ERRORED = {"name": "goal", "verdict": "ERROR", "value": None}
+_BASE = {"name": "goal", "verdict": "PASS", "value": 0.9}
+# A valid grade next to the error, so the conversation itself still passes.
+_OK = {"name": "turn_ok", "verdict": "PASS", "value": None}
+
+
+def _run_rows(db, monkeypatch, old, turns, max_score_drop=None):  # noqa: F811
+    """`old`: baseline score rows. `turns`: score rows of each turn in the current run."""
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setattr(settings, "gate_scenario_span_grace_s", 0)
+    db.add(models.Scenario(id="sc1", project_id=PROJECT, agent_id="a1", title="s", kind="SCRIPTED", turns=[]))
+    now = datetime.now(timezone.utc)
+    ids = [f"t-new-{i}" for i in range(len(turns))]
+    _gate(db, "old", "PASS", ["t-old"], now - timedelta(days=1))
+    _gate(db, "new", "RUNNING", ids, now)
+    reader = _Reader(scores={"t-old": old, **dict(zip(ids, turns))})
+    return _svc(db, reader=reader).grade_scenarios("new", max_score_drop=max_score_drop)
+
+
+@pytest.mark.parametrize(
+    "max_score_drop, block_on_warnings, status",
+    [(0.1, False, "INCOMPLETE"), (None, True, "INCOMPLETE"), (None, False, "PASS")],
+)
+def test_judge_error_on_this_run(db, monkeypatch, max_score_drop, block_on_warnings, status):  # noqa: F811
+    monkeypatch.setattr(settings, "gate_block_on_warnings", block_on_warnings)
+    gate = _run_rows(db, monkeypatch, [_BASE], [[_ERRORED, _OK]], max_score_drop)
+    assert gate.status == status
+    assert gate.warnings == [_NOT_CHECKED]
+
+
+def test_valid_score_on_another_turn_prevents_the_warning(db, monkeypatch):  # noqa: F811
+    gate = _run_rows(db, monkeypatch, [_BASE], [[_ERRORED], [_BASE]], 0.1)
+    assert gate.status == "PASS" and not gate.warnings
+
+
+def test_repeated_errors_warn_once(db, monkeypatch):  # noqa: F811
+    gate = _run_rows(db, monkeypatch, [_BASE], [[_ERRORED, _ERRORED, _OK], [_ERRORED]], 0.1)
+    assert gate.warnings == [_NOT_CHECKED]
+
+
+def test_a_real_drop_outranks_an_unchecked_score(db, monkeypatch):  # noqa: F811
+    other = {"name": "tone", "verdict": "PASS", "value": 0.9}
+    gate = _run_rows(db, monkeypatch, [_BASE, other], [[_ERRORED, {**other, "value": 0.5}]], 0.1)
+    assert gate.status == "FAIL"
+    assert _NOT_CHECKED in gate.warnings
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ([_BASE], [{**_ERRORED, "verdict": "SKIP"}]),
+        ([_BASE], []),
+        ([], [_ERRORED]),
+        ([_ERRORED], [_ERRORED]),
+        ([{**_BASE, "name": "other"}], [_ERRORED]),
+        ([{**_BASE, "value": 900.0}], [_ERRORED]),
+        ([{**_BASE, "name": "tracely.scenario.x"}], [{**_ERRORED, "name": "tracely.scenario.x"}]),
+    ],
+    ids=["skip", "missing", "no-baseline", "errored-baseline", "other-name", "off-scale", "scenario"],
+)
+def test_no_unchecked_warning(db, monkeypatch, old, new):  # noqa: F811
+    gate = _run_rows(db, monkeypatch, old, [[*new, _OK]], 0.1)
+    assert gate.status == "PASS" and not gate.warnings
+
+
+def test_an_advisory_evaluator_error_is_ignored(db, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(repositories, "advisory_score_names", lambda *_: ["goal"])
+    gate = _run_rows(db, monkeypatch, [_BASE], [[_ERRORED, _OK]], 0.1)
+    assert gate.status == "PASS" and not gate.warnings
