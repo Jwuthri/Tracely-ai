@@ -383,6 +383,7 @@ export async function getAgentEndpoint(agentRef: string): Promise<AgentEndpoint 
  *  either a windowed threshold (evaluated every 5 min by the worker) or an event the pipeline
  *  fires the moment it happens — see `domain/monitoring/conditions.py`. */
 export type Monitor = {
+  incident_open?: boolean;
   id: string;
   name: string;
   description: string;
@@ -455,6 +456,8 @@ export async function getEvaluators(): Promise<
 // Per-evaluator LLM-judge cost over the last `days` — server-component shape (the browser
 // equivalent lives in `lib/evaluators.ts:getEvaluatorCost` for the Columns-menu chip).
 export type EvaluatorCostRow = {
+  unpriced_runs?: number;
+  models?: string[];
   runs: number;
   input_tokens: number;
   output_tokens: number;

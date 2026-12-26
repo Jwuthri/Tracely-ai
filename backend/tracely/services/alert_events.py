@@ -221,7 +221,10 @@ def metric_event(monitor: Any, verdict: Any) -> dict[str, Any]:
         "metric": {
             "name": str(cond.get("score_name") or cond.get("type") or ""),
             "value": verdict.score if verdict.score is not None else 0,
-            "threshold": float(cond.get("threshold") or 0),
+            "threshold": (
+                cond["window_minutes"] if cond.get("type") == "agent_inactive"
+                else float(cond.get("threshold") or 0)
+            ),
             "window_minutes": int(cond.get("window_minutes") or 0),
             "sample_size": verdict.sample_size,
         },

@@ -1,3 +1,5 @@
+import { usd } from "./ops-format";
+import type { CostReport } from "@/app/lib/costs";
 import { DocLink } from "@/app/components/DocLink";
 import { getEvaluatorCost, type EvaluatorCostRow } from "@/app/lib/api";
 
@@ -25,7 +27,7 @@ function perThousand(totalCents: number, traces: number): string {
   return fmtCents(Math.round(centsPer1k));
 }
 
-export async function EvalCostPanel({ days = 30 }: { days?: number }) {
+export async function EvalCostPanel({ days = 30, evaluation }: { days?: number; evaluation?: CostReport["evaluation"] }) {
   // Fetched independently of the trends payload — the cost surface is opt-in (no LLM-judge
   // configured / no auto-eval run yet → empty panel + a "configure a judge" hint instead of
   // failing the whole page).
@@ -42,6 +44,9 @@ export async function EvalCostPanel({ days = 30 }: { days?: number }) {
 
   const s = data.summary;
   const empty = entries.length === 0;
+  const unpriced = evaluation?.unpriced_runs ?? entries.reduce((n, r) => n + (r.unpriced_runs ?? 0), 0);
+  const estimate = evaluation?.estimated_usd ?? s.total_cost_usd_cents / 100;
+  const allUnknown = unpriced > 0 && unpriced === s.total_runs;
 
   return (
     <section className="card min-w-0 p-5">
@@ -51,17 +56,17 @@ export async function EvalCostPanel({ days = 30 }: { days?: number }) {
             Judge column cost <DocLink path="/product/trends#judge-column-cost" />
           </h2>
           <p className="mt-1 text-[12px] text-fg-muted">
-            What each LLM-judge column has cost to run over the last {s.days} days — priced from
-            OpenRouter when reachable, else a static fallback table.
+            Estimated separately for each model used in the last {s.days} days.
+            {unpriced > 0 && <span className="text-warn"> {unpriced.toLocaleString()} unpriced {unpriced === 1 ? "run" : "runs"} excluded.</span>}
           </p>
         </div>
         {!empty && (
           <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-fg-faint">
             <span className="rounded-md bg-ink-900 px-2 py-1">
-              <span className="text-fg">{fmtCents(s.total_cost_usd_cents)}</span> total
+              <span className="text-fg">{allUnknown ? "—" : usd(estimate)}</span> estimated
             </span>
             <span className="rounded-md bg-ink-900 px-2 py-1">
-              <span className="text-fg">{perThousand(s.total_cost_usd_cents, s.traces_in_window)}</span>{" "}
+              <span className="text-fg">{allUnknown || !s.traces_in_window ? "—" : usd(estimate * 1000 / s.traces_in_window)}</span>{" "}
               per 1k traces
             </span>
             <span className="rounded-md bg-ink-900 px-2 py-1">
@@ -110,10 +115,11 @@ function CostTable({
             <tr key={r.name} className="border-b border-line/40 last:border-0 hover:bg-hilite/[0.015]">
               <td className="px-2 py-2 font-mono text-fg">{r.name}</td>
               <td className="px-2 py-2 text-right font-mono tabular-nums text-fg">
-                {fmtCents(r.cost_usd_cents)}
+                {r.unpriced_runs === r.runs ? "—" : fmtCents(r.cost_usd_cents)}
+                {!!r.unpriced_runs && <span className="block text-xs text-warn">{r.unpriced_runs} unpriced</span>}
               </td>
               <td className="px-2 py-2 text-right font-mono tabular-nums text-fg-muted">
-                {perThousand(r.cost_usd_cents, totalTraces)}
+                {r.unpriced_runs === r.runs ? "—" : perThousand(r.cost_usd_cents, totalTraces)}
               </td>
               <td className="px-2 py-2 text-right font-mono tabular-nums text-fg-muted">
                 {r.runs.toLocaleString()}
@@ -122,7 +128,8 @@ function CostTable({
                 {fmtTokens(r.total_tokens)}
               </td>
               <td className="px-2 py-2 font-mono text-fg-muted">
-                {r.model || <span className="text-fg-faint">—</span>}
+                {r.models?.length ? r.models.map(m => <span key={m} className="block">{m || "Unknown model"}</span>)
+                  : r.model || <span className="text-fg-faint">—</span>}
               </td>
             </tr>
           ))}

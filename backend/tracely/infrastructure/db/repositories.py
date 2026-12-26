@@ -1829,6 +1829,11 @@ def monitors_list(s: Session, project_id: str) -> list[Monitor]:
     )
 
 
+def monitor_agent(s: Session, project_id: str, slug: str) -> Agent | None:
+    """Agent alerts bind to the project-local slug selected by the alert editor."""
+    return s.scalar(select(Agent).where(Agent.project_id == project_id, Agent.slug == slug))
+
+
 def monitor_get(s: Session, project_id: str, monitor_id: str) -> Monitor | None:
     m = s.get(Monitor, monitor_id)
     return m if m and m.project_id == project_id else None
@@ -1867,6 +1872,10 @@ def monitor_update(s: Session, project_id: str, monitor_id: str, patch: dict) ->
     m = monitor_get(s, project_id, monitor_id)
     if m is None:
         return None
+    if any(field in patch and patch[field] != getattr(m, field)
+           for field in ("target_agent", "condition", "enabled")):
+        m.incident = None
+        m.last_fired_summary = ""
     for field_name, value in patch.items():
         setattr(m, field_name, value)
     s.commit()

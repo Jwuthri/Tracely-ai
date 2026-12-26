@@ -154,7 +154,7 @@ export function AlertsList({ initial }: { initial: Monitor[] }) {
                       {meta?.label ?? type ?? "unknown"}
                     </Badge>
                     <span className="font-mono text-[10.5px] text-fg-faint">
-                      {intervalLabel(m.min_interval_seconds)}
+                      {meta?.incident ? (m.incident_open ? "Incident open" : "On alert and recovery") : intervalLabel(m.min_interval_seconds)}
                     </span>
                     <div className="ml-auto flex items-center gap-1.5">
                       <Toggle

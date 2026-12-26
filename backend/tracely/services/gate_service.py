@@ -19,8 +19,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from tracely.config import settings
-from tracely.domain.evaluation.verdict import UNGRADED
-from tracely.domain.gate.score_drop import ScoreDrop, score_drops
+from tracely.domain.gate.score_drop import Comparison, compare_scores
 from tracely.domain.gate.warnings import delta_warnings
 from tracely.domain.regression.outcome import gate_status, worst_gate_status
 from tracely.domain.regression.fixtures import FixtureBundle
@@ -461,6 +460,15 @@ class GateService:
 
         rate = settings.gate_scenario_min_pass_rate if min_pass_rate is None else min_pass_rate
         scenario_status, summary = gate_verdict(outcomes, rate)
+        unchecked = sum(len(o.detail.get("unchecked_expectations", [])) for o in outcomes)
+        if unchecked:
+            # A successful unrelated judge cannot satisfy an authored assertion. Keep any
+            # actual failure and block even if the pass-rate policy tolerates missed turns.
+            if not summary["failed"] or scenario_status != "FAIL":
+                scenario_status = "INCONCLUSIVE"
+            gate.warnings = [
+                *(gate.warnings or []), f"{unchecked} required scenario expectation(s) unavailable",
+            ]
         missing_scenarios = _unmatched(scenario_ids, {o.scenario_id for o in outcomes})
         missing_cases = _unmatched(
             case_ids, {gc.evaluation_case_id for gc in all_cases if gc.evaluation_case_id}
@@ -498,7 +506,21 @@ class GateService:
         gate.skipped += sum(o.verdict == "SKIP" for o in outcomes) + len(orphaned)
         # A gate is only as good as its worst half.
         gate.status = _worst(case_status, scenario_status)
-        drops = self._score_drops(gate, outcomes, max_score_drop)
+        comparison = self._score_comparison(gate, outcomes, max_score_drop)
+        for gc in pending:
+            coverage = comparison.coverage.get(gc.scenario_id)
+            if coverage is not None:
+                gc.detail = {
+                    **gc.detail,
+                    "score_comparison": coverage,
+                    "comparison_gap": bool(coverage["errored"] or coverage["missing"]),
+                }
+
+        if comparison.warnings:
+            gate.warnings = list(dict.fromkeys([*(gate.warnings or []), *comparison.warnings]))
+            if max_score_drop is not None or settings.gate_block_on_warnings:
+                gate.status = _worst(gate.status, "INCONCLUSIVE")
+        drops = comparison.drops
         if drops:
             gate.warnings = list(dict.fromkeys([
                 *(gate.warnings or []), *(f"score drop: {d.message()}" for d in drops),
@@ -514,9 +536,9 @@ class GateService:
         self._notify_gate(gate)
         return gate
 
-    def _score_drops(
+    def _score_comparison(
         self, gate: GateRun, outcomes: list[ScenarioOutcome], max_score_drop: float | None
-    ) -> list[ScoreDrop]:
+    ) -> Comparison:
         """Evaluators whose mean fell vs the last green scenario gate, per shared scenario.
 
         Read from ClickHouse for BOTH runs rather than stored on the row: the baseline's
@@ -528,12 +550,12 @@ class GateService:
         threshold = settings.gate_score_drop_warn
         if max_score_drop is not None:
             threshold = min(threshold, max_score_drop)
-        current = {o.scenario_id: o.trace_ids for o in outcomes if o.scenario_id and o.trace_ids}
+        current = {o.scenario_id: o.trace_ids for o in outcomes if o.scenario_id}
         current_threads = {
             o.scenario_id: o.conversation_id for o in outcomes if o.scenario_id in current
         }
         if not current:
-            return []
+            return compare_scores({}, {}, threshold, required=max_score_drop is not None)
         # One baseline per scenario. A newer green gate for a different subset must not
         # erase the last comparable result. Rank IDs only, then fetch the winning rows.
         ranked = (
@@ -552,6 +574,9 @@ class GateService:
                 GateRun.id != gate.id,
                 GateRun.created_at <= gate.created_at,
                 GateCase.scenario_id.in_(current.keys()),
+                # A warning-only PASS with missing scores must not redefine the next
+                # run's baseline. Older rows do not carry this field and stay eligible.
+                GateCase.detail["comparison_gap"].as_boolean().is_not(True),
                 GateCase.verdict.in_(("PASS", "FAIL")),
             )
             .subquery()
@@ -563,8 +588,6 @@ class GateService:
             gc.scenario_id: list((gc.detail or {}).get("trace_ids") or []) for gc in baseline_cases
         }
         previous_threads = {gc.scenario_id: gc.candidate_trace_id for gc in baseline_cases}
-        if not previous:
-            return []
         scores = self.trace_reader.scores_by_trace(
             gate.project_id, [t for tids in (*current.values(), *previous.values()) for t in tids]
         )
@@ -573,28 +596,19 @@ class GateService:
             gate.project_id, [*current_threads.values(), *previous_threads.values()]
         )
 
-        def table(
-            by_scenario: dict[str, list[str]], threads: dict[str, str]
-        ) -> dict[str, dict[str, list[float]]]:
-            out: dict[str, dict[str, list[float]]] = {}
-            for sid, tids in by_scenario.items():
-                rows = [s for tid in tids for s in scores.get(tid, [])]
-                rows += thread_scores.get(threads.get(sid) or "", [])
-                for s in rows:
-                    name, value = s.get("name") or "", s.get("value")
-                    if value is None or s.get("verdict") in UNGRADED:
-                        continue
-                    if name.startswith("tracely.scenario."):
-                        continue
-                    out.setdefault(sid, {}).setdefault(name, []).append(float(value))
-            return out
+        def table(by_scenario: dict[str, list[str]], threads: dict[str, str]) -> dict[str, list]:
+            return {
+                sid: [s for tid in tids for s in scores.get(tid, [])]
+                + thread_scores.get(threads.get(sid) or "", [])
+                for sid, tids in by_scenario.items()
+            }
 
-        advisory = repositories.advisory_score_names(self.session, gate.project_id)
-        return score_drops(
+        return compare_scores(
             table(current, current_threads),
             table(previous, previous_threads),
             threshold,
-            exclude=advisory,
+            exclude=repositories.advisory_score_names(self.session, gate.project_id),
+            required=max_score_drop is not None,
         )
 
     def _milestone_ci(self, gate: GateRun, candidate_spans: list[list]) -> None:
@@ -618,7 +632,7 @@ class GateService:
         `NO_COVERAGE` pages too: a suite that could not run is the quietly-green failure this
         product exists to prevent, and it is exactly the case nobody notices in CI output.
         Best-effort — alerting must never fail the gate it is reporting on."""
-        if gate.status not in ("FAIL", "NO_COVERAGE", "INCOMPLETE"):
+        if gate.status not in ("FAIL", "NO_COVERAGE", "INCOMPLETE", "INCONCLUSIVE"):
             return
         try:
             from tracely.services.alert_events import gate_event
@@ -869,6 +883,9 @@ class GateService:
             pooled += scores_by_thread.get(o.conversation_id, [])
             o.verdict = conversation_verdict(pooled, advisory)
             o.detail = {**o.detail, "scores": len(pooled)}
+            if o.detail.get("unchecked_expectations") and o.verdict != "FAIL":
+                o.verdict = "UNGRADED"
+                o.detail["reason"] = "required scenario expectations unavailable"
             if error and o.verdict != "FAIL":
                 # A conversation cut short by a transport error must never pass — the judges only
                 # saw the turns that made it, and for an adversarial run an empty reply reads as
@@ -991,6 +1008,7 @@ class GateService:
         if not turns:
             return
         checked = 0
+        unchecked: list[str] = []
         failures: list[str] = []
         for index, trace_id in enumerate(outcome.trace_ids):
             if index >= len(turns) or not turns[index].has_expectations:
@@ -1015,12 +1033,21 @@ class GateService:
                 self.score_writer.write_eval_scores(
                     project_id, trace_id, trace_id, results, thread_id=outcome.conversation_id
                 )
-                checked += len(results)
+                checked += sum(r.verdict in ("PASS", "FAIL") for r in results)
+                unchecked.extend(
+                    f"turn {index + 1} · {r.name} unavailable"
+                    for r in results if r.verdict not in ("PASS", "FAIL")
+                )
                 # A merge-blocker has to say why on the spot. Without this the reason lives only
                 # on the turn's trace, so the PR check tells you a gate failed and nothing else.
                 failures += [
                     f"turn {index + 1}: {r.comment}" for r in results if r.verdict == "FAIL"
                 ]
+        for index, turn in enumerate(turns[len(outcome.trace_ids):], len(outcome.trace_ids) + 1):
+            if turn.has_expectations:
+                unchecked.append(f"turn {index} was not recorded")
+        if unchecked:
+            outcome.detail = {**outcome.detail, "unchecked_expectations": unchecked}
         if checked:
             outcome.detail = {**outcome.detail, "expectations": checked}
         if failures:

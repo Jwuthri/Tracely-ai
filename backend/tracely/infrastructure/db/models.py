@@ -126,6 +126,7 @@ class Project(Base):
     openrouter_api_key_encrypted: Mapped[str | None] = mapped_column(String(512), nullable=True)
     # NULL leaves inactivity warnings disabled, including on existing workspaces.
     ingestion_warning_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    monthly_budget_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Workspace UI defaults (migration 0032): today only `hiddenTypes` — span types the trace
     # views hide by default. A browser's explicit localStorage filter overrides these.
     ui_prefs: Mapped[dict | None] = mapped_column(JSON, nullable=True)
@@ -811,6 +812,8 @@ class Monitor(Base):
     last_evaluated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_fired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_fired_summary: Mapped[str] = mapped_column(String(500), default="")
+    # Open agent incident, including the pre-incident baseline used to detect recovery.
+    incident: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     # React Flow's `{nodes, edges}`, stored opaquely. `edges` is the only part the engine reads.
     flow_layout: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

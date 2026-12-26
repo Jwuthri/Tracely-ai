@@ -50,7 +50,7 @@ def status_context(value: str) -> str:
     return value
 ICON = {
     "PASS": "✓", "FAIL": "✗", "ERROR": "✗", "SKIP": "–",
-    "NO_COVERAGE": "⚠", "UNGRADED": "⚠", "INCOMPLETE": "⚠",
+    "NO_COVERAGE": "⚠", "UNGRADED": "⚠", "INCOMPLETE": "⚠", "INCONCLUSIVE": "⚠",
 }
 EMOJI = {
     "PASS": "✅",
@@ -60,6 +60,7 @@ EMOJI = {
     "NO_COVERAGE": "⚠️",
     "UNGRADED": "⚠️",
     "INCOMPLETE": "⚠️",
+    "INCONCLUSIVE": "⚠️",
 }
 
 
@@ -153,6 +154,15 @@ def case_reason(detail: dict) -> str:
     if d.get("error"):  # the endpoint never answered — that IS the failure
         bits.append(str(d["error"]))
     bits += [f"✗ {f}" for f in (d.get("failed_expectations") or [])]
+    bits += [f"? {f}" for f in (d.get("unchecked_expectations") or [])]
+    comparison = d.get("score_comparison") or {}
+    if comparison.get("expected"):
+        bits.append(f"{comparison['compared']}/{comparison['expected']} scores compared")
+    elif comparison:
+        bits.append("no comparable baseline")
+    for key, label in (("missing", "missing"), ("errored", "errored")):
+        if comparison.get(key):
+            bits.append(f"{label}: " + ", ".join(comparison[key]))
     bits += [f"✗ {f}" for f in (d.get("failed_scores") or [])]
     # ── replayed regression case ─────────────────────────────────────────────
     if d.get("missing_tools"):
@@ -209,6 +219,8 @@ def render_console(data: dict, sha: str) -> None:
             "Either CI emitted no trace matching a promoted case, or every conversation ran "
             "ungraded. Treated as a failure (a gate that tests nothing must not pass)."
         )
+    if data["status"] == "INCONCLUSIVE":
+        print("  ⚠ INCONCLUSIVE — required evaluation evidence is missing. Merge blocked.")
     if data["status"] == "INCOMPLETE":
         print(
             f"\n  ⚠ INCOMPLETE — {data.get('incomplete', 0)} case(s) could not be fully checked "
@@ -219,11 +231,11 @@ def render_console(data: dict, sha: str) -> None:
     print(f"\n  Result: {data['status']}\n")
 
 
-_HEAD = {"FAIL": "🔴", "ERROR": "🔴", "PASS": "🟢", "NO_COVERAGE": "🟠", "INCOMPLETE": "🟠"}
+_HEAD = {"FAIL": "🔴", "ERROR": "🔴", "PASS": "🟢", "NO_COVERAGE": "🟠", "INCOMPLETE": "🟠", "INCONCLUSIVE": "🟠"}
 
 # Worst-wins across agents. Anything that isn't PASS blocks, but the headline should name the most
 # alarming thing that happened, not the first one alphabetically.
-_RANK = ("PASS", "NO_COVERAGE", "INCOMPLETE", "FAIL", "ERROR")
+_RANK = ("PASS", "NO_COVERAGE", "INCONCLUSIVE", "INCOMPLETE", "FAIL", "ERROR")
 
 
 def worst_status(results: list[dict]) -> str:
@@ -324,7 +336,7 @@ def render_markdown(data: dict, web_url: str, sha: str, context: str = STATUS_CO
     lines.append("")
     warnings = data.get("warnings") or []
     if warnings:
-        lines.append("**⚠️ Soft warnings** (non-blocking):")
+        lines.append("**⚠️ Warnings**")
         lines += [f"- {w}" for w in warnings]
         lines.append("")
     if status == "FAIL":
@@ -332,6 +344,9 @@ def render_markdown(data: dict, web_url: str, sha: str, context: str = STATUS_CO
             "> These regression tests were promoted from **real production failures**. "
             "A FAIL means this change reintroduces — or fails to fix — a known failure."
         )
+        lines.append("")
+    if status == "INCONCLUSIVE":
+        lines.append("> **Merge blocked.** Restore missing evaluations or establish a green baseline.")
         lines.append("")
     if status == "INCOMPLETE":
         lines.append(
@@ -564,9 +579,12 @@ def post_pr_check(
     # transient "error". Exit code is already non-zero for any non-PASS (see cmd_gate/cmd_replay).
     state = {
         "PASS": "success", "FAIL": "failure", "NO_COVERAGE": "failure", "INCOMPLETE": "failure",
+        "INCONCLUSIVE": "failure",
     }.get(worst_status(results), "error")
     totals = {k: sum(r[k] for r in results) for k in ("passed", "failed", "skipped")}
     desc = f"{totals['passed']} passed · {totals['failed']} failed · {totals['skipped']} skipped"
+    if worst_status(results) == "INCONCLUSIVE":
+        desc = "INCONCLUSIVE · missing required evidence · " + desc
     if len(results) > 1:
         desc += f" · {len(results)} agents"
     # One agent links straight to its run (publicly, when we could mint a link); several link to
@@ -628,10 +646,10 @@ def _conn(args: argparse.Namespace) -> tuple[str, str, str, str]:
 
 def exit_code(status: str) -> int:
     """0 = PASS · 1 = the gate said no (FAIL, NO_COVERAGE) · 2 = no verdict was reached
-    (INCOMPLETE, ERROR, unreachable). All non-zero block the merge; the split says whose fault."""
+    (INCOMPLETE, INCONCLUSIVE, ERROR, unreachable). All non-zero block the merge; the split says whose fault."""
     if status == "PASS":
         return 0
-    return 2 if status in ("INCOMPLETE", "ERROR") else 1
+    return 2 if status in ("INCOMPLETE", "INCONCLUSIVE", "ERROR") else 1
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
@@ -823,7 +841,7 @@ def cmd_simulate(args: argparse.Namespace) -> int:
     if worst_status(results) == "PASS":
         return 0
     infra = any(
-        r.get("unreachable") or r.get("status") in ("ERROR", "INCOMPLETE") for r in results
+        r.get("unreachable") or r.get("status") in ("ERROR", "INCOMPLETE", "INCONCLUSIVE") for r in results
     )
     return 2 if infra else 1
 
@@ -1128,8 +1146,14 @@ def _add_common_gate_flags(sp: argparse.ArgumentParser) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="tracely", description="Tracely CI/CD gate")
+    p = argparse.ArgumentParser(prog="tracely", description="Tracely diagnostics, export and CI gates")
     sub = p.add_subparsers(dest="command", required=True)
+
+    doctor = sub.add_parser("doctor", help="send one internal OTLP span and verify its storage")
+    doctor.add_argument("--api", help="Tracely API base URL (TRACELY_API)")
+    doctor.add_argument("--key", help="ingest key (prefer TRACELY_KEY to keep it out of shell history)")
+    doctor.add_argument("--timeout", type=float, default=15, help="check budget in seconds (default 15)")
+    doctor.set_defaults(web_url=None, agent=None)
 
     g = sub.add_parser("gate", help="gate a PR on pre-emitted ci traces (matched by input)")
     g.add_argument("agent", nargs="?", help="agent slug (or --agent / TRACELY_AGENT)")
@@ -1191,8 +1215,8 @@ def main(argv: list[str] | None = None) -> int:
         "--max-score-drop",
         type=float,
         help="fail when any evaluator's mean score falls at least this much (0..1, e.g. 0.1) vs "
-        "the last green gate on the same scenarios — even if every conversation passed. Without "
-        "it, a drop is reported as a soft warning only.",
+        "the last green gate on the same scenarios. Missing scores or a missing baseline "
+        "block with INCONCLUSIVE. Omit this flag to establish the first baseline.",
     )
     s.add_argument(
         "--timeout",
@@ -1215,6 +1239,11 @@ def main(argv: list[str] | None = None) -> int:
     e.set_defaults(web_url=None, agent=None)
 
     args = p.parse_args(argv)
+    if args.command == "doctor":
+        from tracely_sdk.doctor import run
+
+        api, key, _, _ = _conn(args)
+        return run(api, key, args.timeout, dev_key=DEV_KEY)
     args.agent = getattr(args, "agent_opt", None) or args.agent  # allow positional or --agent
     if args.command == "gate":
         return cmd_gate(args)

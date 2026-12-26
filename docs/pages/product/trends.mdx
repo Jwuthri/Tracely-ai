@@ -72,11 +72,21 @@ Median, p95 and p99 latency for whole traces, and the error rate. An error count
 
 ## Costs
 
-Tokens and cost per day, and a breakdown by model with latency and time to first token. When a model's cost wasn't reported, the table estimates it from its price. The daily chart doesn't include those estimates.
+The chart shows application spend and tokens for the selected range. Switch the table between **Agent** and **Model** to find where costs come from. Agent totals include the child calls of each trace. The model view also shows latency and time to first token for the most active models.
+
+- **Reported** uses a USD amount supplied on the model span through `tracely.cost_usd` or `llm.cost.total`.
+- **Estimated** uses token usage and the available model prices at ingestion when the call has no reported cost.
+- **Unpriced calls** have no recorded cost. They are excluded from spend. A dash in the cost column means the entire group is unpriced.
+
+### Monthly budget
+
+The monthly summary always uses the current calendar month in UTC. It combines application spend, excluding sample and simulated traces, with estimates for online judges. The selected date range applies to the chart and tables below. After a day has elapsed and pricing is available, Tracely projects month-end spend at the average rate so far. Missing prices can make the projection too low.
+
+Workspace owners and admins can select **Set budget** to enter a monthly amount in USD. Everyone in the workspace sees a warning here at 80% of the budget, when the projection exceeds it, or when spending reaches the limit. These are visual warnings only. They do not pause calls or send notifications. Use **Edit budget** to change or remove the amount.
 
 ### Judge column cost
 
-What each LLM judge spent over the range. If one is expensive, lower its sampling rate or [limit it to one agent](/evaluations#control-what-gets-graded).
+Each judge’s estimate uses the price of each model it ran, including fallback models. Runs with missing prices are flagged. If one is expensive, lower its sampling rate or [limit it to one agent](/evaluations#control-what-gets-graded).
 
 ## Cross-metric analysis
 

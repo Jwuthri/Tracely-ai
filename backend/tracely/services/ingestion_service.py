@@ -176,7 +176,7 @@ class IngestionService:
     def _attach_costs(events: list[dict]) -> None:
         """Derive each span's `cost_details` from its model + token counts.
 
-        Providers don't put a price on the wire, so this is the only way the money column exists.
+        Keep explicit per-call prices, including zero. Estimate only missing amounts.
         Doing it at ingest (rather than in the reader) is what lets ClickHouse aggregate spend per
         day, per agent and per gate — those all read `arraySum(mapValues(cost_details))`, which
         was summing an always-empty map to a hard zero.
