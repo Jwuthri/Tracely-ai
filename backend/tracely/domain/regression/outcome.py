@@ -29,7 +29,7 @@ POLICY = "required-checks/v1"
 
 # The gate statuses, worst last. NO_COVERAGE (suite exercised nothing) and INCOMPLETE (a case
 # could not be fully checked) both block; FAIL names an actual regression.
-GATE_SEVERITY = {"PASS": 0, "NO_COVERAGE": 1, "INCOMPLETE": 2, "FAIL": 3}
+GATE_SEVERITY = {"PASS": 0, "NO_COVERAGE": 1, "INCONCLUSIVE": 2, "INCOMPLETE": 3, "FAIL": 4}
 
 
 @dataclass(frozen=True)

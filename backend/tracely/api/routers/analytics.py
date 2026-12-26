@@ -6,11 +6,20 @@ Postgres rollups in `infrastructure.db.repositories`.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from datetime import UTC, datetime, timedelta
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.advisory import advisory_score_names
-from tracely.api.auth import get_project_id
+from tracely.api.auth import get_principal, get_project_id, require_role
+from tracely.auth import Principal
+from tracely.infrastructure.db.session import get_session
+from tracely.infrastructure.llm import provider
+from tracely.infrastructure.spans import spending
+from tracely.services import spending as costs
 from tracely.infrastructure.spans import async_reader
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
@@ -118,3 +127,60 @@ async def compare_versions(
         gate = next((g for trace_id, g in gates.items() if trace_id in matches), None)
         result.append({**row, "version": labels[row["version_id"]], "gate": gate})
     return result
+
+
+@router.get("/trends/costs")
+async def cost_report(
+    response: Response,
+    days: int = 14,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    response.headers["Cache-Control"] = "private, no-store"
+    project_id = principal.project_id
+    days = max(1, min(days, 90))
+    now = datetime.now(UTC)
+    month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+    def registry(s):
+        project = repo.project_get(s, project_id)
+        if project is None:
+            raise HTTPException(404, "Workspace unavailable")
+        return project.monthly_budget_cents, {a.id: a.slug for a in repo.agents_list(s, project_id)}
+
+    budget, names = await session.run_sync(registry)
+    await session.close()
+    app, judges = await spending.usage(project_id, now - timedelta(days=days), month, now)
+
+    def price():
+        with provider.use_project_key(project_id):
+            return costs.summary(now, names, app, judges, budget)
+
+    return {
+        "project_id": project_id,
+        "can_edit": principal.role in ("OWNER", "ADMIN"),
+        "days": days,
+        **await run_in_threadpool(price),
+    }
+
+
+class MonthlyBudget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    budget_cents: int | None = Field(strict=True, gt=0, le=1_000_000_000)
+
+
+@router.put("/trends/costs/budget", response_model=MonthlyBudget)
+async def update_budget(
+    body: MonthlyBudget,
+    x_expected_project: str = Header(),
+    principal: Principal = Depends(require_role("OWNER", "ADMIN")),
+    session: AsyncSession = Depends(get_session),
+) -> MonthlyBudget:
+    if x_expected_project != principal.project_id:
+        raise HTTPException(409, "Workspace changed. Reload this page.")
+    project = await session.run_sync(repo.project_get, principal.project_id)
+    if project is None:
+        raise HTTPException(404, "Workspace unavailable")
+    project.monthly_budget_cents = body.budget_cents
+    await session.commit()
+    return body

@@ -400,6 +400,7 @@ async def test_evaluator_cost_prices_each_model_and_ignores_ungraded_rows(store,
             "total_tokens": 11_550_000,
             "cost_usd_cents": 450,
             "model": "test/big",
+            "models": ["test/small", "test/big"],
         }
     }
     assert after_skip == changed
@@ -522,3 +523,62 @@ async def test_version_comparison_groups_whole_owned_traces_once(store):
     assert second["version_id"] == "v2" and second["traces"] == 1
     assert second["evaluated"] == second["failures"] == second["priced"] == 0
     assert second["failing_trace"] is second["cost"] is None
+
+
+async def test_agent_alert_windows(store, monkeypatch):
+    from tracely.infrastructure import spans
+    from tracely.infrastructure.spans import monitor_metrics, writer
+    from tracely.infrastructure.spans.score_writer import ScoreWriter
+
+    monkeypatch.setattr(spans, "POSTGRES", True)
+
+    def event(tid, age, **overrides):
+        end = NOW - timedelta(minutes=age)
+        row = _span(tid, "root", agent_id="watched", env="prod",
+                    start_time=end - timedelta(seconds=2), end_time=end)
+        return row | overrides
+
+    writer.insert_events([
+        event("now", 0), event("late", 21), event("past", 20),
+        event("boundary", 10, cost_details={"input": 0.04}),
+        event("unpriced", 2, usage_details={"input": 500}),
+        event("other", 1, project_id="foreign"), event("internal", 1, internal_kind="eval"),
+        event("sample", 1, metadata={"tracely.sample": "True"}),
+        event("simulation", 1, scope_name="tracely.simulation"), event("stage", 1, env="stage"),
+        event("child-only", 3, agent_id="elsewhere"),
+        event("child-only", 2, span_id="child", parent_span_id="root"),
+    ])
+    sw = ScoreWriter()
+    sw.write_eval_scores(P, "boundary", "", [_Res("check", "FAIL"), _Res("extra", "PASS")])
+    sw.write_eval_scores(P, "unpriced", "", [_Res("advice", "FAIL"), _Res("error", "ERROR")])
+    sw.write_eval_scores("foreign", "unpriced", "", [_Res("check", "FAIL")])
+    current, previous = await monitor_metrics.windows(P, "watched", NOW, 10, ["advice"])
+    assert current == dict(count=2, latency_ms=2000, cost_usd=0.04, priced=1, graded=1, failed=1)
+    assert previous == dict(count=1, latency_ms=2000, cost_usd=0, priced=0, graded=0, failed=0)
+
+
+async def test_application_cost_attribution_and_sample_exclusion(store, monkeypatch):
+    from tracely.infrastructure import spans
+    from tracely.infrastructure.spans import spending, writer
+
+    monkeypatch.setattr(spans, "POSTGRES", True)
+    def call(tid, **kw):
+        return _span(tid, "child", model_id="m", project_id="costs", agent_id="caller",
+                     parent_span_id="root", usage_details={"input": 22}, **kw)
+
+    writer.insert_events([
+        _span("real", "root", project_id="costs", agent_id="owner"),
+        call("real", cost_details={"reported": 0.5}),
+        call("sample", metadata={"tracely.sample": "True"}, cost_details={"input": 0.1}),
+        call("internal", internal_kind="eval", cost_details={"reported": 100}),
+        call("unknown"),
+    ])
+    rows, judges = await spending.usage(
+        "costs", NOW - timedelta(days=1), NOW - timedelta(days=3), NOW + timedelta(seconds=1)
+    )
+    assert not judges
+    assert sum(row["calls"] for row in rows) == 3
+    assert sum(row["unpriced_calls"] for row in rows) == 1
+    assert sum(row["reported_usd"] for row in rows if row["agent_id"] == "owner") == 0.5
+    assert sum(row["estimated_usd"] for row in rows if row["monthly"]) == 0
+    assert sum(row["estimated_usd"] for row in rows) == 0.1

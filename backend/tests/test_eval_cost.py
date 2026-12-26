@@ -254,6 +254,7 @@ async def test_each_models_tokens_are_priced_at_that_models_price(monkeypatch):
                 "total_tokens": 11_550_000,
                 "cost_usd_cents": 450,
                 "model": "test/big",
+                "models": ["test/small", "test/big"],
             },
             "other": {
                 "runs": 1,

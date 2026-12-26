@@ -14,6 +14,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from tracely.domain.evaluation.verdict import UNGRADED
+
 # Per scenario id → per score name → raw values (one per graded turn / conversation).
 ScoreTable = Mapping[str, Mapping[str, Sequence[float]]]
 
@@ -79,3 +81,72 @@ def score_drops(
         if fell > _EPS and fell >= threshold - _EPS:
             drops.append(ScoreDrop(name, base, cur, len(pairs)))
     return sorted(drops, key=lambda d: d.delta)
+
+
+@dataclass(frozen=True)
+class Comparison:
+    drops: list[ScoreDrop]
+    coverage: dict[str, dict]
+    warnings: list[str]
+
+
+def _scores(rows: Sequence[dict], exclude: set[str]) -> tuple[dict[str, list[float]], set[str]]:
+    """Return comparable means' inputs and failed attempts, even on partly graded traces."""
+    values: dict[str, list[float]] = {}
+    errors = set()
+    for row in rows:
+        name, verdict = row.get("name") or "", row.get("verdict")
+        if not name or name in exclude or name.startswith("tracely.scenario."):
+            continue
+        if verdict == "ERROR":
+            errors.add(name)
+        if verdict not in UNGRADED and row.get("value") is not None and row.get("graded", True):
+            values.setdefault(name, []).append(float(row["value"]))
+    return {
+        name: xs for name, xs in values.items()
+        if name not in errors and all(0 <= x <= 1 for x in xs)
+    }, errors
+
+
+def compare_scores(
+    current: Mapping[str, Sequence[dict]],
+    baseline: Mapping[str, Sequence[dict]],
+    threshold: float,
+    exclude: Sequence[str] = (),
+    *,
+    required: bool,
+) -> Comparison:
+    """Audit the expected comparisons before computing deltas over complete pairs.
+
+    A new suite can establish a baseline on an ordinary run. An explicit drop limit
+    requires evidence on every selected scenario, including a usable green baseline.
+    A missing score can never stand in for zero, or silently shrink the comparison.
+    """
+    skip = set(exclude)
+    old, new, coverage = {}, {}, {}
+    gaps: dict[str, int] = {}
+    for sid, rows in current.items():
+        previous, _ = _scores(baseline.get(sid, []), skip)
+        scores, errors = _scores(rows, skip)
+        old[sid], new[sid] = previous, scores
+        missing = sorted(previous.keys() - scores.keys() - errors)
+        reasons = [f"{name} errored" for name in sorted(errors)]
+        reasons.extend(f"{name} has no comparable score" for name in missing)
+        if required and not previous:
+            reasons.append("no comparable baseline on the last green run")
+        for reason in reasons:
+            gaps[reason] = gaps.get(reason, 0) + 1
+        coverage[sid] = {
+            "expected": len(previous),
+            "compared": len(previous.keys() & scores.keys()),
+            "missing": missing,
+            "errored": sorted(errors),
+        }
+
+    warnings = [
+        f"score drop not checked: {reason} ({n} scenario{'s' if n != 1 else ''})"
+        for reason, n in sorted(gaps.items())
+    ]
+    if required and not current:
+        warnings.append("score drop not checked: no scenarios ran")
+    return Comparison(score_drops(new, old, threshold), coverage, warnings)

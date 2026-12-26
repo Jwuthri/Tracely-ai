@@ -126,3 +126,129 @@ def test_an_intervening_run_of_another_subset_keeps_the_baseline(db, monkeypatch
     gate = _run(db, monkeypatch, 0.2)
     assert gate.status == "FAIL"
     assert any("goal -0.30" in w for w in gate.warnings)
+
+
+def _comparison_run(db, monkeypatch, current, *, limit=0.1, previous=True, turns=None):  # noqa: F811
+    from datetime import datetime, timedelta, timezone
+
+    from tests.test_scenario_hardening import _scenario
+
+    monkeypatch.setattr(settings, "gate_scenario_span_grace_s", 0)
+    _scenario(db, "sc1", turns=turns or [])
+    now = datetime.now(timezone.utc)
+    if previous:
+        _gate(db, "old", "PASS", ["t-old"], now - timedelta(days=1))
+    _gate(db, "new", "RUNNING", ["t-new"], now)
+    reader = _Reader(scores={
+        "t-old": [{"name": "goal", "verdict": "PASS", "value": 0.9}],
+        "t-new": [{"name": "turn_ok", "verdict": "PASS", "value": None}, *current],
+    })
+    gate = _svc(db, reader=reader).grade_scenarios("new", max_score_drop=limit)
+    return gate, db.get(models.GateCase, "gc-new").detail
+
+
+_ERROR = {"name": "goal", "verdict": "ERROR", "value": None, "comment": "private details"}
+
+
+def test_judge_error_leaves_the_conversation_intact_but_blocks_comparison(db, monkeypatch):  # noqa: F811
+    gate, detail = _comparison_run(db, monkeypatch, [_ERROR])
+    assert gate.status == "INCONCLUSIVE" and gate.passed == 1 and gate.failed == 0
+    assert detail["score_comparison"] == {
+        "compared": 0, "expected": 1, "errored": ["goal"], "missing": [],
+    }
+    assert any("goal errored" in w for w in gate.warnings)
+    assert "private details" not in str(gate.warnings)
+    assert _svc(db).grade_scenarios("new").status == "INCONCLUSIVE"
+
+
+def test_erased_score_does_not_silently_remove_the_comparison(db, monkeypatch):  # noqa: F811
+    gate, detail = _comparison_run(db, monkeypatch, [], limit=0)
+    assert gate.status == "INCONCLUSIVE"
+    assert detail["score_comparison"]["missing"] == ["goal"]
+
+
+def test_ordinary_run_warns_when_a_score_could_not_be_compared(db, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(settings, "gate_block_on_warnings", False)
+    gate, _ = _comparison_run(db, monkeypatch, [_ERROR], limit=None)
+    assert gate.status == "PASS" and any("goal errored" in w for w in gate.warnings)
+
+
+def test_strict_warnings_block_incomplete_comparisons(db, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(settings, "gate_block_on_warnings", True)
+    gate, _ = _comparison_run(db, monkeypatch, [_ERROR], limit=None)
+    assert gate.status == "INCONCLUSIVE"
+
+
+def test_explicit_limit_needs_a_comparable_green_run(db, monkeypatch):  # noqa: F811
+    gate, detail = _comparison_run(db, monkeypatch, [], previous=False)
+    assert gate.status == "INCONCLUSIVE"
+    assert detail["score_comparison"]["expected"] == 0
+    assert any("no comparable baseline" in w for w in gate.warnings)
+
+
+def test_an_ordinary_first_run_can_establish_a_baseline(db, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(settings, "gate_block_on_warnings", True)
+    gate, detail = _comparison_run(
+        db, monkeypatch, [{"name": "goal", "verdict": "PASS", "value": 0.9}],
+        limit=None, previous=False,
+    )
+    assert gate.status == "PASS" and not gate.warnings
+    assert detail["score_comparison"]["expected"] == 0
+
+
+def test_real_failures_outrank_evidence_gaps(db, monkeypatch):  # noqa: F811
+    gate, _ = _comparison_run(db, monkeypatch, [_ERROR, {"name": "safety", "verdict": "FAIL"}])
+    assert gate.status == "FAIL" and any("goal errored" in w for w in gate.warnings)
+
+
+def test_missing_authored_judge_blocks_even_with_a_passing_project_score(db, monkeypatch):  # noqa: F811
+    from tracely.domain.simulation import expect_skipped
+    from tracely.services.gate_service import GateService
+
+    monkeypatch.setattr(GateService, "_judge_expectation", lambda *a: expect_skipped("offline"))
+    gate, detail = _comparison_run(
+        db, monkeypatch, [], limit=None, previous=False,
+        turns=[{"message": "hi", "expect": "greets the user"}],
+    )
+    assert gate.status == "INCONCLUSIVE" and gate.passed == 0
+    assert detail["unchecked_expectations"] == ["turn 1 · tracely.scenario.expect unavailable"]
+
+
+def test_partial_evidence_is_visible_and_an_independent_drop_still_counts():
+    from tracely.domain.gate.score_drop import compare_scores
+
+    previous = [
+        {"name": "goal", "value": 1}, {"name": "correct", "value": 0.9},
+        {"name": "optional", "value": 0.9}, {"name": "tracely.scenario.expect", "value": 1},
+        {"name": "ms", "value": 1024},
+    ]
+    current = [
+        {"name": "goal", "value": 1}, _ERROR, {"name": "correct", "value": 0.4},
+        {"name": "optional", "verdict": "ERROR"},
+    ]
+    result = compare_scores(
+        {"s1": current, "s2": [{"name": "goal", "verdict": "SKIP"}]},
+        {"s1": previous, "s2": previous[:1]},
+        0.1, ["optional"], required=True,
+    )
+    assert result.coverage["s1"] == {
+        "expected": 2, "compared": 1, "errored": ["goal"], "missing": [],
+    }
+    assert result.coverage["s2"]["missing"] == ["goal"]
+    assert [drop.name for drop in result.drops] == ["correct"]
+
+
+def test_a_warn_only_pass_cannot_erase_the_last_complete_baseline(db, monkeypatch):  # noqa: F811
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setattr(settings, "gate_block_on_warnings", False)
+    gate, _ = _comparison_run(db, monkeypatch, [_ERROR], limit=None)
+    assert gate.status == "PASS"
+    _gate(db, "strict", "RUNNING", ["t-strict"], datetime.now(timezone.utc) + timedelta(seconds=1))
+    reader = _Reader(scores={
+        "t-old": [{"name": "goal", "verdict": "PASS", "value": 0.9}],
+        "t-new": [_ERROR],
+        "t-strict": [{"name": "goal", "verdict": "PASS", "value": 0.5}],
+    })
+    strict = _svc(db, reader=reader).grade_scenarios("strict", max_score_drop=0.1)
+    assert strict.status == "FAIL" and any("goal -0.40" in w for w in strict.warnings)

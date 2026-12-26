@@ -24,13 +24,16 @@ Celery beat wrapper calls into `evaluate_all` via `asyncio.run`.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from urllib.parse import quote, urlencode
 
 import structlog
 from sqlalchemy.orm import Session
 
 from tracely.api.advisory import advisory_score_names
 from tracely.config import settings
+from tracely.domain.monitoring import agent_health
 from tracely.domain.monitoring.conditions import (
     Sample,
     Verdict,
@@ -52,11 +55,6 @@ log = structlog.get_logger()
 def _abs_url(path: str) -> str:
     """Absolute app URL for a relative path — the clickable link in every alert payload."""
     return f"{settings.app_base_url.rstrip('/')}/{path.lstrip('/')}" if path else ""
-
-
-def _view_url(monitor: Monitor) -> str:
-    """Where a polled alert points: the alerts screen, which shows this monitor's current state."""
-    return _abs_url("/settings/alerts")
 
 
 async def _samples_for(monitor: Monitor) -> list[Sample]:
@@ -91,58 +89,125 @@ def _should_notify(monitor: Monitor, now: datetime) -> bool:
     return elapsed >= float(monitor.min_interval_seconds or 0)
 
 
+async def _agent_observation(
+    monitor: Monitor, session: Session, now: datetime
+) -> tuple[agent_health.Observation, str]:
+    target = monitor.target_agent
+    project = monitor.project_id
+    agent = repo.monitor_agent(session, project, target)
+    if not agent:
+        return agent_health.Observation(
+            Verdict(False, "Agent no longer registered", None, 0, "agent_missing")
+        ), "/settings/ingestion"
+    condition = monitor.condition
+    minutes = condition["window_minutes"]
+    if condition["type"] == "agent_inactive":
+        rows = await async_reader.latest_ingestion(project, [agent.id])
+        last = rows[0] if rows else {}
+        path = "/settings/ingestion"
+        if last.get("trace_id"):
+            path = "/traces/" + quote(last["trace_id"], safe="")
+        return agent_health.inactive(now, last.get("created_at"), minutes), path
+
+    from tracely.infrastructure.spans.monitor_metrics import windows
+
+    advisory = repo.advisory_score_names(session, project)
+    current, previous = await windows(project, agent.id, now, minutes, advisory)
+    observation = agent_health.spike(
+        condition, current, previous, (monitor.incident or {}).get("baseline")
+    )
+    params = {
+        "agent": agent.id, "from": (now - timedelta(minutes=minutes)).isoformat(),
+        "to": now.isoformat(),
+    }
+    if condition["type"] == "failure_spike" and observation.verdict.fires:
+        params["filter"] = "failing"
+    return observation, "/traces?" + urlencode(params)
+
+
 async def _evaluate_monitor(monitor: Monitor, session: Session) -> dict:
-    """One tick for one monitor — pull samples, evaluate condition, dispatch alerts, update row.
-    Returns a small dict for the caller to log/aggregate."""
+    """Check a rule and persist its decision before running the notification steps."""
     now = datetime.now(timezone.utc)
-    try:
-        samples = await _samples_for(monitor)
-    except Exception as exc:  # CH hiccup must not crash the whole evaluator loop
-        log.warning("monitor_samples_failed", monitor_id=monitor.id, error=str(exc))
-        return {"id": monitor.id, "status": "samples_error"}
+    transition = ""
+    baseline = None
+    path = "/settings/alerts"
+    if monitor.condition.get("type") in agent_health.AGENT_TRIGGERS:
+        # Read without a row lock, then claim the transition before notifying. A
+        # second beat or an edit during a slow read must not send a stale alert.
+        prior = monitor.updated_at
+        observation, path = await _agent_observation(monitor, session, now)
+        session.refresh(monitor, with_for_update=True)
+        if not monitor.enabled or prior != monitor.updated_at:
+            session.commit()
+            return {"id": monitor.id, "status": "changed"}
+        verdict = observation.verdict
+        baseline = observation.baseline
+        if not verdict.skipped_reason and verdict.fires != bool(monitor.incident):
+            if verdict.fires:
+                monitor.incident = {"baseline": baseline, "opened_at": now.isoformat()}
+                transition = "firing"
+            else:
+                monitor.incident = None
+                transition = "recovered"
+        prefix = {"firing": "Alert", "recovered": "Recovered"}.get(
+            transition, "Open" if monitor.incident else ""
+        )
+        summary = " · ".join(filter(None, [prefix, monitor.target_agent, verdict.summary]))
+        verdict = replace(verdict, summary=summary)
+        fired = bool(transition)
+    else:
+        try:
+            samples = await _samples_for(monitor)
+        except Exception as exc:
+            log.warning("monitor_samples_failed", monitor_id=monitor.id, error=str(exc))
+            return {"id": monitor.id, "status": "samples_error"}
+        verdict = evaluate_condition(monitor.condition or {}, samples)
+        fired = verdict.fires and _should_notify(monitor, now)
 
-    verdict: Verdict = evaluate_condition(monitor.condition or {}, samples)
-
-    # Always update last_evaluated_at + (a fresh) `last_fired_summary` so the UI shows the
-    # current state even when the condition is quiet ("avg score 0.78 (≥0.60) over 23 samples").
     monitor.last_evaluated_at = now
     monitor.last_fired_summary = verdict.summary[:500]
-    fired = verdict.fires and _should_notify(monitor, now)
+    if fired:
+        monitor.last_fired_at = now
+    session.commit()
+    title = f"{monitor.name} {'recovered' if transition == 'recovered' else 'fired'}"
     delivered = {"ok": 0, "fail": 0, "skipped": 0}
     execution_id = ""
     if fired and has_flow(monitor):
         # The action is a flow: run the steps instead of POSTing to channels.
-        monitor.last_fired_at = now
-        session.commit()
         event = alert_events.metric_event(monitor, verdict)
+        if transition:
+            event.update(path=path, url=_abs_url(path), state=transition)
+            if baseline is not None:
+                event["metric"]["baseline"] = baseline
         event["alert"] = _alert_group(monitor, event, now, session)
         ex = run_flow(session, monitor, event)
         execution_id = ex.id
     elif fired:
-        monitor.last_fired_at = now
         delivered = dispatch_alert(
             monitor.channels or [],
-            title=f"{monitor.name} fired",
+            title=title,
             summary=verdict.summary,
-            view_url=_view_url(monitor),
+            view_url=_abs_url(path),
             webhook_payload={
                 "source": "tracely",
-                "event": "monitor.fired",
+                "event": "monitor.recovered" if transition == "recovered" else "monitor.fired",
+                **({"state": transition, "agent": monitor.target_agent, "baseline": baseline}
+                   if transition else {}),
                 "monitor": {
                     "id": monitor.id, "name": monitor.name, "project_id": monitor.project_id,
                 },
-                "title": f"{monitor.name} fired",
+                "title": title,
                 "summary": verdict.summary,
                 "score": verdict.score,
                 "sample_size": verdict.sample_size,
-                "view_url": _view_url(monitor),
+                "view_url": _abs_url(path),
                 "fired_at": now.isoformat(),
             },
         )
-    session.commit()
     return {
         "id": monitor.id,
         "fired": fired,
+        "transition": transition,
         "evaluated": verdict.skipped_reason == "",
         "skipped_reason": verdict.skipped_reason,
         "sample_size": verdict.sample_size,
@@ -158,6 +223,7 @@ def _alert_group(monitor: Monitor, event: dict, now: datetime, session: Session)
     return {
         "name": monitor.name,
         "trigger": str(event.get("type") or ""),
+        "state": event.get("state", ""),
         "summary": str(event.get("summary") or ""),
         "url": _abs_url(str(event.get("path") or "")),
         "fired_at": now.isoformat(),
@@ -201,7 +267,8 @@ class MonitoringService:
             monitor = repo.monitor_get(s, project_id, monitor_id)
             if monitor is None:
                 return None
-            if is_event_condition(monitor.condition or {}):
+            if (is_event_condition(monitor.condition or {})
+                    or monitor.condition.get("type") in agent_health.AGENT_TRIGGERS):
                 return _send_test_alert(monitor)
             return await _evaluate_monitor(monitor, s)
 

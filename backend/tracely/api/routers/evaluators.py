@@ -353,6 +353,10 @@ async def evaluator_cost(
             c["cost_usd_cents"] += 100 * estimate_cost_usd(
                 r["model"], r["input_tokens"], r["output_tokens"]
             )
+            if not provider.has_known_price(r["model"]):
+                c["unpriced_runs"] = c.get("unpriced_runs", 0) + r["runs"]
+            if "model" in c:
+                c.setdefault("models", [c["model"]]).append(r["model"])
             c["model"] = r["model"]
     for c in evaluators.values():
         # Once per evaluator: rounding each model's share would drop the sub-cent ones.
