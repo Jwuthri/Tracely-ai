@@ -1,129 +1,117 @@
 ---
-description: "Self-host Tracely with docker compose or one-click Railway — MIT-licensed, the same code that runs the hosted cloud."
+title: Self-hosting
+description: "Run Tracely yourself with Docker Compose, Railway, Coolify or Kubernetes. MIT-licensed, and the same code as the hosted version."
 ---
 
-import { Callout, Steps } from "nextra/components";
+import { Callout } from "nextra/components";
 
 # Self-hosting
 
-Tracely is MIT-licensed and self-hosts completely — the same code that runs the hosted cloud.
-Two paths: **one-click Railway**, or **docker compose** on a box you own.
-(Or skip all of it: [tracely-ai.com](https://tracely-ai.com) has a free plan.)
+Tracely is MIT-licensed, and the hosted version runs the same code. If you'd rather not run it, [tracely-ai.com](https://tracely-ai.com) has a free plan.
 
-[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/n5n_LE?referralCode=WCq5Cn&utm_medium=integration&utm_source=template&utm_campaign=generic)
-
-## Docker compose (one machine, 5 minutes)
+## Try it with Docker Compose
 
 ```bash
-git clone https://github.com/Jwuthri/Tracely-ai && cd Tracely
-docker compose up -d --build --wait
+git clone https://github.com/Jwuthri/Tracely-ai && cd Tracely-ai
+docker compose --profile demo up -d --build --wait
 ```
 
-That brings up everything: the API (**:8000**), the worker, the UI (**:3001**), Postgres+pgvector,
-ClickHouse, Redis and MinIO — migrations and seeding included. Open `http://localhost:3001`,
-create your workspace, grab your ingest key from **Settings → API keys**, and point the SDK at
-`http://localhost:8000`.
+The app is at `http://localhost:3001` and the API at `http://localhost:8000`. The `demo` profile fills it with sample traces, clusters, cases and gates. Leave it out to start empty.
 
-```bash
-docker compose --profile demo up -d   # optional: populate demo traces, clusters, cases and gates
-```
+If a port is taken, set `TRACELY_WEB_PORT` or `TRACELY_BACKEND_PORT`.
 
-## Railway — one click
-
-[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/n5n_LE?referralCode=WCq5Cn&utm_medium=integration&utm_source=template&utm_campaign=generic)
-
-The template provisions all seven services pre-wired — API, worker, UI, Postgres (pgvector),
-ClickHouse, Redis and MinIO, with volumes and private networking. Railway prompts for two secrets;
-generate each with `openssl rand -hex 32`:
-
-| Variable | What it protects |
-|---|---|
-| `SESSION_SECRET` | Signs login sessions (`AUTH_MODE=local`). |
-| `SECRETS_ENCRYPTION_KEY` | Encrypts each workspace's OpenRouter key and scenario endpoint tokens at rest. Without it those forms refuse to save rather than storing plaintext. |
-
-The backend's pre-deploy chain runs ClickHouse DDL → Alembic → seeding → S3 bucket creation before
-traffic cuts over. When it's green, open the frontend's domain, create your workspace, and grab
-your ingest key from **Settings → API keys**.
-
-<Callout type="info">
-  On the very first deploy the worker may restart a couple of times while the backend creates the
-  schema. That's expected and self-heals.
+<Callout type="error">
+  **Don't expose this setup.** It has no login and uses a published key, `tracely_dev_key`. Turn on authentication first.
 </Callout>
 
-## Railway — wiring it by hand
+### Turn on login
 
-Prefer to build it service by service (or adapt the topology)? Everything the template serializes
-is checked into the repo as config-as-code — Dockerfile, start command, health check and the
-migration pre-deploy chain per service.
+Create a `.env` file next to `docker-compose.yml`, then run `docker compose up -d` again.
 
-<Steps>
+```bash filename=".env"
+AUTH_MODE=local
+SESSION_SECRET=            # openssl rand -hex 32
+SECRETS_ENCRYPTION_KEY=    # openssl rand -hex 32
+APP_BASE_URL=https://tracely.example.com
+```
 
-### Add the four databases
+The first person to register owns the deployment, and everyone else joins by invitation.
 
-**New → Template**: Postgres-with-pgvector, ClickHouse, Redis, MinIO. Each gets a persistent
-volume automatically; keep them all private.
+## Deploy for real
 
-### Add the three app services
+| Platform | Guide |
+|---|---|
+| **Railway** | [One-click template](https://railway.com/deploy/n5n_LE?referralCode=WCq5Cn&utm_medium=integration&utm_source=template&utm_campaign=generic), or [wire it by hand](https://github.com/Jwuthri/Tracely-ai/blob/master/deploy/railway/README.md) |
+| **Coolify** | [Setup script or one compose bundle](https://github.com/Jwuthri/Tracely-ai/blob/master/deploy/coolify/README.md) |
+| **Kubernetes and EKS** | [Manifests for the whole stack](https://github.com/Jwuthri/Tracely-ai/blob/master/deploy/eks/README.md) |
+| **Floo** | [App services with managed Postgres](https://github.com/Jwuthri/Tracely-ai/blob/master/deploy/floo/README.md) |
 
-**New → GitHub Repo** (a fork of `Jwuthri/Tracely-ai`) three times, setting each service's
-config-as-code path: `deploy/railway/backend.json`, `deploy/railway/worker.json`,
-`deploy/railway/frontend.json`. Give **backend** and **frontend** public domains; leave the
-worker private.
+Then work through the [production checklist](https://github.com/Jwuthri/Tracely-ai/blob/master/guides/DEPLOY.md): startup guards, worker sizing, backups and how to check a deploy.
 
-### Paste the variables
+On Railway, the template asks for `SESSION_SECRET` and `SECRETS_ENCRYPTION_KEY`. The worker may restart a few times on the first deploy while the database is being created. It settles by itself.
 
-Every variable — including the `${{Service.VAR}}` cross-references — is pre-written in
-[`deploy/railway/.env.railway.example`](https://github.com/Jwuthri/Tracely-ai/blob/master/deploy/railway/.env.railway.example).
-Generate two secrets with `openssl rand -hex 32`: `SESSION_SECRET` (login) and
-`SECRETS_ENCRYPTION_KEY` (encrypts each workspace's OpenRouter key and scenario endpoint tokens
-at rest).
+## What runs
 
-### Deploy
+| Service | Role |
+|---|---|
+| API | Receives traces and serves the app and the [MCP endpoint](/mcp) |
+| Worker | Processes traces, runs evaluators, gates and audits. Celery beat runs the scheduled jobs. |
+| Frontend | The app |
+| Postgres with pgvector | Agents, cases, gates, evaluators and users |
+| ClickHouse | Spans and scores |
+| Redis | The job queue |
+| MinIO or S3 | Raw traces and replay recordings |
 
-Railway builds on push; the backend's pre-deploy chain runs ClickHouse DDL → Alembic → seeding →
-S3 bucket creation before traffic cuts over. Open the frontend's public domain, create your
-workspace, and point the SDK at the backend's public domain.
+## Settings
 
-</Steps>
+| Variable | Default | What it does |
+|---|---|---|
+| `AUTH_MODE` | `dev` | `dev` has no login. Use `local` for email and password, or `clerk`. |
+| `SESSION_SECRET` | none | Signs login sessions. Needed for `local`, 32 characters or more. |
+| `SECRETS_ENCRYPTION_KEY` | none | Encrypts workspace model keys and endpoint tokens. They can't be saved without it. |
+| `OPENROUTER_API_KEY` | none | A model key for the whole deployment. A workspace's own key takes priority. |
+| `ALLOW_PUBLIC_SIGNUP` | `false` | Let anyone register |
+| `RESEND_API_KEY`, `EMAIL_FROM` | none | Send invitations and email alerts |
+| `SEED_NEW_WORKSPACES` | `true` | Fill new workspaces with sample data |
+| `SPAN_RETENTION_DAYS` | `90` | How long spans are kept when stored in Postgres |
+| `SPAN_STORE` | `clickhouse` | Where spans are stored: `clickhouse` or `postgres`. The API and worker must match. |
+| `CELERY_POOL`, `CELERY_CONCURRENCY` | `solo`, `1` | Worker parallelism. Raise both in production. |
 
-The full walkthrough — IPv6 binding gotchas, private networking, scaling the worker, re-publishing
-the template — lives in
-[`deploy/railway/README.md`](https://github.com/Jwuthri/Tracely-ai/blob/master/deploy/railway/README.md);
-the production-hardening runbook (auth guards, backups, post-deploy verification) is
-[`guides/DEPLOY.md`](https://github.com/Jwuthri/Tracely-ai/blob/master/guides/DEPLOY.md).
+[`docker-compose.yml`](https://github.com/Jwuthri/Tracely-ai/blob/master/docker-compose.yml) lists every variable with a comment. Set them in `.env`.
 
 <Callout type="info">
-  **LLM judges on self-host.** Each workspace brings its own OpenRouter key (**Settings →
-  OpenRouter key**), encrypted with your `SECRETS_ENCRYPTION_KEY`. No key = structural checks
-  still run; the LLM judges, failure analysis and summaries switch off gracefully.
+  **No model key?** Tracing, structural checks, clustering, cases and replay all work. LLM judges and written analyses stay off until a key is added in [Settings](/product/settings#openrouter-key).
+</Callout>
+
+## Audit sandboxes
+
+[Audits](/product/audits#the-environment) can give the audited model a real machine. To allow it with Docker, build the image and add the second compose file:
+
+```bash
+docker build -t tracely-sandbox:latest -f Dockerfile.sandbox .
+docker compose -f docker-compose.yml -f docker-compose.sandbox.yml up -d
+```
+
+<Callout type="warning">
+  This gives the worker access to the host's Docker socket, which amounts to root on that machine. Use it only on a deployment that you alone operate. Tracely refuses to start with it when public sign-up is on.
 </Callout>
 
 ## Audit workers
 
-An audit advances as a chain of short ticks on the Celery worker. The default worker
-(`--pool=solo --concurrency=1`) runs one tick at a time, between ingestion tasks, so a run's
-rollouts take turns. To run them side by side, give audits a queue and a worker of their own:
+Audits share the worker with trace processing and take turns with it. To run many conversations at once, give them their own queue and worker.
 
 ```bash
-# On the API, every worker and beat: where audit ticks and scans are sent.
+# On the API, every worker and beat
 AUDIT_QUEUE=audits
-# A second worker that drains only that queue. No --beat: run exactly one beat.
+
+# A second worker for that queue only. Don't add --beat: run exactly one.
 celery -A tracely_workers.worker worker -Q audits --pool=threads --concurrency=8 --loglevel=info
 ```
 
-The existing worker keeps draining `CELERY_QUEUE` (ingestion and everything else). Left blank,
-`AUDIT_QUEUE` is `CELERY_QUEUE`, and nothing changes.
-
 | Setting | Default | What it does |
 |---|---|---|
-| `AUDIT_MAX_PARALLEL` | `8` | Most rollouts of one run in flight at once. The audit worker needs at least this much concurrency per run you want at full speed. Without `AUDIT_QUEUE`, a run starts no more tick chains than the shared worker runs at once (one on the solo pool), so audits never queue up in front of ingestion. |
-| `LLM_CONCURRENCY_ENABLED` | `true` | Bounds in-flight model calls per (API key, model) across every worker and every run, through Redis. The limit starts at `LLM_CONCURRENCY_INITIAL` (20) and moves between `LLM_CONCURRENCY_MIN` (10) and `LLM_CONCURRENCY_MAX` (100): down on a 429, up after a busy run of clean calls. A run claims fewer rollouts when the limit has less room than four calls per rollout (a rollout asks four judges at once), and never more than a judge model's whole limit fits at four calls each. |
+| `AUDIT_MAX_PARALLEL` | `8` | Most conversations of one run in progress at once. Give the audit worker at least this concurrency. Without `AUDIT_QUEUE`, a run is held to what the shared worker can do. |
+| `LLM_CONCURRENCY_ENABLED` | `true` | Limits simultaneous calls per key and model across all workers. The limit adapts: down when the provider answers 429, up while calls succeed. |
+| `LLM_CONCURRENCY_INITIAL`, `_MIN`, `_MAX` | `20`, `10`, `100` | Where that limit starts, and its bounds |
 
-**Pool.** `threads` runs every slot in one process; `prefork` gives each slot its own process.
-Either works for audits, which spend their time waiting on model calls.
-
-**Database connections.** Each worker process has a sync pool of 5 connections plus 5 overflow
-(`backend/tracely/infrastructure/db/engine.py`). A tick holds one only while it reads or writes,
-not during a model call. With `threads`, keep `--concurrency` at 10 or below so no tick waits for a
-connection; with `prefork`, every process has its own pool. Size Postgres `max_connections` for
-the total: 10 per worker process, plus the API's.
+Each worker process opens up to 10 Postgres connections. With `threads`, keep `--concurrency` at 10 or less so no job waits for one. With `prefork`, every process has its own 10, so size `max_connections` for the total.

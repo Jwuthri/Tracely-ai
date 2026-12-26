@@ -1,59 +1,53 @@
 ---
-description: "Failure clusters: how failing runs are grouped into issues — structural signatures at ingest, then embedding + HDBSCAN + an LLM analyst on demand — and what to do with an issue: promote it to a regression case, or ignore it."
+title: Failure clusters
+description: "Failing runs grouped by what went wrong, ranked by severity, frequency and impact, with a proposed fix for each."
 ---
 
 import { Callout } from "nextra/components";
 
 # Failure clusters
 
-Triage works on **kinds** of failure, not on traces. A cluster (an *issue*) is a group of failing runs that broke the same way, with a count, a history, a written analysis and a proposed fix.
+A cluster is a group of runs that failed the same way. Work through kinds of failure here instead of one trace at a time.
 
-<img className="screenshot" src="/screenshots/clusters.png" alt="The failure clusters list" />
+![The Failure clusters page](/screenshots/clusters.png)
 
-## How runs end up in a cluster
+## Decide what to fix first
 
-Two stages, cheap first:
+Select a column heading to sort.
 
-1. **At ingest — structural.** The moment a trace fails an evaluator, Tracely builds a signature from *which* evaluators failed plus the error text with ids, numbers and quoted strings masked out, hashes it, and files the run into the cluster with that signature. No model, no delay — two runs that raised the same exception land together within seconds.
-2. **On demand — semantic.** **Analyze failures** re-clusters everything: each failing run is described by its *mechanism* (what was asked, which tool broke, how the answer went wrong), embedded, and grouped with HDBSCAN (UMAP first only when there are many). A model then writes each cluster up as an issue — title, analysis, proposed fix, a **suggested evaluator** — and a second pass merges issues that are really one and splits ones that are really two. Promotion and ignore state carry over from the previous clustering.
+- **Severity** is high, medium or low, set by **Analyze failures**. Clusters that haven't been analyzed are **Unrated**.
+- **Frequency** is the number of traces in the cluster.
+- **Impact** is this cluster's share of one agent's clustered failures. A cluster of 12 traces out of 40 has an impact of 30%.
 
-Stage 2 needs the workspace's OpenRouter key; without one the button is disabled and you keep the structural clusters.
+Read impact together with frequency: an agent's only cluster has an impact of 100%, even with three traces. It doesn't measure affected users or lost money.
 
-## Which failure to investigate first
+**Min occurrences** hides small clusters, and changes what impact is a share of. **Open only** hides clusters you've promoted or ignored.
 
-Choose a column heading to sort all matching clusters, then choose it again to reverse the order. The URL keeps your sort, filters and page.
+## Open a cluster
 
-- **Frequency** counts the traces in each cluster. The most frequent issues appear first by default.
-- **Severity** uses the high, medium or low rating from **Analyze failures**. Structural clusters without a rating appear as **Unrated** and sort last in both directions.
-- **Impact** shows how much of one agent’s clustered failure volume comes from this issue. A cluster with 12 traces out of 40 occurrences across that agent’s matching clusters has 30% impact. A single cluster can account for 100% even if it has only a few traces. Check frequency alongside impact.
+![A failure cluster](/screenshots/cluster-detail.png)
 
-Set **Min occurrences** to 3 to include clusters with at least three traces. Clear the field to use the project default. This filter changes the impact denominator. **Open only** hides promoted and ignored issues while keeping their counts in the denominator. Expand **How metrics work** to see the counts behind each percentage.
+| Section | Tells you |
+|---|---|
+| **Occurrences** | When it happens. A spike suggests a deploy, and a flat line suggests it was always there. |
+| **By agent version** | Which release introduced it, if you send a [version](/instrumentation#agent-run) |
+| **Analysis** and **Proposed fix** | What goes wrong, and what to change |
+| **Suggested evaluator** | A draft that would catch this from now on. Review it before you save. |
+| **Linked traces** | Every run in the cluster |
 
-Impact measures occurrences within the selected clusters. It does not estimate the percentage of all runs that failed, the number of affected users or financial loss.
+A release is only named when earlier versions ran at least 20 times without this failure.
 
-## An issue
+Then choose:
 
-<img className="screenshot" src="/screenshots/cluster-detail.png" alt="An issue: occurrences over time, analysis, proposed fix, suggested evaluator, signature, member traces" />
+- **Promote** to turn a representative run into a [regression case](/product/cases).
+- **Ignore** for noise or a limitation you've accepted. The traces are kept.
 
-- **Occurrences** — when it happened, per day. A spike says *a deploy did this*; a flat line says *it has always done this*.
-- **By agent version** — production runs per version and how many of them fail this way. When earlier versions served at least 20 runs without a single one landing here, the first version that does is named: *introduced in v3*. A failure present since the first version Tracely saw is never pinned on one. Needs `version=` on `tracely.agent(…)` — a git sha is fine.
-- **Analysis / Proposed fix** — the written-up mechanism and what to change.
-- **Suggested evaluator** — a draft column that would catch this class of failure going forward. *Add it* opens the [Add Column](/product/traces#add-column) form pre-filled so you can review, edit, and save it.
-- **Signature** — the masked structural key.
-- **Member traces** — every run in the cluster, with links.
+## How runs are grouped
 
-## Actions
+**As they arrive.** Runs that failed the same evaluators with the same error are grouped within seconds. IDs, numbers and quoted text are ignored when comparing errors.
 
-- **Promote cluster to regression test** — freezes a representative failing run into a [regression case](/product/cases). The case remembers which issue it came from.
-- **Ignore** — hides the issue from the open count (a known limitation, noise, a third-party outage) without deleting the traces.
+**When you choose Analyze failures.** Tracely groups failures again by meaning, so two different errors with one cause end up together. A model then writes each analysis, rates the severity, and merges or splits clusters. Your promoted and ignored clusters are kept. This needs an [OpenRouter key](/product/settings#openrouter-key).
 
 <Callout type="info">
-  A cluster is a *view* over the scores. Change an evaluator — make a check advisory, tighten a threshold — and the next clustering reflects it; there is no separate list of issues to keep in sync.
+  Get told when something new breaks: create an [alert](/product/alerts) with the trigger **New failure mode**.
 </Callout>
-
-## Told, not found
-
-A cluster being *new* is the signal worth interrupting someone for: it means a failure mode nobody
-has triaged just appeared in production. Set that up once under
-[Alerts](/product/alerts) — trigger **New failure mode**, one Slack channel — and this page becomes
-somewhere you arrive already knowing why.

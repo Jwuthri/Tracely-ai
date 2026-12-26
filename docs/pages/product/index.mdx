@@ -1,50 +1,48 @@
 ---
-description: "A tour of the Tracely app — every screen, what it is for, and how the pieces feed each other: traces → evaluations → failure clusters → regression cases → CI gates."
+title: Overview
+description: "A tour of the Tracely app: what each screen answers, and how to work a failure from trace to CI gate."
 ---
 
-import { Callout } from "nextra/components";
+import { Cards } from "../../components/Cards";
 
 # Using the app
 
-[Watch the video walkthroughs](/tour/index.html) to follow a refund across three agents, inspect a failed tool call, or compare two CI runs. Each clip includes on-screen instructions and a text version of the steps.
+Each screen answers one question. Follow a failure through them, from the trace where it happened to the gate that stops it coming back.
 
-You can follow a failure through four stages in Tracely.
+![The Trends page, with the sidebar on the left](/screenshots/trends.png)
 
-**Observe** → **Triage** → **Test** → **Ship**
+Prefer to watch? [The video walkthroughs](/tour/index.html) follow a refund across three agents, inspect a failed tool call and compare two CI runs.
 
-1. **Observe** — your agents send traces ([Traces](/product/traces)); every run is graded by the evaluator columns you configure; [Trends](/product/trends) shows how it moves over time.
-2. **Triage** — failing runs are grouped into issues ([Failure clusters](/product/clusters)) so you look at *kinds* of failure, not one trace at a time.
-3. **Test** — a failing production trace is frozen into a forever-running [regression case](/product/cases); [Scenarios](/product/scenarios) drive multi-turn conversations at your agent's own endpoint; [Judge calibration](/product/calibration) tells you whether the LLM judge can be trusted to block a merge.
-4. **Ship** — a pull request is gated on the agent's regression suite and scenarios ([CI gates](/product/gates)).
+## Work a failure
 
-<img className="screenshot" src="/screenshots/sidebar.png" alt="The sidebar: Observe, Triage, Test, Ship, Configure, Learn" style={{ maxWidth: 300 }} />
+1. **Spot it.** [Trends](/product/trends) shows the failure rate and flags unusual days. An [alert](/product/alerts) can tell you first.
+2. **See the pattern.** [Failure clusters](/product/clusters) groups failing runs by what went wrong.
+3. **Read the run.** Open a [conversation](/product/traces) and find the step that broke.
+4. **Freeze it.** Promote it to a [regression case](/product/cases).
+5. **Fix it and gate it.** The [CI gate](/product/gates) replays the case on every pull request.
 
-<Callout type="info">
-  **Nothing here is hand-authored.** There is no dataset to maintain: evaluations, clusters, cases, gates and trends are all *derived* from the traces your agent already produces. Delete a trace and everything that came from it is gone too.
-</Callout>
+## Every day
 
-## Every screen links back here
+<Cards items={[
+  ["Trends", "/product/trends", "Is it getting better? Failures, latency, tokens and cost."],
+  ["Traces", "/product/traces", "What did the agent do, step by step?"],
+  ["Failure clusters", "/product/clusters", "What kinds of failure do we have?"],
+  ["Evaluators", "/product/evaluators", "What counts as a failure?"],
+  ["Regression cases", "/product/cases", "Which failures must never return?"],
+  ["CI gates", "/product/gates", "Can this pull request ship?"],
+]} />
 
-Each page — and each panel that does something non-obvious — carries a small **Docs ↗** pill next to its title. It opens the section of this guide that explains that feature: what it computes, what to click, and what the result means. The **Documentation** entry at the bottom of the sidebar opens this overview.
+## Advanced
 
-## The screens
+<Cards items={[
+  ["Judge calibration", "/product/calibration", "Does the judge agree with a person?"],
+  ["Audits", "/product/audits", "Can a model be pushed into bad behaviour?"],
+  ["Scenarios", "/product/scenarios", "Does the agent hold up in this conversation?"],
+]} />
 
-| Page | Answers | Guide |
-|---|---|---|
-| Traces | "What did the agent do?" — conversation → message → step, with a grade per level | [Traces & conversations](/product/traces) |
-| Evaluators | "What counts as a failure?" — the checks and LLM judges that grade every run | [Evaluators](/product/evaluators) |
-| Trends | "Is it getting better?" — failure rate, gate pass-rate, latency/cost, and how metrics move *together* | [Trends & cross-metric analysis](/product/trends) |
-| Failure clusters | "What *kinds* of failure do we have?" | [Failure clusters](/product/clusters) |
-| Regression cases | "Which production failures must never recur?" | [Regression cases](/product/cases) |
-| Scenarios | "Does the agent survive this conversation / this attack?" | [Scenarios](/product/scenarios) |
-| Judge calibration | "Does the LLM judge agree with a human?" | [Judge calibration](/product/calibration) |
-| CI gates | "Can this PR ship?" | [CI gates](/product/gates) |
-| Alerts | "Tell me without me looking" — Slack/email/webhook on a failed gate, a broken conversation, a new failure mode | [Alerts](/product/alerts) |
-| Assistant · ⌘K · quest | Ask the workspace questions, jump anywhere, learn the product | [Assistant, search & quest](/product/assistant) |
-| Settings | Keys, data, team, billing | [Settings](/product/settings) |
+## Find your way around
 
-## Three shortcuts worth learning
-
-- **⌘K** — search conversations, issues, cases and gates from anywhere.
-- **⌘J** — open the assistant; it reads this workspace's traces and can create evaluators, scenarios and cases for you.
-- The **progress ring** in the top bar is the onboarding quest — twelve steps that walk the loop once, end to end.
+- **⌘K** searches conversations, clusters, cases, gates and every page.
+- **⌘J** opens the [assistant](/product/assistant), which can read your traces and set things up for you.
+- **Get started**, in the top bar, is a checklist that walks you through the whole loop once.
+- **Docs ↗**, next to a page title, opens the guide to that page.

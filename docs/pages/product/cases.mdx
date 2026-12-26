@@ -1,54 +1,58 @@
 ---
-description: "Regression cases: how a failing production trace is frozen into a forever-running test — input, fixture bundle, reference trajectory and a fail-to-pass contract — and how a case is replayed."
+title: Regression cases
+description: "Freeze a failing production trace into a test that runs on every pull request, check your fix against it, and keep it up to date."
 ---
 
 import { Callout } from "nextra/components";
 
 # Regression cases
 
-A case is a production trace that must never recur. You do not write it; you **promote** it — from a failing trace, or from a [failure cluster](/product/clusters) — and from then on every [CI gate](/product/gates) for that agent replays it.
+A case is a production failure frozen into a test. You don't write it: you promote a failing trace or [cluster](/product/clusters), and the [CI gate](/product/gates) checks it from then on.
 
-<img className="screenshot" src="/screenshots/cases.png" alt="The regression cases list" />
+![The Regression cases page](/screenshots/cases.png)
 
-## What promoting captures
+## What a case contains
 
-1. **The input** — the user request exactly as it arrived, plus a digest of it so the same input is never promoted twice and a CI run can be matched to its case without any wiring.
-2. **A fixture bundle** — every tool call and model call the run made, in order, with arguments, outputs and error status, stored in object storage. This is what makes [hermetic replay](/replay) possible: in CI the agent's code runs for real, but its tools and model calls are served from the recording.
-0. **Lifecycle evidence, kept apart.** A case page shows separate facts, never one "protected" badge: **source failure confirmed** (the source trace fails the contract — the bug is reproduced), **candidate verified · vN** (a specific candidate execution passed the contract at case version N, from a run-scoped CI gate or a manual replay of a candidate trace — replaying the *source* never counts), and, when the contract has changed since, *verified against vN — re-verify*. Suite inclusion and repository branch protection are separate facts again, shown on the gate.
-3. **A durable artifact** — one versioned snapshot per case version holding the executable input, the fixture bundle, the expectations (assertions + match mode), the identity of every judge the case expects (evaluator id, config digest, model) and provenance (source trace, agent version, input digest, captured-at), with a content digest pinned on the case and on every gate result graded against it. This is what keeps a case executable after its source trace has aged out of retention. External state (a database row, a ticket) is **not** captured; the artifact says so rather than pretending to be self-contained. Cases promoted before artifacts existed are snapshotted by a nightly backfill while their source still exists; one whose source already expired shows **not snapshotted** and needs a recapture (`POST /api/cases/{id}/recapture` with a fresh trace of the same input, which bumps the case version). Deleting a case is the only thing that deletes its artifact and bundle.
-3. **The reference trajectory** — the ordered list of steps the failing run took.
-4. **A fail-to-pass contract** — the assertions a candidate run must satisfy: no run error; the tools the agent was *asked* for and must actually execute; whether the tool sequence must match; whether a tool error is tolerated when the agent handles it gracefully.
+- **The input**, exactly as the user sent it.
+- **A recording** of every tool and model call, so CI can [replay](/replay) the run offline.
+- **The steps** the failing run took.
+- **The expectations** a fixed run must meet: no error, and the right tools called.
 
-Then the contract is **validated against the source trace**: the failing run must fail its own case. A case the original failure would pass is not a regression test, and Tracely refuses to create it.
+Tracely checks that the original run fails its own case. If it doesn't, the case isn't created, because it wouldn't catch anything.
+
+Cases keep working after the original trace expires. They don't capture outside state, such as a database row the agent read.
+
+## Fix a failure
+
+The case page takes you from the failure to a verified fix, in seven steps.
+
+![A regression case](/screenshots/case-detail.png)
+
+1. **What went wrong** shows how the original run failed, check by check.
+2. **What the agent should have done** holds the expectations. Edit the required and forbidden tools, and under **Advanced** the arguments and call counts.
+3. **Reproduce it** gives you the `tracely replay` command for this case.
+4. **Pick the run to check** lists runs of this agent with the same input. Choose **Verify** on the one with your fix.
+5. **Original vs candidate** lines up both runs and names the first difference that matters.
+6. **What the check established** states the verdict, and what it does and doesn't prove.
+7. **Next** shows whether the case is in the CI suite and its last result there.
+
+A run can **pass**, **fail**, or be **incomplete** when a required check couldn't run, for example because there's no model key for the judge.
 
 ## Statuses
 
 | Status | Meaning |
 |---|---|
-| **DRAFT** | promoted, not yet part of the gate |
-| **PROMOTED** | replayed by every gate for this agent |
-| **QUARANTINED** | set aside — flaky or superseded; ignored by the gate |
-| **UNREPRODUCIBLE** | the fixture could not be replayed |
+| **DRAFT** | Not part of the gate yet |
+| **PROMOTED** | Checked by every gate for this agent |
+| **QUARANTINED** | Set aside, for example because it's flaky |
+| **UNREPRODUCIBLE** | The recording can't be replayed |
 
-## A case
+## Keep a case up to date
 
-<img className="screenshot" src="/screenshots/case-detail.png" alt="A case: assertions, reference trajectory, replay controls and history" />
+Saving new expectations creates a new version. If the original run now passes, the case goes back to draft, because it no longer tests the failure.
 
-The case page is the **failure-to-fix workspace**: seven numbered sections, top to bottom, so a developer answers the five questions without assembling them across screens.
-
-1. **What went wrong** — agent, source trace, whether a test exists (in the suite or draft), and how the original fails the contract, check by check.
-2. **What the agent should have done** — the expectations in plain language ("Must call `lookup` …", "Must never call …", "`lookup` must be called with order_id = "42""), backed by an editor: required and forbidden tools, match mode, error-handling expectations, and under *Advanced* call bounds and argument predicates. Saving creates the next case version, re-snapshots the artifact and re-checks that the original still fails — a case whose original now passes goes back to DRAFT and says so. The recorded arguments are never copied into the contract for you: a failure trace is evidence of the bug, not the expected behaviour.
-3. **Reproduce it** — the execution mode (recorded tools + recorded model), fixture readiness, and a copyable `tracely replay <agent> --entrypoint … --case <id>` for this case, with what recorded replay does and does not establish.
-4. **Pick the run to check** — the exact compatible candidates (runs of this agent with this input), newest first, each with its env, run id and prior verdict; *Verify* grades one through the same contract CI applies. Pasting a trace id is the advanced path.
-5. **Original vs candidate** — the relevant steps aligned side by side (stacked on narrow screens): tool by tool, arguments and results, with the first meaningful divergence named; both answers below.
-6. **What the check established** — the evidence receipt: verdict, case version, artifact digest, execution mode, every check with its status, the judge identity, and one sentence on what this does and does not prove.
-7. **Next** — in the suite or not, the last CI verdict (linked, with its run id), and branch protection — shown as *not confirmed by Tracely* until you make the check required in your repository.
-
-The reference trajectory and the full replay history sit in a collapsible strip at the bottom.
-
-- **Replay** — paste the trace id of a candidate run (a fixed version of the agent, run in staging or CI) and Tracely evaluates it against the contract right here — the *same* contract the CI gate applies, structural checks **and** the answer-quality judge the case was promoted from: `FAIL` while the bug is present, `PASS` once it is fixed, `INCOMPLETE` when a required check could not run (no LLM key for the judge, a replay that did not complete). Every replay is kept as history with its checks, execution mode and judge identity, so a case carries its own red → green story and a historical verdict stays explainable after the judge changes.
-- **Source trace** — the production run it came from, one click away.
+If your fix calls a tool the broken run never did, the recording has no answer for it. [Record the case again](/replay#after-you-fix-the-bug) from a run of the fixed agent.
 
 <Callout type="info">
-  In CI the same evaluation runs for every promoted case at once — that is a [gate](/product/gates). `tracely replay <agent> --entrypoint module:function` re-runs your agent on each case's input with the recorded fixtures and submits the results; `tracely gate <agent>` evaluates traces your CI produced on its own.
+  A case marked **not snapshotted** was created before recordings were stored with it, and its trace has expired. Record it again from a new run with the same input.
 </Callout>

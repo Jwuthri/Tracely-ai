@@ -1,121 +1,90 @@
 ---
-description: "Traces, spans and observation types in Tracely: how agent, LLM, tool and retriever semantics become first-class columns instead of strings."
+title: Core concepts
+description: "Traces, spans, conversations, environments and verdicts in Tracely, and how each one feeds the next."
 ---
 
 import { Callout } from "nextra/components";
 
 # Core concepts
 
-## Spans & observation types
+The handful of terms the rest of the docs rely on.
 
-A trace is a tree of **spans**. Every span carries an **observation type** that tells Tracely what it
-is, so the UI can render it correctly and evaluators/gates can reason about it. Each type has a
-dedicated SDK helper:
+| Term | Meaning |
+|---|---|
+| **Span** | One step: a model call, a tool call, a retrieval. |
+| **Trace** | One agent run, as a tree of spans. The app also calls it a **turn** or a **message**. |
+| **Conversation** | All the traces that share a conversation ID. |
+| **Evaluator** | A check or an LLM judge that scores a step, a turn or a conversation. |
+| **Failure cluster** | Failing runs that went wrong in the same way. |
+| **Regression case** | A failing trace frozen with its recorded calls, so it can be replayed. |
+| **Scenario** | A conversation Tracely drives against your agent's live endpoint. |
+| **Gate** | One CI check over an agent's cases and scenarios. |
 
-| Helper | Type | What it represents |
+## Span types
+
+Every span has a type. It decides how the app draws the span and what an evaluator can ask about it.
+
+| Type | Helper | Represents |
 |---|---|---|
-| `agent(...)` | `AGENT` | An agent run — the root of a turn. |
-| `delegate(to, …)` | `DELEGATE` | A handover: this agent hands work to another one. |
-| `llm(model, …)` | `GENERATION` | A model call (chat/completion). |
-| `tool(name, …)` | `TOOL` | A tool / function execution. |
-| `skill(name, …)` | `SKILL` | A named capability / playbook the agent chose to run. |
-| `thinking(…)` | `THINKING` | Reasoning / chain-of-thought, as its own span. |
-| `retriever(name, …)` | `RETRIEVER` | A retrieval step (vector / keyword / web search). |
-| `embedding(model, …)` | `EMBEDDING` | An embedding call. |
-| `guardrail(name, …)` | `GUARDRAIL` | A safety / policy check. |
-| `chain(name, …)` | `CHAIN` | A grouping span (a named sub-pipeline). |
-| `step(name, …)` | `SPAN` | A generic step (anything else). |
+| `AGENT` | `agent()` | An agent run, the root of a turn |
+| `GENERATION` | `llm()` | A model call |
+| `TOOL` | `tool()` | A tool or function execution |
+| `DELEGATE` | `delegate()` | One agent handing work to another |
+| `SKILL` | `skill()` | A named procedure the agent chose to run |
+| `THINKING` | `thinking()` | Reasoning, as its own step |
+| `RETRIEVER` | `retriever()` | A vector, keyword or web search |
+| `EMBEDDING` | `embedding()` | An embedding call |
+| `GUARDRAIL` | `guardrail()` | A safety or policy check |
+| `CHAIN` | `chain()` | A named group of steps |
+| `SPAN` | `step()` | Anything else |
 
-<Callout type="info">
-  Observation type is set from `tracely.observation.type` (these helpers), else inferred from
-  OpenInference (`openinference.span.kind`) or GenAI (`gen_ai.operation.name`) conventions — so
-  existing instrumentation is classified too.
-</Callout>
+With [automatic instrumentation](/automatic) the type is read from the OpenInference or GenAI attributes. The helpers are for [custom spans](/instrumentation).
 
-## Conversations, turns & sessions
+## Turns and conversations
 
-Agents are multi-turn. Tracely models that without you stitching anything together:
-
-- **Each turn is its own trace** (one `agent(...)` run).
-- Pass the same **`conversation`** id to every turn's `agent(...)` and Tracely groups them into a
-  **thread** (a session) you can replay end-to-end.
-- **`turn`** is the 0-based index within the conversation.
+Each turn is its own trace. Give every turn the same `conversation` ID and Tracely threads them together. `turn` is the position, starting at 0.
 
 ```python
-for i, user_msg in enumerate(conversation):
-    with tracely.agent("support-agent", conversation="conv-1", turn=i) as a:
-        ...
+for i, message in enumerate(messages):
+    with tracely.trace(agent="support-agent", conversation="conv-1", turn=i):
+        reply(message)
 ```
 
-A single-shot agent just omits `conversation` (it's a one-turn thread).
+A single-shot agent can leave both out.
 
-## Multi-agent runs & handoffs
+## Several agents in one run
 
-When an orchestrator delegates to a specialist, open the specialist's `agent(...)` **inside** the
-orchestrator's span and record the **handoff edge**:
-
-```python
-with tracely.agent("router", role="orchestrator", conversation="c1") as root:
-    with tracely.agent("billing-agent", role="specialist",
-                       conversation="c1", handoff_from="router"):
-        ...
-```
-
-`handoff_from` records `router → billing-agent` (with an `edge` relationship, default `"delegate"`),
-which powers the multi-agent graph view.
-
-Want the routing decision itself on the trace — not just its consequence? Open a `delegate(...)`
-span around the callee. It records the same edge, and adds a span you can grade: *was handing this
-to billing the right call?* is a different question from *did billing do it well?*
+Open the specialist's span inside the orchestrator's, and wrap it in `delegate` to record the hand-off as a step of its own.
 
 ```python
-with tracely.agent("router", role="orchestrator", conversation="c1"):
-    with tracely.delegate("billing-agent", agent="router", task="issue refund") as d:
-        tracely.set_io(d, input={"reason": "user asked for a refund"})
-        with tracely.agent("billing-agent", role="specialist", conversation="c1"):
+with tracely.agent("router", role="orchestrator", conversation="conv-1"):
+    with tracely.delegate("billing-agent", agent="router", task="issue refund"):
+        with tracely.agent("billing-agent", role="specialist", conversation="conv-1"):
             ...
 ```
 
-## Skills
+Now you can grade two different questions: was billing the right agent to ask, and did billing do its job?
 
-A **skill** sits between a tool and an agent: a named procedure the agent chose to run — a refund
-flow, an escalation playbook, a loaded agent-skill file — usually with its own tool calls and
-generations nested inside it.
+## Verdicts
 
-```python
-with tracely.skill("refund-flow", agent="billing-agent", version="v2"):
-    ...   # the tools and generations that make up the skill
-```
+A run **fails** when at least one evaluator that isn't advisory scores it `FAIL`. That single rule drives the badges, the failure rate, clustering and the gate. Mark an evaluator **advisory** to watch its score without letting it fail a run.
 
-Naming it turns *"which skill did this?"* into a filter, a failure cluster and a gate assertion,
-instead of a shape you have to infer from the span tree. `version` pins which revision ran — the
-thing that actually changed when a regression appears.
+## Environments
 
-## Input / output is structured
+`env` is set once in `init()`: `prod`, `staging`, `ci` or `dev`. Regression cases come from production failures, and candidate runs in CI are tagged `ci`.
 
-`set_io` accepts strings, but message content is best expressed as a **structured object** so it
-renders richly and is self-describing across modalities:
+## Tokens and cost
 
-```python
-tracely.set_io(span, input={"role": "user", "content": [
-    {"type": "text", "text": "What's wrong with this?"},
-    {"type": "image_url", "image_url": {"url": "https://…/photo.jpg"}},
-    {"type": "input_file", "filename": "receipt.pdf", "url": "https://…/receipt.pdf"},
-]})
-```
+You report tokens and Tracely derives the cost from the model name. Automatic instrumentation reports them for you. A model without a known price shows its tokens and no cost.
 
-A bare message array (`[{"role": …, "content": …}]`) renders as a conversation; a single message
-object renders as one bubble; typed content blocks render text + image/file chips. Tracely never
-shows you a half-text/half-JSON smush.
+## What happens to a trace
 
-## Environment — the gating axis
+1. The SDK posts spans to `/v1/traces` over OTLP.
+2. The API stores the raw request before doing anything else, so a traffic spike can't lose a trace.
+3. A worker turns the spans into rows and registers the agent.
+4. A few seconds later, once late spans have arrived, the enabled evaluators run.
+5. Failing runs are clustered, and matching alerts are sent.
 
-Every span carries **`env`** (`prod | staging | ci | dev`), set once in `init(env=...)`. It's the
-axis Tracely gates on: production failures become regression cases, and CI runs (tagged `env=ci`)
-are checked against them. See the [CI gate CLI](/cli).
-
-## Usage & cost
-
-Report tokens with `set_usage` (input / output / thinking). **Cost is derived** from the model name
-+ token counts via a price table — you don't trace it. Pass sampling parameters to `llm(...)`
-(`temperature`, `top_p`, `max_tokens`, `seed`, …) and they show up in the generation's metadata.
+<Callout type="info">
+  Sending the same trace twice is safe. IDs are deterministic, so a retry replaces the earlier copy instead of adding a second one.
+</Callout>

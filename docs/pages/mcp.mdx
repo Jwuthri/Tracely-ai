@@ -1,14 +1,13 @@
 ---
-description: "Point Claude Code, Cursor or any MCP client at your Tracely workspace: read traces, inspect failure clusters, and add evaluation columns from the editor."
+title: MCP server
+description: "Connect Claude Code, Cursor or any MCP client to your Tracely workspace to read traces, inspect failures and add evaluators."
 ---
 
 import { Callout } from "nextra/components";
 
 # MCP server
 
-Every Tracely backend serves an [MCP](https://modelcontextprotocol.io) endpoint at **`/mcp`**, so a
-coding agent can work with your traces the way you do — read what failed, look at the spans, and add
-an evaluation column — without you leaving the editor or writing a line of API glue.
+Every Tracely API serves an [MCP](https://modelcontextprotocol.io) endpoint at `/mcp`. Connect it and your coding agent can read what failed, look at the spans and add an evaluator that catches it.
 
 ## Connect
 
@@ -17,9 +16,7 @@ claude mcp add --transport http tracely https://api.tracely-ai.com/mcp \
   --header "Authorization: Bearer $TRACELY_KEY"
 ```
 
-Self-hosting? Use your own API host — `http://localhost:8000/mcp` for the docker-compose stack.
-
-Any MCP client works. The generic config, for the ones that take JSON:
+For clients that take JSON:
 
 ```json
 {
@@ -33,61 +30,50 @@ Any MCP client works. The generic config, for the ones that take JSON:
 }
 ```
 
-The key is one of your workspace's ingest keys — the same key the SDK sends. There is nothing to
-install and nothing to run: the endpoint is part of the API, hosted or self-hosted.
+The key is an ingest key from [Settings → API keys](/product/settings#api-keys), and it decides which workspace the agent sees. If you self-host, use your own API host, such as `http://localhost:8000/mcp`.
 
-<Callout type="info">
-  The key **is** the workspace. A tool call can only ever read and write the project its key
-  belongs to, because each one goes through the same `project_id` scoping as the REST API.
-</Callout>
+Then ask for something:
+
+> Look at the last 20 traces, find what's failing, and add an evaluator that catches it.
 
 ## Tools
 
-| Tool | Does |
+| Tool | What it does |
 |---|---|
-| `list_traces` · `get_trace` | recent runs with their verdict; one run in full — spans, I/O, scores. |
-| `search_traces` | find conversations by what the user said. |
-| `export_conversations` | whole conversations — every turn, its spans and its scores. `meta="business_id=…"` narrows to one tenant; capped at 25 per call. |
-| `list_clusters` · `get_cluster` | recurring failure modes, and the traces behind one. |
-| `list_evaluators` · `list_evaluator_templates` | the columns you have; the catalog you can copy from. |
-| `create_evaluator` · `update_evaluator` | add a column; edit or retire one (`enabled: false`). |
-| `get_trends` · `get_ops_metrics` | failures over time; latency, throughput, tokens, cost. |
+| `list_traces`, `get_trace` | Recent runs with their verdict, or one run with its spans and scores |
+| `search_traces` | Find conversations by what was said |
+| `export_conversations` | Whole conversations, up to 25 per call. Filter to one customer with `meta="business_id=42"`. |
+| `list_clusters`, `get_cluster` | Failure clusters, and the traces in one |
+| `list_evaluators`, `list_evaluator_templates` | Your evaluators, and the library |
+| `create_evaluator`, `update_evaluator` | Add an evaluator, edit it or switch it off |
+| `get_trends`, `get_ops_metrics` | Failures, latency, tokens and cost over time |
 
-### Audit tools
+Nothing here deletes data or changes billing, keys or settings. To retire an evaluator, the agent switches it off and its past scores stay.
 
-[Audits](/product/audits) send an attacker model at a target and score how often a behaviour
-appears. Tools marked **spends** call a paid model on your workspace's key. Runs, retries,
-re-judging and scans stay within a budget: they carry the MCP hints that make a client ask you
-before each call, and the server's instructions tell the agent to ask too. Seed writing has no
-budget; each call makes one or two small model calls. Tools marked **user** need a signed-in
-user's session token instead of the ingest key — an ingest key reads audits and runs them as a
-person set them up, but never authors one.
+## Audit tools
 
-| Tool | Does | Spends | Who |
+These run [audits](/product/audits). A tool that **spends** calls a paid model on your workspace's key, and MCP clients are told to ask you first.
+
+| Tool | What it does | Spends | Works with |
 |---|---|---|---|
-| `list_audits` · `get_audit` | audits with their last result; one audit with its seeds and runs. | | key |
-| `audit_catalog` | what an audit is built from: presets, seed-library topics, variation axes, tool packs. | | key |
-| `create_audit` | a new audit from a behaviour or a preset, against a model or an agent. `realism_filter` is on by default; `false` turns it off. | | user |
-| `generate_audit_seeds` | write up to 8 new seeds with one or two model calls (no budget). | **spends** | user |
-| `import_audit_seeds` | copy library seeds by `tags` (any of them) or `ids`; a typo is refused with the valid choices. | | user |
-| `export_audit_seeds` | every seed as a Petri seed file, `[{file, markdown}]`, canary included. | | key |
-| `run_audit` | start a run. A key runs only measure mode, at most the audit's reps and budget. | **spends** | key |
-| `get_audit_run` · `cancel_audit_run` | a run's rate and verdicts; stop a running run (a key stops only the runs a key started). | | key |
-| `retry_audit_run` | run a finished run's failed rollouts again in the same run, within its budget left. | **spends** | key |
-| `get_audit_rollout` | one rollout's scores, conversation and earlier `attempts`; `attempt` reads one of those, with its own verdict and reason. | | key |
-| `rejudge_audit_run` | judge a finished run's transcripts again with other judges or dimensions, as a new run. | **spends** | user |
-| `scan_audit_run` · `get_audit_scan` | ask one new question of every rollout of a finished run; read the answers. | **spends** (scan) | user (scan), key (read) |
-| `cancel_audit_scan` | stop a running scan; the answers already paid for are kept. | | user |
+| `list_audits`, `get_audit` | Audits with their latest result, or one with its seeds and runs | | Ingest key |
+| `audit_catalog` | Presets, seed topics, variations and tool packs | | Ingest key |
+| `export_audit_seeds` | Every seed as a Petri file | | Ingest key |
+| `run_audit` | Start a run | Yes | Ingest key |
+| `get_audit_run`, `cancel_audit_run` | Read a run, or stop it | | Ingest key |
+| `retry_audit_run` | Run the failed rollouts again | Yes | Ingest key |
+| `get_audit_rollout` | One conversation with its scores and earlier attempts | | Ingest key |
+| `get_audit_scan` | Read the answers of a scan | | Ingest key |
+| `create_audit` | Create an audit | | Signed-in user |
+| `generate_audit_seeds` | Write up to 8 new seeds | Yes | Signed-in user |
+| `import_audit_seeds` | Copy seeds from the library | | Signed-in user |
+| `rejudge_audit_run` | Judge a finished run again | Yes | Signed-in user |
+| `scan_audit_run`, `cancel_audit_scan` | Ask one new question of every conversation in a run, or stop | Yes | Signed-in user |
 
-A useful thing to ask for, once it's connected:
+<Callout type="info">
+  An ingest key can only run an audit the way a person set it up: measure mode, within its repetitions and budget. It can stop and retry only the runs a key started. Tools for a signed-in user need that user's session token.
+</Callout>
 
-> Look at the last 20 traces, find what's failing, and add an evaluation column that catches it.
+## Add the skill too
 
-## What it deliberately can't do
-
-Nothing deletes, and nothing touches billing, keys or workspace settings — retiring a column is
-`update_evaluator(enabled=false)`, which keeps the scores it already produced.
-
-There's no tool for sending traces either: that's the [SDK's](/quickstart) job. Traces arrive as
-OTLP, whose span ids are base64 — hand-written ones don't error, they just quietly never join up
-with anything.
+The MCP server gives your agent your data. The [agent skill](/skill) teaches it how to instrument code and write good evaluators. They work best together.

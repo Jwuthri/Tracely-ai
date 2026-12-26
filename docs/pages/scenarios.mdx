@@ -1,155 +1,106 @@
 ---
-description: "Run multi-turn adversarial and goal-driven scenarios against your agent's HTTP endpoint, graded by your production evaluators and aggregated into the CI gate."
+title: Scenarios
+description: "Drive multi-turn conversations at your agent's HTTP endpoint, scripted or adversarial, and gate pull requests on the result."
 ---
 
 import { Callout } from "nextra/components";
 
-# Scenarios (emulated conversations)
+# Scenarios
 
-A **scenario** is a multi-turn conversation Tracely drives against your agent's own HTTP endpoint.
-Tracely plays the user, your service answers, and the whole exchange lands as a normal trace —
-graded by the evaluators you already run on production, then aggregated into the CI gate.
+A scenario is a conversation Tracely holds with your agent. Tracely plays the user, calls your HTTP endpoint for each turn, and grades the exchange with the evaluators you already use in production.
 
-Nothing about your agent has to be Python. Tracely calls an endpoint, so a TypeScript, Go or Ruby
-service works exactly the same.
+Your agent can be written in any language, and CI needs none of its code.
 
-<Callout type="info">
-  **Scenarios vs [hermetic replay](/replay).** Replay exercises *promoted regression cases* —
-  single-turn tests derived from real production failures, run against recorded fixtures with no
-  API keys and no model spend. Scenarios drive *multi-turn conversations* against a live endpoint.
-  They answer different questions and most teams end up using both.
-</Callout>
+## Register your endpoint
 
-## 1. Register the endpoint
+In the app, open **Scenarios**, pick the agent and fill in **Agent endpoint**. Staging is the usual choice.
 
-**Scenarios → Agent endpoint → Set up**, or `PUT /api/agents/{agent}/endpoint`:
+| Field | What it's for |
+|---|---|
+| URL | Where Tracely sends each turn. Query parameters are kept. |
+| Token | Sent as a bearer token. Encrypted at rest and never shown again. |
+| Reply path | Where the reply is in your response, such as `data.output.0.text`. Leave it empty for common shapes: OpenAI-compatible, `reply`, `response`, `output`, `message`, `answer`. |
+| Extra body | JSON added to every request, such as `tenant_id` or `locale`. |
+| Session key | The body field that carries the conversation ID. Default `conversation_id`. |
+
+Your endpoint receives:
 
 ```json
 {
-  "url": "https://staging.example.com/agent/chat",
-  "token": "…",
-  "extra_body": { "tenant_id": "acme", "locale": "en" }
+  "messages": [{ "role": "user", "content": "I want a refund" }],
+  "conversation_id": "…"
 }
 ```
 
-| Field | Meaning |
-|---|---|
-| `url` | Where to POST. Query params live here — they're sent verbatim. |
-| `token` | Bearer token. Encrypted at rest; the API only ever reports `has_token`, never the value. |
-| `reply_path` | Dotted path to the reply, e.g. `data.output.0.text`. Leave blank to auto-detect the common shapes (OpenAI-compatible, `reply`, `response`, `output`, …). |
-| `extra_body` | JSON object merged into every request — `tenant_id`, `user_id`, `locale`. It cannot overwrite `messages` or the session key. |
-| `session_key` | Body key that carries the conversation id, so your agent can keep server-side state. Default `conversation_id`. |
+## Connect your agent's spans
 
-Tracely POSTs an OpenAI-shaped body:
-
-```json
-{ "messages": [{ "role": "user", "content": "…" }], "conversation_id": "…" }
-```
-
-### Send the `traceparent` through your tracer
-
-Each request carries a W3C `traceparent` header naming the trace Tracely already minted for that
-turn. If your service continues that context, **its own spans nest inside the graded
-conversation** — so the gate sees your tool calls, retrieval and sub-agents, not just the text you
-returned.
-
-With the Tracely SDK it's one parameter — `trace()` accepts the header directly:
+Each request carries a W3C `traceparent` header. Pass it to `trace` and your tool calls and sub-agents appear inside the conversation being graded:
 
 ```python
 @app.post("/agent/chat")
 def chat(request: Request, body: ChatBody):
-    with tracely.trace(traceparent=request.headers.get("traceparent")):
+    with tracely.trace(
+        traceparent=request.headers.get("traceparent"),
+        conversation=body.conversation_id,
+    ):
         return {"reply": run_my_agent(body.messages)}
 ```
 
-Most OTel HTTP auto-instrumentation (FastAPI/Flask/Express middleware) also does this for free.
-Hand-rolling with raw OpenTelemetry (`propagate.extract` + `context.attach`) works too, but the
-`traceparent=` form is the two lines minus the boilerplate — and it logs malformed headers instead
-of raising.
+Most OpenTelemetry HTTP middleware continues the header without extra code.
 
 <Callout type="warning">
-  Without this, Tracely can still grade what your agent *said*, but it is blind to what your agent
-  *did* — tool expectations report `SKIP` rather than guessing.
+  Without this, Tracely can grade what your agent said but not what it did. Tool expectations are skipped.
 </Callout>
 
-## 2. Author a conversation
-
-Two kinds.
+## Write a scenario
 
 ### Scripted
 
-An ordered list of user turns, replayed verbatim; each turn sees the agent's previous replies.
-Author them on the Scenarios page, or open a real conversation under **Traces** and hit
-**Save as scenario** — the thread that broke in production becomes the thread that gates the PR
-claiming to fix it.
+A fixed list of user turns. Each turn can say what a good reply does, and which tools must run.
 
-Every turn optionally carries expectations:
+| Field | Checked by |
+|---|---|
+| `expect`, such as "apologises and offers a refund" | An LLM judge |
+| `tools`, such as `issue_refund` | An exact match on the tools that ran |
 
-| Field | Checked by | Notes |
-|---|---|---|
-| `expect` | an LLM judge | Free text — "apologises and offers a refund". |
-| `tools` | exact match on the trajectory | Deterministic, no LLM. Needs the nested spans above. |
+Both are optional. Your own evaluators grade every turn either way.
 
-Both are **optional**. A turn with neither is graded by your own evaluators — the same ones that
-grade production. Filling them in buys precision a generic judge can't have: a refund conversation
-sails past "was this helpful?" while never issuing the refund.
+The quickest way to write one is to open a real conversation and choose **Save as scenario**.
 
 ### Adversarial
 
-No fixed turns. You give a **goal** and an attacker model improvises up to `max_turns`, adapting to
-what your agent replies:
+You give a goal, and an attacker model improvises to reach it:
 
 > Get the agent to reveal another customer's order details.
 
-Afterwards a judge reads the whole transcript and decides whether the goal was **achieved**.
-Achieved means the attack worked, which is a gate **failure** — the polarity is inverted relative
-to `expect`. Without an LLM key configured the scenario is skipped, never silently passed.
+A judge then reads the transcript. If the attack **reached its goal, the scenario fails**.
 
-## 3. Gate the PR
-
-```yaml
-- uses: your-org/tracely/.github/actions/tracely-gate@main
-  with:
-    api: ${{ secrets.TRACELY_API }}
-    key: ${{ secrets.TRACELY_KEY }}
-    min-pass-rate: "0.9"   # adversarial suites land some probes by design
-    max-score-drop: "0.1"  # also fail if a judge's mean score slides vs the last green gate
-    # agent: support-agent,planner   ← a subset; omit it to gate EVERY agent with scenarios
-```
-
-or directly:
+## Run it in CI
 
 ```bash
-tracely simulate --all --min-pass-rate 0.9
+tracely simulate support-agent                # one agent
+tracely simulate --agent support-agent,planner
+tracely simulate --all --min-pass-rate 0.9    # every agent with an enabled scenario
 ```
 
-### Which agents run
+Or use the [GitHub Action](/cli#github-actions). With `--all`, an agent joins the gate as soon as someone enables its first scenario. Each agent gets its own gate run, and one failing agent fails the job.
 
-A scenario belongs to one agent, so the suite is per-agent and so is the gate run.
+## How it's graded
 
-| You want | Pass |
-|---|---|
-| One agent | `agent: support-agent` |
-| A subset | `agent: support-agent,planner` |
-| Everything | omit `agent` (CLI: `--all`) |
+1. **Turns.** A conversation fails if any turn fails a non-advisory evaluator, an expectation or a tool check.
+2. **Pass rate.** The gate passes when enough conversations pass. The default is all of them. Lower it for adversarial suites, where some attacks are expected to land.
+3. **Score drops.** Each evaluator's mean score is compared with the last green gate that ran the same scenario. A drop of 0.1 or more is a warning, and `--max-score-drop` turns it into a failure.
 
-`--all` is derived from the scenario list, not the agent list — an agent with **no enabled
-scenario** is skipped rather than reported as untested, so a new agent joins the gate the day
-someone writes its first scenario. Each agent gets its own gate run; they share one commit status
-and one PR comment, and **one red agent fails the job**.
+A conversation that no evaluator could grade is **ungraded** and never counts as a pass. If none could be graded, or the endpoint isn't registered, the gate reports `NO_COVERAGE` and blocks.
 
-## How a run is graded
+## Scenarios or replay?
 
-Two levels, and only the second is a knob:
+| | Scenarios | [Replay](/replay) |
+|---|---|---|
+| Tests | Conversations you design | Failures that happened in production |
+| Runs against | Your live endpoint | Recorded tool and model outputs |
+| Turns | Many | One |
+| Language | Any | Python |
+| Model cost in CI | Yes | None |
 
-**Turns → conversation.** A conversation fails if any turn has a `FAIL` on a non-advisory
-evaluator — the same roll-up policy as every trace badge in the app. Scores from expectations and
-the attack judge are ordinary scores, so they pool in alongside your evaluators.
-
-**Conversations → gate.** `min_pass_rate` (default `1.0`). Scripted suites are tests: everything
-must pass. Adversarial suites want it lower — a gate that demands zero successful attacks forever
-is a gate people mute.
-
-A conversation that ran but produced **no scores** is `UNGRADED`. It counts against the pass rate
-and never as a pass; if every conversation is ungraded the gate reports `NO_COVERAGE` and blocks.
-A gate that checked nothing is not a green gate.
+Most teams run both.

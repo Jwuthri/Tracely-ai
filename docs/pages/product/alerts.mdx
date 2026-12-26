@@ -1,187 +1,97 @@
 ---
-description: "Tracely alerts: a visual flow builder for what happens when a CI gate fails, a live conversation breaks on a judge, a new failure mode appears, or a rate crosses a line. Conditions, Slack, email, webhooks with your own headers, and an LLM step — templated with the trace's own variables."
+title: Alerts
+description: "Get told on Slack, by email or by webhook when a gate fails, a conversation breaks, a new failure appears or a rate crosses a line."
 ---
 
 import { Callout } from "nextra/components";
 
 # Alerts
 
-**Runs → Alerts** (or **Alert on fail** on any [evaluator](/product/evaluators#alert-on-fail)). An alert rule has two halves: **when** it fires, and **what happens** —
-drawn as a flow.
+An alert watches for something and runs a flow when it happens. Find them under **Settings → Alerts**.
 
-<img className="screenshot" src="/screenshots/alerts-flow.png" alt="The alert flow builder: a When node wired through a condition, an LLM step and Slack, with the inspector below" />
+![The alerts list](/screenshots/alerts.png)
 
-Rules are workspace-level and optionally scoped to a single agent.
+The quickest start is a template from the gallery: paste your Slack URL, save and turn it on.
 
-## When — the trigger
+## When it fires
 
-Click the **When** node to choose it. Two families:
+![The alert editor](/screenshots/alerts-flow.png)
 
-| | Fires | Good for |
-|---|---|---|
-| **Event** | the moment it happens, inline in the pipeline | a gate failing on a PR, a live conversation breaking, a failure mode nobody has seen before |
-| **Threshold** | evaluated every 5 minutes over a sliding window | quality sliding after a deploy, a rate creeping up |
+Select the **When** node to choose a trigger, and filter it to one agent, evaluator, environment or piece of text.
 
-**CI gate failed** — a [gate run](/product/gates) finished `FAIL`, `NO_COVERAGE` or `INCOMPLETE`. `NO_COVERAGE`
-counts on purpose: a suite that *could not run* is the quietly-green failure nobody notices.
-Filters: `env`, and text (matches the gate summary and its soft warnings).
+| Trigger | Fires when |
+|---|---|
+| **CI gate failed** | A [gate](/product/gates) ends in `FAIL`, `NO_COVERAGE` or `INCOMPLETE` |
+| **Conversation failed** | A production turn fails a non-advisory evaluator |
+| **New failure mode** | A new [cluster](/product/clusters) appears |
+| **Evaluator FAIL rate over** | One evaluator's failure rate passes your limit |
+| **Average score below** | One evaluator's average drops under your limit |
+| **Overall failure rate over** | The share of failing runs passes your limit |
 
-**Conversation failed** — a production turn failed a non-advisory evaluator. Advisory evaluators are
-excluded for the same reason they never flip a verdict anywhere else. Filters: one evaluator, and
-text (matches both the evaluator names and the judge's own reason).
+The first three fire right away. The rate triggers are checked every five minutes over a window you choose. Set **Min samples** so that one failure out of one doesn't count as 100%.
 
-**New failure mode** — a new [failure cluster](/product/clusters) was created. Filter: text against
-the cluster label.
+**Rate limit** caps how often the alert can fire. It doesn't merge events: a second failure inside the window sends nothing.
 
-**Evaluator FAIL rate over** / **Average score below** / **Overall failure rate over** — a rate or
-average across a window. `Min samples` keeps 1-of-1 from reading as 100%; thresholds are strict, so
-a rate exactly *at* the line does not page.
+## What happens
 
-**Rate limit** caps how often the rule notifies: every time, or at most once per 5 / 15 / 30 min,
-1 h or 6 h. It is a rate limit, not deduplication — two gates failing inside the window produce one
-run.
+Drag from one node to the next to connect steps. They run in order, and a step that isn't connected doesn't run.
 
-## What happens — the flow
+| Step | Does |
+|---|---|
+| **Slack** | Posts a message to an incoming webhook |
+| **Send email** | Emails one or more addresses |
+| **Webhook** | Calls any URL with your own headers and JSON body, for PagerDuty, Jira or your own service |
+| **Condition** | Stops the flow unless the expression is true |
+| **LLM prompt** | Asks a model about the failure, using your [OpenRouter key](/product/settings#openrouter-key) |
+| **Python expression** | Computes one value, such as a count |
 
-Drag from a node's right handle to another node's left handle to wire it. Steps run in the order
-they are wired, and a step that is **not** reachable from the When node is *parked*: saved, visible,
-and deliberately not run.
+## Use details in messages
 
-| Step | Does | Produces |
-|---|---|---|
-| **Condition** | A gate. Renders an expression; anything falsy stops the rest of the flow. | `matched`, `expression` |
-| **Slack** | Posts a templated message to an incoming webhook. | `status`, `text` |
-| **Send email** | Mails one or more addresses (needs `RESEND_API_KEY`). | `status`, `recipients` |
-| **Webhook** | Any verb, your own headers (`Authorization: Bearer …`), a templated JSON body. | `status`, `text` |
-| **LLM prompt** | Asks a model about this failure. Optional structured output fields. Runs on your OpenRouter key. | `text`, or one field per declared output |
-| **Python expression** | One allowlisted expression — counting, slicing, a threshold a template can't compute. | `result` |
+Any text field accepts `{{ … }}`. The editor lists what the trigger provides, and you can drag it in.
 
-<Callout type="info">
-  The **Webhook** step is the escape hatch: arbitrary headers and a body you write, so PagerDuty,
-  Jira, Linear or an internal endpoint behind a bearer token all work. There is a **+ Bearer token**
-  shortcut next to **+ Header**, and header values are templates too.
-</Callout>
+| Variable | Fields |
+|---|---|
+| `alert` | `name`, `trigger`, `summary`, `url`, `fired_at`, `project` |
+| `agent` | `slug` |
+| `trace` | `id`, `url`, `thread_id`, `input`, `output`, `error`, `latency_ms`, `tokens` |
+| `gate` | `status`, `env`, `git_ref`, `pr_number`, `passed`, `failed`, `skipped`, `warnings` |
+| `cluster` | `label`, `taxonomy`, `url` |
+| `metric` | `name`, `value`, `threshold`, `window_minutes`, `sample_size` |
 
-## Variables
+Conversation alerts also have `failing_evaluators`, `failure_reason` and `scores`.
 
-Every string field is a template. The **Input** column of the inspector lists every variable the
-trigger provides — drag a chip into any field, or type `{{ … }}` yourself. Tokens are highlighted as
-you type, and Backspace next to one deletes the whole token.
+To use an earlier step's result, write `{{ steps[0].result }}`. `steps[0]` is the first step before this one:
 
-- `alert.*` — `name`, `trigger`, `summary`, `url` (deep link to what fired), `fired_at`, `project`
-- `agent.slug`
-- `trace.*` — `id`, `url`, `thread_id`, `input`, `output`, `error`, `latency_ms`, `tokens`
-- `failing_evaluators`, `failure_reason`, `scores`
-- `gate.*` — `status`, `env`, `git_ref`, `pr_number`, `passed`, `failed`, `skipped`, `warnings`
-- `cluster.*` — `label`, `taxonomy`, `url`
-- `metric.*` — `name`, `value`, `threshold`, `window_minutes`, `sample_size`
-
-Which of those are populated depends on the trigger, and the panel only offers the ones that are.
-
-### Reading an earlier step
-
-An upstream step's output is **positional**: `{{ steps[0].result }}` is the first step upstream of
-the one you are configuring, `steps[1]` the second. Two parallel branches each see their own
-`steps[0]`. The **Prior steps** chips are generated from the same walk the engine does, so the chip
-label *is* the runtime path.
-
-```
-When (conversation failed)
-  → LLM prompt   "write a one-line triage note"      declares: note
-  → Slack        "{{ steps[0].result.note }} — {{ trace.url }}"
+```text
+When    Conversation failed
+LLM     Write a one-line triage note          (output field: note)
+Slack   {{ steps[0].result.note }} {{ trace.url }}
 ```
 
 ## Drafting with the assistant
 
-**✦ Ask the assistant** (or ⌘J) opens the in-app chat with the editor in view. Describe the alert
-and the canvas redraws as the assistant works: the trigger, its filters, and the steps, wired.
+Choose **Ask the assistant** and describe the alert:
 
-```
-"Slack me when a conversation fails the PII judge, but only on support-bot"
-→ When: Conversation failed · text contains "pii" · agent support-bot
-→ Slack: ⚠️ {{ failing_evaluators | join(', ') }} on {{ agent.slug }} …
-```
+> Slack me when a conversation fails the PII evaluator, but only on support-bot
 
-It is good at the shape of a rule — which trigger, which filters, how many steps, what each
-template should read. Three things it deliberately does:
+It draws the trigger and steps on the canvas, and you can ask for changes. It leaves every address empty for you to fill in, and nothing is saved until you choose **Save**.
 
-- **It never invents a destination.** Every `url` and `to` comes back empty and it says so in its
-  reply, so a drafted rule can't post into someone else's Slack. You paste yours and save.
-- **It edits rather than restarts.** The rule as the canvas has it right now is sent with your
-  message, and the chat remembers the conversation, so *"add a condition so it only fires for the
-  refund agent"* keeps the steps you already configured.
-- **It picks filters over steps.** A trigger filter (evaluator, text, env, agent) stops the flow
-  from running at all, so it prefers one of those to a condition step whenever the trigger supports
-  it.
+## Test it, then turn it on
 
-What comes back is a draft on the canvas, not a saved rule: nothing exists until you press **Save**,
-and nothing fires until the rule is **armed**. Follow it with **Run test** to see the real messages
-before you leave.
-
-Things worth asking for:
-
-| Ask | What you get |
-|---|---|
-| *"Page our on-call webhook with a bearer token when the overall failure rate goes over 25%"* | The threshold trigger plus a webhook step with an `Authorization: Bearer` header ready for your token |
-| *"When a new failure mode appears, ask a model for a one-line triage note and post it to Slack"* | An LLM step with a declared output, and a Slack step reading `{{ steps[0].result }}` |
-| *"Email the team when a gate fails on main, but not on other branches"* | `CI gate failed` + an `env` filter, or a condition step on `{{ gate.git_ref }}` |
-| *"Only alert me about refunds"* | A `contains` filter on the trigger rather than a step |
-
-It runs on your workspace's OpenRouter key, like the other AI features — with no key configured the
-panel says so and the canvas still works by hand.
-
-<Callout type="info">
-  The [in-app assistant](/product/assistant) (⌘J) can also create the simple shape for you — one
-  trigger, one destination — from anywhere in the app: *"Slack me when the refund judge fails a
-  conversation"*. It hands back a link to the rule so you can open the builder and add steps.
-</Callout>
-
-## Test it, then arm it
-
-**Run test** executes the flow now and shows every step: what it **sent** (each field after
-templating — so you can see `{{ trace.url }}` resolved to a real link) and what it **returned**. For
-an event rule you pick a real subject: a recent failing turn, a gate run, a cluster.
+**Run test** runs the flow on a real event and shows what each step sent and got back.
 
 <Callout type="warning">
-  A test has real side effects — it posts to Slack, mails the address, calls your webhook. That is
-  the point: it is the same code path the real alert uses.
+  A test is real. It posts to Slack, sends the email and calls the webhook.
 </Callout>
 
-**Recent runs** keeps the last ten with the same per-step detail. A run whose condition evaluated
-falsy is recorded as `skipped`, which is how you tell "the gate stopped it" from "nothing happened".
+An alert only fires once it's **armed**. **Recent runs** keeps the last ten. A run marked `skipped` was stopped by a condition.
 
-## Where to start
+## If nothing arrives
 
-The list page opens with a gallery of use cases; each one opens as a working flow you finish by
-pasting one URL.
+- Check that the alert is armed and its steps are connected.
+- **Rate triggers** need the Celery beat scheduler, if you self-host.
+- **Email** needs `RESEND_API_KEY`, if you self-host.
+- **Private addresses** are blocked in production, so a webhook can't reach inside the network Tracely runs in.
+- **Scenario and evaluation runs** never trigger conversation alerts.
 
-<img className="screenshot" src="/screenshots/alerts.png" alt="The alerts list: a gallery of use cases and two rules showing their trigger and their flow as a strip of steps" />
-
-| Use case | Trigger | What it catches |
-|---|---|---|
-| **A PR's gate just failed** | CI gate failed | The regression suite or a scenario broke on a pull request — including the suite that could not run. |
-| **A new failure mode in production** | New failure mode | A signature no trace has produced before. The alert you cannot get from logs. |
-| **A conversation leaked PII** | Conversation failed + text | Your PII/policy judge failed a live turn. |
-| **A specific evaluator started failing** | Conversation failed + evaluator | Scoped to one column, with a condition step narrowing it further. |
-| **Quality is sliding after a deploy** | Evaluator FAIL rate over | One evaluator's FAIL rate over the last hour crosses a line. |
-| **Goal completion is dropping** | Average score below | The agent still answers, it just stops finishing the job. |
-| **Something broke everywhere** | Overall failure rate over | A bad model swap, an expired key, a tool returning 500s. |
-
-## Notes
-
-- Only members can create or change alerts. An ingest key can read them but never re-point where a
-  workspace's alerts go — a leaked CI key should cost traces, not your incident channel.
-- Every URL is checked for reachability at save time *and* again immediately before the request, so
-  an alert can't be aimed at something inside the deployment's network. A templated URL is checked
-  once it renders.
-- Templates run in a sandbox and the Python step uses an allowlist — no `import`, no attribute
-  dunders, no file or network access.
-- Re-running evaluators from the traces grid can fire conversation alerts: the FAIL is real, the
-  trace just isn't new. That is what the rate limit is for.
-- Tracely's own internal runs (an evaluation, a scenario) never alert — they are not evaluated at
-  all.
-- Threshold rules need the Celery **beat** scheduler running. Event rules don't: they fire inline
-  from the pipeline that produced them.
-- A rule with no steps falls back to the older channel list, so alerts created before the flow
-  builder (or by the [assistant](/product/assistant)) keep working — open one and draw a flow to
-  migrate it.
+Only signed-in members can create or change alerts. An ingest key can't.

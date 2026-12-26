@@ -1,65 +1,44 @@
 ---
-description: "Tracely evaluators: the structural checks and LLM-judge rubrics that grade every new run. Create, edit, switch off and delete them in one list, and turn any of them into an alert in one click."
+title: Evaluators
+description: "Create, edit and switch off the checks and LLM judges that decide what counts as a failure."
 ---
 
 import { Callout } from "nextra/components";
 
 # Evaluators
 
-**Failures → Evaluators.** Every check that grades your agent, in one list.
+Every check that grades your agent, in one list. New traces are scored by each enabled evaluator a few seconds after they arrive.
 
-<img className="screenshot" src="/screenshots/evaluators.png" alt="The Evaluators list: each evaluator with its kind, level, on/off toggle, Alert on fail, Edit and delete" />
+![The Evaluators page](/screenshots/evaluators.png)
 
-An evaluator is a **column** on the [Traces table](/product/traces#evaluator-columns--the-grades): every
-new trace is scored by every enabled evaluator a few seconds after ingest. This page is the same set
-of columns, managed without opening a grid first.
+## What a failure does
 
-## What a verdict does
+A run fails when any evaluator that isn't **advisory** scores it `FAIL`. Failing runs count toward the [failure rate](/product/trends), are grouped into [clusters](/product/clusters), can become [regression cases](/product/cases) and can trigger [alerts](/product/alerts).
 
-A run **fails** iff some **non-advisory** evaluator scored it `FAIL`. That one rule drives everything
-downstream:
+Mark an evaluator advisory while you're still tuning it. You'll see its scores without failing anything.
 
-- the red/green badge on the Traces table and the dashboard,
-- [failure clustering](/product/clusters) — only failed runs are clustered into issues,
-- [regression cases](/product/cases), which are promoted from those failures and replayed by the
-  [CI gate](/product/gates),
-- the *Conversation failed* and *FAIL rate* triggers in [Alerts](/product/alerts).
+## Manage evaluators
 
-Mark an evaluator **advisory** to keep its score visible without letting it fail a run.
+- **New evaluator** opens the [editor](/product/traces#add-column). Start from the library, write your own, or describe what you want to catch.
+- Select a name to edit it. Changes apply to new traces. To grade older ones, run the column from the Traces table.
+- The toggle stops an evaluator without losing its past scores.
+- Deleting one removes its column, and needs a signed-in user rather than an ingest key.
 
-## Kinds and levels
-
-| Kind | How it grades | Cost |
-|---|---|---|
-| **Check** (structural) | Deterministic, computed from the spans: run outcome, tool success, tool consistency, latency budget, required tools. | Free |
-| **LLM judge** | A rubric graded by a model on the workspace's own OpenRouter key ([Settings → API keys](/product/settings#api-keys)). | Your tokens; capped by **sampling** |
-
-The level says what one score is about: **Conversation** (the whole thread), **Message** (one
-request/answer) or **Step** (each tool call, generation or hand-off inside a message).
-
-## Managing evaluators
-
-- **+ New evaluator** opens the editor: start from the template library, write the rubric yourself, or
-  describe the metric and let the model draft it. Every field is documented under
-  [Add Column](/product/traces#add-column) — it is the same editor.
-- **Edit** (or click the name) reopens it with the current configuration.
-- The **toggle** stops an evaluator from grading new runs without deleting it or its past scores.
-- **✕** deletes it; its column disappears from the Traces table. Deleting needs a signed-in account —
-  an ingest key can send and read traces but never remove what people built.
-
-<Callout type="info">
-  Changing an evaluator grades **new** runs only. To re-score history, re-run the column from its
-  header on the Traces table.
-</Callout>
+[Evaluations](/evaluations) covers how to choose a level, a model and a prompt.
 
 ## Alert on fail
 
-**Alert on fail** opens a new [alert](/product/alerts) already wired up: trigger *Conversation failed*,
-scoped to this evaluator, with a Slack step. Paste a Slack webhook URL (or swap the step for email or a
-webhook) and save. Use it for the evaluators you would want to hear about at 3 a.m. — a PII or policy
-judge, a tool-choice check — and leave the rest to the dashboard.
+**Alert on fail** opens a new [alert](/product/alerts) that fires when this evaluator fails a conversation. Add a Slack URL, an email address or a webhook, then save. Keep it for the evaluators you'd want to be interrupted for.
 
-## Trusting a judge
+## Good first evaluators
 
-Before an LLM judge blocks merges, check it against yourself on [Judge calibration](/product/calibration):
-grade a sample blind and see how often the judge agrees, and whether it misses failures or over-flags.
+| You want to catch | Use |
+|---|---|
+| Errors, failed tools, tools that were requested and never ran | The structural checks. They're on by default and free. |
+| Answers that ignore the request | A message-level question from the library |
+| Conversations that never reach the goal | A conversation-level question |
+| Wrong tool arguments | A step-level judge that reads `@CURRENT_STEP.tool_call` |
+
+<Callout type="info">
+  Before a judge can block a merge, compare it with your own judgement in [Judge calibration](/product/calibration).
+</Callout>

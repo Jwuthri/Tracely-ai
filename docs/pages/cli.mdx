@@ -1,178 +1,150 @@
 ---
-description: "The tracely CLI turns agent behaviour into a pull-request check: gate, simulate and replay, with a GitHub commit status and PR comment."
+title: CI gate and CLI
+description: "Block a pull request when an agent regresses. The tracely CLI and GitHub Action: simulate, replay, gate and export."
 ---
 
 import { Callout } from "nextra/components";
 
-# CI gate CLI
+# CI gate and CLI
 
-The `tracely` CLI (shipped with the SDK) turns an agent's behaviour into a pull-request check —
-exit `0` (PASS) / `1` (the gate said no: FAIL, NO_COVERAGE) / `2` (no verdict was reached: INCOMPLETE, ERROR, unreachable), plus a GitHub commit status + PR comment. All non-zero codes block the merge; the split says whose fault it was.
+A gate turns your agent's behaviour into a pull request check. It ships with the SDK: `pip install tracely-ai`.
 
-```bash
-tracely simulate [<agent> | --agent a,b | --all] [--min-pass-rate 0.9] [--max-score-drop 0.1] [--timeout 900] [--github]
-tracely gate     <agent> [--env ci] [--api …] [--key …] [--pr N] [--sha …] [--github]
-tracely replay   <agent> (--entrypoint module:func | --cmd "…") [--live] [--github]
-tracely export   [--out dump.ndjson] [--limit N] [--from-ts …] [--to-ts …] [--evals]
-```
+| Command | What it does | Needs in CI |
+|---|---|---|
+| `tracely simulate` | Holds your [scenarios](/scenarios) with the agent's live endpoint | Nothing but the CLI |
+| `tracely replay` | Re-runs your agent on each [regression case](/product/cases), from recordings | Your Python agent |
+| `tracely gate` | Grades traces your CI has already sent | Your own run, in any language |
 
-## `tracely simulate`
-
-Drive each agent's enabled [scenarios](/scenarios) — multi-turn conversations — against the HTTP
-endpoint you registered for it, then gate the PR on the result.
-
-```bash
-tracely simulate support-agent                      # one agent
-tracely simulate --agent support-agent --agent planner   # a subset (or --agent support-agent,planner)
-tracely simulate --all                              # every agent that has an enabled scenario
-```
-
-**Needs no agent code in CI at all.** Tracely calls your endpoint, so this works for a TypeScript,
-Go or Ruby service exactly as it does for Python — nothing to install, import or shim.
-
-### Gating many agents at once
-
-Scenarios belong to an agent, so a multi-agent repo has a suite per agent. `--all` discovers them
-from the scenario list rather than the agent list: an agent with **no enabled scenario is skipped**,
-so switching a suite off is enough to take it out of CI, and a new agent joins the gate the day
-someone writes its first scenario — no workflow edit.
-
-Every agent gets its own gate run, but they share **one** commit status and **one** PR comment
-(GitHub keys both, so separate posts would overwrite each other — a red agent could vanish behind
-a green one that finished later). The comment leads with a roll-up table and puts each agent's
-cases in a collapsible section.
-
-The result is **worst-wins**: one red agent fails the job. `--timeout` (default 900s) is a budget
-for the whole command, not per agent, and **timing out exits non-zero** — never green.
-
-<Callout type="warning">
-  An agent with enabled scenarios but **no registered endpoint** reports `NO_COVERAGE` and blocks,
-  rather than passing a suite that never ran.
-</Callout>
-
-## `tracely gate <agent>`
-
-Gate a PR against **pre-emitted** `env=ci` traces — your CI already ran the agent and exported
-traces to Tracely. Each promoted case is matched to a candidate trace by **input digest**, the
-case's assertions are evaluated, and the run aggregates to PASS/FAIL.
-
-```bash
-tracely gate planner --env ci --github
-```
-
-## `tracely replay <agent>`
-
-Re-run the agent **on each promoted case's recorded input** (fetched from `GET /api/gate/suite`),
-emit fresh `env=ci` traces, then gate — all in one step.
-
-```bash
-# Python entrypoint, called once per case input (hermetic by default):
-PYTHONPATH=sdk/examples tracely replay planner --entrypoint weather_agent:run
-
-# or any process — it gets TRACELY_INPUT and emits its own trace:
-tracely replay planner --cmd "python my_agent.py"
-
-# --live makes real tool/LLM calls instead of serving recorded fixtures
-# --lenient keeps the legacy fall-through (a call the recording lacks runs live; reported)
-# --run-id  identity of this execution (default: minted; TRACELY_RUN_ID) — every trace is stamped
-#           with it and the gate pairs candidates ONLY within it
-# --cmd-timeout  seconds a --cmd run may take per case (default 600); a non-zero exit or a
-#           timeout is reported to the gate as a failed command → that case is INCOMPLETE,
-#           never rescued by an older trace with the same input
-```
-
-Every result is bound to **this execution**: `replay` mints a run id, stamps it on the traces it
-emits (`tracely.replay.run_id`), waits for *those* traces to be ingested (bounded polling on
-`GET /api/gate/run-traces`, no fixed sleep), and the gate refuses any candidate that was not
-produced by that run, carries a different input, or cannot be found — each an `INCOMPLETE` with
-the reason. `--entrypoint` accepts a plain function or an `async def` coroutine function
-(awaited per case); generator functions are refused. For `tracely gate` on pre-emitted traces,
-export `TRACELY_RUN_ID` around your own agent run and pass the same value (`--run-id`, or the
-env) — otherwise candidates are matched by input digest and the run carries a warning saying so.
-
-Replay is **strict** by default: a case whose recording cannot be loaded is not run — its trace is
-emitted errored so the gate fails — and a run that asks for a call the recording lacks raises
-`ReplayError` inside the agent. Each case line says what happened: `[recorded · N served]`,
-`· diverged` with the evidence beneath it, `[replay error: fixtures unavailable]`, `[lenient · …]`
-or `[live]`. `--cmd` runs are always live (fixtures are not injected into an external process).
-See [Hermetic replay](/replay) for the policy and the provider matrix.
-
-<Callout type="info">
-  **Which one?** `simulate` drives multi-turn conversations against your live endpoint — no agent
-  code in CI, any language. `replay` re-runs the *promoted regression suite* against recorded
-  fixtures — deterministic, no API keys, no model spend, but Python-importable and single-turn.
-  `gate` grades traces your CI already emitted. They answer different questions; most teams run
-  `simulate` plus one of the other two. See [Scenarios](/scenarios) and [Hermetic replay](/replay).
-</Callout>
-
-## `tracely export`
-
-Not a gate — it ships with the same CLI because it needs the same `TRACELY_API` / `TRACELY_KEY`.
-Dumps the workspace's conversations as **NDJSON**, one line per conversation, each line the full
-object (turns, per-turn steps, scores, tokens, cost).
-
-```bash
-tracely export --out dump.ndjson            # or pipe: tracely export | jq -r .thread_id
-```
-
-Streamed and paged server-side, so a workspace bigger than memory still exports. Without `--out` it
-goes to stdout and the "wrote …" line goes to stderr, keeping stdout pure NDJSON. `--limit N` caps
-the conversation count, `--from-ts`/`--to-ts` bound the trace start (ISO-8601 UTC), `--evals` also
-dumps Tracely's own internal runs. The Python equivalents are
-[`export_conversations` / `download_export`](/api-reference#export).
-
-## What gating checks
-
-A promoted case is a frozen failing run. The **hard gate** is *fail-to-pass*: the fix must not
-reproduce the failure (no error step, and any tool the model required must actually run). On top,
-**soft warnings** flag latency / token regressions versus the last green gate (non-blocking by
-default; set `gate_block_on_warnings` to make them block).
-
-`tracely simulate` adds **score drops**: each evaluator's mean score is compared, scenario by
-scenario, with the last green gate's conversations. A drop of 0.1 or more (`GATE_SCORE_DROP_WARN`)
-is a warning; `--max-score-drop 0.1` makes it fail the gate even when every conversation passed.
-Only evaluators scored 0–1 are compared, and advisory evaluators never are.
+Use `simulate` for conversations, and `replay` for production failures that must not come back. `gate` is for when you run the agent yourself.
 
 ## GitHub Actions
 
-Inside Actions (or with `--github`), the CLI posts a **commit status** (`tracely/regression-gate`)
-and upserts a **PR comment** with per-case results and warnings. A reusable composite action lives
-at [`.github/actions/tracely-gate/`](https://github.com/Jwuthri/Tracely-ai/tree/master/.github/actions/tracely-gate):
-
-```yaml
-# .github/workflows/tracely-gate.yml
-name: Tracely gate
+```yaml filename=".github/workflows/tracely.yml"
+name: Tracely
 on: pull_request
 permissions: { contents: read, statuses: write, pull-requests: write }
+
 jobs:
   gate:
     runs-on: ubuntu-latest
     steps:
-      - uses: your-org/tracely/.github/actions/tracely-gate@main
+      - uses: Jwuthri/Tracely-ai/.github/actions/tracely-gate@master
         with:
           api: ${{ secrets.TRACELY_API }}
           key: ${{ secrets.TRACELY_KEY }}
-          web-url: ${{ secrets.TRACELY_WEB_URL }}
-          # agent: support-agent,planner   ← a subset; omit it to gate every agent with scenarios
 ```
 
-No checkout, no Python setup, no agent code — the action installs the CLI and Tracely calls your
-endpoints. `mode: gate` switches it to grading CI traces you already emitted, and needs an `agent`.
+This runs every enabled scenario, posts a commit status and keeps one pull request comment up to date. To block merges, mark `tracely/regression-gate` as a required check in your branch protection.
 
-Every run posts the same status context and edits the same comment, so in a **matrix** (one job
-per agent or mode) the last job to finish replaces the others' result — a red gate can turn
-green. Give each job its own `--status-context` (action input `status-context`,
-env `TRACELY_STATUS_CONTEXT`), e.g. `tracely/simulate/${{ matrix.agent }}`, and mark each one
-as required. `simulate --agent a,b` in a single job needs none of this: it posts one combined result.
+| Input | Default | |
+|---|---|---|
+| `api`, `key` | required | Your API URL and an ingest key |
+| `mode` | `simulate` | Or `gate` |
+| `agent` | every agent with scenarios | One, or several separated by commas. Required for `gate`. |
+| `min-pass-rate` | `1.0` | Share of conversations that must pass |
+| `max-score-drop` | off | Fail when an evaluator's mean drops this much |
+| `timeout` | `900` | Seconds. Timing out fails the job. |
+| `web-url` | none | Your app's URL, for links in the comment |
+| `env` | `ci` | The environment your CI traces use |
+| `status-context` | `tracely/regression-gate` | Name of the commit status |
+| `sdk-spec` | `tracely-ai` | Pin a version, such as `tracely-ai==0.4.3` |
+
+To replay regression cases, run the CLI in a job that has your agent installed:
+
+```yaml
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install tracely-ai -r requirements.txt
+      - run: tracely replay support-agent --entrypoint my_app.agent:run
+        env:
+          TRACELY_API: ${{ secrets.TRACELY_API }}
+          TRACELY_KEY: ${{ secrets.TRACELY_KEY }}
+          TRACELY_STATUS_CONTEXT: tracely/replay
+          GITHUB_TOKEN: ${{ github.token }}
+```
+
+<Callout type="warning">
+  **Give each job its own status name.** Jobs that share one overwrite each other, so a red gate can turn green. Set `status-context`, or `TRACELY_STATUS_CONTEXT` for the CLI.
+</Callout>
+
+## Results
+
+| Exit code | Result | Meaning |
+|---|---|---|
+| `0` | `PASS` | Everything ran and passed |
+| `1` | `FAIL` | A failure came back, or a scenario failed |
+| `1` | `NO_COVERAGE` | Nothing could be checked |
+| `2` | `INCOMPLETE` | A run or a required judge didn't finish |
+| `2` | `ERROR` | The gate broke, or Tracely couldn't be reached |
+
+Anything but `0` blocks the merge. A gate that checked nothing isn't a green gate.
+
+A case passes when its failure no longer happens: no error, and every required tool ran. Slower or more expensive runs than the last green gate are reported as warnings.
+
+## `tracely simulate`
+
+```bash
+tracely simulate support-agent
+tracely simulate --agent support-agent,planner
+tracely simulate --all --min-pass-rate 0.9 --max-score-drop 0.1
+```
+
+`--all` covers every agent with at least one enabled scenario. The agents share one status and one comment, and the worst result wins. `--timeout` covers the whole command.
+
+## `tracely replay`
+
+```bash
+tracely replay support-agent --entrypoint my_app.agent:run
+tracely replay support-agent --cmd "node agent.js"
+tracely replay support-agent --entrypoint my_app.agent:run --case 77f4e8c9
+```
+
+| Flag | |
+|---|---|
+| `--entrypoint module:function` | Called once per case with its input. Served from [recordings](/replay). |
+| `--cmd "…"` | Runs a command per case instead, always live. It reads `TRACELY_INPUT` and sends its own trace. |
+| `--cmd-timeout` | Seconds per command. Default 600. |
+| `--case` | Replay one case, by ID or the start of one |
+| `--live` | Make real tool and model calls |
+| `--lenient` | Let calls missing from the recording run live |
+| `--run-id` | Name this run. Generated if you leave it out. |
+
+A command also receives `TRACELY_API`, `TRACELY_KEY`, `TRACELY_ENV` and `TRACELY_RUN_ID`.
+
+## `tracely gate`
+
+```bash
+export TRACELY_RUN_ID="$GITHUB_RUN_ID"
+python run_my_agent.py          # sends traces with env="ci"
+tracely gate support-agent
+```
+
+Each case is matched to a trace with the same input. Set `TRACELY_RUN_ID` for both steps so the gate only accepts traces from this run. Without it, the latest trace with a matching input is used and the result carries a warning.
+
+## `tracely export`
+
+Downloads conversations as NDJSON, one per line, with their turns, steps, scores and cost.
+
+```bash
+tracely export --out conversations.ndjson
+tracely export --from-ts 2026-12-01 --meta business_id=42 | jq -r .thread_id
+```
+
+`--limit` caps the count, `--to-ts` sets an end date, and `--evals` includes Tracely's own internal runs. The [Python version](/api-reference#export) takes the same options.
 
 ## Configuration
 
-Flags or environment: `TRACELY_API`, `TRACELY_KEY`, `TRACELY_AGENT` (comma-separated for
-`simulate`; `--all` overrides it), `TRACELY_GATE_ENV`, `TRACELY_WEB_URL`, `GITHUB_TOKEN`. Outside
-GitHub Actions the git ref falls back to `GIT_REF`. `--dry-run` prints the GitHub calls instead of
-sending them; `--no-github` never touches GitHub even inside Actions; `--status-context`
-(`TRACELY_STATUS_CONTEXT`) names the commit status and its comment (default `tracely/regression-gate`).
+Every command reads these, and a flag overrides its variable.
 
-A `replay --cmd "…"` subprocess inherits `TRACELY_INPUT` (the case's recorded input) plus
-`TRACELY_API`, `TRACELY_KEY` and `TRACELY_ENV` — so the command can emit its trace without
-hardcoding the endpoint or key.
+| Variable | Flag | |
+|---|---|---|
+| `TRACELY_API` | `--api` | API URL |
+| `TRACELY_KEY` | `--key` | Ingest key |
+| `TRACELY_AGENT` | `--agent` | Agent name |
+| `TRACELY_GATE_ENV` | `--env` | Environment of CI traces. Default `ci`. |
+| `TRACELY_WEB_URL` | `--web-url` | App URL for links |
+| `TRACELY_STATUS_CONTEXT` | `--status-context` | Commit status name |
+| `GITHUB_TOKEN` | `--token` | Posts the status and comment |
+
+The status and comment are posted automatically inside GitHub Actions. Elsewhere, add `--github`. `--no-github` turns them off, and `--dry-run` prints them instead.

@@ -1,5 +1,6 @@
 ---
-description: "Tracely settings: ingest keys, the OpenRouter key every AI feature runs on, the workspace's model list (add any OpenRouter model), the Data page (what the project holds, seed demo data, prune agents, wipe), Team and invitations, Usage & billing."
+title: Settings
+description: "Manage ingest keys, your OpenRouter key and models, workspace data, team members, and usage and billing."
 ---
 
 import { Callout } from "nextra/components";
@@ -8,57 +9,60 @@ import { Callout } from "nextra/components";
 
 ## API keys
 
-<img className="screenshot" src="/screenshots/settings-api-keys.png" alt="API keys: ingest keys and the OpenRouter key" />
+![API keys](/screenshots/settings-api-keys.png)
 
-**Ingest keys** are what your agents send traces with (`Authorization: Bearer <key>` on `POST /v1/traces`), and what the CLI and the MCP server authenticate with. Create one per environment or per service; revoke it and the traffic stops. The panel shows the exact snippet to **send your first trace**.
+An **ingest key** lets your agents send traces, and signs in the [CLI](/cli) and [MCP server](/mcp). Create one per service or environment, so you can revoke one without stopping the others.
 
-**OpenRouter key** is the key every AI feature of the workspace runs on — Tracely is bring-your-own-key:
+An ingest key can send and read. It can't delete data, change settings or manage people. Treat it as a secret anyway.
 
-| Feature | Uses the workspace key for |
+## OpenRouter key
+
+AI features run on your own [OpenRouter](https://openrouter.ai) key, encrypted at rest.
+
+| With a key | Without one |
 |---|---|
-| LLM-judge evaluator columns | every grade |
-| Analyze failures | the embeddings, the issue write-ups and the consolidation pass |
-| Suggested evaluators, *Use AI* in Add Column | drafting the column |
-| Cross-metric analysis | the synthesis on top of the statistics |
-| Scenarios | the attacker (adversarial) and the turn graders |
-| Judge calibration | needs a judge to calibrate |
+| LLM judges and decision models grade traces | Structural checks still grade |
+| **Analyze failures** groups by meaning and writes fixes | Failures are still grouped by error |
+| Cross-metric analysis is explained | You get the numbers only |
+| Adversarial scenarios and written expectations run | They're skipped |
+| Audits run | Audits can't start |
 
-Without a key those features degrade rather than fail: structural evaluators still grade, structural clusters still form, the cross-metric analysis runs **stats only**. A key with **no credits** behaves the same way as no key — the call fails, the feature falls back — so if a panel says *stats only* or *Add an OpenRouter key first* while a key is configured, check the key's balance on openrouter.ai.
-
-<Callout type="info">
-  The one exception is the [assistant](/product/assistant): its model runs on Tracely's key so it works before you have configured anything. Its tools still act as you.
-</Callout>
+If a panel says it needs a key and you've added one, check that the OpenRouter account has credit.
 
 ### Models
 
-Every model picker — evaluator columns, audits (attacker, target, judges), scenarios, the assistant — offers the same list: the **built-in models**, which are the latest models of Anthropic, OpenAI, Google and xAI, plus the models **your workspace added**.
+Every model picker offers the current Anthropic, OpenAI, Google and xAI models, plus the ones you add. Search OpenRouter's catalog in the **Models** panel, filter by input type and choose **Add**.
 
-To add one, search OpenRouter's catalog in the **Models** panel by name, id or vendor (for example `qwen`), and filter by what the model takes in: images, audio, video or files. Each row shows the vendor, the context window and the price per million input and output tokens. **Add** puts the model in every picker of the workspace; it runs on the workspace's OpenRouter key like a built-in one. A model that writes no text (an image generator) can't be added, because every picker needs a text answer.
+Removing a model takes it out of the pickers. Anything already using it keeps working.
 
-Adding a model needs no key, but the model can't run until the workspace has one; the panel says so. **Remove** takes it off the list. Nothing that already runs on a model ever changes: a column, audit or scenario keeps the model it was saved with — also one that a later release took off the built-in list — and its picker shows it as *not in the model list*.
+## Alerts
+
+[Alerts](/product/alerts) live under Settings too.
 
 ## Data
 
-<img className="screenshot" src="/screenshots/settings-data.png" alt="Data: counts, seed demo data, unused agents, danger zone" />
+![Data settings](/screenshots/settings-data.png)
 
-- What the project holds — traces, spans, agents, cases.
-- **Seed demo data** — populate an empty workspace with synthetic conversations of every shape (RAG, multi-agent, multimodal, tool errors, hallucinations), then clusters, cases and gates, so every screen explains itself.
-- **Unused agents** — agents that were registered but have no traces; prune them to keep pickers short.
-- **Reset the quest** — start the onboarding quest over.
-- **Danger zone** — delete all project data, with typed confirmation. Keys, members and the project itself survive; everything derived from traces goes.
+- See how many traces, spans, agents and cases the workspace holds.
+- **Seed demo data** adds sample conversations, clusters, cases and gates, so you can explore every screen.
+- **Unused agents** removes agents with no traces from the pickers.
+- **Restart onboarding** restarts the Get started checklist.
+- **Danger zone** deletes all project data, after you type to confirm. Keys and members are kept.
+
+<Callout type="error">
+  **Deleting project data can't be undone.** To keep a copy, run [`tracely export`](/cli#tracely-export) first.
+</Callout>
 
 ## Team
 
-<img className="screenshot" src="/screenshots/settings-team.png" alt="Team: members and invitations" />
+Invite people by email, set their role and cancel invitations that haven't been accepted. Workspaces belong to an organization, and its members can open all of them.
 
-Workspaces belong to an **organization**; everyone in the organization reaches all of its workspaces. Invite by email (the invitation link signs the person up or in), set a role, revoke an invitation that has not been accepted. A *personal* account holds a single workspace and cannot be shared — create a company organization to collaborate.
+A personal account has one workspace and can't be shared. Create a company organization to work with others.
 
 ## Usage & billing
 
-<img className="screenshot" src="/screenshots/settings-billing.png" alt="Usage & billing: traces this month, plan" />
-
-Traces ingested this month against the plan's quota, and — on the hosted cloud — the subscription behind it. Billing is per organization, so every workspace in it draws on the same quota. A self-hosted install shows **Self-hosted** here and has no quota.
+This month's traces against your plan. Usage is counted for the whole organization, across its workspaces. A self-hosted deployment has no quota.
 
 ## Account
 
-Your email, and a password change in local-auth mode.
+Your email, and your password if you sign in with one.

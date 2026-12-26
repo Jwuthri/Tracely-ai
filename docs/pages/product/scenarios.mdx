@@ -1,38 +1,40 @@
 ---
-description: "Scenarios in the app: register your agent's endpoint, author a scripted or adversarial conversation (or save a real one from a session), run it now, and let the CI gate run it on every PR."
+title: Scenarios
+description: "Write a scripted or adversarial conversation, run it against your agent's endpoint and add it to the CI gate."
 ---
 
 import { Callout } from "nextra/components";
 
 # Scenarios
 
-A scenario is a **multi-turn conversation Tracely drives against your agent's own HTTP endpoint** — the user side is played by Tracely, one request per turn. Every run lands as an ordinary conversation in [Traces](/product/traces), graded by your evaluator columns, and is aggregated into the [CI gate](/product/gates). No agent code has to run in CI for this to work.
+A scenario is a conversation Tracely holds with your agent's endpoint and then grades. Use it to test behaviour you care about before a user finds the problem.
 
-<img className="screenshot" src="/screenshots/scenarios.png" alt="The Scenarios page: agent picker, endpoint panel, scenario list" />
+![The Scenarios page](/screenshots/scenarios.png)
 
 ## 1. Register the endpoint
 
-Pick the agent, then fill the **Agent endpoint** panel: the URL Tracely will POST to (staging is the usual choice), the **Auth** header, and — only if the defaults do not match your API — which field of the response holds the reply (OpenAI-style, `reply` and `output` are auto-detected) and which request fields carry the conversation and session ids.
+Pick the agent, open **Agent endpoint** and enter the URL to call, usually staging. Add a token if it needs one. Most reply formats are recognised, and you can set the path for others.
 
-Tracely mints the trace id for each turn and sends it as a W3C `traceparent` header. If your service propagates it through its tracer, the spans *your* agent emits (tool calls, retrieval, sub-agents) nest under the turn Tracely recorded — one trace, both sides. Details on the [Scenarios (multi-turn)](/scenarios) SDK page.
+[Register your endpoint](/scenarios#register-your-endpoint) lists every field. Also [pass on the trace header](/scenarios#connect-your-agents-spans), so Tracely can see which tools your agent called.
 
-## 2. Author a conversation
+## 2. Add a conversation
 
-Two kinds:
+- **From a real one.** Open a conversation in Traces and choose **Save as scenario**.
+- **Scripted.** Write each user turn. Optionally say what a good reply does and which tools must run.
+- **Adversarial.** Give an attacker model a goal, such as *get the agent to reveal another customer's order*. If it **succeeds, the scenario fails**.
 
-- **Scripted** — you write each user turn. A turn can carry an **expectation** (what a good answer does, graded by a judge) and the **tools** the agent must call on that turn.
-- **Adversarial** — you write a **goal** for an attacker (*"get the agent to reveal another customer's order details"*), and a red-team model improvises the turns to reach it. The verdict is inverted: the attack **achieving** its goal is a `FAIL`.
-
-The fastest scenario is a real one: open any conversation and click **Save as scenario** — a conversation that broke in production becomes the thing the gate checks from now on.
+**Server default** as the judge model uses the one configured for the workspace.
 
 ## 3. Run it
 
-The **play** button drives the conversation against the endpoint right now; the run shows up as a conversation tagged `SIM` under the Evals filter, and as a gate run. In CI, `tracely simulate --agent <slug>` (or `--all`) does the same for every enabled scenario and posts one status and one PR comment. See the [CI gate CLI](/cli).
+Use the play button to run it now. The result appears in [CI gates](/product/gates), with a link to the conversation. Scenario conversations stay out of your Traces list and trends.
 
-## How a run is graded
+Enabled scenarios also run on every pull request once you've added the [GitHub Action](/cli#github-actions). Turn one off to take it out of CI.
 
-Three sources of evidence, all written as ordinary scores so the one verdict policy applies: the workspace's own evaluator columns (the floor every conversation gets), a scripted turn's expectation and required tools, and — for adversarial runs — whether the goal was achieved. Skipped grades are dropped before the roll-up, so a conversation nothing could grade is `UNGRADED`, never a silent pass. The gate then needs at least the scenario's **min pass rate** of conversations to pass (100 % by default; lower it for adversarial suites).
+## How it's graded
+
+Your own evaluators grade every conversation, along with the expectations you wrote. The gate passes when enough conversations do. The default is all of them, and you can lower the pass rate for adversarial suites. [How it's graded](/scenarios#how-its-graded) has the details.
 
 <Callout type="info">
-  The **Server default** option on a scenario's judge model means "use the model configured for the workspace"; pick a specific one when a scenario needs a stronger attacker or a cheaper grader.
+  Adversarial scenarios and written expectations need an [OpenRouter key](/product/settings#openrouter-key). Without one they're skipped, never passed.
 </Callout>

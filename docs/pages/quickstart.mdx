@@ -1,32 +1,39 @@
 ---
-description: "Install tracely-ai and trace your first AI agent run in three lines of Python. Requires Python 3.10+ and one provider extra."
+title: Quickstart
+description: "Install tracely-ai, trace your first AI agent run and open it in Tracely. Requires Python 3.10+ and one provider extra."
 ---
 
-import { Callout, Steps } from "nextra/components";
+import { Callout, Steps, Tabs } from "nextra/components";
+import { Cards } from "../components/Cards";
 
 # Quickstart
 
-Instrument an agent and see the trace in Tracely in about five minutes.
-
-## Install
-
-```bash
-pip install "tracely-ai[openai]"        # add the provider you use: [anthropic], [langchain], [all]
-# or, from this repo:  uv pip install -e sdk   /   pip install ./sdk
-```
-
-Requires Python ≥ 3.10. The core depends only on `opentelemetry-sdk` + the OTLP/HTTP exporter; a
-provider extra adds that provider's auto-instrumentor. The install also adds the `tracely` CLI
-(entry point `tracely_sdk.cli:main`).
-
-<Callout type="info">
-  You need a running Tracely backend. From the repo root: `docker compose up -d --build --wait`,
-  then the API is at `http://localhost:8000` with the dev ingest key `tracely_dev_key`.
-</Callout>
-
-## Instrument an agent
+Trace an agent run and open it in Tracely. It takes about five minutes.
 
 <Steps>
+
+### Get an endpoint and a key
+
+<Tabs items={["Tracely Cloud", "Run it locally"]}>
+  <Tabs.Tab>
+    Sign up at [tracely-ai.com](https://tracely-ai.com), then create an ingest key in **Settings → API keys**. Your endpoint is `https://api.tracely-ai.com`.
+  </Tabs.Tab>
+  <Tabs.Tab>
+    ```bash
+    git clone https://github.com/Jwuthri/Tracely-ai && cd Tracely-ai
+    docker compose up -d --build --wait
+    ```
+    The app opens at `http://localhost:3001`. Your endpoint is `http://localhost:8000` and the key is `tracely_dev_key`. See [Self-hosting](/self-hosting) for real deployments.
+  </Tabs.Tab>
+</Tabs>
+
+### Install the SDK
+
+Add the extra for the provider or framework you use. Python 3.10 or later.
+
+```bash
+pip install "tracely-ai[openai]"     # or [anthropic], [google], [langchain], [all]
+```
 
 ### Initialize once at startup
 
@@ -34,57 +41,60 @@ provider extra adds that provider's auto-instrumentor. The install also adds the
 import tracely_sdk as tracely
 
 tracely.init(
-    endpoint="http://localhost:8000",   # your Tracely API
-    api_key="tracely_dev_key",          # an ingest key
-    service_name="support-agent",
-    env="prod",                         # prod | staging | ci | dev  — the gating axis
-    instrument="auto",                  # auto-detect openai / anthropic / google / mistral / langchain
+    endpoint="http://localhost:8000",
+    api_key="tracely_dev_key",
+    agent="support-agent",
+    env="prod",                      # prod | staging | ci | dev
 )
 ```
 
-Your agent's **name is what you declare** — `service_name` names it by default, `agent=` on `init()` overrides that for the app, `agent=` on `trace()` for one run. It is never guessed from framework attributes: a harness stamps its own `gen_ai.agent.name` on every sub-agent it spins up, which would fill your workspace with agents you never chose. Name neither and every trace lands under one `default` agent. **One codebase, many customers?** Add `trace(tenant=customer_id)`: each tenant becomes its own Agent — endpoint, scenarios, CI gate, failure clusters and regression cases are per-tenant, the traces list shows and filters by it — while `agent=` stays the per-span label ("supervisor", "billing") in the trace's Agent column.
+This detects the installed provider SDKs and starts capturing their calls.
 
-### Call your model — no span code
+### Wrap each run
 
-Your normal OpenAI/Anthropic/… calls are captured automatically. Wrap a run in `tracely.trace(...)`
-to attach the agent / conversation / user to every span.
+Call your model as you normally do. `tracely.trace` says which agent, conversation and user the calls belong to.
 
 ```python
 from openai import OpenAI
+
 client = OpenAI()
 
-with tracely.trace(agent="support-agent", conversation="conv-1", user="u_42"):
+with tracely.trace(conversation="conv-1", user="u_42"):
     client.chat.completions.create(
-        model="gpt-4o",
+        model="gpt-5.4-mini",
         messages=[{"role": "user", "content": "Where is order ORD-4471?"}],
     )
+
+tracely.flush()   # only needed before a short script exits
 ```
 
-That produces a **GENERATION** span with model, messages, tokens, latency, tool calls, and cost —
-with zero span code. See [Automatic instrumentation](/automatic) for `@observe`, streaming, threads,
-and LiteLLM. Need a span for your own logic? The manual API is at [Custom spans](/instrumentation).
+### Open the trace
 
-### Flush before the process exits
+Go to **Traces** in the app. The run is listed as a conversation. Open it to read the exchange, or switch to **Detailed** for every span with its tokens and cost.
 
-```python
-tracely.flush()   # force-flush the OTLP exporter
-```
+![A conversation in Tracely](/screenshots/conversation.png)
 
 </Steps>
 
-## See it
+## Name your agent
 
-Open the Tracely UI (`http://localhost:3001` by default) → **Traces**. Your run appears as a
-conversation; expand it to see the agent → llm → tool tree, token usage, and cost.
+Failure clusters, regression cases and gates are all kept per agent, so the name matters. Tracely uses the first of these you set:
 
-<Callout type="default">
-  Want a fully-populated demo instead? `docker compose exec backend python sdk/examples/seed_conversations.py`
-  seeds rich conversations exercising every helper (RAG, multi-agent handoffs, multimodal, …).
+1. `agent=` on `trace()`, for one run
+2. `agent=` on `init()`, for the whole app
+3. `service_name=` on `init()`
+
+It never guesses a name from framework attributes. Runs with no name land under one agent called `default`.
+
+<Callout type="info">
+  **One codebase, many customers?** Add `tenant=customer_id` to `trace()`. Each tenant becomes its own agent, with separate scenarios, clusters, cases and gates. `agent` then labels individual spans, such as `supervisor` or `billing`.
 </Callout>
 
-## What's next
+## Next
 
-- [Automatic instrumentation](/automatic) — `instrument="auto"`, `@observe`, `trace()`, streaming, LiteLLM, threads.
-- [Core concepts](/concepts) — what the observation types mean and how runs thread into conversations.
-- [Custom spans](/instrumentation) — the manual API: retrievers, embeddings, guardrails, thinking, handoffs, metadata.
-- [MCP server](/mcp) — read those traces (and write evaluators) from your coding agent, no glue code.
+<Cards items={[
+  ["Other providers and frameworks", "/automatic", "LangGraph, CrewAI, agent SDKs, streaming, threads and redaction."],
+  ["Core concepts", "/concepts", "Spans, turns, conversations and environments."],
+  ["Add an evaluator", "/product/evaluators", "Decide what counts as a failure."],
+  ["Set up the gate", "/cli", "Block pull requests that bring a failure back."],
+]} />

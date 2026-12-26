@@ -1,358 +1,188 @@
 ---
-description: "Auto-instrument OpenAI, Anthropic, Gemini, LangChain, LangGraph, LiteLLM, CrewAI and Mistral — LLM tracing with zero span code in your agent."
+title: Automatic instrumentation
+description: "Trace OpenAI, Anthropic, Gemini, LangChain, LangGraph, LiteLLM, CrewAI and Mistral agents with one line and no span code."
 ---
 
-import { Callout, Steps } from "nextra/components";
+import { Callout } from "nextra/components";
 
 # Automatic instrumentation
 
-The default path. Add **one line** — `tracely.init()` — and your existing OpenAI / Anthropic /
-LangChain / LiteLLM code is traced into Tracely with **no span code**: model, messages, token usage
-(including streaming), latency, tool calls, and errors are captured for you. Manual spans
-([custom spans](/instrumentation)) remain available for anything bespoke.
-
-## Install with a provider extra
+Call `tracely.init()` once and the model calls you already make are traced: messages, tokens, cost, latency, tool calls and errors.
 
 ```bash
-pip install "tracely-ai[openai]"            # or [anthropic], [langchain], [crewai], [all]
+pip install "tracely-ai[openai]"
 ```
-
-Each extra pulls the matching auto-instrumentor:
-
-| Group | Extras |
-|---|---|
-| Providers | `openai` · `anthropic` · `google` · `mistral` · `bedrock` · `groq` |
-| Harnesses | `langchain` (covers LangGraph) · `llama-index` · `crewai` · `litellm` · `openrouter` (installs `langchain-openrouter`, traced via the `langchain` instrumentor) |
-| Agent SDKs | `openai-agents` · `google-adk` · `claude-agent-sdk` |
-| Drop-ins (no instrumentor) | `xai` · `openrouter-openai` · `google-genai` · `mistral-sdk` |
-| Everything | `all` — every instrumentor extra above (the four drop-in extras and `openllmetry` stay separate installs) |
-
-Tracely adopts the OpenTelemetry ecosystem rather than reinventing it: the extras install
-[OpenInference](https://github.com/Arize-ai/openinference) (Arize) packages by default;
-[OpenLLMetry](https://github.com/traceloop/openllmetry) (Traceloop) is an equivalent alternative that
-`init("auto")` also detects (`pip install "tracely-ai[openllmetry]"`). The backend ingests both
-conventions (`gen_ai.*` and `llm.*`) independently, so either works.
-
-## One-call setup
-
-<Steps>
-
-### Initialize once at startup
 
 ```python
 import tracely_sdk as tracely
 
 tracely.init(
-    endpoint="http://localhost:8000",   # your Tracely API
-    api_key="tracely_dev_key",          # an ingest key
-    service_name="weather-agent",
-    env="prod",                         # prod | staging | ci | dev — the gating axis
-    instrument="auto",                  # auto-detect openai / anthropic / google / mistral / langchain
+    endpoint="http://localhost:8000",
+    api_key="tracely_dev_key",
+    agent="weather-agent",
+    env="prod",
 )
 ```
 
-`instrument` accepts `"auto"` (probe for the five SDKs whose presence implies intent — **openai,
-anthropic, google, mistral, langchain** — and activate their instrumentors), an explicit list like
-`["openai", "langchain"]` or a single string, or `False` (export only — use the manual API).
-Everything else — `crewai`, `llama-index`, `litellm`, `bedrock`, `groq`, and the agent SDKs — is
-deliberately opt-in via the list: a router or boto3 being importable doesn't mean you want it
-traced. `init()` is idempotent and safe to call once at startup.
-
-### Call your provider normally — no span code
+By default this looks for OpenAI, Anthropic, Google, Mistral and LangChain, and instruments the ones it finds. Name anything else yourself:
 
 ```python
-from openai import OpenAI
-
-client = OpenAI()
-resp = client.chat.completions.create(
-    model="gpt-4o",
-    messages=[{"role": "user", "content": "Why is the sky blue?"}],
-)
+tracely.init(instrument=["openai", "crewai"])   # exactly these
+tracely.init(instrument=False)                  # export only, no patching
 ```
 
-That call appears in Tracely as a **GENERATION** span with the model, input/output messages, token
-counts, latency, tool calls, and (on error) `level=ERROR`. Sync, async, and streamed calls all work.
+## Supported libraries
 
-</Steps>
+| | Extra | In `"auto"` |
+|---|---|---|
+| OpenAI, Anthropic, Google, Mistral | `openai` `anthropic` `google` `mistral` | Yes |
+| LangChain and LangGraph | `langchain` | Yes |
+| Bedrock, Groq | `bedrock` `groq` | No |
+| LlamaIndex, CrewAI, LiteLLM | `llama-index` `crewai` `litellm` | No |
+| OpenAI Agents SDK, Google ADK, Claude Agent SDK | `openai-agents` `google-adk` `claude-agent-sdk` | No |
+| OpenRouter, through LangChain | `openrouter` | Yes, as LangChain |
 
-<Callout type="info">
-  **Streaming token usage.** OpenAI omits usage on streamed responses unless you ask for it — pass
-  `stream_options={"include_usage": True}` so token (and therefore cost) data isn't lost on streams.
-</Callout>
+`tracely-ai[all]` installs every row. The extras use [OpenInference](https://github.com/Arize-ai/openinference) instrumentors. If you prefer [OpenLLMetry](https://github.com/traceloop/openllmetry), install `tracely-ai[openllmetry]`.
 
-## Attach run context — `tracely.trace(...)`
+## Add context to a run
 
-Provider spans are created by the instrumentor, which knows nothing about Tracely. Wrap a run in
-`tracely.trace(...)` and Tracely stamps the run's `agent` / `tenant` / `conversation` / `turn` /
-`user` / `env` (plus arbitrary metadata) onto **every** span inside it — auto-captured or manual —
-via a custom span processor. No per-call plumbing.
+The instrumentor doesn't know which conversation or user a call belongs to. `tracely.trace` does, and it stamps that onto every span inside it.
 
 ```python
-with tracely.trace(agent="weather-agent", tenant="acme", conversation="conv-1", user="u_7", env="prod", plan="pro"):
-    client.chat.completions.create(model="gpt-4o", messages=[...])   # inherits all of the above
+with tracely.trace(conversation="conv-1", turn=0, user="u_7", plan="pro"):
+    client.chat.completions.create(model="gpt-5.4-mini", messages=messages)
 ```
 
-`tenant` is for one codebase serving many customers / workspaces / bots: each tenant is registered
-as its own **Agent** — with its own endpoint, scenarios, CI gate, failure clusters and regression
-cases — while `agent` stays the per-span label ("supervisor", "billing") in the trace's Agent column.
-The traces list shows a conversation's agent and filters by it. Leave `tenant` unset and the run's
-`agent` is the Agent, as before.
-
-`trace()` also works as a decorator (sync or async):
+Any extra keyword, such as `plan`, becomes searchable metadata. It works as a decorator too, on sync and async functions:
 
 ```python
-@tracely.trace(agent="weather-agent", conversation="conv-1")
+@tracely.trace(agent="weather-agent")
 async def handle(request): ...
 ```
 
-It sets context only — it doesn't open a span. Nested `trace()`s merge over the enclosing one.
+`trace` sets context and doesn't open a span. Nested calls add to the outer one.
 
-## Function-level spans — `@observe`
+## Trace your own functions
 
-`@observe` turns any function into a span: arguments → input, return value → output, latency, and
-exceptions (→ `level=ERROR`) captured automatically, **auto-nested** via OpenTelemetry context with
-no manual parent wiring. `as_type` sets the observation type.
+`@observe` turns a function into a span. Arguments become the input, the return value becomes the output, and an exception marks it failed.
 
 ```python
 @tracely.observe(as_type="tool")
 def get_weather(city: str) -> dict:
-    return {"city": city, "tempF": 64}
+    return {"city": city, "temp_f": 64}
 
 @tracely.observe(as_type="agent")
 def weather_agent(question: str) -> str:
-    client.chat.completions.create(model="gpt-4o", messages=[...])  # GENERATION (auto)
-    get_weather("SF")                                               # TOOL (@observe)
-    return client.chat.completions.create(model="gpt-4o", messages=[...]).choices[0].message.content
-
-with tracely.trace(agent="weather-agent", conversation="conv-1"):
-    weather_agent("What's the weather in SF?")
+    ...   # model calls and get_weather() nest under this span
 ```
 
-This yields a 4-span tree — `weather-agent` (AGENT) → `decide` (GENERATION) · `get_weather` (TOOL) ·
-`answer` (GENERATION) — all carrying the `agent`/`conversation` from the enclosing `trace()`.
+`as_type` accepts any [span type](/concepts#span-types). Decorate your tools: it's also what lets [replay](/replay) serve them from a recording.
 
-`as_type` ∈ `span` · `generation` · `agent` · `tool` · `skill` · `delegate` · `chain` · `retriever` ·
-`thinking` · `embedding` · `guardrail` · … (`capture_input` / `capture_output` default `True`). See
-[`sdk/examples/auto_agent.py`](https://github.com/Jwuthri/Tracely-ai/blob/master/sdk/examples/auto_agent.py).
+## Frameworks
 
-## The layers compose
+### LangChain and LangGraph
 
-```
-L1  auto-instrumentors   OpenAI · Anthropic · LangChain · LiteLLM   ← default, zero span code
-L2  @observe(as_type=…)   arbitrary fns / agents / tools             ← one decorator
-L3  tracely.trace(…)      run context (agent/conversation/turn/user) ← tags flow onto every span
-L4  with tracely.llm(…)   manual spans                               ← escape hatch (custom spans)
-```
-
-All four nest into one trace via OpenTelemetry context. Use as much or as little as you need.
-
-## LangChain & LangGraph
-
-```bash
-pip install "tracely-ai[langchain]"
-```
-
-Chains, agents, and **LangGraph** graphs trace end-to-end with no manual spans — `init()`
-auto-registers the LangChain callback handler. Build agents with the current **LangChain 1.0+** API,
-`from langchain.agents import create_agent` (it replaces the deprecated `create_react_agent` and
-`create_tool_calling_agent` + `AgentExecutor`):
+Chains, agents and graphs are traced end to end. In a LangGraph run, each node is a step and what it returns is recorded as a [state change](/instrumentation#shared-state).
 
 ```python
 from langchain.agents import create_agent
-agent = create_agent("openai:gpt-5.4-mini", tools=[get_order_status], system_prompt="…")
-agent.invoke({"messages": [{"role": "user", "content": "…"}]})
-```
 
-A LangGraph run nests correctly: the graph is a `CHAIN` span, each node a child `CHAIN` (its name +
-step number become the span's `step_name` / `step_id`), and the LLM calls inside are `GENERATION`
-spans — all carrying the enclosing `tracely.trace(...)` context.
+agent = create_agent("openai:gpt-5.4-mini", tools=[get_order_status])
+agent.invoke({"messages": [{"role": "user", "content": "Where is my order?"}]})
+```
 
 <Callout type="warning">
-  **LangChain + provider de-dup.** LangChain calls providers through their SDKs, so running *both*
-  the LangChain instrumentor and a provider instrumentor would double-trace those calls (two spans).
-  Under `instrument="auto"`, when the LangChain instrumentor is installed it owns the LLM spans and
-  Tracely skips the OpenAI/Anthropic instrumentors. Want both (e.g. you also make direct OpenAI
-  calls)? Pass an explicit list: `instrument=["openai", "langchain"]`.
+  **One span per call.** LangChain calls providers through their own SDKs, so tracing both would record each call twice. In `"auto"`, LangChain wins and the OpenAI and Anthropic instrumentors are skipped. If you also call OpenAI directly, pass `instrument=["openai", "langchain"]`.
 </Callout>
 
-## Non-patching drop-in (`wrap_openai`)
-
-Prefer not to monkey-patch globally? Wrap a client **instance** instead — only that client is traced,
-nothing global changes:
+### Agent SDKs
 
 ```python
-from tracely_sdk.openai import OpenAI          # a pre-wrapped client
-client = OpenAI()
-client.chat.completions.create(model="gpt-4o", messages=[...])   # GENERATION span, no global patch
-
-# or wrap one you already built / use the module import:
-from tracely_sdk.openai import wrap_openai, openai
-client = wrap_openai(OpenAI())
-openai.OpenAI().chat.completions.create(...)
+tracely.init(instrument=["openai-agents"])   # or "google-adk", "claude-agent-sdk"
 ```
 
-Six providers ship a drop-in — `openai`, `anthropic`, `google`, `mistral`, plus the OpenAI-compatible
-`openrouter` and `xai` presets:
+- **Google ADK** patches at import time, so call `init` before `import google.adk`.
+- **Claude Agent SDK** is async only and needs the Claude Code CLI installed.
 
-```python
-from tracely_sdk.anthropic import Anthropic, wrap_anthropic
-from tracely_sdk.google import Client as Gemini          # google-genai
-from tracely_sdk.mistral import Mistral
-from tracely_sdk.xai import Grok                         # base_url preset to api.x.ai
-```
+### CrewAI and LlamaIndex
 
-All of them emit the same attributes as the manual `llm()` helper, so they inherit
-`tracely.trace(...)` and map identically. Non-streaming sync + async calls capture model · messages ·
-output · usage · tool calls; for full streaming capture, prefer the instrumentor path above. The
-full surface is in the [API reference](/api-reference#tracely_sdkprovider--non-patching-drop-ins).
+Pass `instrument=["crewai"]` or `["llama-index"]`. Leave the provider instrumentor out, for the same reason as LangChain.
 
-## OpenRouter & other OpenAI-compatible gateways
+### LiteLLM
 
-OpenRouter routes one API to 100+ models, and needs no special instrumentor. The recommended path is
-LangChain's first-party **`ChatOpenRouter`** (`langchain-openrouter`) inside `create_agent`, traced by
-the LangChain instrumentor:
+Pass `instrument=["litellm"]`. It's never part of `"auto"`, because a call traced by both LiteLLM and a provider would appear twice.
 
-```python
-from langchain.agents import create_agent
-from langchain_openrouter import ChatOpenRouter   # pip install langchain-openrouter
-agent = create_agent(ChatOpenRouter(model="anthropic/claude-3.5-sonnet"), tools=[...], system_prompt="…")
-```
+### OpenRouter
 
-OpenRouter is also OpenAI-wire-compatible, so pointing the OpenAI SDK at its `base_url` works too —
-traced by the **OpenAI instrumentor**:
+Use `ChatOpenRouter` in LangChain, or point the OpenAI SDK at OpenRouter. Both are traced, and cost follows the routed model.
 
 ```python
 client = OpenAI(base_url="https://openrouter.ai/api/v1", api_key=os.environ["OPENROUTER_API_KEY"])
-client.chat.completions.create(model="anthropic/claude-3.5-sonnet", messages=[...])   # traced
 ```
 
-Either way the routed model id (`vendor/model`) flows into `model_id`, and cost is derived from it
-(the rate table matches on substring, so `openai/gpt-4o` → gpt-4o pricing).
+## Trace one client without patching
 
-## Agent frameworks — first-party SDKs
-
-The big labs ship their own agent harnesses, each with an OpenInference instrumentor that
-`init(instrument=[...])` activates (emitting AGENT/TOOL/LLM spans into Tracely):
-
-| Framework | `instrument=` | Extra (+ SDK) |
-|---|---|---|
-| OpenAI Agents SDK (`agents`) | `["openai-agents"]` | `[openai-agents]` + `openai-agents` |
-| Anthropic Claude Agent SDK | `["claude-agent-sdk"]` | `[claude-agent-sdk]` + `claude-agent-sdk` |
-| Google ADK (`google.adk`) | `["google-adk"]` | `[google-adk]` + `google-adk` |
+To leave the global SDK alone, wrap a single client. Drop-ins exist for `openai`, `anthropic`, `google`, `mistral`, `openrouter` and `xai`.
 
 ```python
-tracely.init(instrument=["openai-agents"])      # then use the SDK normally — runs are traced
-from agents import Agent, Runner, function_tool
+from tracely_sdk.openai import OpenAI, wrap_openai
+
+client = OpenAI()               # already wrapped
+client = wrap_openai(existing)  # or wrap one you built
 ```
 
-<Callout type="info">
-  **Google ADK** patches at import time, so `init(instrument=["google-adk"])` must run **before** you
-  `import google.adk`. The **Claude Agent SDK** needs the Claude Code CLI installed and is async-only.
-</Callout>
+Drop-ins don't capture streamed responses in full, so use `init()` if you stream. See [the reference](/api-reference#provider-drop-ins) for every constructor.
 
-## LiteLLM — 100+ providers through one path
+## Streaming
 
-LiteLLM is opt-in (it's a router, not a provider SDK):
+Streamed calls are traced. OpenAI only reports token usage on a stream if you ask for it, and without usage there is no cost:
 
 ```python
-tracely.init(instrument=["litellm"])     # wires litellm.callbacks = ["otel"]
+client.chat.completions.create(..., stream=True, stream_options={"include_usage": True})
 ```
 
-<Callout type="warning">
-  **Avoid double-instrumentation.** A call traced by *both* a provider instrumentor and LiteLLM's
-  OTel callback would appear twice. `init()` activates one path per provider, and `"auto"` excludes
-  LiteLLM for this reason. If you run both deliberately, disable the overlap with
-  `OTEL_PYTHON_DISABLED_INSTRUMENTATIONS`.
-</Callout>
+## Redact sensitive data
 
-## Other harnesses — CrewAI & LlamaIndex
-
-Both have OpenInference instrumentors. They are **not** part of `"auto"` — name them explicitly:
-
-```bash
-pip install "tracely-ai[crewai]"        # or [llama-index]
-```
+Redaction runs as spans leave your process, so it covers the prompts captured for you as well as your own spans.
 
 ```python
-tracely.init(instrument=["crewai"])     # or ["llama-index"]
+tracely.init(redact=True)                            # email, phone, SSN, card numbers
+tracely.init(redact=[r"ORD-\d+", r"acct_\w+"])       # your patterns, replaced by [REDACTED]
+tracely.init(redact=lambda key, value: scrub(value)) # full control
 ```
 
-CrewAI crews trace as AGENT + TOOL spans per crew member; LlamaIndex query engines trace their
-retrieval and synthesis steps. The same de-dup rule as LangChain applies — if the harness owns the
-LLM call, don't also enable the provider instrumentor.
+It's off by default, and must be set on the first `init()` call.
 
-## Anything else — TypeScript, Go, and frameworks with no Tracely extra
+## Threads
 
-The SDK is the ergonomic path, not the only one. **Tracely reads the conventions, not the
-libraries** — so any tracer that already speaks one of them lands as a first-class trace with no
-Tracely code at all. Point its OTLP exporter at `{endpoint}/v1/traces` with
-`Authorization: Bearer <ingest-key>` and you're done.
+Spans nest within a thread. To carry the context to another one, start it with `run_in_thread`:
 
-| What you emit | Recognised as |
+```python
+thread = tracely.run_in_thread(do_work, arg)
+thread.join()
+thread.result
+```
+
+## Any language, any framework
+
+Tracely reads conventions, not libraries. Point any OTLP/HTTP exporter at `{endpoint}/v1/traces` with the header `Authorization: Bearer <ingest-key>`.
+
+| Your tracer emits | Tracely reads |
 |---|---|
-| **OpenInference** (`openinference.span.kind`, `llm.*`) | span type, model, tokens, messages, tool calls |
-| **OTel GenAI semconv** (`gen_ai.*`) — attributes *or* the event form (`gen_ai.user.message`, `gen_ai.choice`) | span type, model, tokens, messages, agent name, conversation id |
-| **OpenLLMetry / Traceloop** — flattened `gen_ai.prompt.<i>.*` and `@workflow`/`@task`/`@agent`/`@tool` decorators (`traceloop.*`) | span type, model, tokens, messages |
-| **Vercel AI SDK** `experimental_telemetry` (`ai.*`) | generations, tool calls with args + results, model, tokens |
-| **LiteLLM** callback blobs (`llm.openai.*`) | model, tokens, messages |
+| OpenTelemetry GenAI (`gen_ai.*`, as attributes or events) | Type, model, tokens, messages, conversation |
+| OpenInference (`openinference.span.kind`, `llm.*`) | Type, model, tokens, messages, tool calls |
+| OpenLLMetry (`gen_ai.prompt.*`, `traceloop.*`) | Type, model, tokens, messages |
+| Vercel AI SDK (`ai.*`) | Generations, tool calls, model, tokens |
+| LiteLLM (`llm.openai.*`) | Model, tokens, messages |
 
-That table is what makes the **TypeScript** story work today: turn on the Vercel AI SDK's
-`experimental_telemetry`, export OTLP to Tracely, and `ai.generateText` / `ai.toolCall` spans
-render as generations and tool calls — same conversation view, same evaluators, same gate.
+In TypeScript, turn on telemetry in the Vercel AI SDK:
 
 ```ts
 const result = await generateText({
-  model: openai("gpt-4o"),
+  model: openai("gpt-5.4-mini"),
   prompt: "Summarize this ticket",
   experimental_telemetry: { isEnabled: true },
 });
 ```
 
-Two attributes are worth adding by hand whichever stack you're on, because they are what turns a
-pile of spans into a *conversation*: `tracely.conversation.id` (or the semconv
-`gen_ai.conversation.id`) to thread turns together, and `tracely.agent.id` to name the agent the
-gate and the failure clusters group by (the Python SDK sets it from `service_name` / `agent=`; raw
-OTLP must send it). The agent is the one thing Tracely never infers — a framework's own
-`gen_ai.agent.name` names every sub-agent it spins up, so reading it would fill your registry with
-agents you never chose. Unnamed traces land under a single `default` agent. Everything else is
-inferred.
-
-Failures need no special handling: an ERROR span status, a recorded `exception` event, or an
-`error.type` attribute all mark the span failed — which is the signal detection, clustering and
-the CI gate key off.
-
-The full attribute list is in the [API reference](/api-reference#what-tracely-reads).
-
-## Redacting sensitive data
-
-For regulated data this is the adoption gate, so it's built in. Redaction happens **at export** —
-the one point every span passes through — which means it covers your own `set_io` payloads *and* the
-prompts and completions the auto-instrumentors captured without you writing any span code. Error
-messages are covered too: a callable receives a span's status message under the key
-`otel.status_description`.
-
-```python
-tracely.init(redact=True)                        # built-in PII patterns
-tracely.init(redact=[r"ORD-\d+", r"acct_\w+"])   # your own regexes → [REDACTED]
-tracely.init(redact=lambda key, value: scrub(value))
-```
-
-`True` covers email, phone, SSN, and credit-card-shaped digit runs. Off by default, and it has to be
-set on the **first** `init()` call — the exporter is built once and reused.
-
-## Threads
-
-Auto-nesting is in-process (contextvar-based). To trace work on another thread, copy the context so
-its spans nest correctly:
-
-```python
-th = tracely.run_in_thread(do_work, arg)   # inherits the current span + trace() context
-th.join()
-result = th.result
-```
-
-## What's next
-
-- [Custom spans](/instrumentation) — the manual API: retrievers, embeddings, guardrails, thinking,
-  handoffs, multimodal content. The escape hatch for anything the auto path doesn't cover.
-- [Core concepts](/concepts) — observation types and how runs thread into conversations.
+Set two attributes yourself: `tracely.conversation.id`, which threads turns together, and `tracely.agent.id`, which names the agent. Without the second, runs are filed under `default`. The [full attribute list](/api-reference#what-tracely-reads) is in the reference.

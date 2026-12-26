@@ -1,37 +1,42 @@
 ---
-description: "The in-app assistant (⌘J) that reads your workspace and creates evaluators, scenarios and cases for you; the ⌘K command palette; the onboarding quest."
+title: Assistant and search
+description: "Ask questions about your traces with ⌘J, find anything with ⌘K, finish the Get started checklist and choose a theme."
 ---
 
 import { Callout } from "nextra/components";
 
-# Assistant, search & quest
+# Assistant and search
 
-## Assistant — ⌘J
+## Assistant
 
-The chat panel in the bottom-right corner is an **agent over this workspace**, not a help bot. It answers from your traces, clusters, cases and gates, and it can act: add an evaluator column, author a scenario, promote a regression case, set up an [alert](/product/alerts) — *"ping this Slack channel whenever a conversation fails the refund-policy judge"*.
+Press **⌘J**, or use the button at the bottom right. The assistant reads your traces, clusters, cases and gates to answer questions, and it can set things up for you.
 
-<img className="screenshot" src="/screenshots/assistant.png" alt="The assistant panel" />
+![The assistant](/screenshots/assistant.png)
 
-- A turn **streams**: the panel names the tool it is running (*searching traces…*, *reading the cluster…*), then types the answer. A turn can take tens of seconds when it reads a lot; **Stop** cancels it, and closing the panel cancels too.
-- **History** — every conversation is kept; the back arrow lists them, **+** starts a new one. Coming back tomorrow reopens where you left off.
-- **Attachments** — drop, paste or pick a file; images render inline, other files as chips.
-- It knows **where you are**: ask *"why did this one fail?"* on a conversation page and it reads that conversation.
-- It can **set up an alert** for you — *"Slack me when the refund judge fails a live conversation"* — and hands back a link to the rule. For anything multi-step (a condition, a model-written message, a webhook with its own headers) open the [flow builder](/product/alerts#drafting-with-the-assistant) and ask there: it draws the whole flow onto the canvas, and a follow-up edits what it drew.
+Try:
+
+- *Why did this conversation fail?* while you have it open
+- *What broke most this week?*
+- *Add an evaluator that checks the agent never promises a delivery date*
+- *Slack me when the refund evaluator fails a conversation*
+- *Audit my support agent for refunds it shouldn't grant*
+
+It shows what it's reading as it works, and **Stop** cancels. You can attach images and files, talk to it with voice mode when that's available, and go back to earlier conversations.
 
 <Callout type="info">
-  **Whose key, whose reach.** The assistant's *model* runs on Tracely's own key, so it works in a brand-new workspace with no key configured. Its *tools* call the same API you do, as you — it cannot see or change anything your account cannot, and a write it gets wrong is rejected by the same checks as a write of yours.
+  **It acts as you.** The assistant can only see and change what your account can. It asks before it starts anything that spends money on an audit. It uses your workspace's [OpenRouter key](/product/settings#openrouter-key) if there is one, and otherwise runs on Tracely's.
 </Callout>
 
-## Command palette — ⌘K
+## Search
 
-Search conversations (by first message), issues, cases and gates from any page; arrow keys and Enter to jump.
+Press **⌘K** to search conversations, clusters, cases and gates, or to jump to any page.
 
-<img className="screenshot" src="/screenshots/command-palette.png" alt="The ⌘K command palette" />
+![Search](/screenshots/command-palette.png)
 
-## Onboarding quest
+## Get started checklist
 
-The progress ring in the top bar. Twelve steps walk the loop once — grab the API key, connect an OpenRouter key, send a trace, open it, add an evaluator column, read Trends, watch a Replay, visit the Fleet, catch a failure, promote a case, gate a PR — plus three daily challenges, a score and a streak. Steps are read from real counts (a trace sent from the SDK ticks *Send your first trace*), so the quest finishes itself as you use the product. Reset it under [Settings → Data](/product/settings#data).
+**Get started** in the top bar walks you through the whole loop once, from creating a key to gating a pull request. Steps complete by themselves as you use Tracely. To start over, go to [Settings → Data](/product/settings#data).
 
 ## Theme
 
-The toggle in the top bar switches dark / light; the choice is per browser.
+The top bar has Dark, Light, Midnight, Sepia and High contrast themes, or System to follow your device. The choice is saved in your browser.
