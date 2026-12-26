@@ -1,15 +1,61 @@
 "use client";
 
 import clsx from "clsx";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentRow, ConvNode, SessionSort } from "../lib/api";
 import { DEFAULT_SORT, DEFAULT_VIEW, PRESETS, paramsFromView, queryFromView, viewFromParams, type SortBy, type View } from "../lib/tracesView";
 export { DEFAULT_VIEW, paramsFromView, queryFromParams, queryFromView, viewFromParams, type View } from "../lib/tracesView";
-import { IconSearch } from "./icons";
+import { IconCheck, IconCopy, IconGrid, IconSearch } from "./icons";
 import { AgentPicker } from "./AgentPicker";
 import { DateRangePicker } from "./DateRangePicker";
 import { TraceTable } from "./TraceTable";
+import { PageHeader } from "./PageHeader";
+import { InvestigationList } from "./trace-table/InvestigationList";
+import { FilterIcon, TextGlyph } from "./trace-table/icons";
+
+const orders: (SortBy & { label: string })[] = [
+  { sort: "recent", order: "desc", label: "Last active" },
+  { sort: "recent", order: "asc", label: "Least recent" },
+  { sort: "started", order: "desc", label: "Newest first" },
+  { sort: "started", order: "asc", label: "Oldest first" },
+  { sort: "duration", order: "desc", label: "Longest first" },
+  { sort: "duration", order: "asc", label: "Shortest first" },
+  { sort: "tokens", order: "desc", label: "Most tokens" },
+  { sort: "tokens", order: "asc", label: "Fewest tokens" },
+];
+
+function viewHref(view: View, table: boolean) {
+  const params = new URLSearchParams(paramsFromView(view));
+  if (table) params.set("layout", "table");
+  return params.size ? `/traces?${params}` : "/traces";
+}
+
+function CopyView({ href }: { href: string }) {
+  const [state, setState] = useState<"idle" | "copied" | "error">("idle");
+  useEffect(() => {
+    if (state === "idle") return;
+    const timer = setTimeout(() => setState("idle"), 2500);
+    return () => clearTimeout(timer);
+  }, [state]);
+  return (
+    <button
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(new URL(href, window.location.origin).href);
+          setState("copied");
+        } catch {
+          setState("error");
+        }
+      }}
+      aria-live="polite"
+      className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-fg-muted transition-colors hover:bg-ink-700 hover:text-fg"
+    >
+      {state === "copied" ? <IconCheck className="h-4 w-4 text-ok" /> : <IconCopy className="h-4 w-4" />}
+      {state === "copied" ? "Copied" : state === "error" ? "Copy the address bar URL" : "Copy link"}
+    </button>
+  );
+}
 
 // The /traces landing: every filter — time range, agent, sort, status, multi-turn, text — is a
 // server query over the whole thread set, never a pass over the rows on screen, so a match past
@@ -31,8 +77,10 @@ export function TracesExplorer({
   hasMore: boolean;
   agents?: AgentRow[]; // the project's registry agents, for the Agent select
 }) {
-  const router = useRouter();
   const search = useSearchParams();
+  const table = search.get("layout") === "table";
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [error, setError] = useState<"query" | "more" | null>(null);
   const [view, setView] = useState<View>(initialView);
   const [rows, setRows] = useState<ConvNode[]>(initial);
   const [total, setTotal] = useState<number | null>(initialTotal ?? null);
@@ -43,6 +91,9 @@ export function TracesExplorer({
 
   // Re-seed from the server when the page re-renders (workspace switch, back navigation).
   useEffect(() => {
+    seq.current++;
+    setLoading(false);
+    setError(null);
     setRows(initial);
     setHasMore(initialHasMore);
     setTotal(initialTotal ?? null);
@@ -54,6 +105,7 @@ export function TracesExplorer({
     async (v: View, offset: number, replace: boolean, limit = pageSize) => {
       const mine = ++seq.current;
       setLoading(true);
+      setError(null);
       try {
         const q = queryFromView(v);
         const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) });
@@ -75,12 +127,21 @@ export function TracesExplorer({
           replace ? fetch(`/api/sessions/count?${countQs.toString()}`, { cache: "no-store" }) : null,
         ]);
         if (mine !== seq.current) return; // a newer filter change already superseded this
-        const data: ConvNode[] = r.ok ? await r.json() : [];
+        if (!r.ok) throw new Error("Query failed");
+        const data: ConvNode[] = await r.json();
+        if (mine !== seq.current) return;
         setRows((prev) => (replace ? data : [...prev, ...data]));
         setHasMore(data.length === limit);
         if (c) {
           const t = c.ok ? ((await c.json()) as { total?: number }).total : null;
           if (mine === seq.current) setTotal(typeof t === "number" ? t : null);
+        }
+      } catch {
+        if (mine !== seq.current) return;
+        setError(replace ? "query" : "more");
+        if (replace) {
+          setRows([]);
+          setTotal(null);
         }
       } finally {
         if (mine === seq.current) setLoading(false);
@@ -93,11 +154,11 @@ export function TracesExplorer({
   const apply = useCallback(
     (next: View) => {
       setView(next);
-      const qs = paramsFromView(next);
-      router.replace(qs ? `?${qs}` : "?", { scroll: false });
+      // Keep Next's search params in sync without a second, competing server render.
+      window.history.replaceState(null, "", viewHref(next, table));
       void fetchPage(next, 0, true);
     },
-    [router, fetchPage],
+    [table, fetchPage],
   );
 
   // Browser back/forward changes the URL underneath us: follow it.
@@ -113,11 +174,10 @@ export function TracesExplorer({
 
   // Text filter: debounced, then a server query like every other filter.
   useEffect(() => {
-    if (qText === view.q) return;
+    if (qText === view.q || qText.trim() === view.q) return;
     const t = setTimeout(() => apply({ ...view, q: qText.trim().slice(0, 200) }), 300);
     return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [qText]);
+  }, [qText, view, apply]);
 
   // After a delete: drop the rows immediately, then re-read the same-sized window so the freed
   // slots refill with the threads that were below the fold.
@@ -153,52 +213,65 @@ export function TracesExplorer({
     apply({ ...view, preset: "custom", range: { from, to } });
   }
 
-  const filtered = view.range.from != null || view.range.to != null || view.agentId !== "" || view.filter !== "all" || view.q !== "";
-  const shareUrl = paramsFromView(view);
+  const rangeActive = view.range.from != null || view.range.to != null;
+  const extra = Number(rangeActive) + Number(!!view.agentId);
+  const filtered = extra > 0 || view.filter !== "all" || view.q !== "";
+  const href = viewHref(view, table);
+  const dateLabel = (iso: string | null) => iso && new Date(iso).toLocaleDateString();
+  const more = hasMore && (total == null || rows.length < total);
 
   return (
-    <div className="space-y-3">
+    <div className="min-w-0 space-y-4">
+      <PageHeader title="Traces" docs="/product/traces">
+        <CopyView href={href} key={href} />
+      </PageHeader>
+
       <div className="flex flex-wrap items-center gap-2">
-        <div className="flex rounded-lg bg-ink-700 p-1" role="group" aria-label="Status filter">
+        <div className="flex w-full rounded-lg bg-ink-700 p-1 sm:w-auto" role="group" aria-label="Status filter">
           {(["all", "failing", "multi"] as const).map((f) => (
             <button
               key={f}
               onClick={() => apply({ ...view, filter: f })}
-              disabled={loading}
               aria-pressed={view.filter === f}
               className={clsx(
-                "flex-1 whitespace-nowrap rounded-md px-2 sm:px-3 py-1 text-[13px] font-medium transition-colors disabled:opacity-60",
+                "flex min-h-9 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-3 text-[13px] font-medium transition-colors sm:min-h-8",
                 view.filter === f ? "bg-ink-600 text-fg shadow-sm" : "text-fg-muted hover:text-fg",
               )}
             >
+              {f === "failing" && <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-fail" />}
               {f === "all" ? "All" : f === "failing" ? "Failing" : "Multi-turn"}
             </button>
           ))}
         </div>
-        <span className="px-1 text-xs tabular-nums text-fg-muted sm:text-[13px]" aria-live="polite">
-          {total == null ? "" : total.toLocaleString("en-US") + (filtered ? " matching" : total === 1 ? " conversation" : " conversations")}
-        </span>
-        {filtered && (
-          <button className="rounded text-xs text-signal hover:underline"
-            onClick={() => { setQText(""); apply({ ...DEFAULT_VIEW, sortBy: view.sortBy }); }}>
-            Clear filters
-          </button>
-        )}
-        <div className="ml-auto flex w-full flex-wrap items-center gap-2 xl:w-auto xl:flex-1">
-          <label className="relative min-w-0 basis-full sm:flex-1 sm:basis-40 xl:ml-auto xl:max-w-64">
-            <IconSearch className="pointer-events-none absolute left-3 top-3 h-3.5 w-3.5 text-fg-muted" />
-            <input
-              type="search"
-              value={qText}
-              onChange={(e) => setQText(e.target.value)}
-              placeholder="Search conversations"
-              aria-label="Search conversations"
-              title="Search input, answer, model, metadata or agent"
-              className="h-9 w-full rounded-lg border border-line-bright bg-ink-800 pl-9 pr-3 text-[13px] text-fg placeholder:text-fg-muted focus:border-signal"
-            />
-          </label>
+        <label className="relative min-w-0 flex-1 sm:ml-auto sm:max-w-sm">
+          <IconSearch className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-fg-muted" />
+          <input
+            type="search"
+            value={qText}
+            maxLength={200}
+            onChange={(e) => setQText(e.target.value)}
+            placeholder="Search conversations"
+            aria-label="Search conversations"
+            title="Search input, answer, model, metadata or agent"
+            className="h-10 w-full rounded-lg border border-line-bright bg-ink-800 pl-9 pr-3 text-base text-fg placeholder:text-fg-muted focus:border-signal sm:text-[13px]"
+          />
+        </label>
+        <button
+          aria-expanded={filtersOpen}
+          aria-controls="trace-filters"
+          onClick={() => setFiltersOpen(!filtersOpen)}
+          className="inline-flex h-10 items-center gap-2 rounded-lg border border-line-bright bg-ink-800 px-3 text-[13px] text-fg-muted transition-colors hover:text-fg aria-expanded:bg-ink-700"
+        >
+          <FilterIcon className="h-4 w-4" />
+          Filters
+          {extra > 0 && <span className="font-medium text-signal">{extra}</span>}
+        </button>
+      </div>
+
+      <div id="trace-filters" hidden={!filtersOpen}>
+        <div className="flex flex-wrap items-center justify-end gap-2">
           {agents.length > 0 && (
-            <div className="min-w-[7rem] flex-1 sm:max-w-44 sm:basis-32">
+            <div className="min-w-[8rem] flex-1 sm:max-w-60">
               <AgentPicker
                 agents={agents}
                 value={view.agentId}
@@ -206,8 +279,7 @@ export function TracesExplorer({
                 allLabel="All agents"
                 ariaLabel="Filter by agent"
                 id="traces-agent"
-                disabled={loading}
-                className="h-9 w-full rounded-lg border border-line-bright bg-ink-800 pl-3 text-[13px] text-fg placeholder:text-fg-muted transition-colors focus:border-signal disabled:opacity-50"
+                className="h-9 w-full rounded-lg border border-line-bright bg-ink-800 pl-3 text-base text-fg placeholder:text-fg-muted focus:border-signal sm:text-[13px]"
               />
             </div>
           )}
@@ -216,44 +288,84 @@ export function TracesExplorer({
             onPreset={applyPreset}
             from={view.preset === "custom" ? view.range.from : null}
             to={view.preset === "custom" ? view.range.to : null}
-            disabled={loading}
             onApply={applyCustom}
           />
         </div>
       </div>
 
-      {rows.length === 0 ? (
-        <div className="card px-4 py-14 text-center text-sm text-fg-muted">
-          {loading ? (
-            "Loading…"
-          ) : filtered ? (
-            "No conversations match. Clear a filter or widen the date range."
-          ) : (
-            <>
-              No traces yet — send one with the SDK or point an OTLP exporter at <code className="text-fg-muted">/v1/traces</code>.
-            </>
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 sm:gap-x-3">
+          <span className="text-xs tabular-nums text-fg-muted sm:text-[13px]" role="status">
+            {loading ? "Loading…" : total == null ? "" : total.toLocaleString("en-US") + (filtered ? " matching" : total === 1 ? " conversation" : " conversations")}
+          </span>
+          {!filtersOpen && view.agentId && (
+            <button className="max-w-44 truncate rounded-md bg-ink-700 px-2 py-1 text-xs text-fg hover:text-signal"
+              onClick={() => apply({ ...view, agentId: "" })} title="Remove agent filter">
+              {agents.find((a) => a.id === view.agentId)?.slug || view.agentId} ×
+            </button>
           )}
+          {!filtersOpen && rangeActive && (
+            <button className="rounded-md bg-ink-700 px-2 py-1 text-xs text-fg hover:text-signal"
+              onClick={() => applyPreset(PRESETS[0])} title="Remove date filter" suppressHydrationWarning>
+              {view.preset === "custom" ? [dateLabel(view.range.from) || "Start", dateLabel(view.range.to) || "Now"].join(" – ") : view.preset} ×
+            </button>
+          )}
+          {filtered && (
+            <button className="min-h-8 rounded text-xs text-signal hover:underline"
+              onClick={() => { setQText(""); apply({ ...DEFAULT_VIEW, sortBy: view.sortBy }); }}>
+              Clear filters
+            </button>
+          )}
+          <div className="ml-auto flex items-center gap-2">
+            <select aria-label="Sort conversations" className="min-h-10 cursor-pointer rounded-lg border border-transparent bg-transparent text-xs text-fg-muted hover:text-fg sm:min-h-8"
+              value={view.sortBy.sort + "-" + view.sortBy.order}
+              onChange={(e) => {
+                const next = orders.find((o) => o.sort + "-" + o.order === e.target.value);
+                if (next) apply({ ...view, sortBy: { sort: next.sort, order: next.order } });
+              }}>
+              {orders.map(({ sort, order, label }) => (
+                <option key={label} value={sort + "-" + order} className="bg-ink-800">{label}</option>
+              ))}
+            </select>
+            <div role="group" aria-label="Results layout" className="flex rounded-lg border border-line bg-ink-800 p-0.5">
+              {(["List", "Table"] as const).map((label) => (
+                <button key={label}
+                  aria-pressed={table === (label === "Table")}
+                  title={label === "Table" ? "Custom columns, evaluations and bulk actions" : "Investigate conversations"}
+                  onClick={() => window.history.replaceState(null, "", viewHref(view, label === "Table"))}
+                  className="flex min-h-10 min-w-11 items-center justify-center gap-1.5 rounded-md px-2 sm:min-w-0 sm:px-2.5 text-xs font-medium text-fg-muted transition-colors hover:text-fg aria-pressed:bg-ink-600 aria-pressed:text-fg sm:min-h-7">
+                  {label === "Table" ? <IconGrid className="hidden h-3.5 w-3.5 sm:block" /> : <TextGlyph className="hidden h-3.5 w-3.5 sm:block" />}
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
-      ) : (
-        <div className="space-y-3">
-          <TraceTable conversations={rows} onDeleted={onDeleted} sort={{ ...view.sortBy, onSort, busy: loading }} />
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-            {hasMore ? (
-              <button
-                onClick={() => void fetchPage(view, rows.length, false)}
-                disabled={loading}
-                className="rounded-lg border border-line bg-ink-800 px-4 py-2 text-[12.5px] font-medium text-fg-muted transition-colors hover:text-fg disabled:opacity-50"
-              >
-                {loading ? "Loading…" : "Load more"}
-              </button>
-            ) : null}
-            {hasMore && <span className="text-xs text-fg-muted">{rows.length} of {total ?? "?"} loaded</span>}
-            {shareUrl && (
-              <a href={`?${shareUrl}`} className="text-xs text-fg-muted hover:text-signal" title="This URL reproduces the current view">
-                link to this view
-              </a>
+
+        {error === "query" ? (
+          <div role="alert" className="card px-4 py-12 text-center text-sm">
+            Could not load conversations. <button className="text-signal hover:underline" onClick={() => void fetchPage(view, 0, true)}>Try again</button>
+          </div>
+        ) : rows.length === 0 ? (
+          <div className="card px-4 py-14 text-center text-sm text-fg-muted">
+            {loading ? "Loading…" : filtered ? "No conversations match. Clear a filter or widen the date range." : (
+              <>No traces yet. Send one with the SDK or point an OTLP exporter at <code>/v1/traces</code>.</>
             )}
           </div>
+        ) : table ? (
+          <TraceTable conversations={rows} onDeleted={onDeleted} sort={{ ...view.sortBy, onSort, busy: loading }} />
+        ) : (
+          <InvestigationList conversations={rows} />
+        )}
+      </div>
+      {more && rows.length > 0 && (
+        <div className="flex flex-wrap items-center justify-center gap-3 text-xs text-fg-muted">
+          {error === "more" && <span role="alert">Could not load more conversations.</span>}
+          <button onClick={() => void fetchPage(view, rows.length, false)} disabled={loading}
+            className="rounded-lg border border-line bg-ink-800 px-4 py-2.5 font-medium transition-colors hover:text-fg disabled:opacity-50">
+            {loading ? "Loading…" : error === "more" ? "Try again" : "Load more"}
+          </button>
+          <span>{rows.length} of {total ?? "?"} loaded</span>
         </div>
       )}
     </div>

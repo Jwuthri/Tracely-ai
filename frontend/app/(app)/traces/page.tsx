@@ -1,4 +1,3 @@
-import { PageHeader } from "@/app/components/PageHeader";
 import { getAgents, getSessions, getSessionsCount } from "@/app/lib/api";
 import { TracesExplorer } from "@/app/components/TracesExplorer";
 import { queryFromView, viewFromParams } from "@/app/lib/tracesView";
@@ -16,10 +15,7 @@ export default async function TracesPage({ searchParams }: { searchParams: Promi
     getSessionsCount(query),
   ]);
   return (
-    <div className="space-y-6">
-      <PageHeader title="Traces" docs="/product/traces" />
-
-      <TracesExplorer initial={threads} initialTotal={total} initialView={view} pageSize={PAGE} hasMore={threads.length === PAGE} agents={agents} />
-    </div>
+    <TracesExplorer initial={threads} initialTotal={total} initialView={view}
+      pageSize={PAGE} hasMore={threads.length === PAGE && total > PAGE} agents={agents} />
   );
 }

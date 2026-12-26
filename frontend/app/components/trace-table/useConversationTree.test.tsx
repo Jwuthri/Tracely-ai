@@ -105,6 +105,7 @@ describe("useConversationTree", () => {
     mockFetch();
     const { result } = renderHook(() => useConversationTree([conv("t-1"), conv("t-2")]));
     act(() => result.current.toggleConv("t-1"));
+    await waitFor(() => expect(Array.isArray(result.current.turns["t-1"])).toBe(true));
     expect(result.current.allOpen).toBe(false);
   });
 });

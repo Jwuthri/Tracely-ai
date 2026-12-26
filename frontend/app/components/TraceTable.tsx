@@ -137,6 +137,16 @@ export function TraceTable({
 
   // ── conversation multi-select + delete ────────────────────────────────────────
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  // Query changes can replace every visible row. Never carry a hidden selection
+  // into a bulk delete. Paging still retains the rows the user picked.
+  useEffect(() => {
+    setSelected((prev) => {
+      if (!prev.size) return prev;
+      const visible = new Set(conversations.map((c) => c.thread));
+      const next = new Set([...prev].filter((id) => visible.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [conversations]);
   const [deleting, setDeleting] = useState(false);
   const selectView = useMemo<SelectView>(
     () => ({
@@ -457,7 +467,7 @@ export function TraceTable({
               </>
             )}
           </div>
-          <div className="ml-auto flex items-center gap-1">
+          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
             {!shared && (
               <button
                 onClick={() => setColumnModal({ open: true, editing: null })}
@@ -481,7 +491,7 @@ export function TraceTable({
                 {hiddenTypes.size > 0 && <span className="rounded bg-signal/20 px-1.5 text-[10px] text-signal">{hiddenTypes.size} hidden</span>}
               </button>
               {viewMenu && (
-                <div className="absolute right-0 top-full z-10 mt-1 w-72 max-w-[calc(100vw-3rem)] rounded-xl border border-line-bright bg-ink-900 p-2 shadow-pop">
+                <div className="absolute right-0 top-full z-10 mt-1 max-h-[70dvh] w-72 max-w-[calc(100vw-3.5rem)] overflow-y-auto rounded-xl border border-line-bright bg-ink-900 p-2 shadow-pop">
                   <div className="mb-2 flex rounded-lg bg-ink-800 p-1">
                     {(["columns", "types"] as const).map((key) => (
                       <button key={key} aria-pressed={viewMenu === key} onClick={() => setViewMenu(key)}
