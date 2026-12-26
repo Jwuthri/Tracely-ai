@@ -153,13 +153,19 @@ async def test_check_round_trips_through_real_auth_parser_mapper_and_worker(
 ):
     project, headers, other = workspace
     blobs, events = {}, []
-    monkeypatch.setattr("tracely.services.selfcheck_service.stamp", lambda *a: None)
+    stamps = Mock()
+    monkeypatch.setattr("tracely.services.selfcheck_service.stamp", stamps)
     monkeypatch.setattr(
         ingest.blobstore, "put_blob", lambda key, body, ct: blobs.update({key: body})
     )
     monkeypatch.setattr(ingest.blobstore, "get_blob", blobs.__getitem__)
     monkeypatch.setattr(tasks.ingest_otlp_blob, "delay", tasks.ingest_otlp_blob.run)
-    monkeypatch.setattr(ingest.spans, "insert_events", events.extend)
+
+    def insert(rows):
+        events.extend(rows)
+        return len(rows)
+
+    monkeypatch.setattr(ingest.spans, "insert_events", insert)
     monkeypatch.setattr(
         ingest.registry, "upsert_agent", lambda *a: pytest.fail("registered an agent")
     )
@@ -177,6 +183,7 @@ async def test_check_round_trips_through_real_auth_parser_mapper_and_worker(
     )
     assert response.json()["status"] == "verified"
     assert "tk_private" not in response.text and "tk_private" not in str(blobs)
+    stamps.assert_not_called()
     [event] = events
     assert event["internal_kind"] == "ingestion_check" and event["project_id"] == project
     counted.assert_called_once_with(project, [event["trace_id"]], {event["trace_id"]})

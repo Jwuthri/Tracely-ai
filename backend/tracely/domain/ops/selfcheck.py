@@ -12,12 +12,13 @@ gathers the numbers and delivers the verdict.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Literal
 
 # Thresholds are deliberately generous: a page nobody trusts is worse than no page. They describe
 # "something is actually wrong", not "something is slower than I'd like".
 QUEUE_BACKLOG = 500  # tasks waiting on the default queue
 WORKER_SILENT_S = 15 * 60  # no task has finished in this long, while work is queued
-INGEST_STALE_S = 60 * 60  # nothing reached ClickHouse in this long, while spans were accepted
+INGEST_STALE_S = 60 * 60  # live traffic window
 # Disk is the one resource whose exhaustion takes the store down with it, and ClickHouse fills it
 # with its own telemetry long before customer traces do (`clickhouse/maintenance.py` caps that
 # nightly). Warn with enough room left to act — a full disk is a restore, not a fix.
@@ -36,6 +37,21 @@ class Snapshot:
     accepted_recently: bool = False
     beat_age_s: float | None = None
     disk_free_pct: float | None = None
+    last_accept_age_s: float | None = None
+    pending_age_s: float | None = None
+    ingestion_measurable: bool = True
+
+    @property
+    def ingestion_status(self) -> Literal["unknown", "quiet", "pending", "flowing", "stalled"]:
+        if not self.ingestion_measurable:
+            return "unknown"
+        # Keep the first pending time through a burst. A recent successful write
+        # must not hide a *later* batch stuck behind a failed worker.
+        if self.accepted_recently and self.pending_age_s is not None:
+            return "pending" if self.pending_age_s < WORKER_SILENT_S else "stalled"
+        if self.last_trace_age_s is not None and self.last_trace_age_s <= INGEST_STALE_S:
+            return "flowing"
+        return "stalled" if self.accepted_recently else "quiet"
 
 
 @dataclass(frozen=True)
@@ -66,7 +82,9 @@ def evaluate(s: Snapshot) -> Verdict:
 
     # The quiet one: the API kept accepting spans (202) and none of them landed. That is exactly
     # what a dead worker looks like from the outside — traffic is fine, data stops.
-    if s.accepted_recently and (s.last_trace_age_s is None or s.last_trace_age_s > INGEST_STALE_S):
+    if s.ingestion_status == "unknown":
+        problems.append("ingestion health could not be measured")
+    elif s.ingestion_status == "stalled":
         age = "never" if s.last_trace_age_s is None else f"{int(s.last_trace_age_s / 60)}m ago"
         problems.append(f"spans were accepted but the last trace stored was {age}")
 
