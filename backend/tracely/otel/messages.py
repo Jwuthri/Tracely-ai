@@ -272,8 +272,7 @@ def _parse_litellm_attr(raw: Any) -> Any:
 
 
 def _has_text(v: Any) -> bool:
-    """True if `v` (a message-list / message-dict / content blocks / string) contains any non-empty
-    text. Used to drop structurally-present-but-semantically-empty messages."""
+    """Keep messages containing non-empty text or tool activity, even without prose."""
     if isinstance(v, str):
         return bool(v.strip())
     if isinstance(v, list):
@@ -282,6 +281,8 @@ def _has_text(v: Any) -> bool:
         for k in ("text", "content", "value"):
             if k in v and _has_text(v[k]):
                 return True
+        if v.get("type") == "tool_use" and v.get("name"):
+            return True
         if "tool_calls" in v and v.get("tool_calls"):
             return True
     return False

@@ -916,6 +916,59 @@ def test_tool_calls_indexed_from_a_bare_output_dict() -> None:
     assert e["tool_call_names"] == ["search"]
 
 
+def test_a_tool_only_generation_keeps_its_anthropic_request() -> None:
+    call = {"type": "tool_use", "id": "a", "name": "weather", "input": {"city": "Lima"}}
+    event = _event(
+        {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.output.messages": json.dumps([{"role": "assistant", "content": [call]}]),
+        }
+    )
+    assert event["tool_call_names"] == ["weather"]
+    assert json.loads(event["output"])[0]["content"] == [call]
+
+
+def test_anthropic_tool_results_match_parallel_calls_by_id() -> None:
+    first = _generation("g1", "1", [])
+    first["output"] = json.dumps(
+        [
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": "a", "name": "weather", "input": {"city": "Lima"}},
+                    {"type": "tool_use", "id": "b", "name": "weather", "input": {"city": "Tokyo"}},
+                ],
+            }
+        ]
+    )
+    second = _generation("g2", "4", [])
+    blocks = [{"type": "text", "text": "sunny"}]
+    second["input"] = json.dumps(
+        [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "b", "content": blocks},
+                    {"type": "tool_result", "tool_use_id": "a", "content": "rain"},
+                    {"type": "text", "text": "Summarize the forecast."},
+                ],
+            }
+        ]
+    )
+
+    assert _tool_io(
+        [
+            first,
+            _bare_tool("lima", "2", "weather"),
+            _bare_tool("tokyo", "3", "weather"),
+            second,
+        ]
+    ) == {
+        "lima": ({"city": "Lima"}, "rain"),
+        "tokyo": ({"city": "Tokyo"}, json.dumps(blocks)),
+    }
+
+
 def test_tool_calls_indexed_from_anthropic_tool_use_blocks() -> None:
     e = _event(
         {
