@@ -11,6 +11,12 @@ const base = (p: P) => ({
   ...p,
 });
 
+export const IconHome = (p: P) => (
+  <svg {...base(p)}>
+    <path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2h-4v-7H9v7H5a2 2 0 0 1-2-2Z" />
+  </svg>
+);
+
 export const IconGrid = (p: P) => (
   <svg {...base(p)}>
     <rect x="3" y="3" width="7" height="7" rx="1.5" />

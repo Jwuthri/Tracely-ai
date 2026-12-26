@@ -1,6 +1,6 @@
 import {
   IconActivity, IconBell, IconBolt, IconCard, IconCheck, IconDatabase, IconGate,
-  IconGrid, IconKey, IconLayers, IconScale, IconSearch, IconSettings, IconShield, IconTrend, IconUsers,
+  IconGrid, IconHome, IconPlay, IconKey, IconLayers, IconScale, IconSearch, IconSettings, IconShield, IconTrend, IconUsers,
 } from "./icons";
 
 export type Destination = {
@@ -11,7 +11,8 @@ export type Destination = {
 };
 
 export const primary: Destination[] = [
-  { href: "/trends", label: "Trends", Icon: IconTrend, keywords: "dashboard analytics overview" },
+  { href: "/overview", label: "Overview", Icon: IconHome, keywords: "home dashboard priorities" },
+  { href: "/trends", label: "Trends", Icon: IconTrend, keywords: "analytics versions comparison releases" },
   { href: "/traces", label: "Traces", Icon: IconActivity, keywords: "sessions conversations" },
   { href: "/clusters", label: "Failure clusters", Icon: IconLayers, keywords: "issues" },
   { href: "/evaluators", label: "Evaluators", Icon: IconCheck, keywords: "evals judges scores" },
@@ -26,6 +27,8 @@ const advanced: Destination[] = [
 ];
 
 const settings: Destination[] = [
+  { href: "/setup", label: "Get started", Icon: IconPlay, keywords: "onboarding demo connect setup quickstart" },
+  { href: "/settings/ingestion", label: "Ingestion health", Icon: IconActivity, keywords: "diagnostics connection test sdk otlp inactivity" },
   { href: "/settings/alerts", label: "Alerts", Icon: IconBell, keywords: "monitors notifications" },
   { href: "/settings/api-keys", label: "API keys", Icon: IconKey, keywords: "llm openrouter ingest" },
   { href: "/settings/data", label: "Data", Icon: IconDatabase, keywords: "seed reset" },

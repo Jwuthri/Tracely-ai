@@ -27,10 +27,8 @@ const nextConfig = {
         destination: "https://tracely-ai.com/:path*",
         permanent: true,
       })),
-      // There is no Overview page, but `/dashboard` stays the app's front door — login, register,
-      // invites and the marketing CTAs link to it — so it forwards to the landing page (Trends).
-      // A 307, not a 308: it is an alias and the landing page may move again.
-      { source: "/dashboard", destination: "/trends", permanent: false },
+      // Keep dashboard links from sign-in, invites and marketing pointed at the workspace home.
+      { source: "/dashboard", destination: "/overview", permanent: false },
     ];
   },
 };
