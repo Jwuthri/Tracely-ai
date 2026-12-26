@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { getCluster } from "@/app/lib/api";
 import { ClusterActions } from "@/app/components/ClusterActions";
 import { SuggestedEvaluatorCard } from "@/app/components/SuggestedEvaluatorCard";
@@ -95,8 +96,14 @@ export default async function ClusterPage({ params }: { params: Promise<{ cluste
 
       {versions.length > 0 && (
         <section className="reveal card overflow-hidden" style={{ animationDelay: "80ms" }}>
-          <div className="flex items-center justify-between border-b border-line px-4 py-3">
-            <h2 className="text-[13px] font-semibold text-fg">By agent version</h2>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-line px-4 py-3">
+            <h2 className="mr-auto text-[13px] font-semibold text-fg">By agent version</h2>
+            {c.agent_id && versions.filter(v => v.version).length > 1 && (
+              <Link prefetch={false} className="py-1 text-[13px] text-signal hover:underline"
+                href={`/trends?view=compare&mode=versions&days=90&agent=${encodeURIComponent(c.agent_id)}`}>
+                Compare versions →
+              </Link>
+            )}
             {introduced ? (
               <Badge variant="fail">introduced in {introduced}</Badge>
             ) : (

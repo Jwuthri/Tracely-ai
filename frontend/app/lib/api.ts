@@ -503,6 +503,7 @@ export type SuggestedEvaluator = {
 };
 
 export type FailureCluster = {
+  agent_id?: string;
   agent_total?: number; // all matching occurrences for this agent, before the status filter
   id: string;
   agent: string | null;
