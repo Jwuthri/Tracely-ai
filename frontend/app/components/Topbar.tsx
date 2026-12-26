@@ -1,60 +1,74 @@
 "use client";
 
+import clsx from "clsx";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useState } from "react";
 import type { Me } from "@/app/lib/auth/types";
 import { IconChevron, IconSearch } from "./icons";
 import { OnboardingQuest } from "./OnboardingQuest";
 import { MobileNavigation } from "./Sidebar";
 import { ThemePicker } from "./ThemePicker";
+import { currentDestination, type Destination } from "./workspaceNavigation";
 
-const sections: Record<string, string> = {
-  traces: "Traces", cases: "Regression cases", gates: "CI gates",
-  clusters: "Failure clusters", audits: "Audits",
-};
+const views: Record<string, string> = { evals: "Evaluations", replay: "Replay", fleet: "Fleet" };
 
-// Only link to real pages. In particular /settings, /sessions and /audits/:id/runs
-// are route prefixes, not destinations.
-function Breadcrumbs() {
-  const [section, id, child, run] = usePathname().split("/").slice(1);
-  if (!id) return null;
-  const sessions = section === "sessions";
-  const alerts = section === "settings" && id === "alerts" && child;
-  const label = alerts ? "Alerts" : sessions ? "Traces" : sections[section];
-  if (!label) return null;
-  const href = alerts ? "/settings/alerts" : sessions ? "/traces" : "/" + section;
-  const parent = run || (sessions && child);
+function Breadcrumbs({ path, page }: { path: string; page: Destination }) {
+  // Keep the encoded id in links. Only conversations and audits have an intermediate page.
+  const [, section, id, child, run] = path.split("/");
+  const conversation = section === "sessions" && child;
+  const audit = section === "audits" && child === "runs" && run;
+  const parent = conversation ? "Conversation" : audit ? "Audit" : null;
+  const current = conversation ? views[child] : path === "/settings/alerts/new" ? "New alert" : run || child || id;
   return (
     <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2 text-[13px] text-fg-muted">
-      <Link href={href} className="shrink-0 hover:text-fg">{label}</Link>
-      <IconChevron className="h-3 w-3 shrink-0" />
+      <Link href={page.href} className={clsx("max-w-[70%] shrink-0 truncate py-3 hover:text-fg", parent && "max-sm:hidden")}>{page.label}</Link>
       {parent && (
         <>
-          <Link href={`/${section}/${id}`} className="truncate hover:text-fg">{sessions ? "Conversation" : "Audit"}</Link>
-          <IconChevron className="h-3 w-3 shrink-0" />
+          <IconChevron aria-hidden className="hidden h-3 w-3 shrink-0 sm:block" />
+          <Link href={`/${section}/${id}`} className="max-w-[70%] shrink-0 truncate py-3 hover:text-fg">{parent}</Link>
         </>
       )}
-      <span aria-current="page" className="max-w-40 truncate font-mono text-xs text-fg">{run || child || id}</span>
+      <IconChevron aria-hidden className="h-3 w-3 shrink-0" />
+      <span aria-current="page" className="min-w-0 max-w-40 truncate text-fg">{current}</span>
     </nav>
   );
 }
 
 export function Topbar({ me }: { me: Me | null }) {
+  const path = usePathname();
+  const page = currentDestination(path);
+  const detail = page && path !== page.href;
+  const [shortcut, setShortcut] = useState("Ctrl K");
+  useEffect(() => {
+    if (/Mac|iPhone|iPad/.test(navigator.platform)) setShortcut("⌘K");
+  }, []);
+
   return (
-    <header className="group/header sticky top-0 z-20 flex h-14 items-center gap-2 border-b border-line bg-ink/95 px-3 sm:gap-4 sm:px-6 lg:px-8">
+    <header className="sticky top-0 z-20 flex h-14 items-center gap-1 border-b border-line bg-ink/95 px-2 sm:gap-3 sm:px-6 lg:px-8">
       <MobileNavigation me={me} />
-      <Breadcrumbs />
+      {detail ? (
+        <Breadcrumbs path={path} page={page} />
+      ) : (
+        <span className="truncate text-sm font-medium md:hidden">{page?.label ?? "Tracely"}</span>
+      )}
       <button
         aria-label="Search workspace"
+        aria-haspopup="dialog"
         aria-keyshortcuts="Meta+K Control+K"
         onClick={() => window.dispatchEvent(new Event("tracely:cmdk"))}
-        className="flex h-9 shrink-0 items-center gap-2 rounded-md px-2 text-[13px] text-fg-muted transition-colors hover:bg-ink-700 hover:text-fg group-has-[nav]/header:ml-auto"
+        className={clsx(
+          "ml-auto flex h-11 min-w-11 shrink-0 items-center justify-center md:min-w-0 gap-2 rounded-lg px-3 text-[13px] text-fg-muted transition-colors hover:bg-ink-700 hover:text-fg md:h-9",
+          !detail && "md:ml-0 md:w-64 md:border md:border-line md:bg-ink-900",
+        )}
       >
-        <IconSearch className="h-4 w-4" />
-        <span className="max-lg:group-has-[nav]/header:hidden">Search workspace</span>
-        <kbd className="hidden rounded border border-line-bright px-1.5 py-0.5 font-mono text-[10px] sm:inline">⌘K</kbd>
+        <IconSearch aria-hidden className="h-4 w-4" />
+        <span className={detail ? "hidden lg:inline" : "hidden md:inline"}>Search workspace</span>
+        <kbd className={clsx("ml-auto hidden rounded border border-line-bright px-1.5 py-0.5 font-mono text-[10px]", detail ? "lg:inline" : "md:inline")}>
+          {shortcut}
+        </kbd>
       </button>
-      <div className="ml-auto flex shrink-0 items-center gap-2 group-has-[nav]/header:ml-0">
+      <div className={clsx("flex shrink-0 items-center gap-2", !detail && "md:ml-auto")}>
         <OnboardingQuest />
         <ThemePicker />
       </div>
