@@ -3,7 +3,8 @@ import { unstable_rethrow } from "next/navigation";
 import { compactCount } from "@/app/components/ClusterMeter";
 import { IconActivity, IconChevron, IconGate, IconLayers } from "@/app/components/icons";
 import { TimeAgo } from "@/app/components/TimeAgo";
-import { getClusters, getGates, getTrends, type GateRun, type Trends } from "@/app/lib/api";
+import type { Snapshot } from "../settings/ingestion/IngestionPanel";
+import { getJson, getClusters, getGates, getTrends, type GateRun, type Trends } from "@/app/lib/api";
 import { clusterHref, severity, type ClusterQuery } from "@/app/lib/clusterPriority";
 import { calendar, count, dateLabel, percent, tracesLink } from "../trends/series";
 
@@ -23,10 +24,11 @@ function unavailable(error: unknown) {
 
 export default async function OverviewPage() {
   const now = new Date().toISOString();
-  const [trends, clusters, gates] = await Promise.all([
+  const [trends, clusters, gates, ingestion] = await Promise.all([
     getTrends(7).catch(unavailable),
     getClusters(undefined, 3, 0, priority).catch(unavailable),
     getGates(1).catch(unavailable),
+    getJson<Snapshot>("/api/project/ingestion").catch(unavailable),
   ]);
   const missing = [!trends && "trace activity", !clusters && "failure clusters", !gates && "CI gates"]
     .filter((name): name is string => !!name);
@@ -45,7 +47,7 @@ export default async function OverviewPage() {
     <div className="space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
         <h1 className="font-display text-2xl font-bold tracking-tight sm:text-[28px]">Overview</h1>
-        <Link prefetch={false} href="/settings/ingestion" className={link}>Ingestion diagnostics <IconChevron aria-hidden className="h-3.5 w-3.5" /></Link>
+        <Link prefetch={false} href="/settings/ingestion" className={link}><IngestionStatus data={ingestion} /> <IconChevron aria-hidden className="h-3.5 w-3.5" /></Link>
       </header>
 
       {!!missing.length && (
@@ -107,6 +109,16 @@ export default async function OverviewPage() {
       )}
     </div>
   );
+}
+
+function IngestionStatus({ data }: { data: Snapshot | null }) {
+  if (!data?.agents) return "Ingestion status unavailable";
+  const inactive = data.agents.filter(a => a.inactive).length;
+  if (inactive) return <span className="text-warn">{inactive} inactive {inactive === 1 ? "agent" : "agents"}</span>;
+  if (data.errors?.length) return <span className="text-warn">Ingestion errors in the last 24h</span>;
+  const latest = data.agents.reduce<string | null>((last, { last_received_at: at }) =>
+    at && (!last || Date.parse(at) > Date.parse(last)) ? at : last, null);
+  return latest ? <span>Last live trace <TimeAgo ts={latest} /></span> : "Ingestion diagnostics";
 }
 
 function Activity({ trends, days, now }: { trends: Trends; days: Day[]; now: string }) {

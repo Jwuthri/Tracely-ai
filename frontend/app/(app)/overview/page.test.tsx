@@ -23,6 +23,7 @@ function responses(daily: typeof today[], overrides: Record<string, unknown> = {
     },
     "/api/clusters": { items: [], open: 0 },
     "/api/gates": { items: [] },
+    "/api/project/ingestion": { agents: [], errors: [] },
     ...overrides,
   };
   const fetch = vi.fn(async (url: string, _init: RequestInit) => {
@@ -47,13 +48,13 @@ describe("Workspace overview", () => {
     vi.unstubAllGlobals();
   });
 
-  it("uses three scoped requests and links a blocking gate and server-ranked open clusters to their evidence", async () => {
+  it("uses four scoped requests and links a blocking gate and server-ranked open clusters to their evidence", async () => {
     const fetch = responses([today], {
       "/api/clusters": { items: [cluster, { ...cluster, id: "c2", label: "Other", count: 70, severity: "low" }], open: 12 },
       "/api/gates": { items: [gate] },
     });
     render(await OverviewPage());
-    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenCalledTimes(4);
     const paths = fetch.mock.calls.map(([url, init]) => {
       expect(init.cache).toBe("no-store");
       expect(init.headers).toMatchObject({ Authorization: "Bearer test", "X-Tracely-Project": "project-a" });
@@ -62,6 +63,7 @@ describe("Workspace overview", () => {
     expect(paths).toContain("/api/clusters?limit=3&offset=0&sort=severity&direction=desc&open_only=true");
     expect(paths).toContain("/api/gates?limit=1&offset=0");
     expect(paths).toContain("/api/trends?days=7");
+    expect(paths).toContain("/api/project/ingestion");
     const issues = within(screen.getByRole("list")).getAllByRole("link");
     expect(issues.map(el => el.getAttribute("href"))).toEqual(["/gates/g1", "/clusters/c1", "/clusters/c2"]);
     expect(issues[0]).toHaveTextContent("PR #17 · 1 failed case");
@@ -99,6 +101,17 @@ describe("Workspace overview", () => {
     expect(href(/Ingestion diagnostics/)).toBe("/settings/ingestion");
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.queryByText("Investigate")).toBeNull();
+  });
+
+  it.each([
+    [{ agents: [{ inactive: true }], errors: [] }, /1 inactive agent/],
+    [{ agents: [], errors: [{ code: "delivery" }] }, /Ingestion errors in the last 24h/],
+    [{ agents: [{ last_received_at: "2026-01-02T12:15:00Z" }] }, /Last live trace 15m ago/],
+    [503, /Ingestion status unavailable/],
+  ] as const)("links ingestion evidence to diagnostics", async (snapshot, label) => {
+    responses([today], { "/api/project/ingestion": snapshot });
+    render(await OverviewPage());
+    expect(href(label)).toBe("/settings/ingestion");
   });
 
   it("retains available investigations when trace activity is unavailable", async () => {
