@@ -16,6 +16,10 @@ if (typeof window !== "undefined" && KEY && !posthog.__loaded) {
   posthog.init(KEY, {
     api_host: "/ingest",
     ui_host: "https://us.posthog.com",
+    // We don't consume feature flags. Skip /ingest/flags/ at startup and on later
+    // identity changes. Keep remote config enabled for autocapture and replay.
+    advanced_disable_feature_flags_on_first_load: true,
+    advanced_disable_feature_flags: true,
     capture_pageview: false, // captured manually below — app-router navigations aren't page loads
     capture_pageleave: true,
     persistence: "localStorage+cookie",

@@ -20,8 +20,7 @@ jobs:
   backend:
     name: backend · ruff + pytest
     runs-on: ubuntu-latest
-    # A scratch Postgres for the span-store tests (backend/tests/test_span_store_pg.py). They skip
-    # without TRACELY_TEST_PG_URL, so the local suite stays infra-free.
+    # Scratch stores for the span-store tests and the live ingestion timing checks.
     services:
       postgres:
         image: postgres:17
@@ -31,15 +30,20 @@ jobs:
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["16379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 5s --health-retries 20
     env:
       TRACELY_TEST_PG_URL: postgresql://postgres:test@localhost:5432/spans
+      TRACELY_TEST_REDIS_URL: redis://localhost:16379/0
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-          # The runner's default python3 moved to 3.14, which onnxruntime 1.22 has no wheel for —
-          # `uv sync --frozen` failed before a single test ran. Match the Docker image instead.
+          # Match the production Docker image and the dependency audit.
           python-version: "3.12"
       # --frozen installs exactly what uv.lock pins (incl. the tracely-ai[all] provider extras),
       # so CI also catches lock/extra drift — the "transitive-conflict minefield" risk.
@@ -49,9 +53,9 @@ jobs:
       - name: Install (uv sync --frozen --all-packages)
         run: uv sync --frozen --all-packages --all-extras
       - name: Lint (ruff check)
-        run: uv run ruff check .
+        run: uv run --no-sync ruff check .
       - name: Test (pytest)
-        run: uv run pytest -q backend/tests sdk/tests
+        run: uv run --no-sync pytest -q backend/tests sdk/tests
 
   frontend:
     name: frontend · next build
@@ -69,9 +73,9 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
-      # Matches the prod Dockerfile (Dockerfile.railway) — its lockfile is installed non-frozen.
+      # Test the same dependency graph that we audit and ship.
       - name: Install deps
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
       # Vitest unit/component tests (pure trace-table helpers + a TraceTable render guard).
       - name: Test
         run: pnpm test
@@ -120,22 +124,35 @@ jobs:
           cache-to: type=gha,mode=max,scope=frontend
 
   audit:
-    name: deps · security audit (informational)
+    name: deps · security audit
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-      - name: pip-audit (python deps)
-        continue-on-error: true # advisory: surfaces CVEs in transitive deps; doesn't block PRs
+          python-version: "3.12"
+      # Use the same Python and package set as Dockerfile.backend. uv exports the
+      # complete graph, so pip-audit can check the pins without reinstalling them.
+      - name: Audit production Python dependencies
         run: |
-          uv export --frozen --no-emit-workspace --format requirements-txt -o requirements.txt
-          uvx pip-audit -r requirements.txt
+          uv export --frozen --all-packages --no-dev --no-emit-workspace > runtime.txt
+          uvx --python 3.12 pip-audit==2.10.1 --strict --disable-pip --require-hashes -r runtime.txt
+      - name: Audit Python development dependencies and SDK extras
+        run: |
+          uv export --frozen --all-packages --all-extras --no-emit-workspace > workspace.txt
+          uvx --python 3.12 pip-audit==2.10.1 --strict --disable-pip --require-hashes \
+            -r workspace.txt --format json --desc off -o audit.json || {
+            jq '.dependencies[] | select(.vulns | length > 0)' audit.json
+            # LlamaIndex brings Pillow into the SDK test environment. Warn only
+            # for this advisory while unpatched. Broken scans and new findings fail.
+            jq -e '[.dependencies[] | .name as $pkg | .vulns[] | {pkg: $pkg, id, fix_versions}]
+              == [{"pkg":"pillow","id":"CVE-2026-137940","fix_versions":[]}]' audit.json
+            echo "::warning::Pillow CVE-2026-137940 in SDK extras has no patched release yet."
+          }
       - uses: pnpm/action-setup@v4
         with:
           version: 9
       - name: pnpm audit (frontend deps)
-        continue-on-error: true
         working-directory: frontend
         run: pnpm audit --audit-level=high

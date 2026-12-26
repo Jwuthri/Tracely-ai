@@ -8,13 +8,11 @@ WORKDIR /app/frontend
 
 # deps first for layer caching
 COPY frontend/package.json frontend/pnpm-lock.yaml ./
-RUN pnpm install --no-frozen-lockfile
+RUN pnpm install --frozen-lockfile
 
 # app source (node_modules/.next excluded by the root .dockerignore)
 COPY frontend/ ./
-# frontend/pnpm-workspace.yaml holds only `allowBuilds` (no `packages`), which pnpm rejects in a
-# single-package build — the local Dockerfile drops it via frontend/.dockerignore; do the same here
-# (our build context is the repo root, so that .dockerignore doesn't apply).
+# Keep the same single-package pnpm 9 setup used during the install.
 RUN rm -f pnpm-workspace.yaml
 
 # NEXT_PUBLIC_* are inlined into the CLIENT bundle at build time, so they must be present during

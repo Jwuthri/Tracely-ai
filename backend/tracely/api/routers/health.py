@@ -40,6 +40,8 @@ async def queue_health() -> JSONResponse:
             "unacked": snap.unacked,
             "last_task_age_s": snap.last_task_age_s,
             "last_trace_age_s": snap.last_trace_age_s,
+            "last_accept_age_s": snap.last_accept_age_s,
+            "ingestion_status": snap.ingestion_status,
             "beat_age_s": snap.beat_age_s,
         },
     )

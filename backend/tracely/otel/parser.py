@@ -15,6 +15,35 @@ from tracely.otel.span_mapper import _map_span
 from tracely.otel.tool_enrichment import _enrich_tool_io
 
 
+def has_live_spans(req: ExportTraceServiceRequest) -> bool:
+    """Check only routing tags at the edge. Leave expensive span mapping to the worker.
+
+    Match the first-trace milestone: one sample tag marks its entire trace, even when
+    an untagged span arrives first. A separate live trace in the batch still counts.
+    """
+    keys = {"tracely.internal.kind", "tracely.sample", "tracely.env"}
+    candidates: set[bytes] = set()
+    samples: set[bytes] = set()
+    for rs in req.resource_spans:
+        resource = _attrs([kv for kv in rs.resource.attributes if kv.key in keys])
+        for ss in rs.scope_spans:
+            for span in ss.spans:
+                if not span.trace_id or not span.span_id:
+                    continue
+                tags = resource | _attrs([kv for kv in span.attributes if kv.key in keys])
+                if tags.get("tracely.internal.kind"):
+                    continue
+                if (
+                    ss.scope.name == "tracely.simulation"
+                    or tags.get("tracely.env") in ("demo", "sample")
+                    or str(tags.get("tracely.sample", "")).lower() in ("true", "1")
+                ):
+                    samples.add(span.trace_id)
+                else:
+                    candidates.add(span.trace_id)
+    return bool(candidates - samples)
+
+
 def events_from_request(
     req: ExportTraceServiceRequest, project_id: str
 ) -> list[dict[str, Any]]:

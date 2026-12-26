@@ -920,8 +920,7 @@ async def trace_failure_totals(
 # ── ops ───────────────────────────────────────────────────────────────────────
 
 
-async def store_health() -> tuple[object, float | None]:
-    """`(newest span time, disk free %)` for the self-check. Postgres cannot see its filesystem
-    from SQL, so the disk half is None here (the verdict is skipped, as when the store is down)."""
-    rows = await aquery_rows("SELECT max(ts_max) FROM traces")
-    return (rows[0][0] if rows else None), None
+async def store_health() -> float | None:
+    """Check span reads. Postgres cannot report filesystem free space from SQL."""
+    await aquery_rows("SELECT 1 FROM events LIMIT 1")
+    return None

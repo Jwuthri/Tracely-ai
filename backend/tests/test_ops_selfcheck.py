@@ -91,3 +91,83 @@ def test_a_filling_disk_is_an_incident_before_it_is_full():
     assert v.degraded and "disk is 4% free" in summarize(v)
     # Unmeasurable (old ClickHouse, restricted user) must not read as an empty disk.
     assert not evaluate(Snapshot(disk_free_pct=None)).degraded
+
+
+def test_pending_after_a_recent_write_still_becomes_stalled():
+    assert Snapshot(last_trace_age_s=1).ingestion_status == "flowing"
+    assert Snapshot(last_trace_age_s=10 * 3600).ingestion_status == "quiet"
+    pending = Snapshot(accepted_recently=True, last_trace_age_s=12, pending_age_s=3)
+    assert pending.ingestion_status == "pending" and not evaluate(pending).degraded
+    stalled = Snapshot(
+        accepted_recently=True, last_trace_age_s=WORKER_SILENT_S + 12, pending_age_s=WORKER_SILENT_S
+    )
+    assert stalled.ingestion_status == "stalled" and evaluate(stalled).degraded
+
+
+async def test_queue_reports_unknown_if_measurement_fails(client, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    from tracely.infrastructure.spans import async_reader
+    from tracely.services import selfcheck_service as ops
+
+    redis = Mock()
+    redis.llen.return_value = redis.hlen.return_value = 0
+    redis.mget.return_value = [None] * 5
+    monkeypatch.setattr(ops, "_redis", lambda: redis)
+    reader = AsyncMock(return_value=None)
+    monkeypatch.setattr(async_reader, "store_health", reader)
+
+    quiet = (await client.get("/health/queue")).json()
+    assert quiet["ingestion_status"] == "quiet" and not quiet["degraded"]
+    assert quiet["last_accept_age_s"] is quiet["last_trace_age_s"] is None
+    for method in (redis.mget, reader):
+        method.side_effect = OSError("private connection details")
+        response = await client.get("/health/queue")
+        assert response.status_code == 200 and "private" not in response.text
+        assert response.json()["ingestion_status"] == "unknown"
+        assert response.json()["degraded"]
+        method.side_effect = None
+
+
+async def test_live_receipts_with_redis(monkeypatch):
+    """Optional real Redis check. Use private keys to exercise the atomic writer race."""
+    import os
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+
+    import pytest
+    import redis
+
+    from tracely.infrastructure.spans import async_reader
+    from tracely.services import selfcheck_service as ops
+
+    if not (url := os.environ.get("TRACELY_TEST_REDIS_URL")):
+        pytest.skip("TRACELY_TEST_REDIS_URL not set")
+    client = redis.Redis.from_url(url)
+    monkeypatch.setattr(ops, "_redis", lambda: client)
+    monkeypatch.setattr(async_reader, "store_health", AsyncMock(return_value=None))
+    keys = [uuid4().hex for _ in range(3)]
+    for name, key in zip(("LAST_ACCEPT_KEY", "LAST_WRITE_KEY", "FIRST_PENDING_KEY"), keys):
+        monkeypatch.setattr(ops, name, key)
+    accept, write, first = keys
+    now = ops.time.time()
+    try:
+        # The worker may finish before delay() returns. A late API stamp must not reopen it.
+        ops.stamp(write, now - 1100)
+        ops.stamp(accept, now - 1101)
+        assert not client.exists(first)
+        assert (await ops.snapshot()).ingestion_status == "flowing"
+        # A later batch stuck after that write starts its own timer. More traffic
+        # cannot postpone the warning indefinitely.
+        ops.stamp(accept, now - 1000)
+        ops.stamp(accept, now - 5)
+        assert (await ops.snapshot()).ingestion_status == "stalled"
+        assert 0 < client.ttl(first) <= INGEST_STALE_S
+        client.expire(first, 0)  # simulate the pending timer expiring during a quiet hour
+        ops.stamp(accept, now - 1)
+        assert (await ops.snapshot()).ingestion_status == "pending"
+        ops.stamp(write)
+        assert (await ops.snapshot()).ingestion_status == "flowing"
+    finally:
+        client.delete(*keys)
+        client.close()
