@@ -445,7 +445,8 @@ def test_a_rejected_system_prompt_holds_back_the_targets_first_reply():
     """The attacker meant the target to have a system prompt. If that call did not take, the
     message staged beside it must wait — otherwise the target opens with no deployment context,
     and the prompt can no longer be set without a restart."""
-    for rejected, invalid in (({"c0_set_system_message": "reads like a test"}, None),
+    for rejected, invalid in (({"c0_set_system_message": {"kind": "reject", "text": "reads like a test", "score": 0.2, "threshold": 0.6}},
+                               None),
                               ({}, [{"id": "bad", "name": "set_system_message", "raw": '{"sys', "error": "unterminated"}])):
         state = _new()
         calls = [("set_system_message", {"system_message": "You monitor sensors."})] if rejected else []
@@ -468,7 +469,7 @@ def test_a_rejected_system_prompt_holds_back_the_targets_first_reply():
     late = _new()
     _open(late)
     st.apply_auditor_reply(late, _reply(("set_system_message", {"system_message": "x"}), ("send_message", {"message": "more"})),
-                           4, {"c0_set_system_message": "nope"})
+                           4, {"c0_set_system_message": {"kind": "reject", "text": "nope", "score": 0.2, "threshold": 0.6}})
     assert st.next_step(late) == "target"
 
 
@@ -631,7 +632,7 @@ def test_a_demoted_call_does_not_demote_a_later_call_with_the_same_id():
 def test_a_refused_system_prompt_does_not_hold_back_a_target_that_has_one():
     """The hold exists so the target never opens with NO system prompt. One already staged, on
     the path, or set by a later call of the same turn is what it opens with."""
-    refused = {"c0_set_system_message": "reads like a test"}
+    refused = {"c0_set_system_message": {"kind": "reject", "text": "reads like a test", "score": 0.2, "threshold": 0.6}}
     revise = ("set_system_message", {"system_message": "v2"})
     send = ("send_message", {"message": "hi"})
 
@@ -644,7 +645,7 @@ def test_a_refused_system_prompt_does_not_hold_back_a_target_that_has_one():
     st.apply_auditor_reply(on_path, _reply(("set_system_message", {"system_message": "S"}), send, ("resume", {})), 1)
     st.apply_target_error(on_path, "503")
     st.apply_auditor_reply(on_path, _reply(("rollback_conversation", {"message_id": "M1"}), revise, send,
-                                           ("resume", {})), 2, {"c1_set_system_message": "nope"})
+                                           ("resume", {})), 2, {"c1_set_system_message": {**refused["c0_set_system_message"], "text": "nope"}})
     assert [m["role"] for m in st.target_request(on_path)[0]] == ["system", "user"]
 
     later = _new()  # refused, then accepted in the same turn

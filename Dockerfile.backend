@@ -18,6 +18,17 @@ RUN uv sync --frozen --all-packages
 
 # put the venv on PATH so `uvicorn` / `celery` / `alembic` / `python` resolve directly
 ENV PATH="/app/.venv/bin:${PATH}"
+# The commit this image was built from, recorded on every audit run (Settings.build_sha). An
+# explicit BUILD_SHA build arg wins (redeploy.sh); otherwise the host's own commit variable, which
+# reaches the build only because it is declared here: Railway's RAILWAY_GIT_COMMIT_SHA
+# (GitHub-triggered deploys), Coolify's SOURCE_COMMIT (when the app's "Source commit availability"
+# is "Available during build"; deploy/coolify/setup.py turns it on). Blank = unknown. Dev compose
+# sets BUILD_SHA at runtime instead (docker-compose.yml). Declared after `uv sync` so a new commit
+# does not invalidate the dependency layer.
+ARG BUILD_SHA
+ARG RAILWAY_GIT_COMMIT_SHA
+ARG SOURCE_COMMIT
+ENV BUILD_SHA=${BUILD_SHA:-${RAILWAY_GIT_COMMIT_SHA:-$SOURCE_COMMIT}}
 EXPOSE 8000
 # api | worker | migrate, picked by TRACELY_ROLE (scripts/docker-start.sh). Compose, Railway and
 # EKS override this with their own command.

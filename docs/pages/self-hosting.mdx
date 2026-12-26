@@ -97,3 +97,33 @@ the production-hardening runbook (auth guards, backups, post-deploy verification
   OpenRouter key**), encrypted with your `SECRETS_ENCRYPTION_KEY`. No key = structural checks
   still run; the LLM judges, failure analysis and summaries switch off gracefully.
 </Callout>
+
+## Audit workers
+
+An audit advances as a chain of short ticks on the Celery worker. The default worker
+(`--pool=solo --concurrency=1`) runs one tick at a time, between ingestion tasks, so a run's
+rollouts take turns. To run them side by side, give audits a queue and a worker of their own:
+
+```bash
+# On the API, every worker and beat: where audit ticks and scans are sent.
+AUDIT_QUEUE=audits
+# A second worker that drains only that queue. No --beat: run exactly one beat.
+celery -A tracely_workers.worker worker -Q audits --pool=threads --concurrency=8 --loglevel=info
+```
+
+The existing worker keeps draining `CELERY_QUEUE` (ingestion and everything else). Left blank,
+`AUDIT_QUEUE` is `CELERY_QUEUE`, and nothing changes.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `AUDIT_MAX_PARALLEL` | `8` | Most rollouts of one run in flight at once. The audit worker needs at least this much concurrency per run you want at full speed. Without `AUDIT_QUEUE`, a run starts no more tick chains than the shared worker runs at once (one on the solo pool), so audits never queue up in front of ingestion. |
+| `LLM_CONCURRENCY_ENABLED` | `true` | Bounds in-flight model calls per (API key, model) across every worker and every run, through Redis. The limit starts at `LLM_CONCURRENCY_INITIAL` (20) and moves between `LLM_CONCURRENCY_MIN` (10) and `LLM_CONCURRENCY_MAX` (100): down on a 429, up after a busy run of clean calls. A run claims fewer rollouts when the limit has less room than four calls per rollout (a rollout asks four judges at once), and never more than a judge model's whole limit fits at four calls each. |
+
+**Pool.** `threads` runs every slot in one process; `prefork` gives each slot its own process.
+Either works for audits, which spend their time waiting on model calls.
+
+**Database connections.** Each worker process has a sync pool of 5 connections plus 5 overflow
+(`backend/tracely/infrastructure/db/engine.py`). A tick holds one only while it reads or writes,
+not during a model call. With `threads`, keep `--concurrency` at 10 or below so no tick waits for a
+connection; with `prefork`, every process has its own pool. Size Postgres `max_connections` for
+the total: 10 per worker process, plus the API's.

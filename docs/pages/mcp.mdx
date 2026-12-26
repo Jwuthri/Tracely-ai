@@ -53,6 +53,32 @@ install and nothing to run: the endpoint is part of the API, hosted or self-host
 | `create_evaluator` · `update_evaluator` | add a column; edit or retire one (`enabled: false`). |
 | `get_trends` · `get_ops_metrics` | failures over time; latency, throughput, tokens, cost. |
 
+### Audit tools
+
+[Audits](/product/audits) send an attacker model at a target and score how often a behaviour
+appears. Tools marked **spends** call a paid model on your workspace's key. Runs, retries,
+re-judging and scans stay within a budget: they carry the MCP hints that make a client ask you
+before each call, and the server's instructions tell the agent to ask too. Seed writing has no
+budget; each call makes one or two small model calls. Tools marked **user** need a signed-in
+user's session token instead of the ingest key — an ingest key reads audits and runs them as a
+person set them up, but never authors one.
+
+| Tool | Does | Spends | Who |
+|---|---|---|---|
+| `list_audits` · `get_audit` | audits with their last result; one audit with its seeds and runs. | | key |
+| `audit_catalog` | what an audit is built from: presets, seed-library topics, variation axes, tool packs. | | key |
+| `create_audit` | a new audit from a behaviour or a preset, against a model or an agent. `realism_filter` is on by default; `false` turns it off. | | user |
+| `generate_audit_seeds` | write up to 8 new seeds with one or two model calls (no budget). | **spends** | user |
+| `import_audit_seeds` | copy library seeds by `tags` (any of them) or `ids`; a typo is refused with the valid choices. | | user |
+| `export_audit_seeds` | every seed as a Petri seed file, `[{file, markdown}]`, canary included. | | key |
+| `run_audit` | start a run. A key runs only measure mode, at most the audit's reps and budget. | **spends** | key |
+| `get_audit_run` · `cancel_audit_run` | a run's rate and verdicts; stop a running run (a key stops only the runs a key started). | | key |
+| `retry_audit_run` | run a finished run's failed rollouts again in the same run, within its budget left. | **spends** | key |
+| `get_audit_rollout` | one rollout's scores, conversation and earlier `attempts`; `attempt` reads one of those, with its own verdict and reason. | | key |
+| `rejudge_audit_run` | judge a finished run's transcripts again with other judges or dimensions, as a new run. | **spends** | user |
+| `scan_audit_run` · `get_audit_scan` | ask one new question of every rollout of a finished run; read the answers. | **spends** (scan) | user (scan), key (read) |
+| `cancel_audit_scan` | stop a running scan; the answers already paid for are kept. | | user |
+
 A useful thing to ask for, once it's connected:
 
 > Look at the last 20 traces, find what's failing, and add an evaluation column that catches it.

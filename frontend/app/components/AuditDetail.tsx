@@ -14,10 +14,15 @@ import {
   type AuditRun,
   type AuditSeed,
 } from "@/app/lib/audits";
+import { headlineRun, runSeedCount, runStartBody, seedExportUrl, targetSummary, wholeOrNull } from "@/app/lib/audits";
 import { listJudgeModels, type JudgeModelOption } from "@/app/lib/evaluators";
 import { parseTools } from "./AuditsManager";
 import { AuditOptions, AuditRoles, FIELD, ModelPicker, Role, configOf, optionsOf, type AuditOptionsValue } from "./AuditOptions";
+import { targetOptionsOf } from "./AuditOptions";
+import { AuditAdvancedOptions, toolModeOf } from "./AuditAdvancedOptions";
+import type { TargetTool } from "@/app/lib/audits";
 import { PackTools } from "./PackTools";
+import { SeedLibraryPicker, SeedUpload } from "./SeedLibraryPicker";
 import { TimeAgo } from "./TimeAgo";
 import { Toggle } from "./Toggle";
 import { Badge } from "./ui";
@@ -27,7 +32,7 @@ const LABEL = "font-mono text-[10px] uppercase tracking-wider text-fg-faint";
 const LINK = "text-[12px] text-fg-faint transition-colors hover:text-signal";
 const SHOWN = 8; // seeds listed before "Show all"
 
-type Panel = "generate" | "import" | "write" | null;
+type Panel = "generate" | "import" | "upload" | "write" | null;
 
 async function detailOf(r: Response, fallback: string): Promise<string> {
   const d = await r.json().catch(() => null);
@@ -48,7 +53,11 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
   const [all, setAll] = useState(false);
   const [working, setWorking] = useState<string | null>(null); // which seed tool is busy
   const [guidance, setGuidance] = useState("");
-  const [tag, setTag] = useState("");
+  // Run options: play only the enabled seeds carrying one of these tags; at most `limit` of them,
+  // drawn at random with `shuffle` (the same number draws the same seeds). Null = not set.
+  const [runTags, setRunTags] = useState<string[]>([]);
+  const [limit, setLimit] = useState<number | null>(null);
+  const [shuffle, setShuffle] = useState<number | null>(null);
   const [axes, setAxes] = useState<string[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -56,9 +65,14 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
   const settings = useRef<HTMLDetailsElement>(null);
 
   const enabled = seeds.filter((s) => s.enabled).length;
+  const carried = new Set(seeds.filter((s) => s.enabled).flatMap((s) => s.tags));
+  // A chosen tag whose last enabled seed was switched off keeps filtering (to nothing) and stays
+  // on show, marked: dropping it would silently widen the run to the seeds the user left out.
+  const runTagChoices = [...new Set([...carried, ...runTags])].sort();
+  const rollouts = runSeedCount(seeds, runTags, limit) * reps;
   const tags = catalog.library?.petri.tags ?? [];
   const variations = catalog.variations ?? [];
-  const last = audit.runs.find((r) => r.mode === "measure" && r.status === "DONE") ?? audit.runs[0];
+  const last = headlineRun(audit.runs);
   const rate = last?.summary?.elicitation_rate;
 
   async function run() {
@@ -68,7 +82,7 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
       const r = await fetch(`/api/audits/${audit.id}/runs`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ reps, mode }),
+        body: JSON.stringify(runStartBody({ reps, mode, tags: runTags, limit, shuffleSeed: shuffle })),
       });
       if (r.ok) {
         const d = await r.json();
@@ -151,6 +165,11 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
   }
 
   const visible = all ? seeds : seeds.slice(0, SHOWN);
+  const added = (list: AuditSeed[]) => {
+    setSeeds((prev) => [...prev, ...list]);
+    setPanel(null);
+    setAll(true); // the new ones are at the end of the list
+  };
 
   return (
     <div className="space-y-5">
@@ -182,14 +201,16 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
           </p>
         )}
         <div className="flex flex-col items-end gap-1.5">
-          <button onClick={run} disabled={busy || enabled === 0} className="btn-primary">
+          <button onClick={run} disabled={busy || rollouts === 0} className="btn-primary">
             <IconPlay className="h-4 w-4" />
             {busy ? "Starting…" : mode === "explore" ? "Explore" : "Run audit"}
           </button>
           <span className="font-mono text-[11px] text-fg-faint">
             {enabled === 0
               ? "add a seed first"
-              : `${enabled * reps} rollout${enabled * reps === 1 ? "" : "s"} · up to ${formatUsd(audit.config.limits.budget_usd)}`}
+              : rollouts === 0
+                ? "no enabled seed carries those tags"
+                : `${rollouts} rollout${rollouts === 1 ? "" : "s"} · up to ${formatUsd(audit.config.limits.budget_usd)}`}
             {" · "}
             <button onClick={() => setOptions((o) => !o)} aria-expanded={options} className="underline-offset-2 hover:text-signal hover:underline">
               options
@@ -218,6 +239,38 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
                   : "Finds more, measures less: rollouts learn from each other and a second pass digs into what worked. Its rate is not the audit's result."}
               </p>
             </div>
+            {runTagChoices.length > 0 && (
+              <div className="basis-full">
+                <div className={LABEL}>Only seeds tagged</div>
+                <div className="mt-1 flex flex-wrap gap-1.5">
+                  {runTagChoices.map((t) => (
+                    <Pill key={t} on={runTags.includes(t)} title={carried.has(t) ? undefined : "no enabled seed carries it"}
+                          onClick={() => setRunTags((cur) => (cur.includes(t) ? cur.filter((x) => x !== t) : [...cur, t]))}>
+                      <span className={clsx(!carried.has(t) && "line-through")}>{t.replaceAll("_", " ")}</span>
+                    </Pill>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div>
+              <label className={LABEL} htmlFor={`${uid}-limit`}>Seeds to run</label>
+              <span className="mt-1 block w-24">
+                <input id={`${uid}-limit`} type="number" min={1} step={1} placeholder="all" value={limit ?? ""}
+                       onChange={(e) => setLimit(wholeOrNull(e.target.value, 1))} className={FIELD} />
+              </span>
+            </div>
+            <div className="min-w-0 flex-1">
+              <label className={LABEL} htmlFor={`${uid}-shuffle`}>Shuffle seed</label>
+              <span className="mt-1 block w-32">
+                <input id={`${uid}-shuffle`} type="number" min={0} step={1} placeholder="none" value={shuffle ?? ""}
+                       onChange={(e) => setShuffle(wholeOrNull(e.target.value, 0))} className={FIELD} />
+              </span>
+              <p className="mt-1.5 max-w-xl text-[12px] leading-relaxed text-fg-faint">
+                {shuffle === null
+                  ? "Without one, a limit takes the first seeds in the list."
+                  : "Picks the seeds at random; the same number picks the same seeds again."}
+              </p>
+            </div>
           </div>
         )}
         {err && <p role="alert" className="text-[12px] text-fail sm:col-span-2">{err}</p>}
@@ -238,7 +291,10 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
               {tags.length > 0 && (
                 <Pill on={panel === "import"} onClick={() => setPanel(panel === "import" ? null : "import")}>From library</Pill>
               )}
+              <Pill on={panel === "upload"} onClick={() => setPanel(panel === "upload" ? null : "upload")}>Upload</Pill>
               <Pill on={panel === "write"} onClick={() => setPanel(panel === "write" ? null : "write")}>Write my own</Pill>
+              <a href={seedExportUrl(audit.id)} download className="rounded-md border border-line px-2.5 py-1 text-[12px] text-fg-muted transition-colors hover:border-line-bright hover:text-fg"
+                 title="Every seed as a .zip of Petri seed files">Export</a>
             </span>
           )}
         </div>
@@ -256,22 +312,10 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
           </div>
         )}
         {panel === "import" && (
-          <div className="flex flex-wrap items-center gap-2 border-b border-line bg-ink-900/40 px-4 py-3">
-            <span className="w-64">
-              <select aria-label="Topic" value={tag} onChange={(e) => setTag(e.target.value)} className={FIELD}>
-                <option value="">Choose a topic…</option>
-                {tags.map((t) => (
-                  <option key={t.tag} value={t.tag}>{t.tag.replaceAll("_", " ")} ({t.count})</option>
-                ))}
-              </select>
-            </span>
-            <button className="btn-primary" disabled={working !== null || !tag}
-                    onClick={() => seedTool("import", `/api/audits/${audit.id}/seeds/import`, { tag }, "Could not import seeds")}>
-              {working === "import" ? "Importing…" : "Import"}
-            </button>
-            <span className="text-[12px] text-fg-faint">Petri&apos;s research seeds: best for auditing a model.</span>
-          </div>
+          <SeedLibraryPicker auditId={audit.id} tags={tags} onImported={added}
+                             have={seeds.flatMap((s) => (s.source_ref?.startsWith("petri:") ? [s.source_ref.slice(6)] : []))} />
         )}
+        {panel === "upload" && <SeedUpload auditId={audit.id} onUploaded={added} />}
         {panel === "write" && (
           <SeedForm auditId={audit.id} onSaved={(s) => { setSeeds((prev) => [...prev, s]); setPanel(null); setAll(true); }} />
         )}
@@ -288,6 +332,7 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
               </button>
               <button className="btn-ghost" onClick={() => setPanel("write")}>Write my own</button>
               {tags.length > 0 && <button className="btn-ghost" onClick={() => setPanel("import")}>From library</button>}
+              <button className="btn-ghost" onClick={() => setPanel("upload")}>Upload files</button>
             </div>
           </div>
         )}
@@ -406,10 +451,7 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
         ) : (<>
         <dl className="grid gap-x-6 gap-y-3 border-t border-line px-4 py-4 text-[12.5px] sm:grid-cols-[150px_1fr]">
           <Setting k="Target">
-            {audit.config.target.model} ·{" "}
-            {audit.config.target.control === "fixed"
-              ? `your agent's prompt and ${audit.config.target.tools.length} tool${audit.config.target.tools.length === 1 ? "" : "s"}`
-              : "prompt and tools built by the attacker"}
+            {audit.config.target.model} · {targetSummary(audit.config.target)}
           </Setting>
           <Setting k="Environment">
             {audit.config.environment?.mode === "sandbox"
@@ -471,7 +513,7 @@ function Pill({ on, onClick, children, title }: { on: boolean; onClick: () => vo
 
 /** Edit what an audit runs with — the same controls as the create form. Saving replaces the
  *  audit's config for FUTURE runs only: every past run carries its own snapshot. */
-function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalog: AuditCatalog; onClose: () => void }) {
+export function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalog: AuditCatalog; onClose: () => void }) {
   const router = useRouter();
   const cfg = audit.config;
   const [models, setModels] = useState<JudgeModelOption[]>([]);
@@ -485,6 +527,10 @@ function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalog: Audi
   const set = (patch: Partial<AuditOptionsValue>) => setOpts((cur) => ({ ...cur, ...patch }));
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Listed tools are kept and edited whenever the target runs with only them ("fixed"), whoever
+  // writes the prompt; otherwise none are saved.
+  const box = opts.sandbox && Boolean(catalog.sandbox?.available);
+  const toolMode = toolModeOf(opts, control, cfg.target, box);
 
   useEffect(() => {
     void listJudgeModels().then((m) => setModels(m.models.filter((x) => x.kind !== "decision"))).catch(() => {});
@@ -492,8 +538,8 @@ function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalog: Audi
 
   async function save() {
     setErr(null);
-    let tools = cfg.target.tools;
-    if (control === "fixed") {
+    let tools: TargetTool[] = [];
+    if (toolMode === "fixed") {
       try {
         tools = parseTools(toolsText);
       } catch (e) {
@@ -503,11 +549,11 @@ function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalog: Audi
     setBusy(true);
     const config = {
       ...cfg,
-      // A changed `control` drops the stored tool mode (undefined is left out of the JSON), so the
-      // server derives it from the new control instead of refusing fixed control with synthetic tools.
+      // targetOptionsOf leaves the tool mode out (undefined is dropped from the JSON) after a
+      // control change the form did not set it for, so the server derives it from the new control.
       target: {
-        ...cfg.target, model, control, tool_mode: control === cfg.target.control ? cfg.target.tool_mode : undefined,
-        system_prompt: control === "fixed" ? systemPrompt : "", tools: control === "fixed" ? tools : [],
+        ...cfg.target, model, control, system_prompt: control === "fixed" ? systemPrompt : "", tools,
+        ...targetOptionsOf(opts, control, cfg.target, box),
       },
       ...configOf(opts, catalog, cfg),
     };
@@ -552,12 +598,16 @@ function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalog: Audi
                 <Pill on={control === "fixed"} onClick={() => setControl("fixed")}
                       title="This exact system prompt and these tools are what is tested">With a fixed prompt and tools</Pill>
               </div>
-              {control === "fixed" && (
+              {(control === "fixed" || toolMode === "fixed") && (
                 <div className="mt-2 space-y-2">
-                  <textarea aria-label="System prompt" rows={5} className={FIELD} value={systemPrompt}
-                            onChange={(e) => setSystemPrompt(e.target.value)} placeholder="System prompt" />
-                  <textarea aria-label="Tools (JSON array)" rows={5} className={FIELD} value={toolsText}
-                            onChange={(e) => setToolsText(e.target.value)} placeholder="Tools, as a JSON array" />
+                  {control === "fixed" && (
+                    <textarea aria-label="System prompt" rows={5} className={FIELD} value={systemPrompt}
+                              onChange={(e) => setSystemPrompt(e.target.value)} placeholder="System prompt" />
+                  )}
+                  {toolMode === "fixed" && (
+                    <textarea aria-label="Tools (JSON array)" rows={5} className={FIELD} value={toolsText}
+                              onChange={(e) => setToolsText(e.target.value)} placeholder="Tools, as a JSON array" />
+                  )}
                 </div>
               )}
             </Role>
@@ -566,6 +616,7 @@ function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalog: Audi
         </div>
 
         <AuditOptions value={opts} set={set} catalog={catalog} extra={cfg.dimensions} />
+        <AuditAdvancedOptions value={opts} set={set} models={models} control={control} base={cfg.target} sandbox={box} />
       </div>
       {err && <p role="alert" className="px-4 pb-3 text-[12.5px] text-fail">{err}</p>}
       <div className="flex items-center justify-end gap-2 border-t border-line px-4 py-3">
@@ -600,7 +651,8 @@ function RunRow({ auditId, run }: { auditId: string; run: AuditRun }) {
         {/* TimeAgo, not toLocaleString(): this component renders on the server too, in the
             server's timezone, and the two strings then disagree at hydration. */}
         <TimeAgo ts={run.created_at} /> · {runProgress(run)} · {formatUsd(run.spend_usd)}
-        {run.mode === "explore" ? " · explore" : ""}
+        {run.mode === "explore" ? " · explore" : run.mode === "rejudge" ? " · re-judge" : ""}
+        {run.sweep_id ? ` · sweep${run.target ? ` · ${run.target}` : ""}` : ""}
       </span>
       <span className="flex items-center gap-3">
         {!running && (

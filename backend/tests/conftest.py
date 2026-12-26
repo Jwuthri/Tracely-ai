@@ -45,6 +45,9 @@ os.environ["STRIPE_PRICE_PRO"] = ""
 # Same reasoning, one level up: billing must be OFF unless a test turns it on. A `.env` with
 # BILLING_ENABLED=true would silently quota-gate every ingest test.
 os.environ["BILLING_ENABLED"] = "false"
+# The shared LLM limiter is on by default and lives in Redis, which CI does not run. Tests that
+# exercise it turn it on themselves, with a fake Redis.
+os.environ["LLM_CONCURRENCY_ENABLED"] = "false"
 
 import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402

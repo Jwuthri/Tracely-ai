@@ -20,7 +20,7 @@ if grep -q '?ref=' "$OVERLAY/kustomization.yaml"; then
 fi
 
 docker buildx build --platform "${PLATFORM:-linux/arm64}" -f Dockerfile.backend \
-  -t "$REG/tracely-backend:$TAG" --push .
+  --build-arg BUILD_SHA="$(git rev-parse HEAD)" -t "$REG/tracely-backend:$TAG" --push .
 docker buildx build --platform "${PLATFORM:-linux/arm64}" -f frontend/Dockerfile.railway \
   --build-arg NEXT_PUBLIC_AUTH_MODE=local --build-arg NEXT_PUBLIC_TRACELY_PUBLIC_API="${PUBLIC_API:-}" \
   -t "$REG/tracely-frontend:$TAG" --push .

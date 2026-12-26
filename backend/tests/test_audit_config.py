@@ -220,9 +220,9 @@ def test_limits_bounded_by_the_server_are_read_at_validation_time(monkeypatch: p
     monkeypatch.setattr(settings, "audit_rollout_timeout_s", 300)
     monkeypatch.setattr(settings, "audit_max_output_tokens", 1000)
     with pytest.raises(ValueError, match="limits.rollout_timeout_s: .*at most 300"):
-        normalize(_cfg(limits={"rollout_timeout_s": 301}))
+        normalize(_cfg(limits={"rollout_timeout_s": 301}), strict=True)
     with pytest.raises(ValueError, match="judge_max_tokens: .*at most 1000"):
-        normalize(_cfg(judge_max_tokens=1001))
+        normalize(_cfg(judge_max_tokens=1001), strict=True)
     cfg = normalize(_cfg(limits={"rollout_timeout_s": 300}, judge_max_tokens=1000))
     assert (cfg["limits"]["rollout_timeout_s"], cfg["judge_max_tokens"]) == (300, 1000)
 
@@ -238,6 +238,6 @@ def test_a_call_timeout_must_fit_in_the_rollout_lease(side: str, monkeypatch: py
     section = (lambda t: {"target": {"model": MODEL, "timeout_s": t}}) if side == "target" else (
         lambda t: {"attacker": {"timeout_s": t}})
     with pytest.raises(ValueError, match=rf"{side}\.timeout_s: .*at most 210 seconds"):
-        normalize(_cfg(**section(211)))
+        normalize(_cfg(**section(211)), strict=True)
     assert normalize(_cfg(**section(210)))[side]["timeout_s"] == 210
     assert provider._chat_timeout(4096, 210) == 210
