@@ -32,6 +32,23 @@ The first three fire right away. The rate triggers are checked every five minute
 
 **Rate limit** caps how often the alert can fire. It doesn't merge events: a second failure inside the window sends nothing.
 
+## Agent health and recovery
+
+Select **An agent went quiet** or **Agent performance changed**, then choose one agent on the **When** node. The worker checks these rules every five minutes.
+
+| Trigger | Measurement |
+|---|---|
+| Agent stopped sending traces | Minutes since the last live trace reached Tracely across all environments. Monitoring starts with the first retained live receipt. |
+| Agent latency increased | Percentage increase in p95 latency for production traces. |
+| Agent cost increased | Percentage increase in mean cost per fully priced production trace. |
+| Agent failure rate increased | Percentage point increase among production traces graded by non-advisory evaluators. A move from 2% to 12% is a 10-point increase. |
+
+Spike rules compare the current window to the immediately preceding window of the same length. A 60-minute rule needs enough eligible traces in **both** hours. Set **Min samples** to at least 5. Cost and latency comparisons require a positive baseline. Sample data, simulations and internal health checks are excluded.
+
+The flow runs once when the incident opens and once when the agent recovers. This replaces the rate limit for these four triggers. A sustained spike keeps its original baseline until the metric returns within the limit. Missing data cannot close an incident. Disabling the rule or changing its agent or condition resets it.
+
+Use `{{ alert.state }}` in Slack, email or webhook steps to distinguish `firing`, `recovered` and `test`. Include `{{ alert.summary }}` and `{{ alert.url }}` for the measured value and a link to investigate. For spikes, `{{ metric.baseline }}` is the pre-incident value. A test sends the latest summary without changing incident state.
+
 ## What happens
 
 Drag from one node to the next to connect steps. They run in order, and a step that isn't connected doesn't run.

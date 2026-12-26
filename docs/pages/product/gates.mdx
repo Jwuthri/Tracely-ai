@@ -31,15 +31,30 @@ Cases are checked against the agent's latest traces with `env="ci"`. Scenarios c
 | **FAIL** | A production failure came back, or a scenario failed | Open the failing row and compare the runs |
 | **NO_COVERAGE** | No run matched a case, or there was nothing to run | Check that CI sends traces, or that the endpoint is registered |
 | **INCOMPLETE** | A run or a required judge didn't finish | Look at the reason on the row, often a missing model key |
+| **INCONCLUSIVE** | A required comparison or scenario expectation lacked evidence | Restore the missing evaluator or establish a baseline, then rerun |
 | **UNGRADED** | A conversation got no scores | Add an evaluator that covers this agent |
 
 Only **PASS** lets a merge through.
 
 Each row names the checks that ran and links to the trace. Checks are required or advisory, and only required ones decide. The result is the same here, in the CLI and on the case page.
 
+### Score comparison coverage
+
+Run the suite once without `--max-score-drop` to establish a passing baseline. Then
+`tracely simulate support-agent --max-score-drop 0.1` requires a comparison for every
+selected scenario. Each row shows how many of the baseline’s non-advisory scores
+on a 0–1 scale could be compared. A missing score, a judge error or an absent
+baseline blocks the gate as **INCONCLUSIVE**. A measured regression that exceeds
+the limit still gives **FAIL**.
+
+An authored tool or reply expectation that could not run also blocks the gate,
+even if a different evaluator passed. Check that the agent propagates the trace
+context for tool checks, and that the judge has a working model key for replies.
+
 ### Warnings
 
-Warnings don't block by default.
+Warnings are advisory by default. With `GATE_BLOCK_ON_WARNINGS=true`, missing or
+errored comparisons block even without a score drop limit. A first run can still seed a baseline.
 
 - **Latency and tokens** more than 25% worse than the last green gate.
 - **Score drops** of 0.1 or more in an evaluator's average, compared with the last green gate that ran the same scenario. To block on these, use `tracely simulate --max-score-drop 0.1`.

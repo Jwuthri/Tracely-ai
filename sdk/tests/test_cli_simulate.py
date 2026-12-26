@@ -147,7 +147,7 @@ def test_poll_reads_a_finished_gate_even_with_no_budget_left(monkeypatch):
     "status,code",
     # 1 = the gate said no · 2 = we never got a verdict (a server-side ERROR is an infra
     # failure, not a red suite — same bucket as timeout/unreachable, per the module docstring).
-    [("PASS", 0), ("FAIL", 1), ("NO_COVERAGE", 1), ("ERROR", 2)],
+    [("PASS", 0), ("FAIL", 1), ("NO_COVERAGE", 1), ("INCONCLUSIVE", 2), ("ERROR", 2)],
 )
 def test_exit_code_blocks_the_merge_on_anything_but_pass(monkeypatch, status, code):
     monkeypatch.setattr(cli, "start_simulation", lambda *a, **k: {"id": "g1"})
@@ -439,3 +439,22 @@ def test_a_bad_status_context_from_the_env_is_a_usage_error(monkeypatch, capsys)
     with pytest.raises(SystemExit) as e:
         cli.main(["simulate", "planner"])
     assert e.value.code == 2 and "--status-context" in capsys.readouterr().err
+
+
+def test_inconclusive_github_check_blocks_and_reports_coverage(monkeypatch, capsys):
+    data = _data("INCONCLUSIVE", id="", warnings=["score drop not checked: safety errored"])
+    data["cases"][0]["detail"] = {"score_comparison": {
+        "expected": 3, "compared": 1, "errored": ["safety"], "missing": ["quality"],
+    }}
+    monkeypatch.setattr(cli.GitHub, "commit_status", lambda self, repo, sha, state, *rest:
+                        states.append(state) or True)
+    states = []
+    cli.post_pr_check(_args(github=True, no_github=False, token="test"), [data], "", "o/r", "abc", None)
+    assert states == ["failure"]
+    cli.render_console(data, "abc")
+    md = cli.render_markdown(data, "", "abc")
+    for report in (capsys.readouterr().out, md):
+        assert "1/3 scores compared" in report and "missing: quality" in report
+        assert "errored: safety" in report and "Merge blocked" in report
+        assert "non-blocking" not in report
+    assert cli.worst_status([data, {"status": "FAIL"}]) == "FAIL"

@@ -17,6 +17,17 @@ pip install "tracely-ai[openai]"   # provider extras: [openai] [anthropic] [lang
 
 ---
 
+## Check a connection
+
+Set `TRACELY_API` to the API base URL and `TRACELY_KEY` to a workspace ingest key.
+Run `tracely doctor` in the same Python environment and network as your agent.
+For the local development stack, the defaults are `http://localhost:8000` and the seeded dev key.
+
+The command sends one internal OTLP span and waits up to 15 seconds for the worker to
+store it. Exit code 0 means the exact span was read back. Exit code 2 identifies the
+failed stage. Increase the budget with `tracely doctor --timeout 30`. This verifies
+the connection independently of your agent's instrumentation and sampling settings.
+
 ## 1. Instrument an agent
 
 ### Automatic (the default — zero span code)

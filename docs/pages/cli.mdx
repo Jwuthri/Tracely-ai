@@ -17,6 +17,31 @@ A gate turns your agent's behaviour into a pull request check. It ships with the
 
 Use `simulate` for conversations, and `replay` for production failures that must not come back. `gate` is for when you run the agent yourself.
 
+## Check ingestion with `tracely doctor`
+
+Run this from your agent's environment. Set `TRACELY_KEY` through your secret manager
+using an ingest key from **Settings → API keys**.
+
+```bash
+export TRACELY_API=https://api.tracely-ai.com
+tracely doctor
+```
+
+For self-hosting, use your own API base URL without `/v1/traces`. The default local
+stack works without either variable. Remote connections require HTTPS. The command
+refuses redirects to protect the key.
+
+Doctor checks API health and authentication, encodes a single internal span with the
+installed SDK and posts it through the public OTLP endpoint. It then reads back the
+exact trace ID, span ID and diagnostic marker. The probe contains no customer input,
+creates no agent and leaves evaluation, trace quotas and live activity unchanged.
+
+Exit code 0 means the probe reached storage. Exit code 2 means a check failed.
+If the server accepted the span but readback timed out, check `/health/queue` and
+the worker logs. Use `tracely doctor --timeout 30` to extend the default 15-second
+budget. If the probe succeeds but agent traces are missing, check the endpoint and
+key passed to `tracely.init()`, the agent's sampling settings and exporter flush.
+
 ## GitHub Actions
 
 ```yaml filename=".github/workflows/tracely.yml"
@@ -75,6 +100,7 @@ To replay regression cases, run the CLI in a job that has your agent installed:
 | `0` | `PASS` | Everything ran and passed |
 | `1` | `FAIL` | A failure came back, or a scenario failed |
 | `1` | `NO_COVERAGE` | Nothing could be checked |
+| `2` | `INCONCLUSIVE` | A required score comparison or scenario expectation could not run |
 | `2` | `INCOMPLETE` | A run or a required judge didn't finish |
 | `2` | `ERROR` | The gate broke, or Tracely couldn't be reached |
 
@@ -91,6 +117,10 @@ tracely simulate --all --min-pass-rate 0.9 --max-score-drop 0.1
 ```
 
 `--all` covers every agent with at least one enabled scenario. The agents share one status and one comment, and the worst result wins. `--timeout` covers the whole command.
+
+Run each new scenario without `--max-score-drop` first to establish a green baseline.
+With the flag set, an unavailable comparison blocks the merge and exits 2.
+The [gate report](/product/gates#score-comparison-coverage) identifies missing and errored scores.
 
 ## `tracely replay`
 
