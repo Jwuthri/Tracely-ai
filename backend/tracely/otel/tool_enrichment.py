@@ -6,7 +6,7 @@ for arguments, and pull tool results out of the next GENERATION's input messages
 
 Match (best-first):
   1) `tool_call_id` on the TOOL span ↔ `tool_call.id` in the generation
-  2) Tool name + positional order among TOOL siblings of the same parent
+  2) Tool name + positional order among the TOOL siblings that ran for the same generation
 """
 
 from __future__ import annotations
@@ -155,6 +155,15 @@ def _enrich_tool_io(events: list[dict[str, Any]]) -> None:
                 break
         return match
 
+    # The TOOL spans each generation's calls produced, per parent and in start order. A call's
+    # position is only comparable with a tool's position among THESE: a parent (an agent span)
+    # usually holds several model turns, and the tools of the earlier ones shifted every index.
+    tools_by_gen: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for parent_id, siblings in children.items():
+        for s in siblings:
+            if s.get("type") == TOOL and (g := _nearest_gen(s)):
+                tools_by_gen.setdefault((parent_id, g.get("span_id") or ""), []).append(s)
+
     def _next_gen_after(span: dict[str, Any]) -> dict[str, Any] | None:
         """The next generation in the SAME trace. Scoping matters: one OTLP batch carries many
         traces, and an unscoped scan let a tool span adopt a different conversation's tool result
@@ -189,18 +198,17 @@ def _enrich_tool_io(events: list[dict[str, Any]]) -> None:
         # 2) fall back to name + positional order among same-parent TOOL siblings
         if match is None:
             name = (ev.get("name") or "").lower()
-            same_parent_tools = [
-                s for s in children.get(ev.get("parent_span_id") or "", [])
-                if s.get("type") == TOOL
-            ]
-            idx_in_parent = same_parent_tools.index(ev) if ev in same_parent_tools else -1
+            ran = tools_by_gen.get((ev.get("parent_span_id") or "", gen.get("span_id") or ""), [])
             named = [c for c in calls if (c.get("name") or "").lower() == name]
-            if named and 0 <= idx_in_parent < len(named):
-                match = named[idx_in_parent]
+            if named:
+                # The n-th run of a tool is the n-th call to it, whatever else ran in between.
+                ran = [s for s in ran if (s.get("name") or "").lower() == name]
+            candidates = named or calls
+            idx = next((i for i, s in enumerate(ran) if s is ev), -1)
+            if 0 <= idx < len(candidates):
+                match = candidates[idx]
             elif named:
                 match = named[0]
-            elif 0 <= idx_in_parent < len(calls):
-                match = calls[idx_in_parent]
         if not match:
             continue
         if not has_full_input and match.get("args") is not None:
