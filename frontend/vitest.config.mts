@@ -4,11 +4,10 @@ import { defineConfig } from "vitest/config";
 
 const root = dirname(fileURLToPath(import.meta.url));
 
-// Frontend unit/component tests. `@/...` mirrors the tsconfig path alias (@/* -> ./*). esbuild's
-// automatic JSX runtime handles .tsx (no @vitejs/plugin-react needed — there's no Fast Refresh in tests).
+// Frontend unit/component tests. `@/...` mirrors the tsconfig path alias (@/* -> ./*).
+// Vite's Oxc transformer picks up the automatic JSX runtime from tsconfig.json.
 export default defineConfig({
   resolve: { alias: { "@": root } },
-  esbuild: { jsx: "automatic" },
   test: {
     environment: "jsdom",
     globals: true,

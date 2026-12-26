@@ -5,7 +5,7 @@ RUN npm install -g pnpm@9
 
 WORKDIR /app
 COPY . ./
-RUN pnpm install --no-frozen-lockfile
+RUN pnpm install --frozen-lockfile
 
 EXPOSE 3000
 # dev server (no build-time prerender; reads TRACELY_API at request time)
