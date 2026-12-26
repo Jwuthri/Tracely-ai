@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from tracely.api.auth import get_project_id, require_role, require_user
+from tracely.api.auth import get_project_id, require_operator, require_role, require_user
 from tracely.auth import Principal
 from tracely.config import settings
 from tracely.domain.evaluation.rolling_summary import budget_problem
@@ -161,10 +161,11 @@ async def delete_workspace(
     return {"deleted": deleted, "switch_to": siblings[0]}
 
 
-@router.get("/admin/milestones/funnel", dependencies=[Depends(require_user)])
+@router.get("/admin/milestones/funnel", dependencies=[Depends(require_operator)])
 async def milestones_funnel() -> dict:
     """Deployment-wide activation funnel: real vs sample counts per milestone and the drop-off
-    between consecutive milestones. The founder's inspection view."""
+    between consecutive milestones. The founder's inspection view — counts across every tenant,
+    so operators only (`OPERATOR_USER_IDS`), never any signed-in user."""
     from tracely.services import milestones
 
     def work():

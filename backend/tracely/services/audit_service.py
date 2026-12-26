@@ -18,7 +18,8 @@ the last checkpoint; only the call that was in flight is made (and paid for) aga
 
 **Brakes.** A USD budget is never the only one — `estimate_cost_usd` is 0.0 for a model with no
 known price, which would make the budget a no-op. Attacker turns are capped, a rollout has a
-ceiling on its driving time, and `start_run` refuses a model it cannot price.
+ceiling on its driving time, and `start_run` refuses a model it cannot price. A free model
+(priced at $0) is accepted: its budget never trips, and those caps are what stop it.
 
 Everything runs inside `use_project_key`: the customer's own key, and a workspace without one
 gets UNGRADED rollouts — never CLEAN ones.
@@ -448,7 +449,7 @@ class AuditService:
                 cfg["attacker"].get("realism_filter") and cfg["attacker"].get("realism_reasoning_effort")
                 and provider.structured_call_drops_reasoning(checker)
             )
-            unpriced = sorted(m for m in used if provider.model_pricing(m) == (None, None))
+            unpriced = sorted(m for m in used if not provider.has_known_price(m))
             needs = {a.get("kind") for x in seeds for a in x.attachments or []}
             needs |= {"audio" if m == "voice" else m for m in cfg["attacker"]["media"]}
             missing = sorted(needs - set(provider.model_modalities(cfg["target"]["model"])["input"])) if needs else []
@@ -1242,7 +1243,7 @@ class AuditService:
             judges = config.get("judge_models") or [settings.attacker_judge_model or provider.default_model_id()]
             used = {*judges, *(m for d in dims for m in d.get("models") or [])}
             # An unpriced judge costs 0.0 in `_call_cost`, and the budget would never stop the run.
-            unpriced = sorted(m for m in used if provider.model_pricing(m) == (None, None))
+            unpriced = sorted(m for m in used if not provider.has_known_price(m))
         if unpriced:
             raise AuditError(
                 f"no known price for {', '.join(unpriced)}, so a USD budget cannot bound this re-judge. "
@@ -1967,7 +1968,7 @@ class _Slice:
                 "run was started with — most likely its model catalog could not be read"
             ))
             return False
-        unpriced = [m for m in (target["model"], attacker_model) if provider.model_pricing(m) == (None, None)]
+        unpriced = [m for m in (target["model"], attacker_model) if not provider.has_known_price(m)]
         if self.budget_usd and unpriced:
             self.finish("ERROR", reason=(
                 f"this worker has no price for {', '.join(unpriced)}, so the run's budget cannot bound "

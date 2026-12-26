@@ -214,6 +214,17 @@ def test_a_rejudge_that_a_budget_cannot_bound_or_that_is_invalid_creates_no_run(
     assert db.query(models.AuditRun).count() == 1
 
 
+@pytest.mark.parametrize("price", [(1.0, None), (None, 1.0)])
+def test_a_rejudge_refuses_a_judge_with_one_side_of_its_price_unknown(db, world, monkeypatch, price):
+    """The unknown side is billed at $0, so the budget would not bound it (`has_known_price`)."""
+    svc, parent_id = _finished(db, world)
+    monkeypatch.setattr(audit_service.provider, "model_pricing", lambda m: price if m == UNPRICED else (1.0, 1.0))
+    with pytest.raises(AuditError, match=f"no known price for {UNPRICED}"):
+        svc.rejudge(PROJECT, parent_id, budget_usd=1.0, judge_models=[UNPRICED])
+    db.expire_all()
+    assert db.query(models.AuditRun).count() == 1
+
+
 @pytest.mark.parametrize("budget,why", [
     (5.01, "at most the run's own budget"),
     (0.0, "finite number above 0"),

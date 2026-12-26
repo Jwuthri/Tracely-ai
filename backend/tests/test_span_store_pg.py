@@ -224,6 +224,67 @@ async def test_readers_apply_the_verdict_policy_and_hide_internal_runs(store):
     assert ops["summary"]["traces"] == 2 and ops["models"][0]["model"] == "m"
 
 
+async def test_trend_totals_cover_only_the_window(store):
+    from tracely.infrastructure.spans import reads, writer
+
+    _seed(store)
+    writer.insert_events([_span("T9", "o", input="old", start_time=NOW - timedelta(days=30))])
+    assert await reads.trace_failure_totals(P, 14) == (2, 1)
+    assert await reads.trace_failure_totals(P, 60) == (3, 1)
+
+
+async def test_a_trace_belongs_to_the_window_it_started_in(store):
+    """Started three days ago, still active now: in the 7-day window, not the 1-day one — and
+    listed whole (both turns' spans) when its start is in the window."""
+    from tracely.infrastructure.spans import reads, writer
+
+    _seed(store)
+    writer.insert_events([
+        _span("T8", "a", input="long job", start_time=NOW - timedelta(days=3)),
+        _span("T8", "b", parent_span_id="a", start_time=NOW, usage_details={"input": 7}),
+    ])
+    assert await reads.traces_in_window(P, 1) == 2
+    assert await reads.traces_in_window(P, 7) == 3
+    since = (NOW - timedelta(days=4)).isoformat()
+    rows = await reads.sessions_overview(P, 50, 0, from_ts=since)
+    t8 = next(r for r in rows if r["thread"] == "T8")
+    assert t8["tokens"] == 7  # inside the window: whole, its later span included
+    recent = (NOW - timedelta(days=1)).isoformat()
+    # straddles `from`: it started before the window, so it is not in it
+    assert "T8" not in {r["thread"] for r in await reads.sessions_overview(P, 50, 0, from_ts=recent)}
+    # straddles `to`: T1 starts before it and its GENERATION after it — still listed whole
+    # (15 tokens); T2, the thread's second turn, starts a minute later and is outside.
+    until = (NOW + timedelta(milliseconds=5)).isoformat()
+    c = next(
+        r for r in await reads.sessions_overview(P, 50, 0, from_ts=recent, to_ts=until)
+        if r["thread"] == "C"
+    )
+    assert (c["turns"], c["tokens"]) == (1, 15)
+
+
+async def test_a_monitor_counts_a_trace_by_its_last_activity(store):
+    """60-minute monitor: counted when the trace's last activity is in the window, wherever it
+    started; not when it ended before the window."""
+    from tracely.infrastructure.spans import reads, writer
+
+    _seed(store)  # T1, T2 start now: counted
+    writer.insert_events([
+        # started before the window, ended inside it
+        _span("A", "a", input="long", start_time=NOW - timedelta(minutes=90),
+              end_time=NOW - timedelta(minutes=5)),
+        # started inside and still running: its latest span is the one that just ended
+        _span("B", "b", input="running", start_time=NOW - timedelta(minutes=30),
+              end_time=NOW - timedelta(minutes=20)),
+        _span("B", "b2", parent_span_id="b", start_time=NOW - timedelta(minutes=1), end_time=NOW),
+        # ended before the window
+        _span("C", "c", input="old", start_time=NOW - timedelta(minutes=200),
+              end_time=NOW - timedelta(minutes=120)),
+    ])
+    assert len(await reads.trace_failure_samples_in_window(P, 60, [])) == 4  # T1, T2, A, B
+    # The trace-start rule still holds everywhere else: A started 90 minutes ago.
+    assert await reads.traces_in_window(P, 1) == 5  # T1, T2, A, B, C all started in the day
+
+
 def test_deletes_keep_the_rollup_in_step(store):
     from tracely.infrastructure.spans import pg_deletes, writer
     from tracely.infrastructure.spans.score_writer import ScoreWriter

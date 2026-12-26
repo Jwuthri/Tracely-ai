@@ -60,7 +60,7 @@ from tracely.auth import passwords  # noqa: E402
 from tracely.config import settings  # noqa: E402
 from tracely.infrastructure.db import models  # noqa: E402
 from tracely.infrastructure.db.base import Base  # noqa: E402
-from tracely.infrastructure.db.session import get_session  # noqa: E402
+from tracely.infrastructure.db.session import get_session, get_sessionmaker  # noqa: E402
 
 # Only the tables the auth flows touch — avoids the pgvector `Vector` column (failure_embeddings),
 # which has no SQLite type compiler. Evaluators ride along because workspace provisioning seeds
@@ -147,6 +147,7 @@ async def client(sessionmaker):
             yield s
 
     app.dependency_overrides[get_session] = _override
+    app.dependency_overrides[get_sessionmaker] = lambda: sessionmaker
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
         yield c

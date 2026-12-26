@@ -102,7 +102,7 @@ class AuditScanService:
                 )
             chosen = model or next(iter((run.config or {}).get("judge_models") or []), None) \
                 or provider.default_model_id()
-            if provider.model_pricing(chosen) == (None, None):
+            if not provider.has_known_price(chosen):
                 raise AuditError(
                     f"no known price for {chosen}, so a USD budget cannot bound this scan. "
                     "Pick a model from the catalog."
@@ -154,7 +154,7 @@ class AuditScanService:
             # `start` checked the price on the API host; this worker may not know it (most likely
             # its model catalog could not be read), and then every call would cost 0.0 against
             # the budget, which would never stop the scan.
-            if provider.model_pricing(scan.model) == (None, None):
+            if not provider.has_known_price(scan.model):
                 self._close(scan, FAILED, f"this worker has no price for {scan.model}, so the scan's "
                                           "budget cannot bound it — most likely its model catalog "
                                           "could not be read")

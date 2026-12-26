@@ -281,16 +281,17 @@ def unpriced_on_our_credit(model: str) -> str:
     """Why `model` may not answer on OUR credit, or "" when it may.
 
     The per-conversation budget is the real brake on what the assistant spends of our key, and it
-    reads `estimate_cost_usd`, which is 0.0 for a model with no known price (a variable-price
+    reads `estimate_cost_usd`, which bills a side with no known price at 0.0 (a variable-price
     router such as `openrouter/auto`, or a model the catalog does not list — a cold catalog
-    included). On such a model every turn costs "0.0" and the budget never trips."""
+    included). On such a model that side of every turn is free and the budget never sees it, so
+    a model is priced only when both of its sides are (`provider.has_known_price`)."""
     if float(settings.assistant_budget_usd or 0.0) <= 0:
         return ""  # no cap configured, so there is nothing for a missing price to defeat
-    if provider.model_pricing(model) != (None, None):
+    if provider.has_known_price(model):
         return ""
-    # OpenRouter's free variants. The catalog prices them "0", which `_per_mtok` reads as unknown
-    # (so that "not priced" stays distinct from "$0" in the cost columns), but a $0 model cannot
-    # defeat a budget. A variable price ("-1", `openrouter/auto`) has no such suffix.
+    # OpenRouter's free variants. A warm catalog prices them 0.0 (handled above); a cold one does
+    # not list them at all, but a $0 model cannot defeat a budget. A variable price ("-1",
+    # `openrouter/auto`) has no such suffix.
     if model.endswith(":free"):
         return ""
     return (

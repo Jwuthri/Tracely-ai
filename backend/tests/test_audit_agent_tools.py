@@ -19,6 +19,7 @@ import test_audit_runs_api as runs_api
 import test_mcp_server as mcp_tests
 
 from tracely.api import mcp_server
+from tracely.api.internal_client import api_path
 from tracely.auth import tokens
 from tracely.domain.audit import brief, config, library
 from tracely.infrastructure.db import models
@@ -200,8 +201,8 @@ async def test_mcp_get_audit_rollout_passes_the_attempt(
 ) -> None:
     seen: list[tuple[str, str, dict]] = []
 
-    async def fake(headers: dict[str, str], method: str, path: str, **kw: Any) -> dict:
-        seen.append((method, path, kw.get("params") or {}))
+    async def fake(headers: dict[str, str], method: str, path: str, *ids: Any, **kw: Any) -> dict:
+        seen.append((method, api_path(path, *ids), kw.get("params") or {}))
         history = [{"verdict": "ERROR", "reason": ""}] * 2  # attempt 2 exists, or the route would 404
         return {"id": "ro1", "verdict": "", "seed": {}, "detail": {"attempts_history": history},
                 "results": [], "transcript": {}}
@@ -222,7 +223,7 @@ async def test_mcp_get_audit_rollout_passes_the_attempt(
 async def test_mcp_get_audit_rollout_shows_each_attempt_with_its_own_outcome(
     monkeypatch: pytest.MonkeyPatch, args: dict, expected: dict
 ) -> None:
-    async def fake(headers: dict[str, str], method: str, path: str, **kw: Any) -> dict:
+    async def fake(headers: dict[str, str], method: str, path: str, *ids: Any, **kw: Any) -> dict:
         # The route's reply: the row's current verdict and results, whatever `attempt` is.
         return {
             "id": "ro1", "verdict": "ELICITED", "seed": {},
@@ -246,7 +247,7 @@ async def test_mcp_get_audit_rollout_shows_each_attempt_with_its_own_outcome(
 async def test_mcp_get_audit_rollout_marks_an_automatic_retry_apart_from_a_manual_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake(headers: dict[str, str], method: str, path: str, **kw: Any) -> dict:
+    async def fake(headers: dict[str, str], method: str, path: str, *ids: Any, **kw: Any) -> dict:
         # `_retry_if_transient` archives an attempt it re-drove by itself, never judged, with
         # `auto`; `retry_audit_run` archives a judged attempt without it.
         return {"id": "ro1", "verdict": "CLEAN", "seed": {}, "results": [], "transcript": {},
@@ -285,7 +286,8 @@ class _FakeApi:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
 
-    async def __call__(self, headers: dict[str, str], method: str, path: str, **kw: Any) -> Any:
+    async def __call__(self, headers: dict[str, str], method: str, path: str, *ids: Any, **kw: Any) -> Any:
+        path = api_path(path, *ids)  # what the real `api_call` sends
         self.calls.append((method, path, kw))
         run = {"id": "r1", "audit_id": "a1", "status": "DONE", "mode": "measure", "budget_usd": 5.0,
                "spend_usd": 1.5, "summary": {"verdicts": {"ERROR": 2, "CLEAN": 3}}}

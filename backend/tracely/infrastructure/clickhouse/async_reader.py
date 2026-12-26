@@ -56,6 +56,88 @@ _SCORE_COLS = (
 # traces list's "Evals" toggle asks for.
 _REAL = "internal_kind = ''"
 
+
+# How far past a window's edges a trace's spans are read, in both directions. Exactness would mean
+# reading every partition: before `from`, to prove a trace has no earlier span (i.e. did not start
+# before the window); after `to`, to collect every later span of a trace that started inside it.
+# This bound keeps every scan pruned by `start_time` to the window plus a day on each side. What
+# it gives up, by construction:
+# - a trace with a span more than this long before `from` and NO span in between is taken to start
+#   at its first span after `from`: listed in this window too, with those spans only (so such a
+#   trace can appear in two windows);
+# - a trace that started before `to` and still emits spans more than this long after `to` shows
+#   only its spans up to that point (it is cut at the bound).
+# A trace that keeps emitting spans is classified correctly however long it runs — only a silent
+# gap longer than the bound misleads the first case. Each conversation turn is its own trace, so a
+# day inside one trace is rare. The Postgres store is exact (`traces.ts_min`, whole-trace rollup);
+# the copy verifier sees the difference only for such traces.
+#
+# Cost: the subquery reads the window plus this slack, under FINAL. For a short window that is
+# most of the read (a 1-hour traces-list range scans ~49 h). Monitors do not use it: they count a
+# trace by its last activity over about two of their own windows (`MONITOR_SCAN_WINDOWS`).
+TRACE_WINDOW_SLACK_HOURS = 24
+
+
+def _window_prune(lo: str | None, hi: str | None) -> str:
+    """The spans read for traces that started in `[lo, hi)`: none of them starts before `lo`
+    (exact), and none is read past `hi` plus the slack (see `TRACE_WINDOW_SLACK_HOURS`)."""
+    prune = f" AND start_time >= {lo}" if lo else ""
+    if hi:
+        prune += f" AND start_time < ({hi}) + toIntervalHour({TRACE_WINDOW_SLACK_HOURS})"
+    return prune
+
+
+def _started_in(lo: str | None, hi: str | None = None) -> str:
+    """` AND …` keeping only the spans of traces whose FIRST span started in `[lo, hi)`.
+
+    The one time-window rule, shared with the Postgres store (`ts_min`, design doc 14 §5): a
+    trace belongs to the window it started in, and everything it shows is the whole trace. Read
+    per span instead, a trace straddling `lo` was listed with only its later spans' turns, tokens
+    and cost, and one crossing midnight was counted on two days.
+
+    Every scan is pruned by `start_time` (partitions and the `toStartOfMinute(start_time)` sort
+    key) to the window plus `TRACE_WINDOW_SLACK_HOURS` on each side — see that constant for what
+    the bound gives up and costs. With no `lo`, nothing bounds the scan from below: everything
+    before `hi` is a candidate, as it always was. The subquery's `start_time < hi` is exact: a
+    trace whose first span is before `hi` has a span before `hi`."""
+    assert lo or hi, "a window needs at least one bound"
+    scan, having = "", []
+    if lo:
+        scan += f" AND start_time >= ({lo}) - toIntervalHour({TRACE_WINDOW_SLACK_HOURS})"
+        having.append(f"min(start_time) >= {lo}")
+    if hi:
+        scan += f" AND start_time < {hi}"
+        having.append(f"min(start_time) < {hi}")
+    return (
+        f"{_window_prune(lo, hi)} AND trace_id IN (SELECT trace_id FROM events FINAL WHERE project_id = {{p:String}} AND is_deleted = 0"
+        f"{scan} GROUP BY trace_id HAVING {' AND '.join(having)})"
+    )
+
+
+# Monitors are the one exception to `_started_in` (design doc 14 §5, change 9): they count a trace by
+# its LAST activity — `max(coalesce(end_time, start_time))`, the Postgres store's `traces.ts_max` —
+# in the last W minutes. Counted by its start instead, a run longer than W minus its grading time was
+# only ever sampled while still ungraded, so its FAIL never reached the alert.
+#
+# The scan reads spans that started in the last `MONITOR_SCAN_WINDOWS` x W minutes, so a check
+# reads about two of its own windows of `events` (a 60-minute monitor reads 2 h of spans, not the
+# ~25 h a trace-start look-back needed), and only those traces' scores. What the bound gives up: a trace whose only activity in the window
+# is a span that started more than W before the window (a single span longer than W) is missed;
+# with `target_agent`, a trace whose root span started before the scan is attributed from its
+# later spans (`_TRACE_AGENT`'s fallbacks: the app-root span, then any span's agent). Postgres is
+# exact (`ts_max`, `traces.agent_id`).
+MONITOR_SCAN_WINDOWS = 2
+
+
+def _active_in_last(window: str) -> tuple[str, str]:
+    """`(span scan, trace condition)` for traces whose last activity is in the last `window`
+    minutes: a `WHERE` prune on `start_time` and the `HAVING` that decides it."""
+    return (
+        f" AND start_time >= now() - toIntervalMinute({MONITOR_SCAN_WINDOWS} * {window})",
+        f"max(coalesce(end_time, start_time)) >= now() - toIntervalMinute({window})",
+    )
+
+
 # A TRACE's agent — the SQL twin of `domain.traces.spans.root_span`, and what the traces list's
 # conversation-level Agent column, the per-agent reads below and every agent-scoped feature key off.
 # The `is_app_root` half is load-bearing, not tidiness: a run Tracely drove through `traceparent`
@@ -220,9 +302,9 @@ async def traces_in_window(project_id: str, days: int) -> int:
     client = await get_async_client()
     res = await client.query(
         "SELECT countDistinct(trace_id) FROM events FINAL "
-        "WHERE project_id = {p:String} "
-        "AND start_time >= now() - toIntervalDay({d:UInt32}) "
-        f"AND env != 'ci' AND {_REAL}",
+        "WHERE project_id = {p:String}"
+        + _started_in("now() - toIntervalDay({d:UInt32})")
+        + f" AND env != 'ci' AND {_REAL}",
         parameters={"p": project_id, "d": days},
     )
     rows = res.result_rows
@@ -245,9 +327,17 @@ async def score_samples_in_window(
     Trace-scoped scores carry an `agent_run_id` we can match against — conversation scores don't
     (they're keyed by thread). When `target_agent` is set and the score is conversation-level the
     join would be ambiguous, so we restrict to trace-scoped rows. Empty `target_agent` matches
-    everything across the project."""
+    everything across the project.
+
+    The score is windowed by `created_at` (when it was graded, which is after the trace's last
+    activity). The agent filter only attributes the score: a trace with a span of that agent,
+    looked up over the same bounded scan as `trace_failure_samples_in_window`
+    (`MONITOR_SCAN_WINDOWS` x W). It asks nothing about WHEN the agent was active — a sub-agent
+    that finished minutes before the trace was graded still owns the score. What the bound gives
+    up: a trace whose spans of that agent all started more than 2 x W ago."""
     client = await get_async_client()
     if target_agent:
+        agent_scan, _ = _active_in_last("{w:UInt32}")
         # Join scores → events to filter by agent_id. Cheap because both are partitioned by month
         # and the window is short; we only pull rows in `target_agent`'s production traces.
         sql = (
@@ -255,8 +345,7 @@ async def score_samples_in_window(
             "FROM scores AS s FINAL "
             "INNER JOIN ("
             "  SELECT trace_id FROM events FINAL WHERE project_id = {p:String} "
-            f"  AND agent_id = {{ag:String}} AND env != 'ci' AND {_REAL} "
-            "  AND start_time >= now() - toIntervalMinute({w:UInt32}) "
+            f"  AND agent_id = {{ag:String}} AND env != 'ci' AND {_REAL}{agent_scan}"
             "  GROUP BY trace_id"
             ") AS e USING trace_id "
             f"WHERE s.project_id = {{p:String}} AND s.{_ONLINE} "
@@ -282,12 +371,14 @@ async def trace_failure_samples_in_window(
     advisory: Sequence[str],
     target_agent: str = "",
 ) -> list[dict]:
-    """One sample per production trace in the window (`{verdict: 'FAIL'|'PASS'}`), using the same
-    advisory-aware failing-trace definition as the trends page. Used by `trace_failure_rate`.
+    """One sample per production trace whose LAST activity is in the window (`{verdict:
+    'FAIL'|'PASS'}`; see `MONITOR_SCAN_WINDOWS`), using the same advisory-aware failing-trace
+    definition as the trends page. Used by `trace_failure_rate` monitors only.
 
     Trace-scoped reads only: we collect each trace's `(agent_id, has_failing_non_advisory_score)`
     over its spans + scores. Empty `target_agent` matches everything."""
     client = await get_async_client()
+    scan, active = _active_in_last("{w:UInt32}")
     sql = (
         "WITH trace_meta AS ( "
         f"  SELECT trace_id, {_TRACE_AGENT} AS root_agent "
@@ -296,12 +387,14 @@ async def trace_failure_samples_in_window(
         # traces, at `env='prod'`, roughly ONE PER GRADED TRACE. Without this they land in the
         # denominator carrying no scores — so they all read PASS, the sample count doubles and the
         # measured failure rate halves. A monitor set to fire at 20% would need 40% real failures.
-        f"  WHERE project_id = {{p:String}} AND env != 'ci' AND {_REAL} "
-        "  AND start_time >= now() - toIntervalMinute({w:UInt32}) "
-        "  GROUP BY trace_id"
+        f"  WHERE project_id = {{p:String}} AND env != 'ci' AND {_REAL}{scan}"
+        f"  GROUP BY trace_id HAVING {active}"
         "), trace_verdict AS ( "
         "  SELECT trace_id, maxIf(1, verdict = 'FAIL' AND name NOT IN {adv:Array(String)}) AS fail "
         f"  FROM scores FINAL WHERE project_id = {{p:String}} AND {_ONLINE} "
+        # Only the sampled traces' scores: unbounded, this read every online score the project
+        # kept (90 days) on every beat.
+        "  AND trace_id IN (SELECT trace_id FROM trace_meta) "
         "  GROUP BY trace_id"
         ") "
         "SELECT IF(coalesce(v.fail, 0) = 1, 'FAIL', 'PASS') AS verdict "
@@ -524,8 +617,8 @@ async def sessions_overview(
     `include_internal` adds Tracely's own runs — an evaluation, a scenario — as ordinary rows,
     tagged with `internal_kind` so the table can mark them. Off by default: they are about the
     product, not the customer's agent, and unasked-for they double a project's trace list.
-    The optional time window bounds each trace's start_time INSIDE the per-trace subquery so
-    ClickHouse can prune by the `toYYYYMM(start_time)` partition. `advisory` excludes those
+    The optional time window keeps the traces whose first span started in it, whole
+    (`_started_in`); its lower bound also prunes the `toYYYYMM(start_time)` partitions. `advisory` excludes those
     evaluators' FAILs from the per-thread `failing` flag (see `_FAILING`). Content-less 1-turn
     threads (no input, no output, not failing) are dropped entirely — see the HAVING clause.
 
@@ -548,12 +641,18 @@ async def sessions_overview(
     # a row (a tombstone copies it); `is_deleted` is NOT, which is why it stays in WHERE.
     internal_prewhere = "" if include_internal else f"PREWHERE {_REAL} "
     params: dict = {"p": project_id, "n": max(limit, 0), "o": max(offset, 0), "adv": list(advisory)}
+    # A trace is in the window when its first span is (`_started_in`); its row is the whole trace.
+    # The page's text query reuses only the prune: it reads whole traces it already picked.
+    span_prune = ""
     if from_ts:
-        time_clause += " AND start_time >= parseDateTimeBestEffort({from:String})"
         params["from"] = from_ts
     if to_ts:
-        time_clause += " AND start_time < parseDateTimeBestEffort({to:String})"
         params["to"] = to_ts
+    if from_ts or to_ts:
+        lo = "parseDateTimeBestEffort({from:String})" if from_ts else None
+        hi = "parseDateTimeBestEffort({to:String})" if to_ts else None
+        time_clause = _started_in(lo, hi)
+        span_prune = _window_prune(lo, hi)
     agent_clause = ""
     if agent_id:
         agent_clause = "HAVING t_agent = {ag:String}"
@@ -644,7 +743,7 @@ async def sessions_overview(
         client,
         project_id,
         {t for r in rows if not r["internal_kind"] for t in (r["_first_trace"], r["_last_trace"])},
-        time_clause + internal_clause,
+        span_prune + internal_clause,
         params,
     )
     for d in rows:
@@ -665,8 +764,9 @@ async def _trace_texts(
     client, project_id: str, trace_ids: set[str], span_clause: str, params: dict
 ) -> dict[str, tuple[str, str]]:
     """`trace_id -> (input, output)` display text for a page's traces — the second half of
-    `sessions_overview`. `span_clause` is that query's own time/internal span filter, so a trace's
-    text comes from the same spans its row was rolled up from."""
+    `sessions_overview`. `span_clause` is that query's span prune (`_window_prune`) plus its
+    internal filter: the page's traces are already picked, so this reads the same spans of them
+    that their rows were rolled up from."""
     if not trace_ids:
         return {}
     res = await client.query(
@@ -1098,7 +1198,9 @@ async def ops_metrics(project_id: str, days: int) -> dict:
                        sum(arraySum(mapValues(usage_details)))        AS tokens,
                        sum(arraySum(mapValues(cost_details)))         AS cost
                 FROM events FINAL
-                WHERE project_id = {p:String} AND start_time >= subtractDays(now(), {d:UInt32}) AND internal_kind = ''
+                WHERE project_id = {p:String} AND internal_kind = ''"""
+            + _started_in("subtractDays(now(), {d:UInt32})")
+            + """
                 GROUP BY trace_id
             )
             GROUP BY d WITH ROLLUP ORDER BY d
@@ -1130,7 +1232,7 @@ async def ops_metrics(project_id: str, days: int) -> dict:
                        arraySum(mapValues(cost_details))                                 AS cost
                 FROM events FINAL
                 WHERE project_id = {{p:String}} AND model_id != '' AND {_REAL}
-                  AND start_time >= subtractDays(now(), {{d:UInt32}})
+                  {_started_in("subtractDays(now(), {d:UInt32})")}
             )
             GROUP BY model_id WITH ROLLUP ORDER BY calls DESC
             """,
@@ -1149,7 +1251,7 @@ async def ops_metrics(project_id: str, days: int) -> dict:
                    countIf(level = 'ERROR')      AS errors
             FROM (SELECT name, type, level, {_MS} AS ms FROM events FINAL
                   WHERE project_id = {{p:String}} AND {_REAL}
-                    AND start_time >= subtractDays(now(), {{d:UInt32}}))
+                    {_started_in("subtractDays(now(), {d:UInt32})")})
             GROUP BY name, type ORDER BY p95 DESC LIMIT 8
             """,
             parameters={"p": project_id, "d": days},
@@ -1219,18 +1321,19 @@ async def ops_metrics(project_id: str, days: int) -> dict:
 async def daily_trace_failures(
     project_id: str, days: int, advisory: Sequence[str] = ()
 ) -> list[dict]:
-    """Per-day trace + failing-trace counts, both dated by the trace's own start_time (so
-    failures<=traces); a trace 'failed' if it has any online EVAL FAIL on a non-advisory evaluator."""
+    """Per-day trace + failing-trace counts, each trace dated by its FIRST span (so it counts on
+    one day only, and failures<=traces); a trace 'failed' if it has any online EVAL FAIL on a
+    non-advisory evaluator."""
     client = await get_async_client()
     rows = (
         await client.query(
-            "SELECT toDate(start_time) AS d, uniqExact(trace_id) AS traces, "
-            "uniqExactIf(trace_id, trace_id IN ("
+            "SELECT d, count() AS traces, countIf(trace_id IN ("
             "  SELECT trace_id FROM scores FINAL WHERE project_id = {p:String} "
             f"  AND {_ONLINE} AND verdict = 'FAIL' AND name NOT IN {{adv:Array(String)}})) AS failures "
-            "FROM events FINAL "
-            "WHERE project_id = {p:String} AND start_time >= subtractDays(now(), {d:UInt32}) "
-            "AND internal_kind = '' "
+            "FROM (SELECT trace_id, toDate(min(start_time)) AS d FROM events FINAL "
+            "WHERE project_id = {p:String} AND internal_kind = ''"
+            + _started_in("subtractDays(now(), {d:UInt32})")
+            + " GROUP BY trace_id) "
             "GROUP BY d ORDER BY d",
             parameters={"p": project_id, "d": days, "adv": list(advisory)},
         )
@@ -1238,24 +1341,25 @@ async def daily_trace_failures(
     return [{"date": str(d), "traces": int(t), "failures": int(f)} for d, t, f in rows]
 
 
-async def trace_failure_totals(project_id: str, advisory: Sequence[str] = ()) -> tuple[int, int]:
-    """(total traces, total traces with an online EVAL FAIL on a non-advisory evaluator)."""
+async def trace_failure_totals(
+    project_id: str, days: int, advisory: Sequence[str] = ()
+) -> tuple[int, int]:
+    """(traces, traces with an online EVAL FAIL on a non-advisory evaluator) over the last `days`,
+    windowed exactly as `daily_trace_failures` is, so the summary matches the chart above it and
+    failures <= traces."""
     client = await get_async_client()
-
-    async def _scalar(sql: str, extra: dict | None = None) -> int:
-        r = (await client.query(sql, parameters={"p": project_id, **(extra or {})})).result_rows
-        return int(r[0][0]) if r and r[0][0] is not None else 0
-
-    total = await _scalar(
-        "SELECT uniqExact(trace_id) FROM events FINAL "
-        "WHERE project_id = {p:String} AND internal_kind = ''"
-    )
-    failures = await _scalar(
-        "SELECT uniqExact(trace_id) FROM scores FINAL WHERE project_id = {p:String} "
-        f"AND {_ONLINE} AND verdict = 'FAIL' AND name NOT IN {{adv:Array(String)}}",
-        {"adv": list(advisory)},
-    )
-    return total, failures
+    rows = (
+        await client.query(
+            "SELECT uniqExact(trace_id), uniqExactIf(trace_id, trace_id IN ("
+            "  SELECT trace_id FROM scores FINAL WHERE project_id = {p:String} "
+            f"  AND {_ONLINE} AND verdict = 'FAIL' AND name NOT IN {{adv:Array(String)}})) "
+            "FROM events FINAL "
+            "WHERE project_id = {p:String} AND internal_kind = ''"
+            + _started_in("subtractDays(now(), {d:UInt32})"),
+            parameters={"p": project_id, "d": days, "adv": list(advisory)},
+        )
+    ).result_rows
+    return (int(rows[0][0]), int(rows[0][1])) if rows else (0, 0)
 
 
 # ── ops ───────────────────────────────────────────────────────────────────────

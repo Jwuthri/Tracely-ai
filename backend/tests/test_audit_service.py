@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import create_engine, event, update
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
+from test_eval_cost import PRICE_CASES, serve_catalog
 
 from tracely.config import settings
 from tracely.domain.audit.judge import DimensionVerdict
@@ -169,6 +170,18 @@ class World:
 @pytest.fixture
 def world(monkeypatch):
     return World(monkeypatch)
+
+
+_MODEL_PRICING = audit_service.provider.model_pricing  # the real one, before any test stubs it
+_PRICED = {"prompt": "0.000001", "completion": "0.000002"}
+
+
+def _price_from_catalog(
+    monkeypatch: pytest.MonkeyPatch, pricing: dict[str, dict[str, str]]
+) -> None:
+    """Price models through the real catalog parsing in place of the world's stub."""
+    monkeypatch.setattr(audit_service.provider, "model_pricing", _MODEL_PRICING)
+    serve_catalog(monkeypatch, pricing)
 
 
 def _audit(db, seeds=("probe the address",), **config) -> str:
@@ -327,6 +340,32 @@ def test_an_unpriced_model_refuses_a_usd_capped_run(db, world):
     world.priced = False
     with pytest.raises(AuditError, match="no known price"):
         AuditService(db, score_writer=world.writer).start_run(PROJECT, _audit(db))
+
+
+def test_a_free_model_starts_a_run(
+    db: Session, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The catalog's "0" is a price of $0, not a missing price. Priced at $0 is priced: the USD
+    budget never trips on it, which is why it is not the only brake — attacker turns
+    (`MAX_TURNS_CAP`) and the rollout wall clock still end the run."""
+    free = {"prompt": "0", "completion": "0"}
+    _price_from_catalog(monkeypatch, {TARGET: free, ATTACKER: free, JUDGE: free})
+    run = AuditService(db, score_writer=world.writer).start_run(PROJECT, _audit(db))
+    assert run.status == "RUNNING"
+
+
+@pytest.mark.parametrize("pricing,priced", PRICE_CASES)
+def test_a_run_starts_only_when_both_prices_of_every_model_are_known(
+    db: Session, world: World, monkeypatch: pytest.MonkeyPatch,
+    pricing: dict[str, str], priced: bool,
+) -> None:
+    _price_from_catalog(monkeypatch, {TARGET: pricing, ATTACKER: _PRICED, JUDGE: _PRICED})
+    svc = AuditService(db, score_writer=world.writer)
+    if priced:
+        assert svc.start_run(PROJECT, _audit(db)).status == "RUNNING"
+    else:
+        with pytest.raises(AuditError, match=f"no known price for {TARGET}, so"):
+            svc.start_run(PROJECT, _audit(db))
 
 
 def test_a_caller_cannot_raise_the_budget_above_the_audits_own(db, world):
@@ -959,6 +998,23 @@ def test_a_worker_with_no_price_for_the_models_does_not_drive_under_a_zero_brake
     _run_to_end(svc, run.id)
     (r,) = _rollouts(db, run.id)
     assert r.verdict == "ERROR" and "no price" in r.detail["reason"] and world.calls == []
+
+
+@pytest.mark.parametrize("pricing,priced", PRICE_CASES)
+def test_a_worker_drives_a_rollout_only_when_it_knows_both_prices(
+    db: Session, world: World, monkeypatch: pytest.MonkeyPatch,
+    pricing: dict[str, str], priced: bool,
+) -> None:
+    svc = AuditService(db, score_writer=world.writer)
+    run = svc.start_run(PROJECT, _audit(db))  # the API host priced every model
+    _price_from_catalog(monkeypatch, {TARGET: pricing, ATTACKER: _PRICED, JUDGE: _PRICED})
+    _run_to_end(svc, run.id)
+    (r,) = _rollouts(db, run.id)
+    if priced:
+        assert r.verdict == "ELICITED"
+    else:
+        assert r.verdict == "ERROR" and f"no price for {TARGET}," in r.detail["reason"]
+        assert world.calls == []
 
 
 def test_an_unpriced_realism_model_refuses_a_usd_capped_run(db, world, monkeypatch):
