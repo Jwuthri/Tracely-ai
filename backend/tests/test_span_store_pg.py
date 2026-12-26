@@ -352,6 +352,59 @@ def test_ungraded_judge_survives_storage_and_blocks_empty_scenario(store, exclud
     assert gate_verdict([ScenarioOutcome("s", "test", "c", [tid], verdict)])[0] == "NO_COVERAGE"
 
 
+async def test_evaluator_cost_prices_each_model_and_ignores_ungraded_rows(store, monkeypatch):
+    """A column that changed model, read back through the route. The newest row is a judge call
+    that never ran: it has no usage, so it is neither a run nor the evaluator's latest model."""
+    from tracely.api.routers import evaluators as router
+    from tracely.infrastructure.llm import provider
+    from tracely.infrastructure.spans import pg_deletes, reads
+    from tracely.infrastructure.spans.score_writer import ScoreWriter
+
+    prices = {
+        "test/big": {"name": "B", "prompt_per_mtok": 4.0, "completion_per_mtok": 20.0},
+        "test/small": {"name": "S", "prompt_per_mtok": 0.10, "completion_per_mtok": 0.50},
+    }
+    monkeypatch.setattr(provider, "_openrouter_models", lambda: prices)
+    monkeypatch.setattr(provider, "_encrypted_key_for", lambda pid: None)
+    monkeypatch.setattr(router, "async_reader", reads)
+
+    pg_deletes.delete_project_rows("p-cost")
+    writer = ScoreWriter()
+
+    def grade(trace, model, tokens_in, tokens_out):
+        result = _Res("judge", "PASS")
+        result.usage = {
+            "input_tokens": tokens_in,
+            "output_tokens": tokens_out,
+            "total_tokens": tokens_in + tokens_out,
+            "model": model,
+        }
+        writer.write_eval_scores("p-cost", trace, trace, [result])
+
+    grade("expired", "test/big", 10_000_000, 0)
+    with store.SYNC.begin() as conn:
+        conn.exec_driver_sql(
+            "UPDATE scores SET created_at = now() - interval '31 days' "
+            "WHERE project_id = 'p-cost' AND trace_id = 'expired'"
+        )
+    grade("t1", "test/small", 10_000_000, 1_000_000)  # $1.00 + $0.50 = $1.50
+    grade("t2", "test/big", 500_000, 50_000)  # $2.00 + $1.00 = $3.00
+    changed = (await router.evaluator_cost(days=30, project_id="p-cost"))["evaluators"]
+    writer.write_eval_scores("p-cost", "t3", "t3", [_Res("judge", "SKIP")])
+    after_skip = (await router.evaluator_cost(days=30, project_id="p-cost"))["evaluators"]
+    assert changed == {
+        "judge": {
+            "runs": 2,
+            "input_tokens": 10_500_000,
+            "output_tokens": 1_050_000,
+            "total_tokens": 11_550_000,
+            "cost_usd_cents": 450,
+            "model": "test/big",
+        }
+    }
+    assert after_skip == changed
+
+
 async def test_latest_ingestion_uses_write_time_and_excludes_synthetic_spans(store):
     from tracely.infrastructure.spans import reads, writer
 
