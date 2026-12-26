@@ -239,6 +239,11 @@ def _io_messages(attrs: dict[str, Any], direction: str) -> list[dict[str, Any]] 
     if structured is not None:
         msgs = _structured_messages(structured)
         if msgs:
+            if direction == "input" and msgs[0]["role"] not in ("system", "developer"):
+                # The semconv keeps the system prompt out of the message list, as a list of parts.
+                system = _normalize_content(_as_obj(attrs.get("gen_ai.system_instructions")))
+                if _has_text(system):
+                    msgs = [{"role": "system", "content": system}, *msgs]
             return msgs
     oi = _flat_messages(attrs, f"llm.{direction}_messages.", wrapped=True)
     if oi:
