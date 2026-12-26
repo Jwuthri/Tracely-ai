@@ -14,7 +14,8 @@ COPY backend ./backend
 COPY workers ./workers
 COPY sdk ./sdk
 COPY scripts ./scripts
-RUN uv sync --frozen --all-packages
+# Keep test tooling and the SDK's optional provider matrix out of the runtime image.
+RUN uv sync --frozen --all-packages --no-dev
 
 # put the venv on PATH so `uvicorn` / `celery` / `alembic` / `python` resolve directly
 ENV PATH="/app/.venv/bin:${PATH}"
