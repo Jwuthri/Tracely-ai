@@ -259,6 +259,8 @@ _DEFAULT_PII_PATTERNS: list[re.Pattern[str]] = [
 ]
 
 _REDACTED = "[REDACTED]"
+# The key a callable redactor receives for a span's status message, which is not an attribute.
+_STATUS_KEY = "otel.status_description"
 
 
 def _build_redactor(
@@ -290,7 +292,7 @@ def _scrubbed_mapping(
     `BoundedAttributes` mapping whose `__setitem__` raises `TypeError`. Mutating it therefore
     scrubbed nothing, and because the failure was swallowed the redaction silently no-opped —
     PII reached the exporter while `init(redact=...)` reported success. The caller swaps the
-    whole mapping instead; see `_replace_attributes`."""
+    whole mapping instead; see `_replace_field`."""
     if not attrs:
         return None
     out: dict[str, Any] = {}
@@ -312,12 +314,12 @@ def _scrubbed_mapping(
     return out if changed else None
 
 
-def _replace_attributes(target: Any, attrs: dict[str, Any]) -> bool:
-    """Swap the attribute mapping on a ReadableSpan or Event. Returns False when the object does
-    not allow it — the one case where redaction cannot be applied, which is logged rather than
-    passed over in silence."""
-    for setter in (lambda: object.__setattr__(target, "_attributes", attrs),
-                   lambda: setattr(target, "_attributes", attrs)):
+def _replace_field(target: Any, name: str, value: Any) -> bool:
+    """Swap a private field (`_attributes`, `_status`) on a ReadableSpan or Event. Returns False
+    when the object does not allow it — the one case where redaction cannot be applied, which is
+    logged rather than passed over in silence."""
+    for setter in (lambda: object.__setattr__(target, name, value),
+                   lambda: setattr(target, name, value)):
         try:
             setter()
             return True
@@ -327,9 +329,9 @@ def _replace_attributes(target: Any, attrs: dict[str, Any]) -> bool:
 
 
 class _RedactingSpanExporter:
-    """Decorates the OTLP exporter: scrubs span + event attributes through `redactor` just before
-    handing spans to the wrapped exporter. Implements the SpanExporter duck-type (export/shutdown/
-    force_flush) so BatchSpanProcessor treats it as the exporter."""
+    """Decorates the OTLP exporter: scrubs span + event attributes and the status message through
+    `redactor` just before handing spans to the wrapped exporter. Implements the SpanExporter
+    duck-type (export/shutdown/force_flush) so BatchSpanProcessor treats it as the exporter."""
 
     def __init__(self, inner: Any, redactor: Callable[[str, str], str]) -> None:
         self._inner = inner
@@ -338,6 +340,7 @@ class _RedactingSpanExporter:
     def export(self, spans: Any) -> Any:
         for span in spans:
             self._scrub(span, getattr(span, "_attributes", None))
+            self._scrub_status(span)
             for ev in getattr(span, "events", None) or ():
                 self._scrub(ev, getattr(ev, "attributes", None))
         return self._inner.export(spans)
@@ -346,11 +349,29 @@ class _RedactingSpanExporter:
         scrubbed = _scrubbed_mapping(attrs, self._redactor)
         if scrubbed is None:  # nothing matched — leave the original mapping alone
             return
-        if not _replace_attributes(target, scrubbed):
-            log.warning(
-                "tracely: redaction could not be applied to %s — sensitive values may leave "
-                "this process unredacted", type(target).__name__,
-            )
+        if not _replace_field(target, "_attributes", scrubbed):
+            self._warn_unredacted(target)
+
+    def _scrub_status(self, span: Any) -> None:
+        """The status message carries the exception text (`ValueError: no user jane@example.com`),
+        written by OTel when a span body raises and by `tracely.error()`. A callable redactor sees
+        it under OTel's own name for the field, `otel.status_description`."""
+        status = getattr(span, "status", None)
+        message = getattr(status, "description", None)
+        if not message:
+            return
+        scrubbed = _scrubbed_mapping({_STATUS_KEY: message}, self._redactor)
+        if scrubbed is None:
+            return
+        if not _replace_field(span, "_status", Status(status.status_code, scrubbed[_STATUS_KEY])):
+            self._warn_unredacted(span)
+
+    @staticmethod
+    def _warn_unredacted(target: Any) -> None:
+        log.warning(
+            "tracely: redaction could not be applied to %s — sensitive values may leave "
+            "this process unredacted", type(target).__name__,
+        )
 
     def shutdown(self) -> Any:
         return self._inner.shutdown()
@@ -405,13 +426,15 @@ def init(
       - ["openai", "anthropic", "litellm", …] — activate exactly these.
       - False — set up export only; no auto-instrumentation (use the manual API / @observe).
 
-    `redact` — scrub sensitive content from span/event attributes BEFORE they leave the process
-    (applied at export, so it covers both manual `set_io`/metadata AND zero-touch auto-instrumentor
-    prompts/completions/args). For regulated data this is the adoption gate; off by default.
+    `redact` — scrub sensitive content from span/event attributes and status messages BEFORE they
+    leave the process (applied at export, so it covers both manual `set_io`/metadata AND zero-touch
+    auto-instrumentor prompts/completions/args). For regulated data this is the adoption gate; off
+    by default.
       - None / False (default) — no redaction; payloads ship verbatim.
       - True — apply the built-in PII patterns (email, phone, SSN, credit-card-shaped digit runs).
       - ["regex", …] — replace every match of these patterns with `[REDACTED]`.
-      - callable `(attr_key, value) -> value` — full control; return the scrubbed string.
+      - callable `(attr_key, value) -> value` — full control; return the scrubbed string. A span's
+        status message arrives under the key `otel.status_description`.
     Set it on the FIRST `init()` call (the exporter is built once).
 
     `tracer_provider` — attach to a provider the host app already owns instead of building one.
