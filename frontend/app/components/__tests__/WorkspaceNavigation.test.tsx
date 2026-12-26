@@ -12,7 +12,6 @@ vi.mock("next/link", () => ({
   default: ({ onNavigate, ...props }: React.ComponentProps<"a"> & { onNavigate?: () => void }) =>
     <a {...props} onClick={(e) => { e.preventDefault(); onNavigate?.(); }} />,
 }));
-vi.mock("../OnboardingQuest", () => ({ OnboardingQuest: () => null }));
 vi.mock("../AccountMenu", () => ({ AccountMenu: () => null }));
 
 beforeEach(() => {
@@ -34,6 +33,12 @@ afterEach(() => {
 });
 
 describe("Workspace navigation", () => {
+  it("opens setup directly from the topbar without a progress request", () => {
+    render(<Topbar me={null} />);
+    expect(screen.getByRole("link", { name: "Setup" })).toHaveAttribute("href", "/setup");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("keeps primary links visible and opens the group for the current route", () => {
     const { rerender } = render(<Sidebar me={null} />);
     const advanced = screen.getByText("Advanced").closest("details");

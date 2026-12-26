@@ -25,7 +25,7 @@ async def onboarding_milestones(project_id: str = Depends(get_project_id)) -> di
 
     def work():
         with SyncSessionLocal() as s:
-            return {"items": milestones.for_project(s, project_id)}
+            return {"project_id": project_id, "items": milestones.for_project(s, project_id)}
 
     return await run_in_threadpool(work)
 
