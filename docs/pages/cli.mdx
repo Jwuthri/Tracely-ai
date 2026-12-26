@@ -19,6 +19,10 @@ Use `simulate` for conversations, and `replay` for production failures that must
 
 ## Check ingestion with `tracely doctor`
 
+If `tracely --help` does not list `doctor`, install the SDK from the root of a
+current [Tracely checkout](https://github.com/Jwuthri/Tracely-ai) with
+`python -m pip install ./sdk`. This includes commands added since the last PyPI release.
+
 Run this from your agent's environment. Set `TRACELY_KEY` through your secret manager
 using an ingest key from **Settings → API keys**.
 
