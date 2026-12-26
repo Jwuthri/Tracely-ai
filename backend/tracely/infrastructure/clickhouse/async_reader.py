@@ -291,33 +291,25 @@ async def trace_scores(project_id: str, trace_id: str, thread_id: str) -> list[d
     return [dict(zip(res.column_names, row)) for row in res.result_rows]
 
 
-async def evaluator_cost(project_id: str, days: int = 30) -> dict[str, dict]:
-    """Per-evaluator LLM-judge token usage over the last `days` (from `scores.metadata`), keyed by
-    `score_name` — the cost of each judge column. Structural checks make no LLM call so they don't
-    appear. Shape: `{<score_name>: {runs, input_tokens, output_tokens, total_tokens, model}}`."""
+async def evaluator_cost(project_id: str, days: int = 30) -> list[dict]:
+    """LLM-judge token usage over the last `days` (from `scores.metadata`): one row per evaluator
+    AND model, because each model has its own price and a column changes model (edited, or the
+    context fallback). Oldest last use first, so an evaluator's last row is its latest model.
+    Structural checks make no LLM call so they don't appear.
+    Shape: `[{name, model, runs, input_tokens, output_tokens, total_tokens}]`."""
     client = await get_async_client()
     res = await client.query(
-        "SELECT name, "
+        "SELECT name, metadata['eval.model'] AS model, "
         "countIf(mapContains(metadata, 'eval.total_tokens')) AS runs, "
         "sum(toUInt64OrZero(metadata['eval.input_tokens'])) AS input_tokens, "
         "sum(toUInt64OrZero(metadata['eval.output_tokens'])) AS output_tokens, "
-        "sum(toUInt64OrZero(metadata['eval.total_tokens'])) AS total_tokens, "
-        "anyLast(metadata['eval.model']) AS model "
+        "sum(toUInt64OrZero(metadata['eval.total_tokens'])) AS total_tokens "
         f"FROM scores FINAL WHERE project_id = {{p:String}} AND {_ONLINE} "
         "AND created_at >= now() - toIntervalDay({d:UInt32}) "
-        "GROUP BY name HAVING runs > 0",
+        "GROUP BY name, model HAVING runs > 0 ORDER BY max(created_at), model",
         parameters={"p": project_id, "d": days},
     )
-    return {
-        r[0]: {
-            "runs": int(r[1]),
-            "input_tokens": int(r[2]),
-            "output_tokens": int(r[3]),
-            "total_tokens": int(r[4]),
-            "model": r[5] or "",
-        }
-        for r in res.result_rows
-    }
+    return [dict(zip(res.column_names, row)) for row in res.result_rows]
 
 
 async def traces_in_window(project_id: str, days: int) -> int:

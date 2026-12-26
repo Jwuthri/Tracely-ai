@@ -199,26 +199,18 @@ def _meta_int(key: str) -> str:
     return f"CASE WHEN {v} ~ '^[0-9]+$' THEN {v}::bigint ELSE 0 END"
 
 
-async def evaluator_cost(project_id: str, days: int = 30) -> dict[str, dict]:
-    rows = await aquery_rows(
-        "SELECT name, count(*) FILTER (WHERE metadata ? 'eval.total_tokens') AS runs, "
-        f"sum({_meta_int('eval.input_tokens')})::bigint, sum({_meta_int('eval.output_tokens')})::bigint, "
-        f"sum({_meta_int('eval.total_tokens')})::bigint, "
-        "(array_agg(coalesce(metadata->>'eval.model', '') ORDER BY created_at DESC))[1] "
+async def evaluator_cost(project_id: str, days: int = 30) -> list[dict]:
+    return await aquery(
+        "SELECT name, coalesce(metadata->>'eval.model', '') AS model, "
+        "count(*) FILTER (WHERE metadata ? 'eval.total_tokens') AS runs, "
+        f"sum({_meta_int('eval.input_tokens')})::bigint AS input_tokens, "
+        f"sum({_meta_int('eval.output_tokens')})::bigint AS output_tokens, "
+        f"sum({_meta_int('eval.total_tokens')})::bigint AS total_tokens "
         f"FROM scores WHERE project_id = :p AND {_ONLINE} AND created_at >= {_days_ago()} "
-        "GROUP BY name HAVING count(*) FILTER (WHERE metadata ? 'eval.total_tokens') > 0",
+        "GROUP BY name, model HAVING count(*) FILTER (WHERE metadata ? 'eval.total_tokens') > 0 "
+        "ORDER BY max(created_at), model",
         {"p": project_id, "d": days},
     )
-    return {
-        r[0]: {
-            "runs": _int(r[1]),
-            "input_tokens": _int(r[2]),
-            "output_tokens": _int(r[3]),
-            "total_tokens": _int(r[4]),
-            "model": r[5] or "",
-        }
-        for r in rows
-    }
 
 
 async def traces_in_window(project_id: str, days: int) -> int:

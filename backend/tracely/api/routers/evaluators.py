@@ -38,7 +38,7 @@ from tracely.infrastructure.db.models import Evaluator
 from tracely.infrastructure.llm import provider
 from tracely.infrastructure.llm.provider import (
     default_model_id,
-    estimate_cost_usd_cents,
+    estimate_cost_usd,
     llm_enabled,
 )
 
@@ -333,24 +333,34 @@ async def evaluator_cost(
     """Per-evaluator LLM-judge cost over the last `days`: token counts + USD cents (priced from
     OpenRouter when reachable, else a static fallback table — see `provider.model_pricing`).
     Includes a project summary with `traces_in_window` so the UI can show $/1k-traces.
+    Each model's tokens are priced at that model's price; `model` is the latest one used.
 
     Shape: `{evaluators: {<score_name>: {runs, input_tokens, output_tokens, total_tokens,
     cost_usd_cents, model}}, summary: {days, traces_in_window, total_runs, total_input_tokens,
     total_output_tokens, total_cost_usd_cents}}`."""
     days = max(1, min(int(days), 365))
-    by_name = await async_reader.evaluator_cost(project_id, days)
+    by_model = await async_reader.evaluator_cost(project_id, days)
     traces = await async_reader.traces_in_window(project_id, days)
 
+    usage = ("runs", "input_tokens", "output_tokens", "total_tokens")
     evaluators: dict[str, dict] = {}
     total_in = total_out = total_runs = total_cents = 0
     with provider.use_project_key(project_id):
-        for name, c in by_name.items():
-            cents = estimate_cost_usd_cents(c["model"], c["input_tokens"], c["output_tokens"])
-            evaluators[name] = {**c, "cost_usd_cents": cents}
-            total_runs += c["runs"]
-            total_in += c["input_tokens"]
-            total_out += c["output_tokens"]
-            total_cents += cents
+        for r in by_model:
+            c = evaluators.setdefault(r["name"], dict.fromkeys((*usage, "cost_usd_cents"), 0))
+            for k in usage:
+                c[k] += r[k]
+            c["cost_usd_cents"] += 100 * estimate_cost_usd(
+                r["model"], r["input_tokens"], r["output_tokens"]
+            )
+            c["model"] = r["model"]
+    for c in evaluators.values():
+        # Once per evaluator: rounding each model's share would drop the sub-cent ones.
+        c["cost_usd_cents"] = round(c["cost_usd_cents"])
+        total_runs += c["runs"]
+        total_in += c["input_tokens"]
+        total_out += c["output_tokens"]
+        total_cents += c["cost_usd_cents"]
     return {
         "evaluators": evaluators,
         "summary": {

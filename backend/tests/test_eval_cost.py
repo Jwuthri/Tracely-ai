@@ -184,6 +184,115 @@ def test_estimate_cost_handles_half_priced_models(monkeypatch):
     assert provider.estimate_cost_usd_cents("vendor/half", 1_000_000, 5_000_000) == 1_000
 
 
+# ── /api/evaluators/cost: one evaluator, several models ──────────────────────
+class _FakeClickHouse:
+    """Answers the cost query with `rows`, as `(name, model, input tokens, output tokens)`."""
+
+    def __init__(self, rows):
+        self.sql = ""
+        self.column_names = (
+            "name",
+            "model",
+            "runs",
+            "input_tokens",
+            "output_tokens",
+            "total_tokens",
+        )
+        self.result_rows = [(name, mid, 1, i, o, i + o) for name, mid, i, o in rows]
+
+    async def query(self, sql, parameters=None):
+        self.sql = sql
+        return self
+
+
+async def _evaluator_cost(monkeypatch, rows) -> tuple[dict, str]:
+    """The route's answer over the ClickHouse reader, and the SQL the reader sent."""
+    from tracely.api.routers import evaluators as router
+    from tracely.infrastructure.clickhouse import async_reader as ch_reads
+
+    fake = _FakeClickHouse(rows)
+
+    async def client():
+        return fake
+
+    async def traces(project_id, days):
+        return 1000
+
+    monkeypatch.setattr(ch_reads, "get_async_client", client)
+    monkeypatch.setattr(ch_reads, "traces_in_window", traces)
+    monkeypatch.setattr(router, "async_reader", ch_reads)
+    monkeypatch.setattr(provider, "_encrypted_key_for", lambda pid: None)
+    monkeypatch.setattr(
+        provider,
+        "_openrouter_models",
+        lambda: {
+            "test/big": {"name": "B", "prompt_per_mtok": 4.0, "completion_per_mtok": 20.0},
+            "test/small": {"name": "S", "prompt_per_mtok": 0.10, "completion_per_mtok": 0.50},
+            "test/round": {"name": "R", "prompt_per_mtok": 15.0, "completion_per_mtok": 75.0},
+        },
+    )
+    return await router.evaluator_cost(days=30, project_id="p"), fake.sql
+
+
+async def test_each_models_tokens_are_priced_at_that_models_price(monkeypatch):
+    out, sql = await _evaluator_cost(
+        monkeypatch,
+        [
+            ("judge", "test/small", 10_000_000, 1_000_000),  # $1.00 + $0.50 = $1.50
+            ("other", "test/small", 1_000_000, 0),  # $0.10
+            ("judge", "test/big", 500_000, 50_000),  # $2.00 + $1.00 = $3.00, the latest model
+        ],
+    )
+    # a row without usage is no run, and must not become the evaluator's latest model
+    assert "GROUP BY name, model HAVING runs > 0 ORDER BY max(created_at)" in sql
+    assert out == {
+        "evaluators": {
+            "judge": {
+                "runs": 2,
+                "input_tokens": 10_500_000,
+                "output_tokens": 1_050_000,
+                "total_tokens": 11_550_000,
+                "cost_usd_cents": 450,
+                "model": "test/big",
+            },
+            "other": {
+                "runs": 1,
+                "input_tokens": 1_000_000,
+                "output_tokens": 0,
+                "total_tokens": 1_000_000,
+                "cost_usd_cents": 10,
+                "model": "test/small",
+            },
+        },
+        "summary": {
+            "days": 30,
+            "traces_in_window": 1000,
+            "total_runs": 3,
+            "total_input_tokens": 11_500_000,
+            "total_output_tokens": 1_050_000,
+            "total_cost_usd_cents": 460,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "rows,cents",
+    [
+        # 0.4¢ + 0.4¢ = 0.8¢ → 1¢; rounding each model on its own would give 0¢
+        ([("test/big", 1_000, 0), ("test/small", 40_000, 0)], 1),
+        # a model with no known price adds 0, as it does alone; the priced one keeps its $3.00
+        ([("vendor/unknown", 10_000_000, 1_000_000), ("test/big", 500_000, 50_000)], 300),
+        # one model: exactly `estimate_cost_usd_cents`, its half-cent rounding included (112.5 → 112)
+        ([("test/round", 50_000, 5_000)], 112),
+    ],
+    ids=["rounded-once", "unknown-price", "one-model"],
+)
+async def test_evaluator_cost_edges(monkeypatch, rows, cents):
+    out, _ = await _evaluator_cost(monkeypatch, [("judge", *r) for r in rows])
+    assert out["evaluators"]["judge"]["cost_usd_cents"] == cents
+    assert out["summary"]["total_cost_usd_cents"] == cents
+
+
 # ── _openrouter_models: parses the catalog response shape ────────────────────
 def test_openrouter_models_parses_pricing_from_catalog(monkeypatch):
     class _Resp:

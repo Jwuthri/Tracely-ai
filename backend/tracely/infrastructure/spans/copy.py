@@ -197,7 +197,7 @@ async def verify_project(project_id: str, samples: int = 25) -> list[str]:
         pg_reads.evaluator_catalog(p),
         key="name",
     )
-    await check("evaluator_cost", ch_reads.evaluator_cost(p), pg_reads.evaluator_cost(p))
+    await check("evaluator_cost", ch_reads.evaluator_cost(p), pg_reads.evaluator_cost(p), sort=True)
     await check(
         "sessions_overview.count",
         ch_reads.sessions_overview(p, 0, 0, count_only=True),
