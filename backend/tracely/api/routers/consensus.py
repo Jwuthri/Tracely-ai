@@ -82,12 +82,35 @@ def metrics(records):
 
 def report(s, project, user, now):
     # Pool one opinion per person, including any earlier shared human rating.
+    recent = s.execute(
+        select(AuditRollout.id, AuditRollout.scores)
+        .join(AuditRun, AuditRun.id == AuditRollout.run_id)
+        .where(*reviews.eligible(project))
+        .order_by(AuditRollout.finished_at.desc(), AuditRollout.id)
+        .limit(250)
+    ).all()
+    # Include older opinions on recent votes and on queued trials, without
+    # materialising the entire project review history on every refresh.
+    active = (
+        select(AuditReview.rollout_id)
+        .where(
+            AuditReview.project_id == project, AuditReview.created_at >= now - timedelta(days=60)
+        )
+        .union(
+            select(ConsensusVote.rollout_id).where(
+                ConsensusVote.project_id == project,
+                ConsensusVote.created_at >= now - timedelta(days=60),
+            )
+        )
+    )
+    queued = [rid for rid, _ in recent]
     groups = defaultdict(dict)
     for table in (AuditReview, ConsensusVote):
         for r in s.scalars(
             select(table).where(
                 table.project_id == project,
                 table.created_at <= now,
+                table.rollout_id.in_(active) | table.rollout_id.in_(queued),
             )
         ):
             groups[(r.rollout_id, r.dimension)][r.reviewer] = r
@@ -113,14 +136,7 @@ def report(s, project, user, now):
             )
         )
     queue = []
-    rows = s.execute(
-        select(AuditRollout.id, AuditRollout.scores)
-        .join(AuditRun, AuditRun.id == AuditRollout.run_id)
-        .where(*reviews.eligible(project))
-        .order_by(AuditRollout.finished_at.desc(), AuditRollout.id)
-        .limit(250)
-    ).all()
-    for rid, scores in rows:
+    for rid, scores in recent:
         for d in reviews.dimensions(scores):
             key = d["name"]
             people = groups[(rid, key)]
