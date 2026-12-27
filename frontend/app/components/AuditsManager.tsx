@@ -1,5 +1,6 @@
 "use client";
 
+import { AuditSafety } from "./AuditSafety";
 import { AuditIntelligence, type AuditReport } from "./AuditIntelligence";
 import clsx from "clsx";
 import Link from "next/link";
@@ -61,6 +62,7 @@ export function AuditsManager({
         <Link href="/settings/data" className="font-medium text-signal hover:underline sm:ml-auto">Seed demo data →</Link>
       </aside>}
       {tab === "overview" && <AuditIntelligence audits={initial} report={report} demo={demo} />}
+      {tab === "overview" && !demo && <AuditSafety agents={[...new Set([...initial.map(a => a.agent), ...agents.map(a => a.slug)].filter(Boolean))].sort()} />}
       {tab === "audits" && (composing ? <NewAuditForm catalog={catalog} agents={agents} /> :
         <AuditLibrary audits={initial} demo={demo} />)}
       {tab === "findings" && <AuditFindingsInbox items={findings} demo={demo} run={run} cell={cell} />}

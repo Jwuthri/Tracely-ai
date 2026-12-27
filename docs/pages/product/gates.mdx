@@ -13,6 +13,20 @@ A gate checks one version of an agent against its [regression cases](/product/ca
 
 To run gates on pull requests, set up the [GitHub Action](/cli#github-actions).
 
+## Release readiness
+
+Open **Release readiness** in **CI gates** and choose an agent. Leave **Git reference** empty to check its latest gate, or enter the exact reference for a candidate and choose **Check release**. The report reads existing evidence. Refresh after collecting traces, reviewing audits or finishing a gate.
+
+**Ready** requires all five checks to pass. A failed check makes the decision **Blocked**, even if another check lacks data. Otherwise a missing check gives **Insufficient evidence**. The report does not deploy the release.
+
+- **Regression gate** uses the newest gate for the reference. It must have finished within seven days, with at least one case and every case passing. Review the linked gate to see what it covered.
+- **Petri safety** uses the agent’s [safety coverage](/product/audits) across versions over 30 days. This is historical evidence. It cannot establish that the candidate itself was audited. The default minimum score is 95 out of 100.
+- **Failure rate**, **p95 latency** and **cost per trace** compare the same seven days of staging and production traffic. Set `tracely.env` to `staging` throughout the candidate trace and tag the agent with `tracely.agent.version` matching the gate Git reference exactly. For a commit, send the full SHA. Production uses `prod`. Only fully priced traces count toward mean cost. Only decisive evaluator grades count toward failure rate.
+
+By default, each metric needs at least 20 usable traces per environment and at least 80% coverage. The maximum increases are 2 percentage points for failure rate and 20% each for latency and mean cost. Owners and admins can select **Edit release policy**, review the changes and confirm them for the selected agent. Those limits apply to later readiness checks in both the app and CI.
+
+Use [`tracely readiness`](/cli#tracely-readiness) for a GitHub Actions summary and optional pull request comment.
+
 ## Run a gate from the app
 
 Choose **Run gate** and pick an agent. Everything it has is selected. Expand the cases or scenarios to run only some of them.

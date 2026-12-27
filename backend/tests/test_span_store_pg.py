@@ -796,3 +796,35 @@ async def test_conversation_grade_requires_coverage_and_ignores_advisory(store):
     assert await grade() == "ERROR"
     sw.write_eval_scores(P, "u2", "u2", [_Res("policy", "FAIL", "CONVERSATION")], thread_id="U")
     assert await grade() == "FAIL"
+
+
+@pytest.mark.asyncio
+async def test_readiness_requires_matching_staging_version(store, monkeypatch):
+    from tracely.infrastructure import spans
+    from tracely.infrastructure.spans import readiness, writer
+    from tracely.infrastructure.spans.score_writer import ScoreWriter
+
+    monkeypatch.setattr(spans, "POSTGRES", True)
+    project = "release-check"
+    rows = []
+    for i, (env, ref) in enumerate([
+        ("prod", "old"), ("staging", "abc"), ("staging", "abc"),
+        ("staging", "old"), ("dev", "abc"), ("staging", ""),
+    ]):
+        tid = f"release-check-{i}"
+        rows.append(_span(tid, tid, project_id=project, env=env, agent_id="shop",
+                          metadata={"tracely.agent.version": ref}, model_id="m",
+                          cost_details={} if i == 2 else {"reported": 0.01}))
+        scores = [_Res("good", "PASS"), _Res("advisory", "FAIL")]
+        if i == 1:
+            scores.append(_Res("invalid", "SKIP"))
+        ScoreWriter().write_eval_scores(project, tid, tid, scores, thread_id=tid)
+    writer.insert_events(rows)
+    args = (NOW + timedelta(minutes=5), ["advisory"])
+    result = await readiness.environments(project, "shop", "abc", *args)
+    assert result["prod"]["traces"] == 1
+    stage = result["staging"]
+    assert stage["traces"] == 2
+    assert stage["graded"] == stage["priced"] == 1
+    assert stage["failed"] == 0
+    assert "staging" not in await readiness.environments(project, "shop", "other", *args)

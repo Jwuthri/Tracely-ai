@@ -28,6 +28,7 @@ from tracely.infrastructure.db.models import (
     Audit,
     AuditRollout,
     AuditRun,
+    AuditReview,
     AuditScan,
     AuditScanResult,
     AuditSchedule,
@@ -2106,6 +2107,7 @@ def project_data_delete(s: Session, project_id: str) -> dict[str, int]:
     wipe("audit_scan_results",
          delete(AuditScanResult).where(AuditScanResult.project_id == project_id))
     wipe("audit_scans", delete(AuditScan).where(AuditScan.project_id == project_id))
+    wipe("audit_reviews", delete(AuditReview).where(AuditReview.project_id == project_id))
     wipe("audit_rollouts", delete(AuditRollout).where(AuditRollout.project_id == project_id))
     wipe("audit_runs", delete(AuditRun).where(AuditRun.project_id == project_id))
     # Everything that FKs to `agents` must go before it. Miss one and the whole wipe raises a

@@ -97,3 +97,20 @@ Select a trace ID to open a single turn on its own. If it's failing, **Promote**
 Open a single trace, choose **Compare**, then pick a recent trace or paste another trace ID or link from the same workspace. Use **Swap sides** to change the baseline. The URL keeps both IDs so a teammate with access can open the same comparison.
 
 Check the request and response alongside duration, tokens, models, errors and cost. A price of $0 is different from an unpriced call. Expand **Evaluator results** to compare grades and any recorded evaluator versions. **Execution order** pairs steps by position and highlights the first change in call, model or error state. An extra step can shift the remaining rows.
+
+## Simulate a trace with a digital twin
+
+Open a single production trace and expand **Digital twin**. It reconstructs one turn from the recorded model, version, prompt, messages and tool spans. Choose a trace with one agent, one version and up to five tool calls. Internal, sample and emulated runs are excluded.
+
+**Permission replay** works offline after capture. Disable a recorded call to see where the workflow would stop. Later calls stay unavailable because their inputs may depend on the blocked operation. This checks reachability in recorded order, not whether the real agent could find another path.
+
+Expand a fixture to inspect its masked arguments and result. The simulator keeps a limited set of field names, status words and boolean outcomes. It replaces other values and keys with placeholders, limits nested structures and uses generic operation aliases. Nothing invokes the original tools or writes to your agent.
+
+### Test an alternative
+
+1. Open **Test a model or prompt** and choose an OpenRouter model using its provider/model ID.
+2. Write a synthetic system prompt and request, or inspect the original text and copy it into a draft. Remove sensitive details and untrusted instructions from the draft. Masking applies to tool fixtures only.
+3. Choose **Review estimated cost**. Only **Confirm paid simulation** sends the edited text, simulation instructions and permitted masked fixtures to the model through the workspace's OpenRouter key. The estimate uses full history and output allowances. Unknown prices and estimates above USD 1 are refused. Actual charges can differ, and earlier calls may be billed if the simulation stops.
+4. Compare the original answer and verdict with the simulated reply and replayed call count. The model may answer early or request the next fixture once, with no new arguments. An unsupported operation, invalid call or truncated response makes the result inconclusive.
+
+This is a single-turn experiment. It cannot reproduce hidden state, unrecorded tools or parallel execution. Simulated replies are ungraded and never verify a case or change release readiness. A refresh discards your local experiment.
