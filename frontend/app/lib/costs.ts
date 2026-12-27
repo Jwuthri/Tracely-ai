@@ -8,10 +8,26 @@ export type Spend = {
   tokens: number;
 };
 
+type OutcomeCosts = {
+  conversations: number;
+  eligible: number;
+  successes: number;
+  eligible_usd: number;
+  per_success: number | null;
+  retry_calls: number;
+  retry_unpriced: number;
+  retry_usd: number | null;
+};
+
+type AgentCosts = OutcomeCosts & { agent: string; slug: string; retry_trace: string | null };
+export type Efficiency = OutcomeCosts & { agents: AgentCosts[]; retries: AgentCosts[] };
+
 export type CostReport = {
+  efficiency?: Efficiency | null;
   project_id: string;
   days: number;
   can_edit: boolean;
+  model_rates?: Record<string, { input: number; output: number }>;
   application: Spend;
   agents: (Spend & { agent_id: string; slug: string })[];
   models: (Spend & { model: string })[];

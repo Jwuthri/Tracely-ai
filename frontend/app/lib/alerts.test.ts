@@ -160,3 +160,11 @@ describe("per-agent incidents", () => {
     expect(toBody(fromMonitor(monitor({ condition }))).condition).toEqual(condition);
   });
 });
+
+it("always applies budget alerts to the whole workspace", () => {
+  const d = emptyDraft({ name: "Budget", type: "budget_warning", target_agent: "stale", env: "ci" });
+  expect(toBody(d)).toMatchObject({
+    target_agent: "", condition: { type: "budget_warning" }, min_interval_seconds: 0,
+  });
+  expect(triggerSummary(d)).toContain("Workspace budget");
+});

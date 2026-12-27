@@ -26,6 +26,7 @@ ALL_TRIGGERS = (
     "gate_failed",
     "trace_failed",
     "cluster_new",
+    "budget_warning",
     "fail_rate_over",
     "score_below",
     "trace_failure_rate",

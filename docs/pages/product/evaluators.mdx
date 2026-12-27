@@ -26,6 +26,32 @@ Mark an evaluator advisory while you're still tuning it. You'll see its scores w
 
 [Evaluations](/evaluations) covers how to choose a level, a model and a prompt.
 
+## Shared Jev requests
+
+Tracely automatically sends compatible TypeSafe Jev questions together. For example, three
+message columns that read the same request and answer can share one call. Each column
+keeps its own labels, threshold, score and verdict.
+
+Columns must use the same model and level, grade the same item, and send identical text.
+This also works for advanced templates that resolve to the same text. Sequential columns
+run separately. A dependent column waits for its prerequisites and only runs if its
+conditions pass.
+
+Open a score cell to inspect its prompt. The evaluation recording lists the columns on
+one shared call. The provider reports usage for that call as a whole. Per-column token
+counts are estimates that divide the shared input equally and weight each column's
+questions by their size. Their totals add up to the reported tokens.
+
+Tracely splits large requests. If Jev rejects a combined request for size, each column
+gets its usual fallback or skip handling on an individual attempt. If the response is
+incomplete, only the affected columns retry. An outage or rate limit won't trigger a
+separate retry for every column.
+
+Self-hosted teams can check the `jev_batch` log event for elapsed milliseconds, grades per
+second, individual retries and requests saved. Savings compare logical requests with one
+per column, excluding HTTP retries. The shared call's cost appears when the provider
+reports it alongside token usage.
+
 ## Alert on fail
 
 **Alert on fail** opens a new [alert](/product/alerts) that fires when this evaluator fails a conversation. Add a Slack URL, an email address or a webhook, then save. Keep it for the evaluators you'd want to be interrupted for.

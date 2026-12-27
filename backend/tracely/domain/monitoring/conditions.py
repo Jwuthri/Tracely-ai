@@ -55,7 +55,7 @@ class Verdict:
 # Windowed thresholds — the beat evaluates these (`evaluate_condition`).
 POLLED_TYPES = frozenset({"fail_rate_over", "score_below", "trace_failure_rate"})
 # Discrete events — the pipeline fires these (`event_matches`).
-EVENT_TYPES = frozenset({"gate_failed", "trace_failed", "cluster_new"})
+EVENT_TYPES = frozenset({"gate_failed", "trace_failed", "cluster_new", "budget_warning"})
 _TYPES = POLLED_TYPES
 
 

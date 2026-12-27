@@ -8,6 +8,7 @@ import { getAgentMetrics, getVersionHistory, getVersionMetrics } from "@/app/lib
 import { Compare, CompareRangeLink } from "./Compare";
 import { Explorer } from "./Explorer";
 import { getCosts } from "@/app/lib/costs";
+import { ModelPrices } from "./ModelPrices";
 import { MonthlyBudget } from "./MonthlyBudget";
 import { Breakdown } from "./Breakdown";
 import { GateSummary, Workspace } from "./Overview";
@@ -95,6 +96,9 @@ async function Dashboard({ query, view, days, wider }: { query: Query; view: str
         </div>
       )}
       {!overview && !costs && ops && hasData && <Breakdown ops={ops} />}
+      {report && report.can_edit && !report.application.calls && (
+        <section className="card pt-4"><ModelPrices key={report.project_id} costs={report} /></section>
+      )}
       {report && report.application.calls > 0 && <Breakdown ops={ops} costs={report} />}
       {costs && <EvalCostPanel days={days} evaluation={report?.evaluation} />}
     </>

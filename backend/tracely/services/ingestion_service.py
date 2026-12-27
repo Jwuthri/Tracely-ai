@@ -70,8 +70,8 @@ class IngestionService:
 
         # agent-less traces -> fallback agent (inherits within a trace)
         self._attribute_default_agent(events)
-        self._attach_costs(events)
-        self._resolve_registry_ids(project_id, events)
+        rates = self._resolve_registry_ids(project_id, events)
+        self._attach_costs(events, rates)
         # user-declared agent catalog (SDK `tracely.agents`) -> Postgres, stripped from ClickHouse
         self._extract_agent_definitions(project_id, events)
         self._fill_agents_workflow_root(project_id, events)
@@ -173,7 +173,7 @@ class IngestionService:
             log.warning("milestone_first_trace_failed", error=str(exc))
 
     @staticmethod
-    def _attach_costs(events: list[dict]) -> None:
+    def _attach_costs(events: list[dict], rates: dict | None = None) -> None:
         """Derive each span's `cost_details` from its model + token counts.
 
         Keep explicit per-call prices, including zero. Estimate only missing amounts.
@@ -181,9 +181,8 @@ class IngestionService:
         day, per agent and per gate — those all read `arraySum(mapValues(cost_details))`, which
         was summing an always-empty map to a hard zero.
 
-        Rates come from OpenRouter's published catalog (refreshed hourly, warmed at startup) —
-        we don't maintain a price list. Unknown models get no cost rather than 0.0, so "not
-        priced" stays distinguishable from "free".
+        Fall back to the workspace's per-model rate when the catalog lacks pricing.
+        A missing rate leaves the call unpriced. Previously ingested calls stay unchanged.
 
         Lives here rather than in `otel/span_mapper` on purpose: the mapper is a serialization
         rule over the wire format, and pricing is a policy that changes on its own schedule.
@@ -198,8 +197,17 @@ class IngestionService:
                     "read": int(md.get(CACHE_READ_KEY) or 0),
                     "write": int(md.get(CACHE_WRITE_KEY) or 0),
                 }
+                rate = resolve_rate(model)
+                fallback = (rates or {}).get(model)
+                if fallback and not (rate and any(rate)):
+                    # Never override a reported amount or known catalog price. No cache
+                    # discount is assumed for a private model. Keep Decimal(18,12) safe.
+                    custom = cost_details((fallback["input"], fallback["output"]), ev["usage_details"])
+                    if custom and all(0 <= v < 1_000_000 for v in custom.values()):
+                        ev["cost_details"] = custom
+                    continue
                 ev["cost_details"] = cost_details(
-                    resolve_rate(model),
+                    rate,
                     ev.get("usage_details"),
                     cache,
                     resolve_cache_rate(model) if any(cache.values()) else None,
@@ -287,10 +295,15 @@ class IngestionService:
             log.warning("conversation_agents_upsert_failed", project_id=project_id, error=str(exc))
 
     @staticmethod
-    def _resolve_registry_ids(project_id: str, events: list[dict]) -> None:
+    def _resolve_registry_ids(project_id: str, events: list[dict]) -> dict:
         """Resolve `agent_slug` → registry UUID (and `agent_version_ref` → UUID), then strip
         helper keys so they don't get written to ClickHouse."""
         with SyncSessionLocal() as session:
+            rates = {}
+            if any(e.get("usage_details") and not e.get("cost_details") for e in events):
+                project = repositories.project_get(session, project_id)
+                if project:
+                    rates = project.model_rates or {}
             slug_to_id: dict[str, str] = {}
             for ev in events:
                 slug = ev.pop("agent_slug", "")
@@ -304,6 +317,7 @@ class IngestionService:
                         ev["agent_version_id"] = registry.upsert_agent_version(
                             session, slug_to_id[slug], ver
                         )
+            return rates
 
 
 def _stored_generations(project_id: str, trace_id: str) -> list[tuple]:

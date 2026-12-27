@@ -11,6 +11,8 @@ from datetime import UTC, datetime, timedelta
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from tracely.infrastructure.db.models import Project
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.advisory import advisory_score_names
@@ -18,7 +20,7 @@ from tracely.api.auth import get_principal, get_project_id, require_role
 from tracely.auth import Principal
 from tracely.infrastructure.db.session import get_session
 from tracely.infrastructure.llm import provider
-from tracely.infrastructure.spans import spending
+from tracely.infrastructure.spans import efficiency, spending
 from tracely.services import spending as costs
 from tracely.infrastructure.spans import async_reader
 from tracely.infrastructure.db import repositories as repo
@@ -146,11 +148,15 @@ async def cost_report(
         project = repo.project_get(s, project_id)
         if project is None:
             raise HTTPException(404, "Workspace unavailable")
-        return project.monthly_budget_cents, {a.id: a.slug for a in repo.agents_list(s, project_id)}
+        names = {a.id: a.slug for a in repo.agents_list(s, project_id)}
+        return (project.monthly_budget_cents, names, project.model_rates or {},
+                repo.advisory_score_names(s, project_id))
 
-    budget, names = await session.run_sync(registry)
+    budget, names, rates, advisory = await session.run_sync(registry)
     await session.close()
-    app, judges = await spending.usage(project_id, now - timedelta(days=days), month, now)
+    since = now - timedelta(days=days)
+    app, judges = await spending.usage(project_id, since, month, now)
+    outcomes = await efficiency.report(project_id, since, now, advisory, names) if app else None
 
     def price():
         with provider.use_project_key(project_id):
@@ -159,6 +165,8 @@ async def cost_report(
     return {
         "project_id": project_id,
         "can_edit": principal.role in ("OWNER", "ADMIN"),
+        "efficiency": outcomes,
+        "model_rates": rates if principal.role in ("OWNER", "ADMIN") else {},
         "days": days,
         **await run_in_threadpool(price),
     }
@@ -178,9 +186,52 @@ async def update_budget(
 ) -> MonthlyBudget:
     if x_expected_project != principal.project_id:
         raise HTTPException(409, "Workspace changed. Reload this page.")
-    project = await session.run_sync(repo.project_get, principal.project_id)
+    project = await session.get(Project, principal.project_id, with_for_update=True, populate_existing=True)
     if project is None:
         raise HTTPException(404, "Workspace unavailable")
+    if project.monthly_budget_cents != body.budget_cents:
+        project.budget_notifications = None
     project.monthly_budget_cents = body.budget_cents
     await session.commit()
     return body
+
+
+class TokenRates(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    input: float = Field(strict=True, gt=0, le=100_000, allow_inf_nan=False)
+    output: float = Field(strict=True, gt=0, le=100_000, allow_inf_nan=False)
+
+
+class ModelPrice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    model: str = Field(min_length=1, max_length=256)
+    rates: TokenRates | None
+
+
+@router.put("/trends/costs/price")
+async def update_model_price(
+    body: ModelPrice,
+    x_expected_project: str = Header(),
+    principal: Principal = Depends(require_role("OWNER", "ADMIN")),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    if x_expected_project != principal.project_id:
+        raise HTTPException(409, "Workspace changed. Reload this page.")
+    model = body.model.strip()
+    if not model or not model.isprintable():
+        raise HTTPException(422, "Enter a model ID.")
+    project = await session.get(
+        Project, principal.project_id, with_for_update=True, populate_existing=True
+    )
+    if project is None:
+        raise HTTPException(404, "Workspace unavailable")
+    rates = dict(project.model_rates or {})
+    if body.rates is None:
+        rates.pop(model, None)
+    else:
+        if model not in rates and len(rates) >= 200:
+            raise HTTPException(422, "At most 200 custom models per workspace.")
+        rates[model] = body.rates.model_dump()
+    project.model_rates = rates
+    await session.commit()
+    return {"model_rates": rates}

@@ -46,6 +46,7 @@ def test_numeric_rules_still_save(cond):
 def _m(mid, project, cond):
     return SimpleNamespace(
         id=mid, project_id=project, name=mid, condition=cond, target_agent="",
+        updated_at=None, incident=None, enabled=True,
         channels=[], steps=[], last_fired_at=None, last_evaluated_at=None,
         last_fired_summary="", min_interval_seconds=0, flow_layout=None,
     )
@@ -58,6 +59,9 @@ def test_one_broken_monitor_does_not_stop_the_others(monkeypatch):
     rollbacks: list[int] = []
 
     class _Session:
+        def refresh(self, rule, *, with_for_update):
+            assert with_for_update
+
         def commit(self):
             pass
 
@@ -75,6 +79,7 @@ def test_one_broken_monitor_does_not_stop_the_others(monkeypatch):
 
     sent: list[dict] = []
     monkeypatch.setattr(ms, "SyncSessionLocal", lambda: _Session())
+    monkeypatch.setattr(ms.incidents, "observe", lambda *a, **kw: False)
     monkeypatch.setattr(ms.repo, "enabled_monitors_across_projects", lambda s: [bad, good])
     monkeypatch.setattr(ms.async_reader, "score_samples_in_window", samples)
     monkeypatch.setattr(

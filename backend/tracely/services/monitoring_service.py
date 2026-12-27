@@ -42,7 +42,7 @@ from tracely.domain.monitoring.conditions import (
     is_event_condition,
 )
 from tracely.infrastructure.spans import async_reader
-from tracely.infrastructure.db import repositories as repo
+from tracely.infrastructure.db import incidents, repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.db.models import Monitor
 from tracely.infrastructure.notifications import dispatch_alert
@@ -85,7 +85,7 @@ def _should_notify(monitor: Monitor, now: datetime) -> bool:
     last = monitor.last_fired_at
     if last is None:
         return True
-    elapsed = (now - last).total_seconds()
+    elapsed = (now - (last if last.tzinfo else last.replace(tzinfo=timezone.utc))).total_seconds()
     return elapsed >= float(monitor.min_interval_seconds or 0)
 
 
@@ -125,16 +125,16 @@ async def _agent_observation(
     return observation, "/traces?" + urlencode(params)
 
 
-async def _evaluate_monitor(monitor: Monitor, session: Session) -> dict:
+async def _evaluate_monitor(monitor: Monitor, session: Session, *, test: bool = False) -> dict:
     """Check a rule and persist its decision before running the notification steps."""
     now = datetime.now(timezone.utc)
     transition = ""
     baseline = None
     path = "/settings/alerts"
+    prior = monitor.updated_at
     if monitor.condition.get("type") in agent_health.AGENT_TRIGGERS:
         # Read without a row lock, then claim the transition before notifying. A
         # second beat or an edit during a slow read must not send a stale alert.
-        prior = monitor.updated_at
         observation, path = await _agent_observation(monitor, session, now)
         session.refresh(monitor, with_for_update=True)
         if not monitor.enabled or prior != monitor.updated_at:
@@ -161,9 +161,20 @@ async def _evaluate_monitor(monitor: Monitor, session: Session) -> dict:
         except Exception as exc:
             log.warning("monitor_samples_failed", monitor_id=monitor.id, error=str(exc))
             return {"id": monitor.id, "status": "samples_error"}
+        session.refresh(monitor, with_for_update=True)
+        if (not monitor.enabled and not test) or prior != monitor.updated_at:
+            session.commit()
+            return {"id": monitor.id, "status": "changed"}
         verdict = evaluate_condition(monitor.condition or {}, samples)
         fired = verdict.fires and _should_notify(monitor, now)
 
+    if not test and not verdict.skipped_reason:
+        snoozed = incidents.observe(
+            session, monitor, now, agent=monitor.target_agent, summary=verdict.summary,
+            evidence=path, firing=verdict.fires, opened_at=(monitor.incident or {}).get("opened_at"),
+        )
+        if snoozed:
+            fired = False
     monitor.last_evaluated_at = now
     monitor.last_fired_summary = verdict.summary[:500]
     if fired:
@@ -270,7 +281,7 @@ class MonitoringService:
             if (is_event_condition(monitor.condition or {})
                     or monitor.condition.get("type") in agent_health.AGENT_TRIGGERS):
                 return _send_test_alert(monitor)
-            return await _evaluate_monitor(monitor, s)
+            return await _evaluate_monitor(monitor, s, test=True)
 
 
 def _send_test_alert(monitor: Monitor) -> dict:
@@ -324,16 +335,27 @@ def notify_event(project_id: str, event: dict) -> dict:
         for m in repo.monitors_list(s, project_id):
             if not m.enabled or not event_matches(m.condition or {}, event, m.target_agent or ""):
                 continue
+            # Serialize event bursts on this rule so two workers cannot start the
+            # same episode. Release before any notification I/O.
+            s.refresh(m, with_for_update=True)
+            if not m.enabled or not event_matches(m.condition or {}, event, m.target_agent or ""):
+                s.commit()
+                continue
             m.last_evaluated_at = now
+            snoozed = incidents.observe(
+                s, m, now, agent=str(event.get("agent") or m.target_agent or "")[:256],
+                summary=summary, evidence=str(event.get("path") or ""), firing=True,
+            )
             # Rate limit, not deduplication: two distinct gates failing inside the interval mean
             # one alert. That is the point of the knob — set it to 0 for "tell me every time".
-            if not _should_notify(m, now):
+            if snoozed or not _should_notify(m, now):
+                s.commit()
                 continue
             m.last_fired_at = now
             m.last_fired_summary = summary
             fired += 1
+            s.commit()
             if has_flow(m):
-                s.commit()  # the run appends execution rows; don't hold the monitor update open
                 run_flow(s, m, {**event, "alert": _alert_group(m, event, now, s)})
                 continue
             dispatch_alert(

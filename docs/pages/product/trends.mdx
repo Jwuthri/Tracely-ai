@@ -25,6 +25,18 @@ A gap in a line means there was nothing to measure. Days are in UTC, and the fir
 
 **CI gates** shows how many runs passed. **Workspace** counts open issues and tests, and the average time from a failure to its regression test.
 
+## Investigate a change
+
+Select a day on the chart, open a flagged anomaly or choose **Investigate** in the daily table. **What changed** compares the selected UTC hours with the same hours one day earlier. For example, at noon UTC, today's comparison covers midnight through noon on each day. This comparison is separate from the weekly tooltip and the longer anomaly baseline.
+
+Switch between **Agent**, **Model** and **Version** to see which groups moved with the overall metric. Each view counts every trace once. The agent is the root agent. A trace with multiple recorded models goes into **Multiple models**, and a trace without exactly one version for its root agent goes into **No unique version**.
+
+- **Traces**, **Tokens** and **Application cost** show each group's change in total usage. Spend excludes unpriced calls.
+- **Failure rate** and **Error rate** show the rate within each group. **Contribution** measures the change in that group's affected traces divided by all traces in each period, in percentage points. A change in traffic mix can move the overall rate.
+- **Latency** compares each group's own percentile. These changes cannot be added together. A dash means there was no observation for that group in a window.
+
+Open an example trace on the right to inspect a failure, slow run or high-usage trace. **Nearby deployments** includes first registrations and manual notes from the two dates. Check the supporting traces before attributing a change to a rollout.
+
 ## Automatic anomalies
 
 Amber dots mark unusual days. Open **Anomalies** for the list, and select one to see it on the chart and open its traces.
@@ -78,11 +90,23 @@ The chart shows application spend and tokens for the selected range. Switch the 
 - **Estimated** uses token usage and the available model prices at ingestion when the call has no reported cost.
 - **Unpriced calls** have no recorded cost. They are excluded from spend. A dash in the cost column means the entire group is unpriced.
 
+**Pricing coverage** is the percentage of calls with a reported or estimated cost. For a private model, owners and admins can open **Custom model prices** and enter its exact model ID and both rates in USD per million tokens. The picker suggests unpriced models from the current date range. New calls use these rates only when the catalog has no price and the span has token usage. A total without an input/output split uses the input rate. Editing or removing a price leaves past spend unchanged.
+
 ### Monthly budget
 
 The monthly summary always uses the current calendar month in UTC. It combines application spend, excluding sample and simulated traces, with estimates for online judges. The selected date range applies to the chart and tables below. After a day has elapsed and pricing is available, Tracely projects month-end spend at the average rate so far. Missing prices can make the projection too low.
 
-Workspace owners and admins can select **Set budget** to enter a monthly amount in USD. Everyone in the workspace sees a warning here at 80% of the budget, when the projection exceeds it, or when spending reaches the limit. These are visual warnings only. They do not pause calls or send notifications. Use **Edit budget** to change or remove the amount.
+Workspace owners and admins can select **Set budget** to enter a monthly amount in USD. Everyone in the workspace sees a warning here at 80% of the budget, when the projection exceeds it, or when spending reaches the limit. Use **Edit budget** to change or remove the amount. Spending continues even after the budget is reached.
+
+To receive notifications, select **Create budget alert** and connect a Slack or email step in the [alert editor](/product/alerts). The worker checks the budget hourly. It sends each warning at most once per workspace budget each UTC month and combines thresholds crossed together into one message. Changing the budget amount resets these warnings. A test uses a sample budget and leaves the live thresholds alone.
+
+### Cost per successful conversation
+
+Expand **Cost per successful conversation** to see the five agents with the highest application spend per success. The numerator includes the cost of failed conversations. For example, $12 across ten eligible conversations with six successes costs $2 per success.
+
+- Only fully priced conversations with model calls and a decisive online grade count. A non-advisory failure on any selected turn or the conversation counts as a failure. A success needs a conversation pass or a pass on every selected turn, with no conflicting failures, errors or skipped grades. With no successes the ratio is unavailable.
+- The range selects turns by trace start. We group them by conversation and attribute each group to the agent on its latest turn. An isolated trace counts as a conversation. Check sample sizes before comparing agents.
+- **Possible retries** shows the five agents with the most spend on repeated model calls across all grades. A candidate repeats the same named operation and model under the same parent after an error finished in that trace. Select an agent to inspect an example. A repeat could be intentional. The spend is already included in application totals and excludes unpriced calls.
 
 ### Judge column cost
 

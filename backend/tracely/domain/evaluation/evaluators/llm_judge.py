@@ -64,7 +64,7 @@ from tracely.domain.evaluation.evaluators.base import (
     Evaluator,
     default_registry,
 )
-from tracely.domain.evaluation.evaluators import prompts
+from tracely.domain.evaluation.evaluators import decision_batch, prompts
 from tracely.domain.evaluation.evaluators.prompts import ADVANCED_SYSTEM
 from tracely.domain.evaluation.evaluators.catalog import DEFAULT_JUDGE_PROMPT
 from tracely.domain.evaluation import budget, conditions, decision
@@ -662,6 +662,13 @@ class LLMJudgeEvaluator(Evaluator):
                 continue
             try:
                 if decision_call:
+                    if config.get(decision_batch.DEFER) and info["id"].startswith("typesafe/jev-"):
+                        direct = dict(config)
+                        del direct[decision_batch.DEFER]
+                        return decision_batch.PendingDecision(
+                            self, direct, info["id"], body, questions,
+                            lambda: self._call_and_build(direct, system_prompt=system_prompt, body=body),
+                        )
                     result = self._decision_call(config, body, questions, model=info["id"])
                 else:
                     result = self._llm_call(

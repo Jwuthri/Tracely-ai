@@ -288,6 +288,13 @@ def _run_async(coro):
     return asyncio.run(main())
 
 
+@celery_app.task(name="tracely.check_budgets", max_retries=0)
+def check_budgets_task() -> dict:
+    from tracely.services.budget_alerts import check_budgets
+
+    return _run_async(check_budgets())
+
+
 @celery_app.task(name="tracely.evaluate_monitors", bind=True, max_retries=0)
 def evaluate_monitors_task(self) -> dict:
     """Fire the monitoring engine for every enabled monitor in every project — driven by Celery

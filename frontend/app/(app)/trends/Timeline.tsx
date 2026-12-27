@@ -83,7 +83,7 @@ export function Timeline({ dates, selected, findings, checked, timeline, focus }
           </p>
           <div className="max-h-56 overflow-y-auto">
             {findings.map(({ metric, anomaly: a }) => (
-              <button key={metric.label + a.day} onClick={() => focus(a.day, metric)}
+              <button key={metric.label + a.day} onClick={() => { focus(a.day, metric); setPanel(null); }}
                 className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 border-t border-line py-2 text-left hover:text-fg">
                 <span className="text-warn">{dateLabel(dates[a.day])} {a.observed > a.baseline ? "↑" : "↓"}</span>
                 <strong className="font-medium text-fg">{metric.label} · {metric.format(a.observed)}</strong>

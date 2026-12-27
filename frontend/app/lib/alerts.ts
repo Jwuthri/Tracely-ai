@@ -13,6 +13,7 @@ import type { Monitor } from "./api";
  *  (`EVENT_TYPES` / `POLLED_TYPES`) — the API rejects anything else. */
 
 export type TriggerId =
+  | "budget_warning"
   | "gate_failed"
   | "trace_failed"
   | "cluster_new"
@@ -39,6 +40,12 @@ export type TriggerMeta = {
 };
 
 export const TRIGGERS: Record<TriggerId, TriggerMeta> = {
+  budget_warning: {
+    label: "Monthly budget warning",
+    family: "event",
+    blurb: "Set a budget in Trends → Costs. Warn when projected spending exceeds it or spending reaches 80% or 100%.",
+    fields: [],
+  },
   gate_failed: {
     label: "CI gate failed",
     family: "event",
@@ -273,7 +280,15 @@ export const RECIPES: { title: string; why: string; draft: Partial<Draft>; steps
     draft: { name: "Agent performance", type: "latency_spike", threshold: 0.5, window_minutes: 60 },
     steps: [slackStep("Post to Slack", "{{ alert.summary }}\n<{{ alert.url }}|Investigate traces>")],
   },
+  {
+    title: "Monthly spending is high",
+    why: "Get a Slack or email warning when spending approaches the workspace budget. Set the amount in Trends → Costs.",
+    draft: { name: "Monthly budget", type: "budget_warning", min_interval_seconds: 0 },
+    steps: [slackStep("Post to Slack", "{{ alert.summary }}\n<{{ alert.url }}|Review costs>")],
+  },
 ];
+
+export const BUDGET_RECIPE = RECIPES.findIndex(r => r.draft.type === "budget_warning");
 
 /** The recipe an evaluator's "Alert on fail" opens (`?recipe=…&score=<score_name>`). Found by
  *  shape, not position, so reordering the gallery can't point the link at the wrong alert. */
@@ -319,10 +334,10 @@ export function toBody(d: Draft) {
   return {
     name: d.name.trim(),
     description: d.description.trim(),
-    target_agent: d.target_agent.trim(),
+    target_agent: d.type === "budget_warning" ? "" : d.target_agent.trim(),
     condition,
     enabled: d.enabled,
-    min_interval_seconds: meta.incident ? 0 : d.min_interval_seconds,
+    min_interval_seconds: meta.incident || d.type === "budget_warning" ? 0 : d.min_interval_seconds,
   };
 }
 
@@ -361,6 +376,7 @@ export function triggerSummary(d: {
   window_minutes?: number;
 }): string {
   const meta = TRIGGERS[d.type];
+  if (d.type === "budget_warning") return "Workspace budget · checked hourly";
   const parts: string[] = [];
   if (meta?.incident) {
     const when = d.type === "agent_inactive"

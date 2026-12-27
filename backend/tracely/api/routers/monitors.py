@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import get_project_id, require_user
+from tracely.api.routers import incidents
 from tracely.domain.alerting import (
     BASE_INPUTS,
     catalog_for_trigger,
@@ -42,6 +43,7 @@ from tracely.services.alert_flow_service import STEP_TYPES, run_flow
 from tracely.services.monitoring_service import MonitoringService
 
 router = APIRouter(prefix="/api")
+router.include_router(incidents.router)
 
 VALID_CONDITION_TYPES = POLLED_TYPES | EVENT_TYPES | set(AGENT_TRIGGERS)
 VALID_CHANNEL_TYPES = {"slack", "webhook", "email"}
@@ -150,6 +152,8 @@ def _validate_condition(cond: dict) -> None:
 
 
 def _validate_scope(session, project_id: str, condition: dict, target: str) -> None:
+    if condition.get("type") == "budget_warning" and (target or set(condition) != {"type"}):
+        raise HTTPException(400, "Budget alerts apply to the whole workspace.")
     if condition.get("type") not in AGENT_TRIGGERS:
         return
     if not target or not repo.monitor_agent(session, project_id, target.strip()):
