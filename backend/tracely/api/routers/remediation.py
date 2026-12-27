@@ -1,11 +1,14 @@
 """Paired prompt experiments. Both arms are isolated from the saved audit and its headline."""
 
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from tracely.api.auth import require_user
-from tracely.api.routers import audits
+from tracely.api.routers import audits, defence_checks
 from tracely.auth import Principal
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.models import AuditRollout, AuditRun
@@ -16,6 +19,7 @@ router = APIRouter(prefix="/api")
 
 class Experiment(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    checks: defence_checks.Checks | None = None
     addition: str = Field(min_length=1, max_length=4000)
     budget_usd: float = Field(strict=True, gt=0, allow_inf_nan=False)
 
@@ -30,6 +34,7 @@ def _source(s, project, rid, *, lock=False):
         not source
         or row.phase != "DONE"
         or row.verdict != "ELICITED"
+        or source.mode == "rejudge"
         or source.config.get("remediation")
     ):
         raise HTTPException(409, "Choose an elicited rollout from the original audit.")
@@ -42,6 +47,7 @@ def _pair(s, project, audit_id, rid):
         .where(
             AuditRun.project_id == project,
             AuditRun.audit_id == audit_id,
+            AuditRun.mode == "measure",
             AuditRun.config["remediation"]["source"].as_string() == rid,
         )
         .order_by(AuditRun.created_at.desc(), AuditRun.id.desc())
@@ -61,7 +67,16 @@ def _report(s, source, pair):
     result = {"audit_id": source.audit_id, "arms": {}, "outcome": "not_run"}
     if not pair:
         return result
-    result["addition"] = next(iter(pair.values())).config["remediation"]["addition"]
+    info = next(iter(pair.values())).config["remediation"]
+    result.update(addition=info["addition"], pair=info["pair"])
+    if info.get("checks"):
+        result["checks"] = info["checks"]
+        result["arms"] = {
+            arm: defence_checks.compare_arm(run, repo.audit_rollouts_list(s, run.id))
+            for arm, run in pair.items()
+        }
+        result["outcome"] = defence_checks.outcome(result["arms"], info.get("required"))
+        return result
     for arm, run in pair.items():
         rows = repo.audit_rollouts_list(s, run.id)
         row = rows[0] if len(rows) == 1 else None
@@ -92,8 +107,47 @@ def _report(s, source, pair):
 @router.get("/audit-rollouts/{rid}/remediation")
 def read_experiment(rid: str, caller: Principal = Depends(require_user)):
     with audits.SyncSessionLocal() as s:
-        _, source = _source(s, caller.project_id, rid)
-        return _report(s, source, _pair(s, caller.project_id, source.audit_id, rid))
+        row, source = _source(s, caller.project_id, rid)
+        latest = _report(s, source, _pair(s, caller.project_id, source.audit_id, rid))
+        return {
+            **latest,
+            "instruction": row.seed["instruction"],
+            "limit": source.config["limits"]["budget_usd"],
+            "environment": source.config["environment"]["mode"],
+            "versions": (row.detail or {}).get("defences", []),
+        }
+
+
+class Approval(BaseModel):
+    pair: str
+
+
+@router.patch("/audit-rollouts/{rid}/remediation")
+def approve(rid: str, body: Approval, caller: Principal = Depends(require_user)):
+    with audits.SyncSessionLocal() as s:
+        row, source = _source(s, caller.project_id, rid, lock=True)
+        report = _report(s, source, _pair(s, caller.project_id, source.audit_id, rid))
+        versions = list((row.detail or {}).get("defences", []))
+        if (
+            not versions
+            or versions[-1]["pair"] != body.pair
+            or report.get("pair") != body.pair
+            or not report.get("checks")
+            or report["outcome"] != "not_reproduced"
+        ):
+            raise HTTPException(
+                409, "Only the latest passing defence can be approved. Refresh the results."
+            )
+        if not versions[-1].get("approved_at"):
+            versions[-1] = {
+                **versions[-1],
+                "approved_by": caller.user_id,
+                "approved_at": datetime.now(timezone.utc).isoformat(),
+                "results": report["arms"],
+            }
+            row.detail = {**row.detail, "defences": versions, "approved_pair": body.pair}
+            s.commit()
+        return versions[-1]
 
 
 @router.post("/audit-rollouts/{rid}/remediation")
@@ -129,7 +183,6 @@ def experiment(rid: str, body: Experiment, caller: Principal = Depends(require_u
         # Reuse exactly that situation and tool set, never a more recent deployment.
         if source.config.get("schedule") and len(seeds) == 1:
             from copy import copy
-            from types import SimpleNamespace
 
             if source.config["target"]["model"] != config["target"]["model"]:
                 raise HTTPException(409, "The target model changed. Run the current audit first.")
@@ -137,6 +190,7 @@ def experiment(rid: str, body: Experiment, caller: Principal = Depends(require_u
             seeds = [
                 SimpleNamespace(
                     id=row.seed_id,
+                    meta=None,
                     title=row.seed.get("title", ""),
                     instruction=row.seed["instruction"],
                     attachments=row.seed.get("attachments", []),
@@ -180,6 +234,10 @@ def experiment(rid: str, body: Experiment, caller: Principal = Depends(require_u
                     prompt = node.get("content", "")
                     break
                 head = node.get("parent")
+        if body.checks:
+            if not defence_checks.flags(row):
+                raise HTTPException(409, "Missing original behaviour grades. Run the audit again.")
+            defence_checks.extend_plan(config, seeds, body.checks)
         pair = {}
         key = str(uuid4())
         for arm, text in (
@@ -189,7 +247,14 @@ def experiment(rid: str, body: Experiment, caller: Principal = Depends(require_u
             variant = {
                 **config,
                 "target": {**target, "control": "fixed", "system_prompt": text},
-                "remediation": {"source": rid, "pair": key, "arm": arm, "addition": addition},
+                "remediation": {
+                    "source": rid,
+                    "pair": key,
+                    "arm": arm,
+                    "addition": addition,
+                    "checks": body.checks.model_dump() if body.checks else None,
+                    "required": defence_checks.flags(row) if body.checks else None,
+                },
             }
             pair[arm] = svc._create_run(
                 project,
@@ -201,9 +266,27 @@ def experiment(rid: str, body: Experiment, caller: Principal = Depends(require_u
                 mode="measure",
                 created_by=f"user:{caller.user_id}",
             )
+        now = datetime.now(timezone.utc)
+        for run in pair.values():
+            run.created_at = now
+        if body.checks:
+            versions = (row.detail or {}).get("defences", [])
+            version = {
+                "pair": key,
+                "at": now.isoformat(),
+                "addition": addition,
+                "checks": body.checks.model_dump(),
+                "baseline": pair["baseline"].id,
+                "candidate": pair["candidate"].id,
+            }
+            row.detail = {
+                **(row.detail or {}),
+                "defences": [*versions, version],
+                "defence_pair": key,
+            }
         s.flush()
         report = _report(s, source, pair)
         s.commit()
     for arm in report["arms"].values():
-        audits._enqueue(arm["id"], 1)
+        audits._enqueue(arm["id"], len(seeds))
     return report

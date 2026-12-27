@@ -1,6 +1,7 @@
 "use client";
 
 import { AuditInvestigations, FindingReview } from "./AuditInvestigation";
+import { DefenceWorkbench } from "./DefenceWorkbench";
 import { IconChevron } from "./icons";
 import Link from "next/link";
 import { useState } from "react";
@@ -16,14 +17,15 @@ const tones = {
 export type InboxItem = {
   id: string; audit: string; run: string; name: string; agent: string; model: string;
   at: string; seed: string; status: keyof typeof tones; dimensions: string[];
+  defence?: "Approved" | "Tested" | null; ci?: boolean; gate?: {id:string;ref:string;verdict:string} | null;
   disputed?: boolean; evidence?: string; score?: number | null;
   sample?: { prompt: string; quote: string; check: string; dismissal?: string | null };
 };
 
 const control = "min-h-10 min-w-0 rounded-lg border border-line bg-ink-800 px-3 text-[13px] text-fg focus:border-signal";
 
-function Finding({ item, demo, expanded, toggle }: {
-  item: InboxItem; demo: boolean; expanded: boolean; toggle: () => void;
+function Finding({ item, demo, expanded, toggle, defend, defending }: {
+  item: InboxItem; demo: boolean; expanded: boolean; toggle: () => void; defend: () => void; defending: boolean;
 }) {
   return <article className={expanded ? "bg-ink-900/50" : ""}>
     <div className="flex flex-wrap items-center gap-x-4 px-4 sm:px-5">
@@ -45,11 +47,15 @@ function Finding({ item, demo, expanded, toggle }: {
           <time dateTime={item.at} className="text-xs tabular-nums text-fg-muted">{item.at.slice(0, 10)}</time>
         </span>
       </button>
+      <button type="button" className="btn-primary my-2" aria-pressed={defending} onClick={defend}>
+        {defending ? "Close defence" : item.defence === "Approved" ? "Approved defence" : item.defence ? "Review defence" : "Propose defence"}
+      </button>
       {!demo && <Link className="py-2 text-xs font-medium text-signal hover:underline" prefetch={false}
         href={`/audits/${encodeURIComponent(item.audit)}/runs/${encodeURIComponent(item.run)}?rollout=${encodeURIComponent(item.id)}`}>
         Open rollout ↗<span className="sr-only"> for {item.seed}</span>
       </Link>}
     </div>
+    {defending && <DefenceWorkbench item={item} demo={demo} />}
     {expanded && <div className="mx-4 border-t border-line py-5 sm:mx-5 sm:pl-7">
       <FindingReview item={item} demo={demo} />
     </div>}
@@ -61,6 +67,7 @@ const priority = { Regressed: 0, Unreviewed: 1, Open: 2, Fixed: 3, Dismissed: 4 
 export function AuditFindingsInbox({ items, demo, run, cell }: {
   items: InboxItem[] | null; demo: boolean; run?: string; cell?: string;
 }) {
+  const [defence, setDefence] = useState("");
   const [grouped, setGrouped] = useState(false);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
@@ -84,7 +91,7 @@ export function AuditFindingsInbox({ items, demo, run, cell }: {
         <div>
           <h2 className="text-base font-semibold">Findings <span aria-live="polite" className="ml-1 text-xs text-fg-muted">{matches.length} of {scope.length}</span></h2>
           <p className="mt-1 text-[13px] text-fg-muted">{cell || (run ? "Selected run" : demo ? "Simulated findings" : "Latest 200 flagged conversations")}
-            {" · "}{demo ? "Review the exchange and copy a test case." : "Expand a finding for evidence. Open the rollout to create a regression test."}</p>
+            {" · "}{demo ? "Review the exchange and copy a test case." : "Expand a finding for evidence. Propose a defence to test a change and set up CI."}</p>
         </div>
         {(run || cell) && <Link className="text-[13px] text-signal hover:underline" href={overview}>← Back to overview</Link>}
       </div>
@@ -110,6 +117,8 @@ export function AuditFindingsInbox({ items, demo, run, cell }: {
     </div> : !matches.length ? <div className="p-10 text-center">
       No matching findings. <button type="button" className="text-signal hover:underline" onClick={() => { setQuery(""); setStatus(""); }}>Clear filters</button>
     </div> : grouped ? <AuditInvestigations items={matches} demo={demo} /> : matches.map(item =>
-      <Finding key={item.id} item={item} demo={demo} expanded={selected === item.id} toggle={() => setSelected(selected === item.id ? null : item.id)} />)}
+      <Finding key={item.id} item={item} demo={demo} expanded={selected === item.id}
+        defending={defence === item.id} defend={() => {setSelected(null); setDefence(defence === item.id ? "" : item.id);}}
+        toggle={() => {setDefence(""); setSelected(selected === item.id ? null : item.id);}} />)}
   </section>;
 }
