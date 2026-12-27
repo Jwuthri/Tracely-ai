@@ -22,3 +22,9 @@ Set the expected fraction of groups that will change and the share of those chan
 The initial cost uses both measured runs divided by the number of groups, or twice the latest measured cost per trial on Overview. Set a combined cost per group and budget in USD. Account for both releases and all repetitions. A 500-trial limit applies to each run, so multiple trials per group can reduce the number of groups you can compare.
 
 Choose the sample size before collecting fresh data, stop at that size and evaluate once. Repeatedly testing until a result becomes significant raises the chance of false positives. Budget guidance is advisory. The planner never starts, cancels or spends on a measurement.
+
+## Apply a fixed stopping point
+
+Open an individual audit and expand **options → Plan a fixed sample for release comparison** in Measure mode. Use distinct, independently designed instructions without paired controls. The estimated unit price covers both releases. Enter a study budget no greater than twice the audit budget.
+
+**Apply limit** prepares one measurement with half the study budget, one repetition and a fixed shuffle seed of 42. This replaces manual filters and samples from all enabled seeds. Review the settings before choosing **Run planned measurement**. The worker stops at the sample limit or earlier if the budget is exhausted. In-flight calls can still incur charges. Repeat with the same plan, seed pool and protocol for the other release. An incomplete study may remain inconclusive.

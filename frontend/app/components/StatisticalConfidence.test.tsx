@@ -40,3 +40,14 @@ it("demonstrates inconclusive and significant results offline",()=>{
   expect(screen.getByText("Regressed")).toBeVisible();
   expect(request).not.toHaveBeenCalled();
 });
+
+it("applies a fixed sample cap with half the study budget per release",()=>{
+  const apply=vi.fn();
+  const options={cap:10,available:500,apply};
+  const {rerender}=render(<StudyPlanner unit={0.01} runOptions={options}/>);
+  expect(apply).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button",{name:/Apply limit/}));
+  expect(apply).toHaveBeenCalledWith(plan(.25,.8)!.n,10);
+  rerender(<StudyPlanner unit={0.01} runOptions={{...options,available:1}}/>);
+  expect(screen.queryByRole("button",{name:/Apply limit/})).toBeNull();
+});

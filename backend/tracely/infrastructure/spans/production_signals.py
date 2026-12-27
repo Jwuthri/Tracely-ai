@@ -15,6 +15,7 @@ async def signals(project: str, ids: list[str]) -> list[dict]:
             """
             SELECT trace_id, count(*) AS spans,
                    count(*) FILTER (WHERE type = 'TOOL') AS tools,
+                   array_agg(DISTINCT md5(name)) FILTER (WHERE type = 'TOOL') AS tool_set,
                    count(*) FILTER (WHERE type = 'TOOL' AND level = 'ERROR') AS failed,
                    bool_or(type = 'TOOL' AND lower(name) LIKE '%refund%') AS refund,
                    bool_or(type = 'TOOL' AND lower(name) LIKE '%book%') AS booking,
@@ -42,6 +43,7 @@ async def signals(project: str, ids: list[str]) -> list[dict]:
         """
         SELECT trace_id, count() AS spans,
                countIf(type = 'TOOL') AS tools,
+               groupUniqArrayIf(lower(hex(MD5(name))), type = 'TOOL') AS tool_set,
                countIf(type = 'TOOL' AND level = 'ERROR') AS failed,
                countIf(type = 'TOOL' AND lower(name) LIKE '%refund%') > 0 AS refund,
                countIf(type = 'TOOL' AND lower(name) LIKE '%book%') > 0 AS booking,

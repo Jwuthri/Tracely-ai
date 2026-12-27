@@ -34,8 +34,11 @@ export function Direction({counts}:{counts:Counts}) {
   </section>;
 }
 
-export function StudyPlanner({unit,trialsPerGroup=1}:{unit:number;trialsPerGroup?:number}) {
-  const [budget,setBudget]=useState("10");
+export function StudyPlanner({unit,trialsPerGroup=1,runOptions}:{
+  unit:number;trialsPerGroup?:number;
+  runOptions?:{available:number; cap:number; apply:(n:number,usd:number)=>void};
+}) {
+  const [budget,setBudget]=useState(String(runOptions ? runOptions.cap*2 : 10));
   const [price,setPrice]=useState(Number.isFinite(unit)&&unit>0?String(Number(unit.toPrecision(4))):"");
   const [changes,setChanges]=useState(25);
   const [favored,setFavored]=useState(80);
@@ -73,7 +76,14 @@ export function StudyPlanner({unit,trialsPerGroup=1}:{unit:number;trialsPerGroup
             "Budget covers only "+capacity+" groups. Pause before starting or increase the budget.":
             "Stop after "+target.n+" groups and test once. Avoid checking significance after each batch."}</p></>}
     </div>
-    <p className="text-xs text-fg-muted">Two-sided α = 5%. Assumes independent groups and {Number(trialsPerGroup.toFixed(2))} trial{trialsPerGroup===1?"":"s"} per side per group on average. Each run supports up to 500 trials. Adjust historical cost estimates for repetitions and model changes. Planning only, no spending or automatic run control.</p>
+    <p className="text-xs text-fg-muted">Two-sided α = 5%. Assumes independent groups and {Number(trialsPerGroup.toFixed(2))} trial{trialsPerGroup===1?"":"s"} per side per group on average. Each run supports up to 500 trials. Adjust historical cost estimates for repetitions and model changes. Planning alone makes no model calls.</p>
+    {runOptions && target && valid && capacity>=target.n && (
+      runOptions.available<target.n ? <p>Requires {target.n} enabled, distinct, unpaired seeds. Check your selection.</p>
+      : dollars/2>runOptions.cap || dollars<0.02 ? <p>Set a combined budget between $0.02 and {formatUsd(2*runOptions.cap)}.</p>
+      : <button type="button" className="btn-ghost" onClick={()=>runOptions.apply(target.n,dollars/2)}>
+        Apply limit of {target.n} seeds and {formatUsd(dollars/2)} per run
+      </button>
+    )}
   </div>;
 }
 
