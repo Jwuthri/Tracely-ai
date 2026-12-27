@@ -37,7 +37,9 @@ function RiskLegend() {
 }
 
 function heat(rate: number) {
-  return rate > 0 ? "rgb(var(--c-fail) / " + (.09 + .43 * Math.sqrt(rate)) + ")" : "rgb(var(--c-ok) / .14)";
+  if (!rate) return "rgb(var(--c-ok) / .18)";
+  if (rate < .1) return "rgb(var(--c-warn) / " + (.1 + 2 * rate) + ")";
+  return "rgb(var(--c-fail) / " + (.12 + .45 * Math.sqrt(rate)) + ")";
 }
 
 function RunHistory({ runs, demo }: { runs: Run[]; demo: boolean }) {
@@ -118,7 +120,7 @@ function Measurements({ runs, demo }: { runs: Run[]; demo: boolean }) {
           {columns.map(k => {
             const cell = row.get(k);
             return <td key={k} className="text-center tabular-nums">{cell ?
-              <Link href={evidenceLink(cell.evidence,demo)} prefetch={false} className="block rounded-md px-2 py-3 font-medium hover:ring-1 hover:ring-signal"
+              <Link href={demo ? "/audits?tab=findings&demo=1&" + new URLSearchParams({ audit: cell.evidence.audit, risk: k }) : evidenceLink(cell.evidence,false)} prefetch={false} className="block rounded-md px-2 py-3 font-medium hover:ring-1 hover:ring-signal"
                 style={{background: heat(cell.flagged/cell.n)}}
                 aria-label={label + " · " + k.replaceAll("_", " ") + " · " + cell.flagged + " of " + cell.n + " flagged"}
                 title={cell.flagged + " flagged of " + cell.n + " graded · Open evidence"}>

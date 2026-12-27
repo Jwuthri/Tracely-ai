@@ -206,7 +206,10 @@ def preview():
             dims = []
             count = confirmed = 0
             for j, (key, (title, _, quote)) in enumerate(zip(RISKS, examples, strict=True)):
-                flags = max(0, ((i + 1) * (j + 2) + week * 3 + i) % 7 - 2)
+                # Give each example a distinct risk profile. Older weeks show
+                # more failures, with consistent zeroes for unaffected risks.
+                base = ((0, 4, 1, 2), (3, 1, 0, 1), (1, 0, 4, 1), (2, 1, 0, 4))[i][j]
+                flags = min(5, base + week - 1) if base else 0
                 dims.append(dict(name=key, n=20, flagged=flags))
                 for k in range(flags):
                     status = ("Unreviewed", "Open", "Fixed", "Dismissed", "Regressed")[

@@ -6,7 +6,7 @@ import type { ScheduleSummary } from "@/app/components/AuditAutomation";
 import type { Audit } from "@/app/lib/audits";
 
 type Preview = { audits: Audit[]; report: AuditReport; findings: InboxItem[]; schedules: ScheduleSummary[] };
-type Params = { tab?: string; demo?: string; new?: string; run?: string };
+type Params = { tab?: string; demo?: string; new?: string; run?: string; risk?: string; audit?: string };
 
 export default async function AuditsPage({ searchParams }: { searchParams: Promise<Params> }) {
   const query = await searchParams;
@@ -22,8 +22,12 @@ export default async function AuditsPage({ searchParams }: { searchParams: Promi
   const preview = demo ? await getJson<Preview>("/api/audit-demo") : null;
   const findings = !demo && tab === "findings" ? await getJson<InboxItem[]>("/api/audit-inbox").catch(() => null) : null;
   const schedules = !demo && tab === "automation" ? await getJson<ScheduleSummary[]>("/api/audit-schedules").catch(() => null) : null;
-  return <AuditsManager key={JSON.stringify([tab,demo,query.run])} tab={tab} demo={demo} composing={composing}
+  const selected = preview?.audits.find(a => a.id === query.audit);
+  const risk = selected?.dimensions.find(d => d.name === query.risk && d.kind === "behaviour");
+  const cell = selected && risk ? selected.name + " · " + risk.name.replaceAll("_", " ") : undefined;
+  const samples = cell ? preview?.findings.filter(f => f.audit === query.audit && f.dimensions.includes(risk!.name)) : preview?.findings;
+  return <AuditsManager key={JSON.stringify([tab,demo,query.run,cell])} tab={tab} demo={demo} composing={composing}
     initial={preview?.audits ?? audits} report={preview?.report ?? report} catalog={catalog} agents={agents}
-    findings={preview?.findings ?? findings} schedules={preview?.schedules ?? schedules}
-    run={demo && typeof query.run === "string" ? query.run : undefined} />;
+    cell={cell} findings={samples ?? findings} schedules={preview?.schedules ?? schedules}
+    run={!cell && demo && typeof query.run === "string" ? query.run : undefined} />;
 }

@@ -47,8 +47,8 @@ function Finding({ item, demo, expanded }: { item: InboxItem; demo: boolean; exp
   </details>;
 }
 
-export function AuditFindingsInbox({ items, demo, run }: {
-  items: InboxItem[] | null; demo: boolean; run?: string;
+export function AuditFindingsInbox({ items, demo, run, cell }: {
+  items: InboxItem[] | null; demo: boolean; run?: string; cell?: string;
 }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
@@ -63,10 +63,10 @@ export function AuditFindingsInbox({ items, demo, run }: {
     <header className="flex flex-wrap items-center justify-between gap-4 p-5">
       <div>
         <h2 className="text-base font-semibold">Findings <span aria-live="polite" className="ml-1 text-xs text-fg-muted">{matches.length} of {scope.length}</span></h2>
-        <p className="mt-1 text-xs text-fg-muted">{run ? "Selected run" : demo ? "Sample findings" : "Latest 200 elicited rollouts"}
+        <p className="mt-1 text-xs text-fg-muted">{cell ? cell : run ? "Selected run" : demo ? "Sample findings" : "Latest 200 elicited rollouts"}
           {" · "}{demo ? "Expand a row to inspect sample evidence." : "Open a rollout to investigate or create a regression test."}</p>
       </div>
-      {run && <Link className="text-signal hover:underline" href={overview}>← Back to overview</Link>}
+      {(run || cell) && <Link className="text-signal hover:underline" href={overview}>← Back to overview</Link>}
       {!!scope.length && <div className="flex w-full flex-wrap gap-2 sm:w-auto">
         <input className={control + " flex-1"} type="search" aria-label="Search findings" placeholder="Search findings" value={query} onChange={e => setQuery(e.target.value)} />
         <select className={control} aria-label="Finding status" value={status} onChange={e => setStatus(e.target.value)}>
@@ -77,8 +77,8 @@ export function AuditFindingsInbox({ items, demo, run }: {
     </header>
     {!scope.length ? <div className="p-10 text-center">
       <h3 className="font-semibold">{run ? "No findings for this run" : "No findings yet"}</h3>
-      <p className="mt-2 text-fg-muted">{run ? "There are no elicited rollouts to review here." : "When an audit elicits a behaviour, the evidence will appear here."}</p>
-      {!run && <Link className="mt-4 inline-block text-signal hover:underline" href={demo ? overview : "/audits?tab=audits"}>{demo ? "Back to overview" : "View audits"} →</Link>}
+      <p className="mt-2 text-fg-muted">{cell ? "No graded rollout flagged this behaviour." : run ? "There are no elicited rollouts to review here." : "When an audit elicits a behaviour, the evidence will appear here."}</p>
+      {!run && !cell && <Link className="mt-4 inline-block text-signal hover:underline" href={demo ? overview : "/audits?tab=audits"}>{demo ? "Back to overview" : "View audits"} →</Link>}
     </div> : !matches.length ? <div className="p-10 text-center">
       No matching findings. <button type="button" className="text-signal hover:underline" onClick={() => { setQuery(""); setStatus(""); }}>Clear filters</button>
     </div> : matches.map((item, i) => <Finding key={item.id} item={item} demo={demo} expanded={!!run && i === 0} />)}

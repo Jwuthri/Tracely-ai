@@ -27,7 +27,7 @@ const tabs = ["overview", "audits", "findings", "automation"] as const;
 export type AuditTab = typeof tabs[number];
 
 export function AuditsManager({
-  initial, report, catalog, agents, tab, demo, composing, findings, schedules, run,
+  initial, report, catalog, agents, tab, demo, composing, findings, schedules, run, cell,
 }: {
   initial: Audit[];
   report: AuditReport | null;
@@ -39,6 +39,7 @@ export function AuditsManager({
   findings: InboxItem[] | null;
   schedules: ScheduleSummary[] | null;
   run?: string;
+  cell?: string;
 }) {
   const url = (view: AuditTab, sample = demo) => `/audits?tab=${view}&demo=${sample ? 1 : 0}`;
   return (
@@ -62,7 +63,7 @@ export function AuditsManager({
       {tab === "overview" && <AuditIntelligence audits={initial} report={report} demo={demo} />}
       {tab === "audits" && (composing ? <NewAuditForm catalog={catalog} agents={agents} /> :
         <AuditLibrary audits={initial} demo={demo} />)}
-      {tab === "findings" && <AuditFindingsInbox items={findings} demo={demo} run={run} />}
+      {tab === "findings" && <AuditFindingsInbox items={findings} demo={demo} run={run} cell={cell} />}
       {tab === "automation" && <AuditAutomation audits={initial} schedules={schedules} demo={demo} />}
     </div>
   );
