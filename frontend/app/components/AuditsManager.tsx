@@ -50,6 +50,7 @@ export function AuditsManager({
     <div className="min-w-0 space-y-5">
       <PageHeader title={composing ? "New audit" : "Audits"} docs="/product/audits">
         {composing ? <Link href={url("audits", false)} className="btn-ghost">Cancel</Link> : <div className="flex flex-wrap items-center gap-2">
+          <Link href={"/assurance?demo=" + (demo ? "1" : "0")} className="btn-ghost">Assurance ↗</Link>
           <Link className="btn-ghost" href={url(tab, !demo)}>{demo ? "View workspace" : "Preview demo"}</Link>
           <Link className="btn-primary" href="/audits?tab=audits&new=1">+ New audit</Link>
         </div>}

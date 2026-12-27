@@ -145,6 +145,11 @@ export function AdaptiveAudit({ run }: { run: AuditRun }) {
       <span className="font-semibold">Adaptive red teaming</span>
       <span className="text-signal">{open ? "Hide variations −" : "Suggest variations +"}</span>
     </button>
-    {open && <Variations key={run.id} run={run} />}
+    {open && <>
+      <Link className="mt-3 inline-block text-signal" href={"/assurance?tab=adaptive&demo=0&run=" + encodeURIComponent(run.id)}>
+        Generate with AI in Assurance →
+      </Link>
+      <Variations key={run.id} run={run} />
+    </>}
   </section>;
 }

@@ -23,6 +23,7 @@ export const primary: Destination[] = [
 
 const advanced: Destination[] = [
   { href: "/calibration", label: "Judge calibration", Icon: IconScale },
+  { href: "/assurance", label: "Assurance", Icon: IconShield, keywords: "reliability command center" },
   { href: "/audits", label: "Audits", Icon: IconSearch, keywords: "petri" },
   { href: "/scenarios", label: "Scenarios", Icon: IconBolt, keywords: "simulations" },
 ];

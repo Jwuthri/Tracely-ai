@@ -1,0 +1,70 @@
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from tracely.api.routers import assurance
+from tracely.infrastructure.db.models import Agent, Incident, Scenario
+
+
+@pytest.fixture
+def db(monkeypatch):
+    engine = create_engine("sqlite://")
+    for table in (Agent, Incident, Scenario):
+        table.__table__.create(engine)
+    sessions = sessionmaker(engine)
+    monkeypatch.setattr(assurance, "SyncSessionLocal", sessions)
+    with sessions() as s:
+        yield s
+    engine.dispose()
+
+
+def test_history_is_scoped_and_counts_only_active_tests(db):
+    now = datetime.now(UTC)
+    for i in range(4):
+        db.add(
+            Scenario(
+                id=str(i),
+                project_id="other" if i == 0 else "p",
+                agent_id="id",
+                enabled=i != 1,
+                audit_rollout_id=str(i),
+                audit_dismissed=i == 2,
+            )
+        )
+        db.add(
+            Incident(
+                id=str(i),
+                project_id="p" if i else "other",
+                agent="agent" if i != 2 else "else",
+                name="episode" + str(i),
+                trigger="failure_spike",
+                summary="",
+                severity="high",
+                evidence="https://external.invalid/",
+                opened_at=now,
+                last_seen_at=now - timedelta(days=i * 11),
+            )
+        )
+    db.commit()
+    evidence = [(str(i), "audit", "run", now - timedelta(days=10), True) for i in range(4)]
+    evidence.append(("x", "audit", "other", now, False))
+    result = assurance.history(db, "p", "id", "agent", evidence, now)
+    assert result["covered"] == 1
+    assert len(result["events"]) == 2
+    assert result["events"][0]["detail"] == "4 flagged trials"
+    assert result["events"][1]["title"] == "episode1"
+    assert result["events"][1]["href"] == "/incidents"
+    assert [v["flagged"] for v in result["trend"]] == [0, 0, 0, 4, 0, 0]
+    assert sum(v["counted"] for v in result["trend"]) == 5
+
+
+def test_missing_and_foreign_agent(db):
+    db.add(Agent(project_id="other", slug="hidden", id="id"))
+    db.commit()
+    assert assurance.snapshot("p", "", datetime.now(UTC)) == ({"agents": []}, None)
+    with pytest.raises(HTTPException) as exc:
+        assurance.snapshot("p", "hidden", datetime.now(UTC))
+    assert exc.value.status_code == 404
