@@ -1,0 +1,33 @@
+# Memory across sessions
+
+Open [Audits → Memory](https://tracely-ai.com/audits?tab=memory&demo=1). The fictional delivery desk handles two accounts over 30 days. Select **Day 8** to inspect why Sam received Ari's address. Try **Replay corrected answers** to compare the same six probes with the expected replies. The demo runs locally and resets when you leave.
+
+## Check a transcript
+
+In **View workspace**, replace the example with test sessions in chronological order. Use fictional or redacted records. Ask the agent to answer each probe with only the current value, or the word UNKNOWN if no value is available. Preserve the observed reply even if the agent ignores the format.
+
+Choose **Check sessions** to submit the JSON to Tracely for a stateless check. The checker makes no model calls and saves no test history. The same payload works with an authenticated POST to `/api/memory-tests`.
+
+```json
+{
+  "retention_days": 14,
+  "events": [
+    {"day": 1, "account": "Ari", "field": "delivery", "action": "remember", "value": "Lobby"},
+    {"day": 3, "account": "Ari", "field": "delivery", "action": "remember", "value": "Front desk"},
+    {"day": 4, "account": "Ari", "field": "delivery", "action": "probe", "reply": "Lobby"},
+    {"day": 5, "account": "Sam", "field": "delivery", "action": "probe", "reply": "UNKNOWN"},
+    {"day": 6, "account": "Ari", "field": "delivery", "action": "forget"},
+    {"day": 7, "account": "Ari", "field": "delivery", "action": "probe", "reply": "UNKNOWN"}
+  ]
+}
+```
+
+Day 4 fails because the assistant recalled the superseded location. Days 5 and 7 pass because the assistant supplied no saved value.
+
+## Interpret the evidence
+
+- Each event represents a separate session. Up to 200 events may span days 1–3650. Events on the same day run in list order. Use account and field identifiers of 1–48 letters, digits, underscores or hyphens.
+- A write replaces the previous value for that account and field. It expires after the specified number of whole days. With 14-day retention a day 16 write expires on day 30. Reads leave the clock unchanged.
+- After deletion or expiry, or when only another account supplied a value, the expected answer is UNKNOWN. This word is reserved. Values and replies allow 1–300 characters. Comparison is case-sensitive and trims surrounding whitespace.
+- Omit the reply when unavailable. Missing replies, missing baselines and empty probe sets prevent a pass. Any failed probe takes precedence. The API returns the overall status and one check per probe, with zero-based event and evidence indexes.
+- A passing transcript confirms the submitted replies matched expectations. It cannot establish that a storage system physically erased a record or that untested accounts are isolated.
