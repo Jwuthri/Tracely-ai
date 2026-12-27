@@ -103,21 +103,23 @@ function ReleaseRow({ result }: { result: ReturnType<typeof assess> }) {
             <p>No other version ran in the matching period before this release.</p>}
           <Coverage sample={after} label="After" />
         </div>
-        <table className="my-3 w-full text-right tabular-nums">
-          <thead><tr>
-            <th className="text-left font-medium">Metric</th>
-            <th className="font-medium">Before</th><th className="font-medium">After</th><th className="font-medium">Change</th>
-          </tr></thead>
-          <tbody>{rows.map(r => (
-            <tr key={r.name} className="border-t border-line">
-              <th scope="row" className="py-1.5 pr-2 text-left font-normal">{r.name}</th>
-              <td className="pl-1">{r.prior}</td><td className="pl-1 font-medium text-fg">{r.current}</td>
-              <td className={`pl-1 ${r.direction === 1 ? "text-fail" : r.direction === -1 ? "text-ok" : ""}`}>
-                {!!r.direction && <span className="sr-only">{r.direction === 1 ? "Regression " : "Improvement "}</span>}{r.delta}
-              </td>
-            </tr>
-          ))}</tbody>
-        </table>
+        <div className="my-3 overflow-x-auto">
+          <table aria-label={agent + " release metrics"} className="w-full text-right tabular-nums">
+            <thead><tr>
+              <th className="text-left font-medium">Metric</th>
+              <th className="font-medium">Before</th><th className="font-medium">After</th><th className="font-medium">Change</th>
+            </tr></thead>
+            <tbody>{rows.map(r => (
+              <tr key={r.name} className="border-t border-line">
+                <th scope="row" className="py-1.5 pr-2 text-left font-normal">{r.name}</th>
+                <td className="pl-1">{r.prior}</td><td className="pl-1 font-medium text-fg">{r.current}</td>
+                <td className={`pl-1 ${r.direction === 1 ? "text-fail" : r.direction === -1 ? "text-ok" : ""}`}>
+                  {!!r.direction && <span className="sr-only">{r.direction === 1 ? "Regression " : "Improvement "}</span>}{r.delta}
+                </td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
         {before && <div className="flex flex-wrap items-baseline justify-between gap-2">
           <p>Each metric needs 20 samples and 60% coverage on both sides.</p>
           <Link prefetch={false} className="font-medium text-signal hover:underline"
@@ -142,7 +144,7 @@ export function ReleaseHealth({ report }: { report: ReleaseReport | null }) {
       <p className="mb-4 mt-1 text-[13px] text-fg-muted">
         {!report ? "Release data couldn’t load. Refresh or try a shorter range." : !results.length
           ? "No new versions detected. Send production traces with agent versions to compare releases."
-          : "Latest version first seen per agent, compared across equal periods of production traffic."}
+          : "Each agent’s newest version by first observed production traffic. Expand to compare equal periods."}
       </p>
       {results.slice(0, limit).map(result => <ReleaseRow key={result.item.agent_id + ":" + result.item.after.version} result={result} />)}
       {results.length > limit && <button type="button" className="mb-4 text-xs font-medium text-signal hover:underline"
