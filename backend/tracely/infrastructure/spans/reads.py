@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
+from datetime import datetime
 
 from tracely.domain.traces.metadata import parse_thread_meta
 from tracely.domain.traces.spans import system_prompt
@@ -199,25 +200,36 @@ def _meta_int(key: str) -> str:
     return f"CASE WHEN {v} ~ '^[0-9]+$' THEN {v}::bigint ELSE 0 END"
 
 
-async def evaluator_cost(project_id: str, days: int = 30) -> list[dict]:
+_Window = tuple[datetime, datetime] | None
+
+
+def _range(column: str, window: _Window) -> str:
+    return f"{column} >= :lo AND {column} < :hi" if window else f"{column} >= {_days_ago()}"
+
+
+def _period_params(window: _Window) -> dict:
+    return {"lo": window[0], "hi": window[1]} if window else {}
+
+
+async def evaluator_cost(project_id: str, days: int = 30, *, window: _Window = None) -> list[dict]:
     return await aquery(
         "SELECT name, coalesce(metadata->>'eval.model', '') AS model, "
         "count(*) FILTER (WHERE metadata ? 'eval.total_tokens') AS runs, "
         f"sum({_meta_int('eval.input_tokens')})::bigint AS input_tokens, "
         f"sum({_meta_int('eval.output_tokens')})::bigint AS output_tokens, "
         f"sum({_meta_int('eval.total_tokens')})::bigint AS total_tokens "
-        f"FROM scores WHERE project_id = :p AND {_ONLINE} AND created_at >= {_days_ago()} "
+        f"FROM scores WHERE project_id = :p AND {_ONLINE} AND {_range('created_at', window)} "
         "GROUP BY name, model HAVING count(*) FILTER (WHERE metadata ? 'eval.total_tokens') > 0 "
         "ORDER BY max(created_at), model",
-        {"p": project_id, "d": days},
+        {"p": project_id, "d": days, **_period_params(window)},
     )
 
 
-async def traces_in_window(project_id: str, days: int) -> int:
+async def traces_in_window(project_id: str, days: int, *, window: _Window = None) -> int:
     rows = await aquery_rows(
-        f"SELECT count(*) FROM traces WHERE project_id = :p AND ts_min >= {_days_ago()} "
+        f"SELECT count(*) FROM traces WHERE project_id = :p AND {_range('ts_min', window)} "
         f"AND env <> 'ci' AND {_REAL}",
-        {"p": project_id, "d": days},
+        {"p": project_id, "d": days, **_period_params(window)},
     )
     return _int(rows[0][0]) if rows else 0
 
@@ -722,18 +734,23 @@ def _pct(q: float, col: str, cond: str = "") -> str:
     return f"floor(percentile_cont({q}) WITHIN GROUP (ORDER BY {col}){f})::bigint"
 
 
-async def ops_metrics(project_id: str, days: int) -> dict:
+async def ops_metrics(project_id: str, days: int, *, window: _Window = None) -> dict:
     """Latency / throughput / cost over the last `days`: per day (from the rollup), per model and
     by slowest span name (span-level). `GROUP BY ROLLUP` appends the grand total in the same scan,
     keyed like ClickHouse's WITH ROLLUP (`1970-01-01` / `''`) so the shaping below is unchanged."""
-    params = {"p": project_id, "d": days}
+    params = {"p": project_id, "d": days, **_period_params(window)}
+    started = (
+        "start_time >= :lo AND trace_id IN (SELECT trace_id FROM traces t "
+        "WHERE t.project_id = :p AND t.ts_min >= :lo AND t.ts_min < :hi)"
+        if window else _STARTED_SINCE
+    )
     daily_rows = await aquery_rows(
         "SELECT coalesce(d, DATE '1970-01-01') AS d, traces, p50, p95, p99, errors, tokens, cost FROM ("
         f"  SELECT {_UTC_DAY} AS d, count(*) AS traces, {_pct(0.5, 'latency_ms')} AS p50, "
         f"  {_pct(0.95, 'latency_ms')} AS p95, {_pct(0.99, 'latency_ms')} AS p99, "
         "  count(*) FILTER (WHERE has_error) AS errors, sum(tokens)::bigint AS tokens, "
         "  sum(cost)::float8 AS cost "
-        f"  FROM traces WHERE project_id = :p AND ts_min >= {_days_ago()} AND {_REAL} "
+        f"  FROM traces WHERE project_id = :p AND {_range('ts_min', window)} AND {_REAL} "
         f"  GROUP BY ROLLUP ({_UTC_DAY})) x ORDER BY d",
         params,
     )
@@ -747,7 +764,7 @@ async def ops_metrics(project_id: str, days: int) -> dict:
         f"  FROM (SELECT model_id, level, {_SPAN_MS} AS ms, "
         f"        {_ms('start_time', 'completion_start_time')} AS ttft, tokens, input_tokens, "
         "        output_tokens, cost FROM events WHERE project_id = :p AND model_id <> '' "
-        f"        AND {_REAL} AND {_STARTED_SINCE}) s "
+        f"        AND {_REAL} AND {started}) s "
         "  GROUP BY ROLLUP (model_id)) x ORDER BY calls DESC",
         params,
     )
@@ -755,7 +772,7 @@ async def ops_metrics(project_id: str, days: int) -> dict:
         f"SELECT name, type, count(*) AS calls, {_pct(0.5, 'ms')} AS p50, {_pct(0.95, 'ms')} AS p95, "
         "max(ms) AS p_max, count(*) FILTER (WHERE level = 'ERROR') AS errors "
         f"FROM (SELECT name, type, level, {_SPAN_MS} AS ms FROM events WHERE project_id = :p "
-        f"      AND {_REAL} AND {_STARTED_SINCE}) s "
+        f"      AND {_REAL} AND {started}) s "
         "GROUP BY name, type ORDER BY p95 DESC LIMIT 8",
         params,
     )
@@ -886,25 +903,25 @@ async def version_metrics(
 
 
 async def daily_trace_failures(
-    project_id: str, days: int, advisory: Sequence[str] = ()
+    project_id: str, days: int, advisory: Sequence[str] = (), *, window: _Window = None
 ) -> list[dict]:
     rows = await aquery_rows(
         f"SELECT {_UTC_DAY} AS d, count(*), count(*) FILTER (WHERE trace_id IN ({_FAILING})) "
-        f"FROM traces WHERE project_id = :p AND ts_min >= {_days_ago()} AND {_REAL} "
+        f"FROM traces WHERE project_id = :p AND {_range('ts_min', window)} AND {_REAL} "
         "GROUP BY d ORDER BY d",
-        {"p": project_id, "d": days, "adv": list(advisory)},
+        {"p": project_id, "d": days, **_period_params(window), "adv": list(advisory)},
     )
     return [{"date": str(d), "traces": _int(t), "failures": _int(f)} for d, t, f in rows]
 
 
 async def trace_failure_totals(
-    project_id: str, days: int, advisory: Sequence[str] = ()
+    project_id: str, days: int, advisory: Sequence[str] = (), *, window: _Window = None
 ) -> tuple[int, int]:
     """See the ClickHouse twin: windowed as `daily_trace_failures` is."""
     rows = await aquery_rows(
         f"SELECT count(*), count(*) FILTER (WHERE trace_id IN ({_FAILING})) "
-        f"FROM traces WHERE project_id = :p AND ts_min >= {_days_ago()} AND {_REAL}",
-        {"p": project_id, "d": days, "adv": list(advisory)},
+        f"FROM traces WHERE project_id = :p AND {_range('ts_min', window)} AND {_REAL}",
+        {"p": project_id, "d": days, **_period_params(window), "adv": list(advisory)},
     )
     return (_int(rows[0][0]), _int(rows[0][1])) if rows else (0, 0)
 

@@ -11,7 +11,13 @@ export type AgentMetrics = {
   tokens: number;
 };
 
+export type TrendLibrary = {
+  views: { id: string; label: string; href: string; can_delete: boolean }[];
+  notes: { id: string; label: string; date: string; can_delete: boolean }[];
+};
+
 export type VersionHistory = {
+  library?: TrendLibrary;
   project_id: string;
   versions: { agent: string; version: string; registered_at: string }[];
 };
@@ -19,8 +25,8 @@ export type VersionHistory = {
 export const getAgentMetrics = (days: number) =>
   getJson<AgentMetrics[]>(`/api/trends/agents?days=${days}`);
 
-export const getVersionHistory = (days: number) =>
-  getJson<VersionHistory>(`/api/trends/versions?days=${days}`);
+export const getVersionHistory = (days: number, period = "") =>
+  getJson<VersionHistory>(`/api/trends/versions?days=${days}${period ? "&" + period : ""}`);
 
 export type VersionMetrics = Omit<AgentMetrics, "agent_id" | "slug"> & {
   version_id: string;

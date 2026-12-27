@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from pydantic import AwareDatetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,6 +22,7 @@ Metric = Literal["traces", "failures", "errors", "tokens", "cost", "p50", "p95",
 @router.get("/trends/investigation")
 async def investigate(
     response: Response, start: AwareDatetime, end: AwareDatetime, metric: Metric,
+    offset: int = Query(1, ge=1, le=90),
     x_expected_project: str | None = Header(None),
     project_id: str = Depends(get_project_id),
     session: AsyncSession = Depends(get_session),
@@ -34,11 +35,11 @@ async def investigate(
     if start > now + timedelta(minutes=1):
         raise HTTPException(422, "Select a date in the past.")
     tomorrow = start.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-    if not (now - timedelta(days=91) <= start < end <= min(tomorrow, now + timedelta(minutes=1))):
-        raise HTTPException(422, "Select one UTC chart day in the last 90 days.")
+    if not (start < end <= min(tomorrow, now + timedelta(minutes=1))):
+        raise HTTPException(422, "Select one UTC chart day.")
 
     advisory = await advisory_score_names(project_id) if metric == "failures" else []
-    rows = await investigations.groups(project_id, start, end, metric, advisory)
+    rows = await investigations.groups(project_id, start, end, metric, advisory, offset)
     if len(rows) > investigations.MAX_GROUPS:
         raise HTTPException(422, "Too many distinct groups. Select a smaller time window.")
 

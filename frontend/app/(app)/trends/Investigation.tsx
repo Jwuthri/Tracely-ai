@@ -2,15 +2,17 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import type { Dimension } from "./selection";
 import type { Marker } from "./Timeline";
 import { count, dateLabel, percent, type Metric } from "./series";
 
-type Dimension = "agent" | "model" | "version";
 type Point = { value: number | null; n: number };
 type Pair = { before: Point; after: Point };
 type Row = Pair & { name: string; effect: number | null; example: string | null; prior_example: string | null };
 type Report = Pair & { project_id: string; delta: number | null; groups: Record<Dimension, Row[]> };
-type Props = {
+type GroupProps = { group: Dimension; setGroup: (group: Dimension) => void };
+type Props = GroupProps & {
+  offset: number; setOffset: (n: number) => void;
   date: string; metric: Metric; project?: string; markers: Marker[];
   range: { from: string; to: string }; close: () => void;
 };
@@ -22,10 +24,9 @@ function change(metric: Metric, value: number | null) {
   return (value > 0 ? "+" : "−") + amount;
 }
 
-function Results({ report, metric, date, previous }: {
+function Results({ report, metric, date, previous, group, setGroup }: GroupProps & {
   report: Report; metric: Metric; date: string; previous: string;
 }) {
-  const [group, setGroup] = useState<Dimension>("agent");
   const [expanded, setExpanded] = useState(false);
   const rows = report.groups[group];
   const rate = metric.format === percent;
@@ -114,11 +115,11 @@ function Results({ report, metric, date, previous }: {
   );
 }
 
-export function Investigation({ metric, date, project, range: { from, to }, markers, close }: Props) {
+export function Investigation({ metric, date, project, range: { from, to }, markers, close, group, setGroup, offset, setOffset }: Props) {
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
-  const previous = new Date(Date.parse(date) - 86400000).toISOString().slice(0, 10);
+  const previous = new Date(Date.parse(date) - 86400000 * offset).toISOString().slice(0, 10);
   const events = markers.filter(m => m.date === date || m.date === previous);
   const partial = !from.endsWith("T00:00:00.000Z") || !to.endsWith("T00:00:00.000Z");
   useEffect(() => {
@@ -128,6 +129,7 @@ export function Investigation({ metric, date, project, range: { from, to }, mark
     const timer = setTimeout(async () => {
       try {
         const params = new URLSearchParams({ metric: metric.key, start: from, end: to });
+        if (offset !== 1) params.set("offset", String(offset));
         const res = await fetch("/api/trends/investigation?" + params, {
           headers: { "X-Expected-Project": project }, cache: "no-store", signal: controller.signal,
         });
@@ -143,23 +145,37 @@ export function Investigation({ metric, date, project, range: { from, to }, mark
       }
     }, 200);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [project, from, to, metric.key, retry]);
+  }, [project, from, to, metric.key, offset, retry]);
 
   return (
     <section aria-label="Investigate day" className="border-t border-line bg-hilite/[.02] px-4 py-4 text-xs leading-5 text-fg-muted sm:px-6">
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start gap-3">
         <div>
           <h3 className="text-[14px] font-semibold text-fg">What changed · {metric.label}</h3>
           <p>{dateLabel(previous)} → {dateLabel(date)} · {partial
             ? from.slice(11, 16) + "–" + (to.slice(0, 10) !== date ? "24:00" : to.slice(11, 16)) + " UTC each day"
             : "Full days, UTC"}</p>
         </div>
+        <label className="ml-auto flex flex-wrap items-center gap-2">
+          Compare with
+          <input type="date" className="input !w-auto" aria-label="Comparison date (UTC)" value={previous}
+            min={new Date(Date.parse(date) - 90 * 86400000).toISOString().slice(0, 10)}
+            max={new Date(Date.parse(date) - 86400000).toISOString().slice(0, 10)}
+            onChange={e => {
+              if (!e.target.validity.valid || !e.target.value) return;
+              const days = (Date.parse(date) - e.target.valueAsNumber) / 86400000;
+              if (days === offset) return;
+              setReport(null);
+              setError("");
+              setOffset(days);
+            }} />
+        </label>
         <button type="button" className="px-2 text-lg hover:text-fg" onClick={close} aria-label="Close investigation">×</button>
       </div>
       {!project ? <p role="status">Workspace unavailable. Reload to investigate.</p>
         : error ? <p role="status">{error} <button className="text-signal hover:underline"
           onClick={() => { setError(""); setRetry(retry + 1); }}>Retry</button></p>
-        : report ? <Results report={report} date={date} previous={previous} metric={metric} />
+        : report ? <Results group={group} setGroup={setGroup} report={report} date={date} previous={previous} metric={metric} />
         : <p className="mt-2" role="status">Comparing traces…</p>}
       {events.length > 0 && <details className="mt-2 border-t border-line pt-2">
         <summary className="cursor-pointer break-words text-t_agent">Nearby deployments · {events.length} · {events[0].label}</summary>

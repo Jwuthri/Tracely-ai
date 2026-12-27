@@ -10,8 +10,14 @@ from tracely.infrastructure import spans
 from tracely.infrastructure.clickhouse import async_reader as ch
 from tracely.infrastructure.spans import _pg, reads
 
-_PG_APP = """
-SELECT t.agent_id, e.model_id AS model, t.ts_min >= :since AS selected,
+# Only reprice calls where both the original amount and the token breakdown
+# are known. A reported zero is a valid amount. Total-only usage cannot be
+# split between two hypothetical rates.
+_PG_COMPARABLE = "e.cost_details <> '{}'::jsonb AND e.input_tokens + e.output_tokens > 0"
+_CH_COMPARABLE = "notEmpty(cost_details) AND usage_details['input'] + usage_details['output'] > 0"
+
+_PG_APP = f"""
+SELECT t.agent_id, e.model_id AS model, t.ts_min >= :since AND t.ts_min < :until AS selected,
        t.ts_min >= :month AND NOT t.has_emulated_turn AND t.env NOT IN ('sample', 'demo')
         AND NOT EXISTS (
             SELECT 1 FROM events s WHERE s.project_id = t.project_id AND s.trace_id = t.trace_id
@@ -19,18 +25,23 @@ SELECT t.agent_id, e.model_id AS model, t.ts_min >= :since AS selected,
                    OR lower(s.metadata->>'tracely.sample') IN ('true', '1'))
         ) AS monthly,
        count(*) AS calls, sum(e.tokens)::bigint AS tokens,
-       count(*) FILTER (WHERE e.cost_details = '{}'::jsonb) AS unpriced_calls,
+       count(*) FILTER (WHERE e.cost_details = '{{}}'::jsonb) AS unpriced_calls,
+       count(*) FILTER (WHERE e.cost_details = '{{}}'::jsonb AND e.tokens = 0) AS missing_tokens,
+       count(*) FILTER (WHERE {_PG_COMPARABLE}) AS split_calls,
+       coalesce(sum(e.input_tokens) FILTER (WHERE {_PG_COMPARABLE}), 0)::bigint AS split_input,
+       coalesce(sum(e.output_tokens) FILTER (WHERE {_PG_COMPARABLE}), 0)::bigint AS split_output,
+       coalesce(sum(e.cost) FILTER (WHERE {_PG_COMPARABLE}), 0) AS split_usd,
        coalesce(sum(e.cost) FILTER (WHERE e.cost_details ? 'reported'), 0) AS reported_usd,
        coalesce(sum(e.cost) FILTER (WHERE NOT e.cost_details ? 'reported'), 0) AS estimated_usd
 FROM traces t JOIN events e USING (project_id, trace_id)
 WHERE t.project_id = :p AND t.internal_kind = '' AND t.ts_min >= :lo AND t.ts_min < :hi
-  AND (e.model_id <> '' OR e.tokens > 0 OR e.cost_details <> '{}'::jsonb)
+  AND (e.model_id <> '' OR e.tokens > 0 OR e.cost_details <> '{{}}'::jsonb)
 GROUP BY 1, 2, 3, 4
 """
 
 _PG_EVAL = f"""
 SELECT coalesce(metadata->>'eval.model', '') AS model,
-       created_at >= :since AS selected, created_at >= :month AS monthly,
+       created_at >= :since AND created_at < :until AS selected, created_at >= :month AS monthly,
        count(*) AS runs, sum({reads._meta_int("eval.input_tokens")})::bigint AS input_tokens,
        sum({reads._meta_int("eval.output_tokens")})::bigint AS output_tokens
 FROM scores WHERE project_id = :p AND {reads._ONLINE} AND metadata ? 'eval.total_tokens'
@@ -44,10 +55,15 @@ def _time(name: str) -> str:
 
 
 _CH_APP = f"""
-SELECT owner_id AS agent_id, model_id AS model, ts >= {_time("since")} AS selected,
+SELECT owner_id AS agent_id, model_id AS model, ts >= {_time("since")} AND ts < {_time("until")} AS selected,
        ts >= {_time("month")} AND NOT synthetic AS monthly,
        count() AS calls, sum(arraySum(mapValues(usage_details))) AS tokens,
        countIf(empty(cost_details)) AS unpriced_calls,
+       countIf(empty(cost_details) AND arraySum(mapValues(usage_details)) = 0) AS missing_tokens,
+       countIf({_CH_COMPARABLE}) AS split_calls,
+       sumIf(usage_details['input'], {_CH_COMPARABLE}) AS split_input,
+       sumIf(usage_details['output'], {_CH_COMPARABLE}) AS split_output,
+       sumIf(arraySum(mapValues(cost_details)), {_CH_COMPARABLE}) AS split_usd,
        sumIf(arraySum(mapValues(cost_details)), mapContains(cost_details, 'reported')) AS reported_usd,
        sumIf(arraySum(mapValues(cost_details)), NOT mapContains(cost_details, 'reported')) AS estimated_usd
 FROM events FINAL INNER JOIN (
@@ -66,7 +82,7 @@ GROUP BY owner_id, model_id, selected, monthly
 """
 
 _CH_EVAL = f"""
-SELECT metadata['eval.model'] AS model, created_at >= {_time("since")} AS selected,
+SELECT metadata['eval.model'] AS model, created_at >= {_time("since")} AND created_at < {_time("until")} AS selected,
        created_at >= {_time("month")} AS monthly, count() AS runs,
        sum(toUInt64OrZero(metadata['eval.input_tokens'])) AS input_tokens,
        sum(toUInt64OrZero(metadata['eval.output_tokens'])) AS output_tokens
@@ -78,9 +94,18 @@ GROUP BY model, selected, monthly
 
 
 async def usage(
-    project_id: str, since: datetime, month: datetime, now: datetime
+    project_id: str, since: datetime, month: datetime, now: datetime,
+    *, until: datetime | None = None,
 ) -> tuple[list[dict], list[dict]]:
-    dates = {"since": since, "month": month, "lo": min(since, month), "hi": now}
+    # A historical selection may be years away from the budget month. Keep the
+    # two bounded reads disjoint instead of scanning every trace in the gap.
+    if until is not None and until < month:
+        selected, selected_judges = await usage(project_id, since, month, until)
+        monthly, monthly_judges = await usage(project_id, month, month, now)
+        for row in (*monthly, *monthly_judges):
+            row["selected"] = False
+        return selected + monthly, selected_judges + monthly_judges
+    dates = {"since": since, "until": until or now, "month": month, "lo": min(since, month), "hi": now}
     if spans.POSTGRES:
         params = {"p": project_id, **dates}
         return await _pg.aquery(_PG_APP, params), await _pg.aquery(_PG_EVAL, params)

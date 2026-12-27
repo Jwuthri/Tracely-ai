@@ -1,16 +1,18 @@
 "use client";
 
 import Link from "next/link";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { Ops, Trends } from "@/app/lib/api";
 import type { VersionHistory } from "@/app/lib/trends";
 import { detectAnomalies, type Anomaly } from "./anomalies";
+import { CopyTrendLink, SavedViews } from "./SavedViews";
+import { selectionHref, selectedOffset, type Dimension, type Selection } from "./selection";
 import { Investigation } from "./Investigation";
 import { Timeline, useMarkers, type Marker } from "./Timeline";
 import { dur, tokens, usd } from "@/app/components/ops-format";
 import { axis, count, dateLabel, metrics, tracesLink, traceWindow, weeklyChange, type Metric } from "./series";
 
-type Props = { history?: VersionHistory | null; dates: string[]; now: string; days: number; trends: Trends | null; ops: Ops | null; costs: boolean };
+type Props = { query?: Selection; history?: VersionHistory | null; dates: string[]; now: string; days: number; trends: Trends | null; ops: Ops | null; costs: boolean };
 
 function paths(m: Metric, max: number) {
   const segments: string[][] = [];
@@ -21,7 +23,7 @@ function paths(m: Metric, max: number) {
       return;
     }
     if (!segment.length) segments.push(segment);
-    segment.push(`${1000 * i / (m.values.length - 1)},${200 * (1 - v / max)}`);
+    segment.push(`${m.values.length === 1 ? 500 : 1000 * i / (m.values.length - 1)},${200 * (1 - v / max)}`);
   });
   return segments;
 }
@@ -63,7 +65,8 @@ function axisText(metric: Metric, n: number) {
   return metric.format(n);
 }
 
-function Chart({ metric, dates, selected, onSelect, markers, anomalies }: {
+function Chart({ metric, dates, selected, onSelect, markers, anomalies, partial }: {
+  partial: boolean[];
   markers: Marker[]; anomalies: Anomaly[];
   metric: Metric; dates: string[]; selected: number | null; onSelect: (day: number | null) => void;
 }) {
@@ -72,7 +75,7 @@ function Chart({ metric, dates, selected, onSelect, markers, anomalies }: {
   const last = dates.length - 1;
   const i = active ?? last;
   const val = metric.values[i];
-  const change = weeklyChange(metric, i);
+  const change = weeklyChange(metric, i, partial);
   const anomaly = anomalies.find(a => a.day === i);
   const events = markers.filter(m => m.date === dates[i]);
   const eventDates = new Set(markers.map(m => m.date));
@@ -86,7 +89,7 @@ function Chart({ metric, dates, selected, onSelect, markers, anomalies }: {
   }
   const max = axis(metric.values, metric.format);
   const color = `rgb(var(--c-${metric.color}))`;
-  const x = (n: number) => 100 * n / last + "%";
+  const x = (n: number) => (last ? 100 * n / last : 50) + "%";
   const label = val === null ? "No traces" : metric.format === tokens ? count(val) : metric.format(val);
   return (
     <div className="pb-12 pl-[4.25rem] pr-6 pt-6 sm:pl-20 sm:pr-10">
@@ -109,7 +112,7 @@ function Chart({ metric, dates, selected, onSelect, markers, anomalies }: {
         ))}
         {dates.map((date, n) => {
           const ticks = last === 7 ? 7 : 6;
-          const pos = Math.round(n * ticks / last);
+          const pos = last ? Math.round(n * ticks / last) : 0;
           if (Math.round(pos * last / ticks) !== n) return null;
           return (
             <span key={date} style={{ left: x(n) }}
@@ -142,7 +145,7 @@ function Chart({ metric, dates, selected, onSelect, markers, anomalies }: {
               {val !== null && <span className="absolute -left-px h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-ink-800"
                 style={{ top: (1 - val / max) * 100 + "%", background: color }} />}
               <div className={`absolute top-1 w-max max-w-[125px] rounded-lg border border-line-bright bg-ink-700 px-3 py-2 shadow-lg ${i > last / 2 ? "right-2" : "left-2"}`}>
-                {dateLabel(dates[i])}{i === last || !i ? " · Partial" : ""}
+                {dateLabel(dates[i])}{partial[i] ? " · Partial" : ""}
                 <div className="mt-1 text-sm font-semibold text-fg">{label}</div>
                 {metric.counts && val !== null && <div>{count(metric.counts.values[i])} {metric.counts.label.toLowerCase()}</div>}
                 {warning && <div className="mt-1 text-warn">{warning}</div>}
@@ -157,26 +160,51 @@ function Chart({ metric, dates, selected, onSelect, markers, anomalies }: {
   );
 }
 
-export function Explorer({ history = null, dates, now, days, trends, ops, costs }: Props) {
-  const [index, setIndex] = useState(0);
-  const [selected, setSelected] = useState<number | null>(null);
-  const [table, setTable] = useState(false);
+export function Explorer({ history = null, dates, now, days, trends, ops, costs, query = {} }: Props) {
   const series = metrics(dates, trends, ops, costs);
+  const since = query.start && query.end ? dates[0] : undefined;
+  const bounds = traceWindow(now, days, undefined, since);
+  const partial = dates.map(date => Date.parse(date) < Date.parse(bounds.from)
+    || Date.parse(date) + 86400000 > Date.parse(bounds.to));
+  const [index, setIndex] = useState(() => Math.max(0, series.findIndex(m => m.key === query.metric)));
+  const [selected, setSelected] = useState<number | null>(() => {
+    const n = dates.indexOf(query.day ?? "");
+    return n < 0 || (query.metric && !series.some(m => m.key === query.metric)) ? null : n;
+  });
+  const [group, setGroup] = useState<Dimension>(query.group === "model" || query.group === "version" ? query.group : "agent");
+  const [offset, setOffset] = useState(() => selectedOffset(query.offset));
+  const [table, setTable] = useState(false);
   const metric = series[index] ?? series[0];
   const timeline = useMarkers(history, dates);
   const volume = new Map(trends?.daily.map(d => [d.date, d.traces]));
   const opsVolume = new Map(ops?.daily.map(d => [d.date, d.traces]));
   const results = series.map(m => detectAnomalies(m,
-    dates.map(date => (m.format === count || m.failing ? volume : opsVolume).get(date) ?? 0)));
+    dates.map(date => (m.format === count || m.failing ? volume : opsVolume).get(date) ?? 0), partial));
   const findings = results.flatMap((result, i) => result.anomalies.map(anomaly => ({ metric: series[i], anomaly })))
     .sort((a, b) => b.anomaly.day - a.anomaly.day);
   const peak = Math.max(...metric.values.filter(v => v !== null));
   const selectedDate = selected === null ? undefined : dates[selected];
-  const href = (date?: string) => tracesLink(now, days, date, metric.failing);
+  const selection = {
+    view: trends ? "overview" : costs ? "costs" : "performance", project: history?.project_id,
+    days, now, custom: !!since, dates, day: selectedDate, metric: metric.key, group, offset,
+  };
+  const rolling = !since && !selectedDate && !query.asof;
+  const saved = selectionHref(selection, !rolling);
+  const snapshot = selectionHref(selection, true);
+  // A plain dashboard follows the workspace switcher. Shared links, saved
+  // views and open investigations stay pinned to the original workspace.
+  const address = query.project || selectedDate ? saved
+    : selectionHref({ ...selection, project: undefined }, !rolling);
+  useEffect(() => {
+    if (location.pathname === "/trends" && history?.project_id && location.pathname + location.search !== address) {
+      window.history.replaceState(null, "", address);
+    }
+  }, [address, history?.project_id]);
+  const href = (date?: string) => tracesLink(now, days, date, metric.failing, since);
   const columns = series.flatMap(m => m.counts ? [m, { ...m.counts, format: count }] : [m]);
   const csv = [
     ["UTC date", "Partial day", ...columns.map(m => m.label + (m.format === dur ? " (ms)" : m.format === usd ? " (USD)" : m.label.includes("rate") ? " (%)" : ""))],
-    ...dates.map((date, i) => [date, i === 0 || i === days, ...columns.map(m => m.values[i])]),
+    ...dates.map((date, i) => [date, partial[i], ...columns.map(m => m.values[i])]),
   ].map(row => row.join(",")).join("\r\n");
 
   return (
@@ -199,7 +227,7 @@ export function Explorer({ history = null, dates, now, days, trends, ops, costs 
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 pb-1 pt-4 sm:px-6">
         <h2 className="text-sm font-semibold">{metric.label} <span className="ml-1 text-xs font-normal text-fg-muted">Daily · UTC</span></h2>
-        <div className="flex items-center gap-4 text-xs font-medium text-fg-muted">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs font-medium text-fg-muted sm:gap-x-4">
           <button className="py-1.5 transition-colors hover:text-fg" onClick={() => { setTable(!table); setSelected(null); }}>
             {table ? "Show chart" : "Show table"}
           </button>
@@ -207,6 +235,8 @@ export function Explorer({ history = null, dates, now, days, trends, ops, costs 
             href={"data:text/csv;charset=utf-8," + encodeURIComponent(csv)}>
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="M8 1v9m-4-4 4 4 4-4M2 10v4h12v-4"/></svg>CSV
           </a>
+          {history?.project_id && <CopyTrendLink key={snapshot} href={snapshot} />}
+          <SavedViews history={history} href={saved} rolling={rolling} />
         </div>
       </div>
       {table ? (
@@ -232,11 +262,12 @@ export function Explorer({ history = null, dates, now, days, trends, ops, costs 
             ))}</tbody>
           </table>
         </div>
-      ) : <Chart metric={metric} dates={dates} selected={selected} onSelect={setSelected}
+      ) : <Chart metric={metric} partial={partial} dates={dates} selected={selected} onSelect={setSelected}
         markers={timeline.markers} anomalies={results[series.indexOf(metric)].anomalies} />}
       {selectedDate && (
         <Investigation key={selectedDate + metric.key} metric={metric} date={selectedDate}
-          range={traceWindow(now, days, selectedDate)} project={history?.project_id} markers={timeline.markers}
+          group={group} setGroup={setGroup} offset={offset} setOffset={setOffset}
+          range={traceWindow(now, days, selectedDate, since)} project={history?.project_id} markers={timeline.markers}
           close={() => setSelected(null)} />
       )}
       <Timeline dates={dates} selected={selected} timeline={timeline} findings={findings}
@@ -248,7 +279,7 @@ export function Explorer({ history = null, dates, now, days, trends, ops, costs 
         }} />
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-line px-4 py-3 text-[13px] text-fg-muted sm:px-6">
         {selectedDate ? <button onClick={() => setSelected(null)} className="text-fg transition-colors hover:text-signal">Clear {dateLabel(selectedDate)} ×</button> :
-          <span>{Number.isFinite(peak) && peak > 0 && <>Peak <b className="font-semibold text-fg">{metric.format(peak)}</b> on {dateLabel(dates[metric.values.indexOf(peak)])} · </>}First and last days are partial · Select a day to investigate</span>}
+          <span>{Number.isFinite(peak) && peak > 0 && <>Peak <b className="font-semibold text-fg">{metric.format(peak)}</b> on {dateLabel(dates[metric.values.indexOf(peak)])} · </>}{partial.some(Boolean) && (since ? "Last day is partial · " : "First and last days are partial · ")}Select a day to investigate</span>}
         <Link prefetch={false} className="font-medium text-signal hover:underline" href={href(selectedDate)}>
           {metric.failing ? "Failing traces" : "View traces"}{selectedDate && " · " + dateLabel(selectedDate)} →
         </Link>

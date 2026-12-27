@@ -90,10 +90,10 @@ def _clickhouse(metric: str) -> str:
 
 
 async def groups(
-    project_id: str, start: datetime, end: datetime, metric: str, advisory: list[str]
+    project_id: str, start: datetime, end: datetime, metric: str, advisory: list[str], offset: int = 1
 ) -> list[dict]:
 
-    day = timedelta(days=1)
+    day = timedelta(days=offset)
     times = {"lo": start - day, "hi": end - day, "start": start, "end": end}
     params = {"p": project_id, "adv": advisory}
     if spans.POSTGRES:

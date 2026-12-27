@@ -32,6 +32,7 @@ def summary(
     budget_cents: int | None,
 ) -> dict:
     application = _empty()
+    gaps = {"missing_model": 0, "missing_tokens": 0, "missing_price": 0}
     agents, models = defaultdict(_empty), defaultdict(_empty)
     evaluation = {"estimated_usd": 0.0, "unpriced_runs": 0}
     app_usd = judge_usd = 0.0
@@ -41,6 +42,20 @@ def summary(
             for target in (application, agents[row["agent_id"]], models[row["model"]]):
                 for key in application:
                     target[key] += float(row[key]) if key.endswith("_usd") else row[key]
+            if not row["model"]:
+                gaps["missing_model"] += row["unpriced_calls"]
+            else:
+                # Model and token data existed, but no price was stored at ingestion.
+                # Today's rate catalog cannot reconstruct the historical cause.
+                no_tokens = row.get("missing_tokens", 0)
+                gaps["missing_tokens"] += no_tokens
+                gaps["missing_price"] += row["unpriced_calls"] - no_tokens
+            if row.get("split_calls"):
+                for target in (agents[row["agent_id"]], models[row["model"]]):
+                    cohort = target.setdefault("comparable", dict(input=0, output=0, calls=0, usd=0.0))
+                    for field in ("input", "output", "calls"):
+                        cohort[field] += row["split_" + field]
+                    cohort["usd"] += float(row["split_usd"])
         if row["monthly"]:
             app_usd += float(row["reported_usd"]) + float(row["estimated_usd"])
             missing += row["unpriced_calls"]
@@ -71,6 +86,7 @@ def summary(
         forecast = (app_usd + judge_usd) * monthrange(now.year, now.month)[1] / elapsed
     return {
         "application": application,
+        "gaps": gaps,
         "agents": _ranked(agents),
         "models": _ranked(models),
         "evaluation": evaluation,

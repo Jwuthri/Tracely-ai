@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Ops, Trends } from "@/app/lib/api";
 import { getOps, getTrends } from "@/app/lib/api";
@@ -105,8 +105,8 @@ describe("Trends", () => {
     const page = await Page({ searchParams: Promise.resolve({ days: "7" }) });
     const dashboard = page.props.children[2];
     render(await dashboard.type(dashboard.props));
-    expect(getOps).toHaveBeenCalledWith(7);
-    expect(getTrends).toHaveBeenCalledWith(7);
+    expect(getOps).toHaveBeenCalledWith(7, expect.stringMatching(/^start=.*&end=/));
+    expect(getTrends).toHaveBeenCalledWith(7, expect.stringMatching(/^start=.*&end=/));
     expect(screen.getByText("No traces in the last 7 days")).toBeVisible();
     expect(screen.queryByRole("slider")).toBeNull();
     expect(screen.getByText("Regression tests")).toBeVisible();
@@ -167,14 +167,14 @@ describe("automatic anomalies", () => {
 });
 
 describe("deployment markers", () => {
-  it("keeps registration and manual notes distinct and stores notes only for the active project", () => {
+  it("keeps registration and manual notes distinct and stores notes only for the active project", async () => {
     const view = render(<Explorer key="a" {...props} />);
     const open = () => fireEvent.click(screen.getByRole("button", { name: /Deployments/ }));
     open();
     expect(screen.getByText("First registered")).toBeVisible();
     fireEvent.change(screen.getByLabelText("Deployment label"), { target: { value: "Canary" } });
     fireEvent.click(screen.getByRole("button", { name: "Add note" }));
-    expect(screen.getByRole("slider")).toHaveAttribute("aria-valuetext", expect.stringContaining("Manual · Canary"));
+    await waitFor(() => expect(screen.getByRole("slider")).toHaveAttribute("aria-valuetext", expect.stringContaining("Manual · Canary")));
     view.rerender(<Explorer key="b" {...props} history={{ project_id: "project-b", versions: [] }} />);
     open();
     expect(screen.queryByText("Canary")).toBeNull();

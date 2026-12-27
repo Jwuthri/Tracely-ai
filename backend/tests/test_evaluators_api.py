@@ -27,6 +27,7 @@ _TABLES = [
     models.Evaluator.__table__,
     models.EvalChainProgress.__table__,
     models.ProjectModel.__table__,
+    models.ScoreAnnotation.__table__,
 ]
 
 
@@ -676,3 +677,162 @@ async def test_a_column_cannot_take_a_scenario_checks_name(client, sync_db, make
         assert r.status_code == 400 and "reserved" in r.json()["detail"]
     with evaluators_router.SyncSessionLocal() as s:
         assert repo.advisory_score_names(s, proj.id) == []
+
+
+@pytest.fixture
+def playground(monkeypatch):
+    from tracely.infrastructure.llm import provider
+    from tracely.infrastructure.spans import TraceReader, async_reader
+
+    items = [{"trace_id": "t1", "thread": "thread"}, {"trace_id": "t2", "thread": "thread"}]
+    calls = []
+    spans = [{"name": "Agent", "type": "SPAN", "span_id": "root", "input": "Question", "output": "Answer"}]
+    saved = {}
+
+    async def recent(pid, agent, limit):
+        return items
+
+    async def scores(pid, keys):
+        return {key: saved[key] for key in keys if key in saved}
+
+    def grade(body, response_format, **kwargs):
+        calls.append((body, kwargs))
+        return response_format(score=0.3, reason="Missing details")
+
+    monkeypatch.setattr(provider, "_openrouter_models", lambda: {})
+    monkeypatch.setattr(provider, "run_structured_agent", grade)
+    monkeypatch.setattr(async_reader, "agent_trace_ids", recent)
+    monkeypatch.setattr(async_reader, "scores_by_trace", scores)
+    monkeypatch.setattr(async_reader, "conversation_scores_by_thread", scores)
+    monkeypatch.setattr(TraceReader, "read_spans", lambda self, p, t: [dict(s, trace_id=t) for s in spans])
+    monkeypatch.setattr(TraceReader, "read_thread_spans",
+                        lambda self, p, th: [dict(s, trace_id="t1") for s in spans])
+    return calls, spans, saved, items
+
+
+_PLAY = "/api/evaluators/playground"
+
+
+async def test_playground_estimates_then_compares_labels_without_saving(client, sync_db, playground, monkeypatch):
+    monkeypatch.setattr("tracely.api.routers.calibration.SyncSessionLocal", sync_db)
+    _workspace_key(monkeypatch)
+    headers = _bearer(await _owner_token(client))
+    calls, _, saved, items = playground
+    original = (await client.post("/api/evaluators", headers=headers, json={
+        "name": "Original", "config": {"prompt": "Old"},
+    })).json()
+    name = original["score_name"]
+    saved["t1"] = [
+        {"name": name, "evaluation_level": "SPAN", "observation_id": "a", "verdict": "FAIL"},
+        {"name": name, "evaluation_level": "AGENT_RUN", "verdict": "PASS", "value": 0.8},
+    ]
+    label = await client.post("/api/annotations", headers=headers, json={
+        "score_name": name, "evaluation_level": "AGENT_RUN", "trace_id": "t1",
+        "session_id": "thread", "human_verdict": "PASS",
+    })
+    assert label.status_code == 200
+    draft = {"evaluator_id": original["id"], "config": {"model": "openai/gpt-6-luna", "prompt": "New"}}
+    estimate = await client.post(_PLAY, json=draft, headers=headers)
+    assert estimate.status_code == 200, estimate.text
+    data = estimate.json()
+    assert data["grades"] == 2 and data["estimated_usd"] > 0
+    assert data["rows"][0]["human"] == "PASS"
+    assert data["rows"][0]["before"]["verdict"] == "PASS"
+    assert data["rows"][1]["before"] is None and calls == []
+    run = {**draft, "sample": data["sample"], "trace_ids": ["t1", "t2"]}
+    changed = {**run, "config": {**draft["config"], "prompt": "Different"}}
+    assert (await client.post(_PLAY, json=changed, headers=headers)).status_code == 409
+    assert not calls
+    items.insert(0, {"trace_id": "new", "thread": "new"})
+    result = await client.post(_PLAY, json=run, headers=headers)
+    assert result.status_code == 200, result.text
+    rows = result.json()["rows"]
+    assert [r["trace_id"] for r in rows] == ["t1", "t2"]
+    assert rows[0]["after"]["verdict"] == "FAIL"
+    assert rows[0]["after"]["comment"] == "Missing details"
+    assert len(calls) == 2 and calls[0][1]["system_prompt"] == "New"
+    assert original in (await client.get("/api/evaluators", headers=headers)).json()
+
+
+async def test_playground_requires_user_and_matching_workspace(client, sync_db, playground, make_workspace):
+    headers = _bearer(await _owner_token(client))
+    await make_workspace("other", "tk_other_key", "other@x.test")
+    other = _bearer("tk_other_key")
+    created = await client.post("/api/evaluators", headers=other, json={"name": "Secret"})
+    draft = {"config": {"prompt": "old"}, "evaluator_id": created.json()["id"]}
+    assert (await client.post(_PLAY, headers=other, json=draft)).status_code == 403
+    assert (await client.post(_PLAY, headers=headers, json=draft)).status_code == 404
+    assert (await client.post(_PLAY, headers=headers, json={**draft, "limit": 6})).status_code == 422
+    sequential = {"config": {"prompt": "ok", "execution_mode": "sequential"}}
+    assert (await client.post(_PLAY, headers=headers, json=sequential)).status_code == 400
+
+
+async def test_playground_internal_exclusion_and_structural_check(client, sync_db, playground):
+    headers = _bearer(await _owner_token(client))
+    calls, spans, _, _ = playground
+    draft = {"kind": "structural", "config": {"check": "run_outcome"}}
+    spans[0]["internal_kind"] = "eval"
+    assert (await client.post(_PLAY, headers=headers, json=draft)).json()["rows"] == []
+    spans[0].update(internal_kind="", level="ERROR")
+    estimate = (await client.post(_PLAY, headers=headers, json=draft)).json()
+    assert estimate["estimated_usd"] == 0
+    run = {**draft, "sample": estimate["sample"], "trace_ids": ["t1", "t2"]}
+    result = (await client.post(_PLAY, headers=headers, json=run)).json()
+    assert result["rows"][0]["after"]["verdict"] == "FAIL"
+    assert not calls
+
+
+@pytest.mark.parametrize(("level", "grades"), [("SPAN", 2), ("CONVERSATION", 1)])
+async def test_playground_limits_steps_and_deduplicates_threads(client, sync_db, playground, monkeypatch, level, grades):
+    _workspace_key(monkeypatch)
+    headers = _bearer(await _owner_token(client))
+    calls, spans, _, _ = playground
+    for i in range(4):
+        spans.append(dict(spans[0], span_id=str(i), type="TOOL", parent_span_id="root"))
+    draft = {"level": level, "config": {"model": "unknown/unpriced", "prompt": "Preview"}}
+    estimate = (await client.post(_PLAY, headers=headers, json=draft)).json()
+    assert not calls and estimate["grades"] == grades
+    assert estimate["estimated_usd"] is None
+    run = {**draft, "sample": estimate["sample"], "trace_ids": [r["trace_id"] for r in estimate["rows"]]}
+    result = (await client.post(_PLAY, headers=headers, json=run)).json()
+    assert len(calls) == grades
+    assert result["rows"][0]["span_id"] == ("0" if level == "SPAN" else "")
+
+
+async def test_playground_blocks_oversized_estimates_before_spending(client, sync_db, playground, monkeypatch):
+    _workspace_key(monkeypatch)
+    headers = _bearer(await _owner_token(client))
+    calls, _, _, _ = playground
+    draft = {"config": {"prompt": "x" * 130000, "model": "test/model"}}
+    res = await client.post(_PLAY, headers=headers, json=draft)
+    assert res.status_code == 400 and "32k" in res.json()["detail"]
+    draft["config"]["prompt"] = "Question"
+    monkeypatch.setattr("tracely.infrastructure.llm.provider.model_pricing", lambda model: (1000000, 1))
+    res = await client.post(_PLAY, headers=headers, json=draft)
+    assert res.status_code == 400 and "$1" in res.json()["detail"]
+    assert not calls
+
+
+async def test_playground_estimates_jev_locally_and_keeps_provider_errors_neutral(
+    client, sync_db, playground, monkeypatch,
+):
+    _workspace_key(monkeypatch)
+    calls, _, _, _ = playground
+    headers = _bearer(await _owner_token(client))
+
+    def decide(state, questions, **kwargs):
+        calls.append(state)
+        raise RuntimeError("provider diagnostic")
+
+    monkeypatch.setattr("tracely.infrastructure.llm.provider.run_decision", decide)
+    draft = {"limit": 1, "config": {
+        "model": "typesafe/jev-1.14", "question": "Is this helpful?",
+        "output_type": "decision_binary", "criteria": {"true": "Yes", "false": "No"},
+    }}
+    estimate = (await client.post(_PLAY, headers=headers, json=draft)).json()
+    assert estimate["models"] == ["typesafe/jev-1.14"] and not calls
+    run = {**draft, "sample": estimate["sample"], "trace_ids": ["t1"]}
+    result = (await client.post(_PLAY, headers=headers, json=run)).json()
+    assert len(calls) == 1
+    assert result["rows"][0]["after"]["verdict"] == "ERROR"
+    assert "provider diagnostic" not in str(result)

@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { Ops } from "@/app/lib/api";
 import type { CostReport, Efficiency, Spend } from "@/app/lib/costs";
 import { dur, tokens, ttft, usd } from "@/app/components/ops-format";
+import { CostAdvice } from "./CostAdvice";
 import { ModelPrices } from "./ModelPrices";
 import { count } from "./series";
 
@@ -42,7 +43,7 @@ export function Breakdown({ ops, costs }: { ops: Ops | null; costs?: CostReport 
     <section className="card min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
         <div>
-          <h2 className="text-[15px] font-semibold">Application spend · {costs.days} days</h2>
+          <h2 className="text-[15px] font-semibold">Application spend · {costs.days} {costs.days === 1 ? "day" : "days"}</h2>
           <p className="mt-1 text-xs text-fg-muted">
             {app.calls > 0 && <>{Math.floor(100 * (app.calls - app.unpriced_calls) / app.calls)}% priced · </>}{usd(app.reported_usd)} reported · {usd(app.estimated_usd)} estimated
             {app.unpriced_calls > 0 && <span className="text-warn"> · {count(app.unpriced_calls)} unpriced {app.unpriced_calls === 1 ? "call" : "calls"} excluded</span>}
@@ -57,6 +58,7 @@ export function Breakdown({ ops, costs }: { ops: Ops | null; costs?: CostReport 
           ))}
         </div>
       </div>
+      {costs.gaps && <CostAdvice key={costs.project_id} costs={costs} />}
       {costs.efficiency && <Outcomes data={costs.efficiency} />}
       {costs.can_edit && <ModelPrices key={costs.project_id} costs={costs} />}
       <SortableTable key={label} title={`Application spend by ${label.toLowerCase()}`} rows={rows} initial={1}

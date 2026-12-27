@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
+from datetime import datetime
 
 from tracely.domain.traces.metadata import parse_thread_meta
 from tracely.domain.traces.spans import system_prompt
@@ -291,13 +292,32 @@ async def trace_scores(project_id: str, trace_id: str, thread_id: str) -> list[d
     return [dict(zip(res.column_names, row)) for row in res.result_rows]
 
 
-async def evaluator_cost(project_id: str, days: int = 30) -> list[dict]:
+_Window = tuple[datetime, datetime] | None
+
+
+def _period_params(window: _Window) -> dict:
+    if not window:
+        return {}
+    return {"lo": int(window[0].timestamp() * 1000), "hi": int(window[1].timestamp() * 1000)}
+
+
+def _period(window: _Window) -> str:
+    if not window:
+        return _started_in("subtractDays(now(), {d:UInt32})")
+    return _started_in("fromUnixTimestamp64Milli({lo:Int64})", "fromUnixTimestamp64Milli({hi:Int64})")
+
+
+async def evaluator_cost(project_id: str, days: int = 30, *, window: _Window = None) -> list[dict]:
     """LLM-judge token usage over the last `days` (from `scores.metadata`): one row per evaluator
     AND model, because each model has its own price and a column changes model (edited, or the
     context fallback). Oldest last use first, so an evaluator's last row is its latest model.
     Structural checks make no LLM call so they don't appear.
     Shape: `[{name, model, runs, input_tokens, output_tokens, total_tokens}]`."""
     client = await get_async_client()
+    scored = (
+        "created_at >= fromUnixTimestamp64Milli({lo:Int64}) AND created_at < fromUnixTimestamp64Milli({hi:Int64})"
+        if window else "created_at >= now() - toIntervalDay({d:UInt32})"
+    )
     res = await client.query(
         "SELECT name, metadata['eval.model'] AS model, "
         "countIf(mapContains(metadata, 'eval.total_tokens')) AS runs, "
@@ -305,14 +325,14 @@ async def evaluator_cost(project_id: str, days: int = 30) -> list[dict]:
         "sum(toUInt64OrZero(metadata['eval.output_tokens'])) AS output_tokens, "
         "sum(toUInt64OrZero(metadata['eval.total_tokens'])) AS total_tokens "
         f"FROM scores FINAL WHERE project_id = {{p:String}} AND {_ONLINE} "
-        "AND created_at >= now() - toIntervalDay({d:UInt32}) "
+        f"AND {scored} "
         "GROUP BY name, model HAVING runs > 0 ORDER BY max(created_at), model",
-        parameters={"p": project_id, "d": days},
+        parameters={"p": project_id, "d": days, **_period_params(window)},
     )
     return [dict(zip(res.column_names, row)) for row in res.result_rows]
 
 
-async def traces_in_window(project_id: str, days: int) -> int:
+async def traces_in_window(project_id: str, days: int, *, window: _Window = None) -> int:
     """Distinct production trace count over the last `days` — the denominator for $/1k-traces
     math on the cost view (so judge spend is normalized to traffic, not just an absolute total
     that grows with the demo seed). Production-only: env='ci' replay traces don't dilute the
@@ -321,9 +341,9 @@ async def traces_in_window(project_id: str, days: int) -> int:
     res = await client.query(
         "SELECT countDistinct(trace_id) FROM events FINAL "
         "WHERE project_id = {p:String}"
-        + _started_in("now() - toIntervalDay({d:UInt32})")
+        + (_period(window) if window else _started_in("now() - toIntervalDay({d:UInt32})"))
         + f" AND env != 'ci' AND {_REAL}",
-        parameters={"p": project_id, "d": days},
+        parameters={"p": project_id, "d": days, **_period_params(window)},
     )
     rows = res.result_rows
     return int(rows[0][0]) if rows else 0
@@ -1187,7 +1207,7 @@ async def stats_counts(project_id: str, advisory: Sequence[str] = ()) -> dict:
 _MS = "dateDiff('millisecond', start_time, coalesce(end_time, start_time))"
 
 
-async def ops_metrics(project_id: str, days: int) -> dict:
+async def ops_metrics(project_id: str, days: int, *, window: _Window = None) -> dict:
     """Operational roll-up over the last `days` — the latency/throughput/cost view every
     observability tool shows: end-to-end trace latency p50/p95/p99, error rate, tokens and
     spend, broken out per day, per model, and by slowest span name.
@@ -1217,13 +1237,13 @@ async def ops_metrics(project_id: str, days: int) -> dict:
                        sum(arraySum(mapValues(cost_details)))         AS cost
                 FROM events FINAL
                 WHERE project_id = {p:String} AND internal_kind = ''"""
-            + _started_in("subtractDays(now(), {d:UInt32})")
+            + _period(window)
             + """
                 GROUP BY trace_id
             )
             GROUP BY d WITH ROLLUP ORDER BY d
             """,
-            parameters={"p": project_id, "d": days},
+            parameters={"p": project_id, "d": days, **_period_params(window)},
         )
     ).result_rows
 
@@ -1250,11 +1270,11 @@ async def ops_metrics(project_id: str, days: int) -> dict:
                        arraySum(mapValues(cost_details))                                 AS cost
                 FROM events FINAL
                 WHERE project_id = {{p:String}} AND model_id != '' AND {_REAL}
-                  {_started_in("subtractDays(now(), {d:UInt32})")}
+                  {_period(window)}
             )
             GROUP BY model_id WITH ROLLUP ORDER BY calls DESC
             """,
-            parameters={"p": project_id, "d": days},
+            parameters={"p": project_id, "d": days, **_period_params(window)},
         )
     ).result_rows
 
@@ -1269,10 +1289,10 @@ async def ops_metrics(project_id: str, days: int) -> dict:
                    countIf(level = 'ERROR')      AS errors
             FROM (SELECT name, type, level, {_MS} AS ms FROM events FINAL
                   WHERE project_id = {{p:String}} AND {_REAL}
-                    {_started_in("subtractDays(now(), {d:UInt32})")})
+                    {_period(window)})
             GROUP BY name, type ORDER BY p95 DESC LIMIT 8
             """,
-            parameters={"p": project_id, "d": days},
+            parameters={"p": project_id, "d": days, **_period_params(window)},
         )
     ).result_rows
 
@@ -1421,7 +1441,7 @@ async def version_metrics(
 
 
 async def daily_trace_failures(
-    project_id: str, days: int, advisory: Sequence[str] = ()
+    project_id: str, days: int, advisory: Sequence[str] = (), *, window: _Window = None
 ) -> list[dict]:
     """Per-day trace + failing-trace counts, each trace dated by its FIRST span (so it counts on
     one day only, and failures<=traces); a trace 'failed' if it has any online EVAL FAIL on a
@@ -1434,17 +1454,17 @@ async def daily_trace_failures(
             f"  AND {_ONLINE} AND verdict = 'FAIL' AND name NOT IN {{adv:Array(String)}})) AS failures "
             "FROM (SELECT trace_id, toDate(min(start_time)) AS d FROM events FINAL "
             "WHERE project_id = {p:String} AND internal_kind = ''"
-            + _started_in("subtractDays(now(), {d:UInt32})")
+            + _period(window)
             + " GROUP BY trace_id) "
             "GROUP BY d ORDER BY d",
-            parameters={"p": project_id, "d": days, "adv": list(advisory)},
+            parameters={"p": project_id, "d": days, **_period_params(window), "adv": list(advisory)},
         )
     ).result_rows
     return [{"date": str(d), "traces": int(t), "failures": int(f)} for d, t, f in rows]
 
 
 async def trace_failure_totals(
-    project_id: str, days: int, advisory: Sequence[str] = ()
+    project_id: str, days: int, advisory: Sequence[str] = (), *, window: _Window = None
 ) -> tuple[int, int]:
     """(traces, traces with an online EVAL FAIL on a non-advisory evaluator) over the last `days`,
     windowed exactly as `daily_trace_failures` is, so the summary matches the chart above it and
@@ -1457,8 +1477,8 @@ async def trace_failure_totals(
             f"  AND {_ONLINE} AND verdict = 'FAIL' AND name NOT IN {{adv:Array(String)}})) "
             "FROM events FINAL "
             "WHERE project_id = {p:String} AND internal_kind = ''"
-            + _started_in("subtractDays(now(), {d:UInt32})"),
-            parameters={"p": project_id, "d": days, "adv": list(advisory)},
+            + _period(window),
+            parameters={"p": project_id, "d": days, **_period_params(window), "adv": list(advisory)},
         )
     ).result_rows
     return (int(rows[0][0]), int(rows[0][1])) if rows else (0, 0)

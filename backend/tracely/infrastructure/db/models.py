@@ -129,6 +129,7 @@ class Project(Base):
     monthly_budget_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
     model_rates: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     budget_notifications: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    trend_library: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Workspace UI defaults (migration 0032): today only `hiddenTypes` — span types the trace
     # views hide by default. A browser's explicit localStorage filter overrides these.
     ui_prefs: Mapped[dict | None] = mapped_column(JSON, nullable=True)
