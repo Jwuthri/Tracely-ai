@@ -27,7 +27,8 @@ function covered(group: Pattern) {
   return new Set(group.cases.filter(c => c.status === "PROMOTED").map(c => c.trace)).size;
 }
 
-function Review({ group, audits, onSave }: {
+function Review({ group, audits, onSave, onPromote }: {
+  onPromote: (item: Pattern["cases"][number]) => void;
   group: Pattern; audits: Destination[]; onSave: (seed: Seed) => void;
 }) {
   const [target, setTarget] = useState("");
@@ -36,6 +37,23 @@ function Review({ group, audits, onSave }: {
   const available = audits.filter(a => !group.seeds.some(s => s.audit === a.id));
   const count = group.trace_ids.length;
   const tested = covered(group);
+  async function promote(traceId: string) {
+    if (!window.confirm("Save this trace and its fixtures as a permanent regression case? Validation may run configured judges and incur costs.")) return;
+    setSaving(true);
+    setError("");
+    try {
+      const response = await fetch("/api/promote", {
+        method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({traceId})
+      });
+      if (!response.ok) throw new Error();
+      const {id, status} = await response.json();
+      onPromote({id, status, trace: traceId});
+    } catch {
+      setError("Could not save this regression. Review the trace and try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
   async function save() {
     setSaving(true);
     setError("");
@@ -65,8 +83,11 @@ function Review({ group, audits, onSave }: {
         : "Validate the final answer against the requested constraints. Ask for clarification on missing details."}</p>
       <p className="rounded-lg border border-line p-3 leading-relaxed text-fg">{group.instruction}</p>
       <div className="flex flex-wrap gap-3">
-        {group.trace_ids.map((id,i) => <Link key={id} prefetch={false} className="text-signal hover:underline"
-          href={`/traces/${encodeURIComponent(id)}`}>Trace {i+1} ↗</Link>)}
+        {group.trace_ids.map((id,i) => <span key={id} className="flex items-center gap-2"><Link prefetch={false} className="text-signal hover:underline"
+          href={`/traces/${encodeURIComponent(id)}`}>Trace {i+1} ↗</Link>
+          {!group.cases.some(c => c.trace === id) && <button className="btn-ghost" disabled={saving}
+            onClick={() => promote(id)}>Save trace {i+1} as regression</button>}
+        </span>)}
         {group.cases.map(c => <Link key={c.id} className="text-signal hover:underline"
           href={`/cases/${encodeURIComponent(c.id)}`}>Trace {group.trace_ids.indexOf(c.trace)+1} · {c.status} case ↗</Link>)}
       </div>
@@ -138,7 +159,10 @@ export function ProductionScenarios({monitor=false}:{monitor?:boolean} = {}) {
         <button onClick={scan} className="ml-auto text-signal hover:underline">Refresh</button>
       </div>
       <div className="divide-y divide-line border-t border-line">
-        {groups.map(g => <Review key={g.ref} group={g} audits={report.audits} onSave={seed => {
+        {groups.map(g => <Review key={g.ref} group={g} audits={report.audits} onPromote={item => {
+          setReport(prev => prev && {...prev, groups: prev.groups.map(p =>
+            p.ref === g.ref ? {...p, cases: [...p.cases.filter(c => c.trace !== item.trace), item]} : p)});
+        }} onSave={seed => {
           setReport(prev => prev && {...prev, groups: prev.groups.map(p =>
             p.ref === g.ref ? {...p, seeds: [...p.seeds, seed]} : p)});
         }}/>)}

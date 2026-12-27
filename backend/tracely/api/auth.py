@@ -1,6 +1,6 @@
 """FastAPI auth dependencies.
 
-Resolves the project from any of three credentials — an ingest key (SDK/CI), a local session JWT, or a
+Resolves the project from an experiment key, an ingest key (SDK/CI), a local session JWT, or a
 Clerk session JWT — via `tracely.auth.resolve_principal`, then exposes:
 
 - `get_principal`  : the full Principal (project_id + optional user_id/role)
@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable, Coroutine
 from typing import Any
 
-from fastapi import Depends, Header, HTTPException
+from fastapi import Depends, Header, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tracely.auth import AuthError, Principal, resolve_principal
@@ -28,6 +28,7 @@ def _extract_token(authorization: str | None, x_tracely_key: str | None) -> str 
 
 
 async def get_principal(
+    request: Request,
     authorization: str | None = Header(default=None),
     x_tracely_key: str | None = Header(default=None),
     x_tracely_project: str | None = Header(default=None),
@@ -37,6 +38,10 @@ async def get_principal(
     if not token:
         raise HTTPException(status_code=401, detail="missing credentials")
     try:
+        if token.startswith("tr_exp_"):
+            from tracely.api.experiment_keys import resolve_key
+
+            return await resolve_key(session, token, x_tracely_project, request)
         return await resolve_principal(
             token=token, x_project=x_tracely_project, session=session
         )

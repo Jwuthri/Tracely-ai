@@ -5,7 +5,7 @@ import { CommandPalette } from "../CommandPalette";
 import { Sidebar } from "../Sidebar";
 import { Topbar } from "../Topbar";
 
-let path = "/trends";
+let path = "/overview";
 const push = vi.fn();
 vi.mock("next/navigation", () => ({ usePathname: () => path, useRouter: () => ({ push }) }));
 vi.mock("next/link", () => ({
@@ -15,7 +15,7 @@ vi.mock("next/link", () => ({
 vi.mock("../AccountMenu", () => ({ AccountMenu: () => null }));
 
 beforeEach(() => {
-  path = "/trends";
+  path = "/overview";
   push.mockClear();
   // jsdom doesn't implement the native dialog methods or close event.
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
@@ -41,22 +41,22 @@ describe("Workspace navigation", () => {
 
   it("keeps primary links visible and opens the group for the current route", () => {
     const { rerender } = render(<Sidebar me={null} />);
-    const advanced = screen.getByText("Advanced").closest("details");
+    const advanced = screen.getByText("Library").closest("details");
     const settings = screen.getByText("Settings").closest("details");
     expect(advanced).not.toHaveAttribute("open");
     expect(settings).not.toHaveAttribute("open");
-    for (const name of ["Overview", "Trends", "Traces", "Issues", "Evaluators", "Regression cases", "CI gates"]) {
+    for (const name of ["Overview", "Traces", "Experiments", "Findings", "Monitoring"]) {
       expect(screen.getByRole("link", { name }).closest("details")).toBeNull();
     }
     path = "/audits/123/runs/456";
     rerender(<Sidebar me={null} />);
     expect(screen.getByRole("link", { current: "page" })).toHaveTextContent("Audits");
-    expect(screen.getByText("Advanced").closest("details")).toHaveAttribute("open");
+    expect(screen.getByText("Library").closest("details")).toHaveAttribute("open");
     path = "/settings/alerts/new";
     rerender(<Sidebar me={null} />);
     expect(screen.getByRole("link", { current: "page" })).toHaveTextContent("Alerts");
     expect(screen.getByText("Settings").closest("details")).toHaveAttribute("open");
-    expect(screen.getByText("Advanced").closest("details")).not.toHaveAttribute("open");
+    expect(screen.getByText("Library").closest("details")).not.toHaveAttribute("open");
   });
 
   it.each([

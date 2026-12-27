@@ -5,9 +5,17 @@ import { useState } from "react";
 import type { InboxItem } from "./AuditFindingsInbox";
 import { DefenceWorkbench } from "./DefenceWorkbench";
 
-export function Defences({ items, demo }: { items: InboxItem[] | null; demo: boolean }) {
+export function Defences({
+  items,
+  demo,
+  finding,
+}: {
+  items: InboxItem[] | null;
+  demo: boolean;
+  finding?: string;
+}) {
   const [filter, setFilter] = useState("All");
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(finding || "");
   const [query, setQuery] = useState("");
   if (!items) return <p role="alert">Couldn’t load defences. Refresh to try again.</p>;
   const active = items.filter((i) => i.status !== "Dismissed");

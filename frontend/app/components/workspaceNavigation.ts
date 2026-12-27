@@ -12,16 +12,20 @@ export type Destination = {
 
 export const primary: Destination[] = [
   { href: "/overview", label: "Overview", Icon: IconHome, keywords: "home dashboard priorities" },
-  { href: "/trends", label: "Trends", Icon: IconTrend, keywords: "analytics performance" },
   { href: "/traces", label: "Traces", Icon: IconActivity, keywords: "sessions conversations" },
-  { href: "/incidents", label: "Incidents", Icon: IconBell, keywords: "inbox active alerts snoozed" },
-  { href: "/issues", label: "Issues", Icon: IconLayers, keywords: "failure clusters triage" },
-  { href: "/evaluators", label: "Evaluators", Icon: IconCheck, keywords: "evals judges scores" },
-  { href: "/cases", label: "Regression cases", Icon: IconShield, keywords: "tests" },
-  { href: "/gates", label: "CI gates", Icon: IconGate, keywords: "release" },
+  { href: "/experiments", label: "Experiments", Icon: IconPlay, keywords: "runs python evaluation experiments" },
+  { href: "/findings", label: "Findings", Icon: IconSearch, keywords: "defences blue team evidence" },
+  { href: "/monitoring", label: "Monitoring", Icon: IconBell, keywords: "production automation" },
 ];
 
-const advanced: Destination[] = [
+const library: Destination[] = [
+  { href: "/datasets", label: "Datasets", Icon: IconDatabase, keywords: "examples versions python" },
+  { href: "/evaluators", label: "Evaluators", Icon: IconCheck, keywords: "evals judges scores" },
+  { href: "/cases", label: "Regression cases", Icon: IconShield, keywords: "tests" },
+  { href: "/trends", label: "Trends", Icon: IconTrend, keywords: "analytics performance" },
+  { href: "/incidents", label: "Incidents", Icon: IconBell, keywords: "inbox active alerts snoozed" },
+  { href: "/issues", label: "Issues", Icon: IconLayers, keywords: "failure clusters triage" },
+  { href: "/gates", label: "CI gates", Icon: IconGate, keywords: "release" },
   { href: "/calibration", label: "Judge calibration", Icon: IconScale },
   { href: "/assurance", label: "Assurance", Icon: IconShield, keywords: "reliability command center" },
   { href: "/audits", label: "Audits", Icon: IconSearch, keywords: "petri" },
@@ -39,7 +43,7 @@ const settings: Destination[] = [
 ];
 
 export const secondary = [
-  { label: "Advanced", Icon: IconGrid, items: advanced },
+  { label: "Library", Icon: IconGrid, items: library },
   { label: "Settings", Icon: IconSettings, items: settings },
 ];
 

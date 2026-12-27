@@ -1,3 +1,4 @@
+import { RunActions } from "@/app/components/ExperimentTools";
 import clsx from "clsx";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -43,6 +44,7 @@ export default async function AuditRunPage({
         </Link>
         <div className="mt-2 flex flex-wrap items-center gap-3">
           <h1 className="font-display text-[26px] font-extrabold tracking-tight">Run</h1>
+          <RunActions kind="audit" id={runId} canRerun={!run.schedule && !run.sweep_id && !run.remediation && run.mode==="measure"} />
           <TimeAgo ts={run.created_at} className="font-mono text-[12px] text-fg-faint" />
           {running && <GateAutoRefresh label={`running — ${run.done} of ${run.total} rollouts done`} />}
           {run.status === "CANCELLED" && <Badge variant="neutral">cancelled</Badge>}

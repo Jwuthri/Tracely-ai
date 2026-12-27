@@ -10,6 +10,7 @@ export default {
   "claude-code": "Trace Claude Code",
 
   "-- test": { type: "separator", title: "Evaluate and test" },
+  experiments: "Python experiments",
   evaluations: "Evaluations",
   scenarios: "Scenarios",
   replay: "Hermetic replay",

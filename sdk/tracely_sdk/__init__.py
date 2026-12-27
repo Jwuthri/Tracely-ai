@@ -48,9 +48,14 @@ from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace import Span, Status, StatusCode
 
+from tracely_sdk.client import AsyncTracely, Tracely
+from tracely_sdk.datasets import Dataset, dataset, from_huggingface, from_traces
+from tracely_sdk.experiments import Experiment, evaluator, experiment
 from tracely_sdk.export import download_export, export_conversations, remember_connection
 
 __all__ = [
+    "Dataset", "dataset", "from_huggingface", "from_traces", "Experiment", "experiment", "evaluator",
+    "Tracely", "AsyncTracely",
     "init",
     "trace",
     "observe",

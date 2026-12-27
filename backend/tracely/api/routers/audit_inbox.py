@@ -12,7 +12,9 @@ from tracely.infrastructure.db.models import AuditRollout, AuditRun, Scenario
 router = APIRouter(prefix="/api")
 
 
-def inbox(s: Session, project: str) -> list[dict]:
+def inbox(
+    s: Session, project: str, run_id: str | None = None, rollout_id: str | None = None
+) -> list[dict]:
     at = func.coalesce(AuditRollout.finished_at, AuditRollout.created_at)
     cfg = AuditRun.config
     rows = s.execute(
@@ -41,6 +43,8 @@ def inbox(s: Session, project: str) -> list[dict]:
             AuditRollout.phase == "DONE",
             AuditRollout.verdict == "ELICITED",
             AuditRun.mode != "rejudge",
+            AuditRun.id == run_id if run_id else True,
+            AuditRollout.id == rollout_id if rollout_id else True,
             cfg["remediation"].as_string().is_(None),
         )
         .options(
@@ -80,6 +84,10 @@ def inbox(s: Session, project: str) -> list[dict]:
 
 
 @router.get("/audit-inbox")
-def audit_inbox(project_id: str = Depends(get_project_id)) -> list[dict]:
+def audit_inbox(
+    project_id: str = Depends(get_project_id),
+    run_id: str | None = None,
+    rollout_id: str | None = None,
+) -> list[dict]:
     with SyncSessionLocal() as s:
-        return inbox(s, project_id)
+        return inbox(s, project_id, run_id, rollout_id)

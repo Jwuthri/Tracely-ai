@@ -5019,9 +5019,10 @@ wheels = [
 
 [[package]]
 name = "tracely-ai"
-version = "0.4.3"
+version = "0.5.0"
 source = { editable = "sdk" }
 dependencies = [
+    { name = "httpx" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-sdk" },
 ]
@@ -5126,6 +5127,7 @@ requires-dist = [
     { name = "google-adk", marker = "extra == 'google-adk'" },
     { name = "google-genai", marker = "extra == 'google'", specifier = ">=2.23.0" },
     { name = "google-genai", marker = "extra == 'google-genai'", specifier = ">=2.23.0" },
+    { name = "httpx", specifier = ">=0.27" },
     { name = "langchain-openrouter", marker = "extra == 'openrouter'", specifier = ">=0.1.0" },
     { name = "litellm", marker = "extra == 'litellm'", specifier = ">=1.40" },
     { name = "llama-index", marker = "extra == 'llama-index'" },
@@ -5194,6 +5196,7 @@ dependencies = [
     { name = "sqlalchemy" },
     { name = "stripe" },
     { name = "structlog" },
+    { name = "tracely-ai" },
     { name = "umap-learn" },
     { name = "uvicorn", extra = ["standard"] },
 ]
@@ -5235,6 +5238,7 @@ requires-dist = [
     { name = "sqlalchemy", specifier = ">=2.1.1" },
     { name = "stripe", specifier = ">=11" },
     { name = "structlog", specifier = ">=24.1" },
+    { name = "tracely-ai", editable = "sdk" },
     { name = "umap-learn", specifier = ">=0.5.5" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.52.4" },
 ]

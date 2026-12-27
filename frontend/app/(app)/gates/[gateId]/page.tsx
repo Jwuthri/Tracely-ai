@@ -1,3 +1,4 @@
+import { RunActions } from "@/app/components/ExperimentTools";
 import clsx from "clsx";
 import { getGate } from "@/app/lib/api";
 import { Badge, verdictVariant } from "@/app/components/ui";
@@ -40,6 +41,7 @@ export default async function GatePage({ params }: { params: Promise<{ gateId: s
           <IconArrowLeft className="h-4 w-4" /> CI gates
         </a>
         {/* The CLI mints one of these for every PR comment; this is the same link, by hand. */}
+        <RunActions kind="gate" id={gateId} />
         <ShareButton kind="gate" id={gateId} label="this gate result" />
       </header>
 

@@ -1,5 +1,6 @@
 "use client";
 
+import { PythonCode } from "./ExperimentTools";
 import { RefreshFindings } from "./AuditFinding";
 import { Defences } from "./Defences";
 import { ReleaseComparison } from "./ReleaseComparison";
@@ -194,6 +195,38 @@ function NewAuditForm({
 
   const suggestedName = preset?.name || behavior.trim().split(/\s+/).slice(0, 6).join(" ");
 
+  function definition(tools: TargetTool[]) {
+    return {
+      name: name.trim() || suggestedName,
+      behavior,
+      agent: control === "fixed" ? agent : "",
+      preset: preset?.key,
+      seeds: preset?.seeds ?? [],
+      suite,
+      config: {
+        target: { model, control, system_prompt: control === "fixed" ? systemPrompt : "", tools, ...targetOptionsOf(opts, control, undefined, box) },
+        ...configOf(opts, catalog),
+      },
+    };
+  }
+
+  function python() {
+    try {
+      const body = definition(toolMode === "fixed" ? parseTools(toolsText) : []);
+      const encoded = JSON.stringify(JSON.stringify(body));
+      return `import json
+from tracely_sdk import Tracely
+
+setup = json.loads(${encoded})
+with Tracely() as client:
+    audit = client.audits.create(**setup)
+    print(audit["id"])
+    # After reviewing the seeds, uncomment to start a paid run
+    # run = client.audits.run(audit["id"])
+    # print(run.url)`;
+    } catch { return ""; }
+  }
+
   async function submit() {
     setErr(null);
     let tools: TargetTool[] = [];
@@ -209,19 +242,7 @@ function NewAuditForm({
       const r = await fetch("/api/audits", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          // A name nobody typed: the preset's, else the first words of the behaviour.
-          name: name.trim() || suggestedName,
-          behavior,
-          agent: control === "fixed" ? agent : "",
-          preset: preset?.key,
-          seeds: preset?.seeds ?? [],
-          suite,
-          config: {
-            target: { model, control, system_prompt: control === "fixed" ? systemPrompt : "", tools, ...targetOptionsOf(opts, control, undefined, box) },
-            ...configOf(opts, catalog),
-          },
-        }),
+        body: JSON.stringify(definition(tools)),
       });
       const d = await r.json().catch(() => null);
       if (r.ok && d?.id) return router.push(`/audits/${d.id}`);
@@ -364,6 +385,11 @@ function NewAuditForm({
           <button type="button" onClick={submit} disabled={busy || !!missing} className="btn-primary w-full justify-center disabled:cursor-not-allowed">
             {busy ? "Creating…" : "Create audit"}
           </button>
+          {!missing && <details className="min-w-0 text-[13px]">
+            <summary className="cursor-pointer text-signal">Use this setup in Python</summary>
+            <p className="my-2 text-fg-muted">Includes your prompt, tool definitions and scenarios. Keep the snippet private.</p>
+            {python()?<PythonCode code={python()}/>:<p>Check your tool definitions.</p>}
+          </details>}
           <p className="text-center text-xs leading-relaxed text-fg-muted">Creating an audit saves the setup. You choose when to start a run.</p>
         </div>
       </aside>

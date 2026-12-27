@@ -32,7 +32,7 @@ class Principal:
     project_id: str
     user_id: str | None  # None for machine (ingest-key) principals
     role: str | None  # the caller's role in the ORG owning project_id; None for ingest keys
-    kind: Literal["ingest", "local", "clerk"]
+    kind: Literal["ingest", "local", "clerk", "experiment"]
     # The account the active workspace belongs to. None for ingest keys (machine credentials
     # carry no human identity — billing/team endpoints reject them on `role` anyway) and for
     # org-less projects (CLI-seeded / dev mode).

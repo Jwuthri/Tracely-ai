@@ -11,6 +11,9 @@ def run_suite(
     path: str | Path,
     respond: Callable[[str], str],
     grade: Callable[[str, str, str, str], bool | None],
+    *,
+    on_start: Callable[[int], None] | None = None,
+    on_result: Callable[[dict], None] | None = None,
 ) -> dict:
     """Call respond(message) in isolation, then grade(message, reply, expectation, rubric).
 
@@ -43,6 +46,8 @@ def run_suite(
             seen.add(key)
             text(example, "expect")
 
+    if on_start:
+        on_start(2 * len(pairs))
     rows = []
     passed = 0
     for index, pair in enumerate(pairs):
@@ -68,6 +73,8 @@ def run_suite(
                     "passed": result,
                 }
             )
+            if on_result:
+                on_result(dict(rows[-1]))
         passed += int(all(verdicts))
     return {
         "pairs": len(pairs),

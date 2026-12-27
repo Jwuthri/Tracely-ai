@@ -70,7 +70,8 @@ jobs:
           /tmp/wheelcheck/bin/python - <<'PY'
           import tracely_sdk as t
           for name in ("trace", "agent", "llm", "tool", "skill", "delegate", "retriever",
-                       "thinking", "call_tool", "call_llm", "fixtures", "observe"):
+                       "thinking", "call_tool", "call_llm", "fixtures", "observe",
+                       "dataset", "evaluator", "experiment", "Tracely", "AsyncTracely"):
               assert hasattr(t, name), f"built wheel is missing {name}"
           t.init(endpoint="http://127.0.0.1:1", api_key="x", instrument=False)
           with t.trace(agent="a", conversation="c"):

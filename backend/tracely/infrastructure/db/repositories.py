@@ -45,6 +45,10 @@ from tracely.infrastructure.db.models import (
     EvaluationSuiteCase,
     Evaluator,
     EvaluatorRevision,
+    ExperimentKey,
+    DatasetVersion,
+    PythonRun,
+    PythonResult,
     FailureCluster,
     FailureEmbedding,
     GateCase,
@@ -207,6 +211,7 @@ def project_delete(
     # DELETE below a ForeignKeyViolation for every workspace that had ever received a trace.
     wipe("project_milestones", delete(ProjectMilestone).where(ProjectMilestone.project_id == project_id))
     wipe("project_models", delete(ProjectModel).where(ProjectModel.project_id == project_id))
+    wipe("experiment_keys", delete(ExperimentKey).where(ExperimentKey.project_id == project_id))
     wipe("ingest_keys", delete(IngestKey).where(IngestKey.project_id == project_id))
     wipe("memberships", delete(Membership).where(Membership.project_id == project_id))
     wipe("invitations", delete(Invitation).where(Invitation.project_id == project_id))
@@ -2058,6 +2063,10 @@ def project_data_delete(s: Session, project_id: str) -> dict[str, int]:
     s.execute(update(Monitor).where(Monitor.project_id == project_id).values(
         incident=None, last_fired_at=None, last_fired_summary="", last_evaluated_at=None,
     ))
+    wipe("dataset_versions", delete(DatasetVersion).where(DatasetVersion.project_id == project_id))
+    python_ids = select(PythonRun.id).where(PythonRun.project_id == project_id)
+    wipe("python_results", delete(PythonResult).where(PythonResult.run_id.in_(python_ids)))
+    wipe("python_runs", delete(PythonRun).where(PythonRun.project_id == project_id))
     wipe("incidents", delete(Incident).where(Incident.project_id == project_id))
     wipe("cost_recoveries", delete(CostRecovery).where(CostRecovery.project_id == project_id))
     # children first — plain FKs, no ON DELETE CASCADE in the schema

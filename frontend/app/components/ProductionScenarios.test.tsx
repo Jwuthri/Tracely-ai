@@ -55,3 +55,18 @@ it("distinguishes unavailable data from a valid empty scan", async () => {
   fireEvent.click(await screen.findByText("Retry"));
   await waitFor(() => expect(screen.getByText(/No eligible/)).toBeVisible());
 });
+
+it("only promotes reviewed production failures after confirmation", async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json(report))
+    .mockResolvedValueOnce(Response.json({id: "saved",status:"PROMOTED"}));
+  vi.stubGlobal("fetch", fetch);
+  vi.stubGlobal("confirm", vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true));
+  open();
+  fireEvent.click(await screen.findByText(/Tool failure during a refund/));
+  const button=screen.getByText("Save trace 2 as regression");
+  fireEvent.click(button);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  fireEvent.click(button);
+  expect(await screen.findByText("Trace 2 · PROMOTED case ↗")).toHaveAttribute("href","/cases/saved");
+  expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({traceId:"b"});
+});

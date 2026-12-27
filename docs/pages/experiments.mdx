@@ -1,0 +1,78 @@
+---
+title: Python experiments
+description: "Compare functions on versioned datasets and follow live results."
+---
+
+# Python experiments
+
+## Compare two functions in under a minute
+
+Install with `python -m pip install -U tracely-ai` (0.5.0 or newer). Run this script with Python 3.10+. It uses plain functions and requires no model API.
+
+```python
+import tracely_sdk as tr
+
+data = tr.dataset("support", [
+    {"input": " Refund ", "expected": "refund"},
+    {"input": "ORDER", "expected": "order"},
+])
+
+@tr.evaluator
+def correct(output, expected):
+    return output == expected
+
+trial = tr.experiment(
+    name="Support routing",
+    dataset=data,
+    targets={"v1": str.lower, "v2": lambda text: text.strip().lower()},
+    evaluators=[correct],
+)
+trial.run(on_start=lambda run: print(run.url, flush=True))
+print(trial.compare()["fixed"], "fixed")
+trial.open()
+```
+
+The second function fixes the space around “Refund”. With no `TRACELY_KEY`, `trial.open()` opens a local HTML report containing all examples and answers in a private temporary directory. Use `publish=False` to force local execution even with a key configured. In a notebook use `await trial.arun()` for async functions.
+
+## Watch live
+
+Set `TRACELY_KEY` to an experiment key with **Read** and **Publish** from Settings → API keys. Set `TRACELY_API` and `TRACELY_UI_URL` to your backend and dashboard origins (defaults are http://localhost:8000 and http://localhost:3000). Use the same script and open the URL printed before the first target runs. The Experiments page refreshes every three seconds during a run. Self-hosters need migration 0066.
+
+The runner publishes names, dataset and grading fingerprints, positions and scores. Use `include_content=True` only when it is appropriate to share inputs, references and responses in the workspace. Tracing, model providers and user callbacks have their own data handling.
+
+## Reuse examples
+
+Each example has an input and an optional expected value. Only those two fields are retained. Use JSON-compatible values. CSV columns are strings. A missing reference becomes Python `None`.
+
+```python
+data = tr.dataset("support.csv", input_key="ticket", expected_key="label")
+data.export("reviewed.jsonl")
+local = tr.dataset("reviewed.jsonl")
+saved = local.save()  # uploads inputs and references
+pinned = tr.dataset("reviewed", version=saved.version)
+updated = pinned.extend([{"input": "Return", "expected": "return"}]).save()
+```
+
+Omit the version for the latest snapshot. Saving unchanged rows reuses the latest version. Browse versions in Experiments → Datasets. To import from Hugging Face, install `datasets` and call `tr.from_huggingface(repo, split="test", input_key="question", expected_key="answer", limit=100)`. Use `streaming=True` for large sources.
+
+## Grade and compare
+
+Write a function accepting `(output)`, `(output, expected)` or `(input, output, expected)`. Return `True`, `False` or `None` for ungraded. A failure takes precedence over a missing score. To grade a numeric value, use `@tr.evaluator(threshold=0.8, version="v2")`. Values at or above the threshold pass. Pin and bump the version when changing dependencies, prompts or closures. Source detection for decorated functions is best effort.
+
+Pass named functions in a list or use dictionaries to name variants. Wrap models and prompts in ordinary Python functions. `trial.compare("v1", "v2")` reports fixes, regressions, per-evaluator counts, changed examples, Wilson 95% intervals and a two-sided exact McNemar test over paired grades. Ungraded pairs are excluded from rates. Use independent examples and treat small samples as exploratory. To compare completed workspace runs, call `client.compare(baseline_id, candidate_id, kind="python")` with the same ordered examples and grading versions.
+
+## Try prompt changes
+
+After running a development experiment with failures, pass a prompt and a function that builds a target from it. This runs all candidates on new inputs and can incur model costs.
+
+```python
+review = trial.improve(prompt, build_target, holdout=unseen_data)
+print(review["recommended"], review["prompts"])
+review["experiment"].open()
+```
+
+By default two templates use failing check names. Supply `generate=lambda prompt, failures: [...]` to use your own prompt generator. That callback receives full failed examples. The recommendation requires fixes, zero regressions, complete grades and a paired p-value below 0.05 divided by the number of candidates. No changes deploy automatically.
+
+## Keep production failures as tests
+
+In Monitoring, review a production signal, open the trace, then confirm **Save as regression**. In Python use `client.production_failures()` to inspect groups and `client.approve_regression(trace_id)` after review. Approval requires Manage access and may run configured judges. Check the returned status for draft cases. To create a local dataset from reviewed trace inputs use `tr.from_traces("returns", {trace_id: corrected_answer})`. Provide your own expected answer for each trace.

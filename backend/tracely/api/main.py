@@ -42,6 +42,7 @@ from tracely.api.routers import (
     calibration,
     clusters,
     evaluations,
+    experiments,
     evaluators,
     gate,
     health,
@@ -212,6 +213,7 @@ app.include_router(investigations.router)
 app.include_router(assistant.router)
 app.include_router(evaluators.router)
 app.include_router(evaluations.router)
+app.include_router(experiments.router)
 app.include_router(meta_analysis.router)
 app.include_router(calibration.router)
 app.include_router(monitors.router)

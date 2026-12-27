@@ -1,3 +1,4 @@
+import { ExperimentKeys } from "@/app/components/ExperimentKeys";
 import { DocLink } from "@/app/components/DocLink";
 import { CopyId } from "@/app/components/CopyId";
 import { LlmKeyPanel } from "@/app/components/LlmKeyPanel";
@@ -41,6 +42,7 @@ export default async function ApiKeysPage() {
         )}
       </section>
 
+      <ExperimentKeys />
       <LlmKeyPanel />
       <ProjectModelsPanel />
       <AssistantModelPanel />

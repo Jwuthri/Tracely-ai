@@ -1,11 +1,163 @@
-# `tracely-ai` — instrument agents + the CI gate CLI
+# Tracely for Python
 
-Two things in one small package:
+Run experiments, monitor results, instrument agents and run CI checks with `tracely-ai` (Python 3.10+).
+
+## Compare two functions in under a minute
+
+Install with `python -m pip install -U tracely-ai` (0.5.0 or newer). Run this script with Python 3.10+. It uses plain functions and requires no model API.
+
+```python
+import tracely_sdk as tr
+
+data = tr.dataset("support", [
+    {"input": " Refund ", "expected": "refund"},
+    {"input": "ORDER", "expected": "order"},
+])
+
+@tr.evaluator
+def correct(output, expected):
+    return output == expected
+
+trial = tr.experiment(
+    name="Support routing",
+    dataset=data,
+    targets={"v1": str.lower, "v2": lambda text: text.strip().lower()},
+    evaluators=[correct],
+)
+trial.run(on_start=lambda run: print(run.url, flush=True))
+print(trial.compare()["fixed"], "fixed")
+trial.open()
+```
+
+The second function fixes the space around “Refund”. With no `TRACELY_KEY`, `trial.open()` opens a local HTML report containing all examples and answers in a private temporary directory. Use `publish=False` to force local execution even with a key configured. In a notebook use `await trial.arun()` for async functions.
+
+## Watch live
+
+Set `TRACELY_KEY` to an experiment key with **Read** and **Publish** from Settings → API keys. Set `TRACELY_API` and `TRACELY_UI_URL` to your backend and dashboard origins (defaults are http://localhost:8000 and http://localhost:3000). Use the same script and open the URL printed before the first target runs. The Experiments page refreshes every three seconds during a run. Self-hosters need migration 0066.
+
+The runner publishes names, dataset and grading fingerprints, positions and scores. Use `include_content=True` only when it is appropriate to share inputs, references and responses in the workspace. Tracing, model providers and user callbacks have their own data handling.
+
+## Reuse examples
+
+Each example has an input and an optional expected value. Only those two fields are retained. Use JSON-compatible values. CSV columns are strings. A missing reference becomes Python `None`.
+
+```python
+data = tr.dataset("support.csv", input_key="ticket", expected_key="label")
+data.export("reviewed.jsonl")
+local = tr.dataset("reviewed.jsonl")
+saved = local.save()  # uploads inputs and references
+pinned = tr.dataset("reviewed", version=saved.version)
+updated = pinned.extend([{"input": "Return", "expected": "return"}]).save()
+```
+
+Omit the version for the latest snapshot. Saving unchanged rows reuses the latest version. Browse versions in Experiments → Datasets. To import from Hugging Face, install `datasets` and call `tr.from_huggingface(repo, split="test", input_key="question", expected_key="answer", limit=100)`. Use `streaming=True` for large sources.
+
+## Grade and compare
+
+Write a function accepting `(output)`, `(output, expected)` or `(input, output, expected)`. Return `True`, `False` or `None` for ungraded. A failure takes precedence over a missing score. To grade a numeric value, use `@tr.evaluator(threshold=0.8, version="v2")`. Values at or above the threshold pass. Pin and bump the version when changing dependencies, prompts or closures. Source detection for decorated functions is best effort.
+
+Pass named functions in a list or use dictionaries to name variants. Wrap models and prompts in ordinary Python functions. `trial.compare("v1", "v2")` reports fixes, regressions, per-evaluator counts, changed examples, Wilson 95% intervals and a two-sided exact McNemar test over paired grades. Ungraded pairs are excluded from rates. Use independent examples and treat small samples as exploratory. To compare completed workspace runs, call `client.compare(baseline_id, candidate_id, kind="python")` with the same ordered examples and grading versions.
+
+## Try prompt changes
+
+After running a development experiment with failures, pass a prompt and a function that builds a target from it. This runs all candidates on new inputs and can incur model costs.
+
+```python
+review = trial.improve(prompt, build_target, holdout=unseen_data)
+print(review["recommended"], review["prompts"])
+review["experiment"].open()
+```
+
+By default two templates use failing check names. Supply `generate=lambda prompt, failures: [...]` to use your own prompt generator. That callback receives full failed examples. The recommendation requires fixes, zero regressions, complete grades and a paired p-value below 0.05 divided by the number of candidates. No changes deploy automatically.
+
+## Keep production failures as tests
+
+In Monitoring, review a production signal, open the trace, then confirm **Save as regression**. In Python use `client.production_failures()` to inspect groups and `client.approve_regression(trace_id)` after review. Approval requires Manage access and may run configured judges. Check the returned status for draft cases. To create a local dataset from reviewed trace inputs use `tr.from_traces("returns", {trace_id: corrected_answer})`. Provide your own expected answer for each trace.
+
+## Watch a Python experiment in Tracely
+
+Install the workspace SDK with `python -m pip install -e ./sdk` from the repository root. Update the backend and apply its migrations through `0066` before using the new experiment APIs.
+
+1. In **Settings → API keys**, create a personal experiment key with **Read** and **Publish**. Save it as `TRACELY_KEY` in your environment. The secret appears once. Local dev mode uses the configured dev key.
+2. Set `TRACELY_API` to the backend origin and `TRACELY_UI_URL` to the web app origin. Local defaults are `http://localhost:8000` and `http://localhost:3000`. For signed-in sessions, `TRACELY_PROJECT` selects the workspace.
+3. Run [the example](examples/live_experiment.py) or use your own functions. Open the URL printed before the first example, or go to **Experiments** in the matching workspace. A visible running page refreshes every three seconds.
+
+```python
+from tracely_sdk import Tracely
+
+with Tracely() as client:
+    run = client.evals.run(
+        name="Support agent v3",
+        dataset=[{"input": "order-42", "expected": "ORDER-42"}],
+        target=str.upper,
+        evaluators={"exact": lambda text, reply, expected: reply == expected},
+        on_start=lambda run: print(run.url, flush=True),
+    )
+    print(run.data["passed"], run.data["total"])
+```
+
+Your target and evaluator functions run in your process. Return `True`, `False` or `None` for each check. A failing check flags the example. An empty answer or missing grade without a failure is incomplete. Run metadata, evaluator names and grades are published. Input, output, expected text and custom row titles stay local unless you set `include_content=True`. Existing tracing instrumentation is independent. Keep secrets out of names and metadata.
+
+For reusable local inputs assign `client.datasets["refunds"] = rows` and `client.evaluators["quality"] = grade`, then use `dataset="refunds", evaluators=["quality"]`. These registries live in the client process. To publish a reviewed paired suite use `client.evals.run_suite(path, respond, grade)`. To stay completely offline use `tracely_sdk.offline.run_suite` as before.
+
+For custom loops use `client.evals.start(name, total)`, then `run.log(title, "PASS")`, `"FAIL"` or `"INCOMPLETE"` in order. The final example closes the run. Use `run.cancel()` for abandoned runs. `client.run(id)` reconnects to a Python run. `run.results()` iterates through all pages.
+
+## Audits, findings and CI
+
+Use **New audit → Use this setup in Python** to copy the reviewed configuration. This may contain private prompt text. Creating an audit and launching it are separate actions. **Manage** can change or delete experiment resources, generate paid seeds and configure automation. **Run** permits paid comparisons, audits, evaluations and gates. The server checks workspace membership, key expiry and the current user role on each call. Ingest keys keep their existing permissions.
+
+```python
+with Tracely() as client:
+    # Supply an existing audit ID. This starts a paid measurement.
+    run = client.audits.run(audit_id, scenarios=10, budget_usd=2)
+    print(run.url)
+    for update in run.watch():
+        print(update["done"], update["total"])
+    for finding in run.findings:
+        draft = finding.propose_defence()
+        print(draft.url, draft.addition)
+```
+
+- `client.audits.run(agent="support", behavior="...", strategy="adaptive")` selects one exact saved match and uses Explore mode. `scenarios` limits the initial seed selection. `client.audits.generate(audit_id, count=4)` generates seeds separately, with its own model calls.
+- `client.audits.sweep(audit_id, target_models=[...])` returns a run per model. Budget applies per model. `client.compare(first_id, second_id)` checks comparable audit measurements. Pass `kind="python"` or `kind="gate"` for raw run summaries.
+- After review, set `draft.addition` and call `draft.test(variation=..., control=..., budget_usd=...)`. Inspect `draft.report()` before explicitly approving the tested pair. `finding.regression(agent_id, expectation)` creates a disabled CI test by default.
+- `client.gates.run(agent, simulate=True)` starts an endpoint simulation. It may have real side effects. `client.evals.stream(trace_ids=[...], evaluator_ids=[...])` yields live score events for existing traces.
+- **Copy Python** on results reconnects to that run. An optional measurement rerun uses current saved audit settings and the original selection. Local reruns require your dataset and functions. **Export JSON** downloads the run and results.
+
+## Discover every backend operation
+
+The client discovers methods from the connected server's OpenAPI schema. The catalogue describes available operations, including ones your current credential cannot execute. A scope of `None` means no experiment-key grant. For account actions and other session-only routes supply an authorised user session bearer token via `Tracely(api_key=..., project=...)`. Never put a personal session token in a CI job.
+
+```python
+with Tracely() as client:
+    for op in client.operations("scenarios"):
+        print(op.name, op.method, op.path, op.scope, op.parameters)
+    scenarios = client.api.get_scenarios(params={"agent": "support"})
+    audit = client.api.get_audits_by_audit_id(audit_id=audit_id)
+    monitors = client.api.get_monitors()
+```
+
+Use `dir(client.api)` for the full method list. Supply path placeholders by name and HTTPX arguments such as `params=`, `json=`, `files=` or `content=`. Use `client.call(op, path={...})` with an operation descriptor or ID, `client.request(method, path)` for direct requests, or `with client.stream(method, path) as response` for streamed data. The SDK raises HTTPX errors for failed requests and does not automatically retry paid writes.
+
+```python
+from tracely_sdk import AsyncTracely
+
+async def follow(audit_id):
+    async with AsyncTracely() as client:
+        run = await client.audits.run(audit_id, budget_usd=1)
+        async for update in run.watch():
+            print(update["status"])
+        return await run.findings()
+```
+
+The async facade runs blocking calls and synchronous callbacks in worker threads. Cancelling an await does not cancel a submitted server job. Use the run's cancellation method when supported.
+
+## Instrumentation and CLI
 
 1. an **instrumentation SDK** — `tracely.init()` activates the OpenAI/Anthropic/LangChain/LiteLLM auto-instrumentors so your existing code is traced with **zero span code** (the default path); a custom `SpanProcessor` stamps the active `tracely.trace()` run context onto every span — including the zero-touch provider spans. Manual context managers remain the escape hatch. Everything emits standard `gen_ai.*` / OpenInference attributes **plus** Tracely's first-class `tracely.*` hints, so the backend can populate its agent-semantic columns; and
 2. the **`tracely` CLI** — `tracely simulate`, `tracely gate` and `tracely replay`, which turn an agent's behaviour into a pull-request check (exit 0/1 + GitHub status/comment).
 
-The core depends only on `opentelemetry-sdk` + the OTLP HTTP exporter (Python ≥ 3.10); a provider extra adds that provider's auto-instrumentor.
+The core uses HTTPX, the OpenTelemetry SDK and its OTLP HTTP exporter. Provider extras add automatic instrumentation.
 
 ```bash
 pip install "tracely-ai[openai]"   # provider extras: [openai] [anthropic] [langchain] [litellm] [all]
