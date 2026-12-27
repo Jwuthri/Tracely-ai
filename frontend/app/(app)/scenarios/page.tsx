@@ -1,3 +1,4 @@
+import { OfflineSuite } from "@/app/components/PairedSuite";
 import { PageHeader } from "@/app/components/PageHeader";
 import { getAgents, getScenarios } from "@/app/lib/api";
 import { ScenariosManager } from "@/app/components/ScenariosManager";
@@ -20,6 +21,7 @@ export default async function ScenariosPage({searchParams}: {searchParams: Promi
       <PageHeader title="Scenarios" docs="/product/scenarios"
         description="Write a multi-turn test or import a conversation from Traces. Each run tests your agent endpoint and feeds the CI gate." />
 
+      {agents.length === 0 && <OfflineSuite />}
       {agents.length === 0 ? (
         <div className="reveal card px-4 py-14 text-center text-[13px] text-fg-faint">
           No agents yet — send a trace first, then register the endpoint to drive.

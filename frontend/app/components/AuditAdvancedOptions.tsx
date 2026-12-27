@@ -147,7 +147,8 @@ function routed(routing: ProviderRouting | null, patch: Partial<ProviderRouting>
 /** Every setting the main form leaves out, so an audit made here can be the same audit as one made
  *  over the API. Collapsed by default: each has a default the server would apply anyway. `base` is
  *  the stored target when an audit is edited; `sandbox` says the audit runs on a real machine. */
-export function AuditAdvancedOptions({ value, set, models, control, base, sandbox }: {
+export function AuditAdvancedOptions({ value, set, models, control, base, sandbox, embedded }: {
+  embedded?: boolean;
   value: AuditOptionsValue;
   set: (patch: Partial<AuditOptionsValue>) => void;
   models: JudgeModelOption[];
@@ -158,10 +159,13 @@ export function AuditAdvancedOptions({ value, set, models, control, base, sandbo
   const mode = toolModeOf(value, control, base, sandbox);
   const routing = value.routing;
   return (
-    <details className="group/advanced rounded-lg border border-line">
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 text-[12.5px] text-fg-muted transition-colors hover:text-fg">
-        <IconChevron className="h-3.5 w-3.5 text-fg-muted transition-transform group-open/advanced:rotate-90" />
-        Advanced settings
+    <details className={clsx("group/advanced", !embedded && "rounded-lg border border-line")}>
+      <summary className={clsx("flex cursor-pointer list-none items-center gap-2 transition-colors",
+        embedded ? "p-4 text-sm font-medium hover:text-signal" : "px-3 py-2.5 text-[12.5px] text-fg-muted hover:text-fg")}>
+        <IconChevron className="size-3.5 shrink-0 text-fg-muted motion-safe:transition-transform group-open/advanced:rotate-90" />
+        <span>Advanced settings
+          {embedded && <span className="mt-0.5 block text-[13px] font-normal text-fg-muted">Model parameters, judge instructions and retries</span>}
+        </span>
       </summary>
       <div className="divide-y divide-line border-t border-line px-3">
         <Section title="Model under test" about="How the target is called. Empty fields use the provider's defaults.">

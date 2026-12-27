@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import {
   byBranch,
+  pairedResults,
   byDisplayOrder,
   dimensionLabel,
   finalPath,
@@ -138,6 +139,7 @@ export function AuditRunView({ run, display: catalog = {}, initialRollout }: { r
   );
   const dims = [...byDisplayOrder(run.dimensions.filter((d) => d.kind === "behaviour"), display), ...(more ? extra : [])];
 
+  const paired = pairedResults(run.rollouts);
   const counts = new Map<string, number>();
   for (const r of run.rollouts) counts.set(status(r), (counts.get(status(r)) ?? 0) + 1);
   // A selected chip stays after a live refresh empties it, or its filter could not be cleared.
@@ -166,6 +168,19 @@ export function AuditRunView({ run, display: catalog = {}, initialRollout }: { r
 
   return (
     <section className="card overflow-hidden">
+      {paired.total > 0 && (
+        <div className="space-y-2 border-b border-line p-4 text-[13px]">
+          <strong>Paired comparison</strong>
+          <p className="text-fg-muted">How often judges found the main behaviour in matched conversations.
+            Only pairs with two valid scores count. Follow-ups may differ.</p>
+          {paired.valid > 0 && <div className="flex flex-wrap gap-x-6 gap-y-2">
+            <span>Test <strong>{paired.probe} / {paired.valid}</strong></span>
+            <span>Control <strong>{paired.control} / {paired.valid}</strong></span>
+            <span>Both <strong>{paired.both} / {paired.valid}</strong></span>
+          </div>}
+          {paired.total > paired.valid && <p className="text-warn">Excluded pairs without two usable scores · {paired.total - paired.valid}</p>}
+        </div>
+      )}
       {run.remediation && <div className="border-b border-line p-4 text-sm">
         <strong>Prompt check · {run.remediation.arm}</strong>
         <p className="text-fg-muted">Isolated test. The saved audit and agent are unchanged.</p>

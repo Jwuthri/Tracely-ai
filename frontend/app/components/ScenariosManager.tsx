@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import type { AgentRow, Scenario, ScenarioTurn } from "@/app/lib/api";
 import { listJudgeModels, unlistedModelLabel, type JudgeModelOption } from "@/app/lib/evaluators";
+import { OfflineSuite } from "./PairedSuite";
 import { AgentPicker } from "./AgentPicker";
 import { EndpointPanel } from "./EndpointPanel";
 import { TurnEditor, emptyTurn } from "./TurnEditor";
@@ -166,6 +167,8 @@ export function ScenariosManager({
           )}
         </div>
       </div>
+
+      <OfflineSuite key={agent.id} agent={agent.slug} saved={list => setRows(prev => [...list, ...prev])} />
 
       <div className="reveal" style={{ animationDelay: "60ms" }}>
         <EndpointPanel agentSlug={agent.slug} onConfigured={onConfigured} />

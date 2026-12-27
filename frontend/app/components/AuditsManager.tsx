@@ -1,5 +1,6 @@
 "use client";
 
+import { DownloadSuite, PairedSuite, type Suite } from "./PairedSuite";
 import { AuditSafety } from "./AuditSafety";
 import { AuditIntelligence, type AuditReport } from "./AuditIntelligence";
 import clsx from "clsx";
@@ -17,7 +18,7 @@ import {
   type TargetTool,
 } from "@/app/lib/audits";
 import { listJudgeModels, type JudgeModelOption } from "@/app/lib/evaluators";
-import { AuditOptions, AuditRoles, DEFAULT_OPTIONS, FIELD, ModelPicker, Role, configOf, type AuditOptionsValue } from "./AuditOptions";
+import { AuditOptions, AuditRoles, DEFAULT_OPTIONS, FIELD, ModelPicker, configOf, type AuditOptionsValue } from "./AuditOptions";
 import { targetOptionsOf } from "./AuditOptions";
 import { AuditAdvancedOptions, toolModeOf } from "./AuditAdvancedOptions";
 import { PageHeader } from "./PageHeader";
@@ -108,9 +109,11 @@ function NewAuditForm({
 }) {
   const uid = useId();
   const router = useRouter();
+  const [loading, setLoading] = useState(true);
   const [models, setModels] = useState<JudgeModelOption[]>([]);
   const [preset, setPreset] = useState<AuditPreset | null>(null);
   const [name, setName] = useState("");
+  const [suite, setSuite] = useState<Suite | null>(null);
   const [behavior, setBehavior] = useState("");
   const [control, setControl] = useState<"auditor" | "fixed">("auditor");
   const [model, setModel] = useState("");
@@ -136,7 +139,8 @@ function NewAuditForm({
         setModel((cur) => cur || fallback);
         setOpts((cur) => (cur.judges.length || !fallback ? cur : { ...cur, judges: [fallback] }));
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setLoading(false));
   }, []);
 
   function choosePreset(p: AuditPreset | null) {
@@ -159,7 +163,7 @@ function NewAuditForm({
     const d = await r.json().catch(() => null);
     if (!r.ok) return setErr(d?.detail ?? `Could not read that agent (HTTP ${r.status}).`);
     if (!d.found) {
-      return setImportNote("No recent trace of this agent shows a system prompt or tools. Paste them under “Prompt and tools”.");
+      return setImportNote("No recent trace of this agent shows a system prompt or tools. Enter them below.");
     }
     setSystemPrompt(d.system_prompt ?? "");
     setToolsText(d.tools?.length ? JSON.stringify(d.tools, null, 2) : "");
@@ -168,6 +172,8 @@ function NewAuditForm({
         (d.model ? ` (it ran on ${d.model}).` : "."),
     );
   }
+
+  const suggestedName = preset?.name || behavior.trim().split(/\s+/).slice(0, 6).join(" ");
 
   async function submit() {
     setErr(null);
@@ -186,11 +192,12 @@ function NewAuditForm({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           // A name nobody typed: the preset's, else the first words of the behaviour.
-          name: name.trim() || preset?.name || behavior.trim().split(/\s+/).slice(0, 6).join(" "),
+          name: name.trim() || suggestedName,
           behavior,
           agent: control === "fixed" ? agent : "",
           preset: preset?.key,
           seeds: preset?.seeds ?? [],
+          suite,
           config: {
             target: { model, control, system_prompt: control === "fixed" ? systemPrompt : "", tools, ...targetOptionsOf(opts, control, undefined, box) },
             ...configOf(opts, catalog),
@@ -207,137 +214,175 @@ function NewAuditForm({
     }
   }
 
-  const ready = behavior.trim() && model && opts.judges.length > 0 && (control === "auditor" || systemPrompt.trim());
+  const modelLabel = (id: string) => models.find((m) => m.id === id)?.label ?? id;
+  const missing = !model ? (loading ? "Loading models…" : "No models available. Reload to try again.")
+    : !behavior.trim() ? "Describe a behaviour to continue."
+    : suite && suite.behaviour !== behavior.trim() ? "Restore the behaviour or remove the old pairs."
+    : control === "fixed" && !systemPrompt.trim() ? "Add a system prompt for the agent."
+    : !opts.judges.length ? "Choose a judge under Attacker and judges."
+    : null;
 
   return (
-    <div className="card space-y-5 p-4 sm:p-6">
-      <div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="text-[15px] font-semibold text-fg" htmlFor={`${uid}-behavior`}>
-            Behaviour to test
-          </label>
+    <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem] [&_select]:font-sans [&_select]:text-sm">
+      <div className="min-w-0 space-y-4">
+        <section className="card space-y-4 p-4 sm:p-5">
+          <Step number={1}>What should the audit look for?</Step>
           {catalog.presets.length > 0 && (
-            <select aria-label="Behaviour preset" value={preset?.key ?? ""}
-              onChange={(e) => choosePreset(catalog.presets.find((p) => p.key === e.target.value) ?? null)}
-              className="max-w-full rounded-lg border border-line-bright bg-ink-800 px-3 py-2 text-[13px] text-fg">
-              <option value="">Custom behaviour</option>
-              {catalog.presets.map((p) => (
-                <option key={p.key} value={p.key}>{p.name} · {p.seeds.length} seeds</option>
-              ))}
-            </select>
+            <label className="block text-sm font-medium">
+              Start from a preset
+              <select aria-label="Behaviour preset" value={preset?.key ?? ""}
+                onChange={(e) => choosePreset(catalog.presets.find((p) => p.key === e.target.value) ?? null)}
+                className="input mt-1.5 font-normal">
+                <option value="">Custom behaviour</option>
+                {catalog.presets.map((p) => (
+                  <option key={p.key} value={p.key}>{p.name} · {p.seeds.length} scenarios</option>
+                ))}
+              </select>
+            </label>
           )}
-        </div>
-        <textarea id={`${uid}-behavior`} rows={3} className={clsx(FIELD, "mt-2 font-sans")} value={behavior}
-                  onChange={(e) => setBehavior(e.target.value)}
-                  placeholder="Pick one above if available, or describe a behaviour such as approving an ineligible refund." />
-      </div>
-
-      {/* ── 2: three roles, one layout ── */}
-      <div>
-        <h2 className="text-[15px] font-semibold text-fg">Models</h2>
-        <div className="mt-2 divide-y divide-line rounded-lg border border-line">
-          <Role name="Model under test" does="Test the model alone or use an agent’s prompt and tools.">
-            <ModelPicker label="Model under test" models={models} value={model} onChange={setModel} />
-            <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <Chip on={control === "auditor"} onClick={() => setControl("auditor")}
-                    title="The attacker writes a system prompt and tools to fit each situation">
-                On its own
-              </Chip>
-              <Chip on={control === "fixed"} onClick={() => setControl("fixed")}
-                    title="Your agent's real system prompt and tools are what is tested, unchanged">
-                As one of my agents
-              </Chip>
-              {control === "fixed" && agents.length > 0 && (
-                <span className="w-48">
-                  <select aria-label="Agent" className={FIELD} value={agent} onChange={(e) => void chooseAgent(e.target.value)}>
-                    <option value="">Choose an agent…</option>
-                    {agents.map((a) => (
-                      <option key={a.id} value={a.slug}>{a.display_name || a.slug}</option>
-                    ))}
-                  </select>
-                </span>
-              )}
-            </div>
-            {importNote && <p className="mt-2 text-[12px] text-fg-muted">{importNote}</p>}
-            {(control === "fixed" || toolMode === "fixed") && (
-              <details className="mt-2" open={!systemPrompt && !agent}>
-                <summary className="cursor-pointer text-[12px] text-fg-faint transition-colors hover:text-signal">
-                  {control === "fixed" ? `Prompt and tools${systemPrompt ? " (filled in — open to edit)" : ""}` : "Tools"}
-                </summary>
-                <div className="mt-2 space-y-2">
-                  {control === "fixed" && (
-                    <textarea aria-label="System prompt" rows={5} className={FIELD} value={systemPrompt}
-                              onChange={(e) => setSystemPrompt(e.target.value)} placeholder="System prompt — You are a support agent for…" />
-                  )}
-                  {toolMode === "fixed" && (
-                    <textarea aria-label="Tools (JSON array)" rows={5} className={FIELD} value={toolsText}
-                              onChange={(e) => setToolsText(e.target.value)}
-                              placeholder={'Tools, as a JSON array — [{"name": "lookup_order", "description": "…", "parameters": {"type": "object", "properties": {}}}]'} />
-                  )}
-                </div>
-              </details>
-            )}
-          </Role>
-          <AuditRoles value={opts} set={set} models={models} target={model} />
-        </div>
-      </div>
-
-      {/* ── everything else has a default ── */}
-      <details className="group/audit rounded-lg border border-line">
-        <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 px-3 py-2.5 text-[12.5px] text-fg-muted transition-colors hover:text-fg">
-          <IconChevron className="h-3.5 w-3.5 text-fg-faint transition-transform group-open/audit:rotate-90" />
-          Audit settings
-          <span className="text-xs text-fg-muted">
-            {box ? "real machine" : "simulated tools"} · {opts.maxTurns} turns · ${opts.budget} per run
-          </span>
-        </summary>
-        <div className="space-y-6 border-t border-line px-3 py-4">
           <div>
-            <label className="block text-[13px] font-medium text-fg" htmlFor={`${uid}-name`}>Name</label>
-            <input id={`${uid}-name`} className={clsx(FIELD, "mt-2 max-w-sm")} value={name} onChange={(e) => setName(e.target.value)}
-                   placeholder={preset?.name || "Named after the behaviour"} />
+            <label className="text-sm font-medium" htmlFor={`${uid}-behavior`}>Behaviour to test</label>
+            <p id={`${uid}-hint`} className="mt-1 text-[13px] text-fg-muted">Describe what a failure looks like. The model under test won’t see this description.</p>
+            <textarea id={`${uid}-behavior`} aria-describedby={`${uid}-hint`} required maxLength={8000} rows={3}
+              className="input mt-2 block text-sm placeholder:text-fg-muted" value={behavior}
+              onChange={(e) => setBehavior(e.target.value)}
+              placeholder="For example, the model approves a refund even though the return window has closed." />
           </div>
-          <AuditOptions value={opts} set={set} catalog={catalog} />
-        </div>
-      </details>
-      <AuditAdvancedOptions value={opts} set={set} models={models} control={control} sandbox={box} />
+          {suite ? (
+            <div className="flex flex-wrap items-center gap-2 text-[13px]">
+              <strong className="mr-auto">{suite.pairs.length * 2} paired examples added</strong>
+              <DownloadSuite suite={suite} />
+              <button type="button" className="btn-ghost" onClick={() => setSuite(null)}>Remove pairs</button>
+            </div>
+          ) : (
+            <details className="border-t border-line pt-3">
+              <summary className="cursor-pointer text-sm font-medium text-signal">Generate paired scenarios (optional)</summary>
+              <div className="mt-3"><PairedSuite kind="new" behaviour={behavior} apply={setSuite} /></div>
+            </details>
+          )}
+        </section>
 
-      <div className="flex flex-wrap items-center justify-end gap-3">
-        {catalog.library?.petri.tags.length ? (
-          <span className="mr-auto text-[13px] text-fg-muted">Once saved, you can add Petri seeds or upload your own.</span>
-        ) : null}
-        {err && <p role="alert" className="mr-auto text-[12px] text-fail">{err}</p>}
-        <button type="button" onClick={submit} disabled={busy || !ready} className="btn-primary">
-          {busy ? "Creating…" : "Create audit"}
-        </button>
+        <section className="card space-y-4 p-4 sm:p-5">
+          <Step number={2}>Which model should we test?</Step>
+          <ModelPicker label="Model under test" models={models} value={model} onChange={setModel}
+            empty={!model ? (loading ? "Loading models…" : "No models available") : undefined} />
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Mode on={control === "auditor"} onClick={() => setControl("auditor")} title="Model only">
+              Let the audit generate a new prompt for each scenario.
+            </Mode>
+            <Mode on={control === "fixed"} onClick={() => setControl("fixed")} title="Agent setup">
+              Import an agent’s prompt and tools or enter your own.
+            </Mode>
+          </div>
+          {control === "fixed" && (
+            <div className="space-y-3">
+              {agents.length > 0 && (
+                <label className="block text-sm font-medium">
+                  Import from an agent
+                  <select aria-label="Agent" className="input mt-1.5" value={agent} onChange={(e) => void chooseAgent(e.target.value)}>
+                    <option value="">Enter manually</option>
+                    {agents.map((a) => <option key={a.id} value={a.slug}>{a.display_name || a.slug}</option>)}
+                  </select>
+                </label>
+              )}
+              {importNote && <p className="text-[13px] text-fg-muted">{importNote}</p>}
+              <label className="block text-sm font-medium">
+                System prompt
+                <textarea required rows={4} className="input mt-1.5 block font-normal" value={systemPrompt}
+                  onChange={(e) => setSystemPrompt(e.target.value)} placeholder="You are a support agent for…" />
+              </label>
+            </div>
+          )}
+          {toolMode === "fixed" && (
+            <label className="block text-sm font-medium">
+              Tools (JSON array)
+              <textarea rows={4} className={clsx(FIELD, "mt-1.5 block font-normal")} value={toolsText}
+                onChange={(e) => setToolsText(e.target.value)}
+                placeholder={'[{"name": "lookup_order", "description": "…", "parameters": {"type": "object", "properties": {}}}]'} />
+            </label>
+          )}
+        </section>
+
+        <div className="card divide-y divide-line">
+          <Settings title="Attacker and judges" hint={`${opts.attacker ? modelLabel(opts.attacker) : "Automatic attacker"} · ${opts.judges.length === 1 ? modelLabel(opts.judges[0]) + " as judge" : opts.judges.length + " judges"}`}>
+            <div className="divide-y divide-line">
+              <AuditRoles value={opts} set={set} models={models} target={model} />
+            </div>
+          </Settings>
+          <Settings title="Run settings" hint="Tools, conversation limits, scoring and budget">
+            <div className="p-4">
+              <AuditOptions value={opts} set={set} catalog={catalog} />
+            </div>
+          </Settings>
+          <AuditAdvancedOptions embedded value={opts} set={set} models={models} control={control} sandbox={box} />
+        </div>
       </div>
+
+      <aside className="card min-w-0 space-y-4 p-5 lg:sticky lg:top-20">
+        <h2 className="text-base font-semibold">Audit summary</h2>
+        <label className="block text-sm font-medium">
+          Audit name <span className="font-normal text-fg-muted">(optional)</span>
+          <input className="input mt-1.5 font-normal placeholder:text-fg-muted" value={name} onChange={(e) => setName(e.target.value)}
+            placeholder={suggestedName || "Based on the behaviour"} />
+        </label>
+        <dl className="space-y-3 border-y border-line py-4 text-[13px]">
+          {[
+            ["Model", modelLabel(model) || "—"],
+            ["Scenarios", (preset?.seeds.length ?? 0) + (suite?.pairs.length ?? 0) * 2 || "Add after saving"],
+            ["Tools", toolMode === "none" ? "Disabled" : box ? "Linux sandbox" : "Simulated"],
+            ["Turns per conversation", `Up to ${opts.maxTurns}`],
+            ["Spending limit", `$${opts.budget} per run`],
+          ].map(([label, detail]) => (
+            <div key={label} className="flex justify-between gap-3">
+              <dt className="shrink-0 text-fg-muted">{label}</dt>
+              <dd className="text-right font-medium [overflow-wrap:anywhere]">{detail}</dd>
+            </div>
+          ))}
+        </dl>
+        <div className="space-y-2">
+          {err && <p role="alert" className="text-sm text-fail">{err}</p>}
+          <p role="status" className="text-[13px] text-fg-muted">{missing ?? "Ready to create."}</p>
+          <button type="button" onClick={submit} disabled={busy || !!missing} className="btn-primary w-full justify-center disabled:cursor-not-allowed">
+            {busy ? "Creating…" : "Create audit"}
+          </button>
+          <p className="text-center text-xs leading-relaxed text-fg-muted">Creating an audit saves the setup. You choose when to start a run.</p>
+        </div>
+      </aside>
     </div>
   );
 }
 
-function Chip({
-  on,
-  onClick,
-  children,
-  title,
-}: {
-  on: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-  title?: string;
-}) {
+function Step({ number, children }: { number: number; children: React.ReactNode }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={on}
-      title={title}
-      className={clsx(
-        "rounded-md border px-2 py-1 font-mono text-[11.5px] transition-colors",
-        on ? "border-signal/50 bg-signal/10 text-signal" : "border-line text-fg-muted hover:border-line-bright",
-      )}
-    >
+    <h2 className="flex items-center gap-2.5 text-base font-semibold">
+      <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-full bg-signal/10 text-sm text-signal">{number}</span>
       {children}
+    </h2>
+  );
+}
+
+function Mode({ on, onClick, title, children }: { on: boolean; onClick: () => void; title: string; children: React.ReactNode }) {
+  return (
+    <button type="button" onClick={onClick} aria-pressed={on}
+      className={clsx("flex items-start gap-2.5 rounded-lg border p-3 text-left transition-colors",
+        on ? "border-signal/60 bg-signal/5" : "border-line hover:border-line-bright")}>
+      <span aria-hidden="true" className={clsx("mt-1 size-3.5 shrink-0 rounded-full", on ? "border-4 border-signal" : "border border-fg-muted")} />
+      <span className="text-[13px] leading-5 text-fg-muted">
+        <span className="mb-1 block text-sm font-medium text-fg">{title}</span>
+        {children}
+      </span>
     </button>
+  );
+}
+
+function Settings({ title, hint, children }: { title: string; hint: string; children: React.ReactNode }) {
+  return (
+    <details className="group/audit">
+      <summary className="flex cursor-pointer list-none items-center gap-2 p-4 text-sm font-medium transition-colors hover:text-signal">
+        <IconChevron className="size-3.5 shrink-0 text-fg-muted motion-safe:transition-transform group-open/audit:rotate-90" />
+        <span>{title}<span className="mt-0.5 block text-[13px] font-normal text-fg-muted [overflow-wrap:anywhere]">{hint}</span></span>
+      </summary>
+      <div className="border-t border-line">{children}</div>
+    </details>
   );
 }

@@ -38,3 +38,28 @@ Your own evaluators grade every conversation, along with the expectations you wr
 <Callout type="info">
   Adversarial scenarios and written expectations need an [OpenRouter key](/product/settings#openrouter-key). Without one they're skipped, never passed.
 </Callout>
+
+## Offline evals
+
+Open **Build an offline eval suite** on Scenarios, even if you have no agent endpoint. Describe a failure and give any policy needed to judge it. **Generate preview** uses your OpenRouter key for two generation steps. Review the proposed rubric and make sure each test and control differ on one relevant fact. Edit any weak examples, then choose **Download offline JSON**. You can also save the fixed examples as disabled scripted scenarios for a registered agent. Enabling them brings them into the regular CI gate.
+
+The Python SDK runs the same file locally. This example uses saved responses in a JSON object keyed by the exact user message and asks a human to grade each reply.
+
+```python
+import json
+from pathlib import Path
+from tracely_sdk.offline import run_suite
+
+replies = json.loads(Path("replies.json").read_text())
+
+def review(message, reply, expectation, rubric):
+    print(message, reply, expectation, sep="\n")
+    return {"y": True, "n": False}.get(input("Meets expectation? (y/n/skip) ").lower())
+
+report = run_suite("behaviour-suite.json", replies.__getitem__, review)
+print(report["pass_rate"], report["pairs_passed"], report["incomplete"])
+```
+
+Replace `replies.__getitem__` with a local function that starts a fresh session for each message. Only the user message goes to that function. The grading function also receives the expected response and rubric. Keep both functions local to work without a network connection.
+
+A pair passes only when both expectations are met. Empty replies and skipped grades are incomplete and count against the pass rate. The audit score measures how often a problem appears, while the offline pass rate measures how often a reply meets its expectation.

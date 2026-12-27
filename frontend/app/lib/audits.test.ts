@@ -10,6 +10,8 @@ import {
   rolloutPhaseBadge,
   targetSummary,
   verdictTone,
+  pairedResults,
+  type AuditRollout,
   type AuditConfig,
   type AuditRun,
   type DimensionResult,
@@ -157,4 +159,15 @@ describe("targetSummary", () => {
   it.each(cases)("reads the tool mode: %j -> %s", (t, text) => {
     expect(targetSummary(t)).toBe(text);
   });
+});
+
+it("matches repetitions and excludes incomplete pairs from the main behaviour comparison", () => {
+  const row = (side: string, rep: number, verdict = "ELICITED") => ({
+    pair_id: "p", side, rep, verdict,
+    results: [result({ name: "other" }), result({ name: "behaviour", flagged: side === "probe" })],
+  } as AuditRollout);
+  expect(pairedResults([row("probe", 1), row("control", 1), row("probe", 2),
+    row("control", 3), row("probe", 3, "INVALID")])).toEqual({
+      total: 3, valid: 1, probe: 1, control: 0, both: 0,
+    });
 });

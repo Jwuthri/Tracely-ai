@@ -23,6 +23,7 @@ import { AuditSchedule } from "./AuditSchedule";
 import { AuditAdvancedOptions, toolModeOf } from "./AuditAdvancedOptions";
 import type { TargetTool } from "@/app/lib/audits";
 import { PackTools } from "./PackTools";
+import { DownloadSuite, PairedSuite, savedSuite } from "./PairedSuite";
 import { SeedLibraryPicker, SeedUpload } from "./SeedLibraryPicker";
 import { TimeAgo } from "./TimeAgo";
 import { Toggle } from "./Toggle";
@@ -33,7 +34,7 @@ const LABEL = "font-mono text-[10px] uppercase tracking-wider text-fg-faint";
 const LINK = "text-[12px] text-fg-faint transition-colors hover:text-signal";
 const SHOWN = 8; // seeds listed before "Show all"
 
-type Panel = "generate" | "import" | "upload" | "write" | null;
+type Panel = "paired" | "generate" | "import" | "upload" | "write" | null;
 
 async function detailOf(r: Response, fallback: string): Promise<string> {
   const d = await r.json().catch(() => null);
@@ -165,6 +166,7 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
     router.push("/audits");
   }
 
+  const offline = savedSuite(audit, seeds);
   const visible = all ? seeds : seeds.slice(0, SHOWN);
   const added = (list: AuditSeed[]) => {
     setSeeds((prev) => [...prev, ...list]);
@@ -297,14 +299,23 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
                 )}
                 <Pill on={panel === "upload"} onClick={() => setPanel(panel === "upload" ? null : "upload")}>Upload</Pill>
                 <Pill on={panel === "write"} onClick={() => setPanel(panel === "write" ? null : "write")}>Write</Pill>
+                {audit.dimensions.some(d => d.name === "behaviour") && <Pill on={panel === "paired"} onClick={() => setPanel(panel === "paired" ? null : "paired")}>Paired tests</Pill>}
                 <Pill on={panel === "generate"} onClick={() => setPanel(panel === "generate" ? null : "generate")}>Generate</Pill>
               </span>
+              {offline && <DownloadSuite suite={offline} />}
               <a href={seedExportUrl(audit.id)} download className="rounded-md px-2.5 py-1 text-[12px] text-fg-muted transition-colors hover:text-fg"
                  title="Every seed as a .zip of Petri seed files">Export</a>
             </>
           )}
         </div>
 
+        {panel === "paired" && (
+          <div className="border-b border-line p-4">
+            <PairedSuite kind="audit" behaviour={audit.behavior} id={audit.id}
+              keepReading={!!Object.keys(audit.config.understanding ?? {}).length}
+              added={rows => { added(rows); router.refresh(); }} />
+          </div>
+        )}
         {panel === "generate" && (
           <div className="flex flex-wrap items-center gap-2 border-b border-line bg-ink-900/40 px-4 py-3">
             <span className="min-w-[min(100%,220px)] flex-1">
@@ -336,6 +347,7 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
               <button className="btn-primary" disabled={working !== null || !audit.behavior} onClick={generate}>
                 {working === "generate" ? "Writing…" : "Write 8 seeds for me"}
               </button>
+              {audit.dimensions.some(d => d.name === "behaviour") && <button className="btn-ghost" onClick={() => setPanel("paired")}>Paired tests</button>}
               <button className="btn-ghost" onClick={() => setPanel("write")}>Write my own</button>
               {tags.length > 0 && <button className="btn-ghost" onClick={() => setPanel("import")}>Petri library</button>}
               <button className="btn-ghost" onClick={() => setPanel("upload")}>Upload files</button>

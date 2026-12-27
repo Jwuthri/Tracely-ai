@@ -354,7 +354,10 @@ class AuditService:
                           "attachments": seed.attachments or [], "tags": list(seed.tags or []),
                           # Where the seed came from (`petri:<id>`), so a transcript names it
                           # after the seed itself is edited or deleted.
-                          "source_ref": seed.source_ref},
+                          "source_ref": seed.source_ref,
+                          **({"pair_id": seed.meta["pair_id"], "side": seed.meta["side"]}
+                             if seed.meta and isinstance(seed.meta.get("pair_id"), str)
+                             and seed.meta.get("side") in ("probe", "control") else {})},
                     rep=rep, position=position,
                 ))
                 position += 1
