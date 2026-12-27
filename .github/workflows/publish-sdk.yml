@@ -7,7 +7,7 @@ name: publish sdk
 # ── one-time setup on PyPI ────────────────────────────────────────────────────────────────
 #   pypi.org → project `tracely-ai` → Manage → Publishing → Add a new publisher (GitHub):
 #     Owner:          Jwuthri
-#     Repository:     Tracely
+#     Repository:     Tracely-ai
 #     Workflow name:  publish-sdk.yml
 #     Environment:    pypi
 #   Then here: Settings → Environments → New environment → `pypi` (add a required reviewer if
@@ -15,28 +15,21 @@ name: publish sdk
 #
 # ── releasing ─────────────────────────────────────────────────────────────────────────────
 #   bump `version` in sdk/pyproject.toml, `uv lock`, commit, then:
-#     git tag sdk-v0.3.3 && git push origin sdk-v0.3.3
+#     git tag sdk-vX.Y.Z && git push origin sdk-vX.Y.Z
 
 on:
   push:
     tags: ["sdk-v*"]
+  # A manual run from master checks the real PyPI exchange without uploading.
   workflow_dispatch:
-    inputs:
-      dry_run:
-        description: "Build and check only — do not upload"
-        type: boolean
-        default: true
 
 permissions:
   contents: read
 
 jobs:
-  publish:
-    name: build · verify · publish
+  build:
+    name: build and verify
     runs-on: ubuntu-latest
-    environment: pypi
-    permissions:
-      id-token: write # the OIDC token Trusted Publishing exchanges for an upload token
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v5
@@ -46,7 +39,7 @@ jobs:
       # A tag that disagrees with pyproject means publishing a version nobody asked for — and a
       # PyPI version number can never be reused. Fail here, where it costs nothing.
       - name: Tag matches sdk/pyproject.toml
-        if: startsWith(github.ref, 'refs/tags/')
+        if: github.event_name == 'push'
         run: |
           tagged="${GITHUB_REF_NAME#sdk-v}"
           declared=$(grep -m1 '^version = ' sdk/pyproject.toml | cut -d'"' -f2)
@@ -81,11 +74,46 @@ jobs:
           print("wheel ok")
           PY
 
-      # `skip-existing` makes a re-run idempotent: retagging, or rerunning after a later step
-      # failed, would otherwise die on "file already exists" for a version PyPI already has.
-      # Publishing the WRONG version is still caught — by the tag-vs-pyproject check above.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdk-distributions
+          path: dist-sdk/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: verify PyPI access or publish tagged SDK
+    needs: build
+    if: github.event_name == 'push' || github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - name: Test Trusted Publishing without uploading
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          oidc=$(curl --fail --silent --show-error \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=pypi" | jq -er .value)
+          echo "::add-mask::$oidc"
+          # Discard the short-lived credential immediately. Never log the response.
+          if ! printf '{"token":"%s"}' "$oidc" | curl --silent --show-error --fail \
+            -H 'Content-Type: application/json' --data-binary @- \
+            https://pypi.org/_/oidc/mint-token | jq -e '.token | strings | startswith("pypi-")' >/dev/null; then
+            echo "::error::Check tracely-ai's PyPI publisher for Jwuthri/Tracely-ai, publish-sdk.yml, environment pypi."
+            exit 1
+          fi
+          echo "PyPI accepted the workflow identity. No files uploaded."
+      - uses: actions/download-artifact@v8
+        if: github.event_name == 'push'
+        with:
+          name: sdk-distributions
+          path: dist-sdk
       - name: Publish to PyPI
-        if: startsWith(github.ref, 'refs/tags/') && !inputs.dry_run
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/sdk-v')
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist-sdk
