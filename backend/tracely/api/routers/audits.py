@@ -71,6 +71,8 @@ def _run_dict(run: AuditRun) -> dict[str, Any]:
         # A sweep's runs measure other targets than the audit's, so each run names its own.
         "target": ((run.config or {}).get("target") or {}).get("model"),
         "sweep_id": (run.config or {}).get("sweep_id"),
+        "schedule": (run.config or {}).get("schedule"),
+        "remediation": (run.config or {}).get("remediation"),
         "total": run.total, "done": run.done, "summary": run.summary or {},
         "created_at": _iso(run.created_at), "finished_at": _iso(run.finished_at),
     }
@@ -1129,7 +1131,8 @@ async def get_rollout(rollout_id: str, project_id: str = Depends(get_project_id)
                 return None
             state = AuditService(s).rollout_state(project_id, rollout_id, attempt) or {}
             return {
-                **_rollout_dict(r), "run_id": r.run_id, "seed": r.seed or {},
+                **_rollout_dict(r), "run_id": r.run_id,
+                "experiment": bool((s.get(AuditRun, r.run_id).config or {}).get("remediation")), "seed": r.seed or {},
                 "cells": ((r.scores or {}).get("cells") or []) if attempt is None else [],
                 "transcript": {
                     "system_prompt": state.get("system_prompt") or "",

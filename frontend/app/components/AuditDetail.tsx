@@ -19,6 +19,7 @@ import { listJudgeModels, type JudgeModelOption } from "@/app/lib/evaluators";
 import { parseTools } from "./AuditsManager";
 import { AuditOptions, AuditRoles, FIELD, ModelPicker, Role, configOf, optionsOf, type AuditOptionsValue } from "./AuditOptions";
 import { targetOptionsOf } from "./AuditOptions";
+import { AuditSchedule } from "./AuditSchedule";
 import { AuditAdvancedOptions, toolModeOf } from "./AuditAdvancedOptions";
 import type { TargetTool } from "@/app/lib/audits";
 import { PackTools } from "./PackTools";
@@ -431,6 +432,8 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
         </section>
       )}
 
+      <AuditSchedule audit={audit} />
+
       {/* ── settings: set once, rarely read again ── */}
       <details ref={settings} className="reveal card group" style={{ animationDelay: "140ms" }}>
         <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 text-[13px] font-semibold text-fg">
@@ -657,6 +660,8 @@ function RunRow({ auditId, run }: { auditId: string; run: AuditRun }) {
             server's timezone, and the two strings then disagree at hydration. */}
         <TimeAgo ts={run.created_at} /> · {runProgress(run)} · {formatUsd(run.spend_usd)}
         {run.mode === "explore" ? " · explore" : run.mode === "rejudge" ? " · re-judge" : ""}
+        {run.schedule && !run.remediation && run.mode !== "rejudge" && ` · Automatic · ${run.schedule.trigger}`}
+        {run.remediation && ` · Prompt check · ${run.remediation.arm}`}
         {run.sweep_id ? ` · sweep${run.target ? ` · ${run.target}` : ""}` : ""}
       </span>
       <span className="flex items-center gap-3">

@@ -1,5 +1,6 @@
 "use client";
 
+import { AuditIntelligence, type AuditReport } from "./AuditIntelligence";
 import clsx from "clsx";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -21,11 +22,13 @@ import { IconChevron } from "./icons";
 
 
 export function AuditsManager({
+  report,
   initial,
   catalog,
   agents,
 }: {
   initial: Audit[];
+  report?: AuditReport | null;
   catalog: AuditCatalog;
   agents: AgentRow[];
 }) {
@@ -42,6 +45,7 @@ export function AuditsManager({
         </button>
       </PageHeader>
 
+      {!composing && initial.length > 0 && <AuditIntelligence audits={initial} report={report} />}
       {composing && <NewAuditForm catalog={catalog} agents={agents} />}
       {(initial.length > 0 || !composing) && (
         <section className="card overflow-hidden">

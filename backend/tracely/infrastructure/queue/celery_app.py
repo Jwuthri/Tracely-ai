@@ -68,6 +68,10 @@ celery_app.conf.update(
             "task": "tracely.audit_watchdog",
             "schedule": crontab(minute="*/5"),
         },
+        "tracely.audit_schedules-every-5-min": {
+            "task": "tracely.audit_schedules",
+            "schedule": crontab(minute="*/5"),
+        },
         # Audit sandboxes left behind by a rollout that ended without cleaning up. A no-op on a
         # deployment with no sandbox backend.
         "tracely.reap_sandboxes-every-15-min": {

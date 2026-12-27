@@ -1,5 +1,7 @@
 "use client";
 
+import { AuditFinding } from "./AuditFinding";
+import { Remediation } from "./Remediation";
 import clsx from "clsx";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -161,6 +163,11 @@ export function AuditRunView({ run, display: catalog = {} }: { run: AuditRunDeta
 
   return (
     <section className="card overflow-hidden">
+      {run.remediation && <div className="border-b border-line p-4 text-sm">
+        <strong>Prompt check · {run.remediation.arm}</strong>
+        <p className="text-fg-muted">Isolated test. The saved audit and agent are unchanged.</p>
+        {run.remediation.arm === "candidate" && <p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{run.remediation.addition}</p>}
+      </div>}
       <div className="flex items-center justify-between border-b border-line px-4 py-3">
         <span className="text-[13px] font-semibold text-fg">
           Rollouts{" "}
@@ -444,6 +451,10 @@ function RolloutPanel({ rolloutId, live, display }: { rolloutId: string; live: b
           <p className="mt-1 whitespace-pre-wrap text-[12.5px] leading-relaxed text-fg-muted">{data.seed.instruction}</p>
         </div>
       )}
+      {data.verdict === "ELICITED" && data.phase === "DONE" && <>
+        <AuditFinding rollout={data} />
+        {!data.experiment && <Remediation rollout={data} />}
+      </>}
       <div role="tablist" className="flex flex-wrap items-center gap-1.5">
         {([
           ["conversation", `Conversation${t.branches.length > 1 ? ` · ${t.branches.length} branches` : ""}`],

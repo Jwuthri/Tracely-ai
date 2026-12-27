@@ -245,6 +245,8 @@ def metric_event(monitor: Any, verdict: Any) -> dict[str, Any]:
 def subjects_for_trigger(session: Session, project_id: str, trigger: str, limit: int = 20) -> list[dict]:
     """Real things in this workspace a rule can be tested against — the "run it on this one"
     dropdown. Empty for threshold triggers: those are tested against the live window instead."""
+    if trigger == "audit_attention":
+        return [{"id": "audit-preview", "label": "Sample audit finding", "detail": "1 elicited"}]
     if trigger == "budget_warning":
         return [{"id": "budget-preview", "label": "Sample monthly warning", "detail": "80% spent"}]
     if trigger == "gate_failed":
@@ -295,6 +297,9 @@ def event_for_subject(
     session: Session, project_id: str, trigger: str, subject_id: str
 ) -> dict[str, Any] | None:
     """The event a `/test` run should use. `None` when the subject no longer exists."""
+    if trigger == "audit_attention" and subject_id == "audit-preview":
+        return {"type": trigger, "state": "test", "summary": "Scheduled audit found 1 elicited behaviour.",
+                "text": "Scheduled audit found 1 elicited behaviour.", "path": "/audits", "url": _url("/audits")}
     if trigger == "budget_warning" and subject_id == "budget-preview":
         preview = budget_event("Test · $80.00 of $100.00 spent this month (80%).", subject_id)
         return {**preview, "state": "test"}

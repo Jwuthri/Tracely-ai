@@ -546,6 +546,10 @@ class Scenario(Base):
     # `attacker_model` (then the default judge model). SCRIPTED replays fixed turns, so it has no
     # attacker to pick a model for.
     attacker_model: Mapped[str] = mapped_column(String(120), default="")
+    # No rollout FK. The authored regression survives retirement of the audit.
+    audit_rollout_id: Mapped[str | None] = mapped_column(String(36), index=True, unique=True)
+    audit_evidence: Mapped[dict | None] = mapped_column(JSON, deferred=True)
+    audit_dismissed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     source_thread_id: Mapped[str] = mapped_column(String(64), default="")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_by: Mapped[str] = mapped_column(String(128), default="ui")
@@ -1152,3 +1156,15 @@ class CostRecovery(Base):
     actor_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     details: Mapped[dict] = mapped_column(JSON)
+
+
+class AuditSchedule(Base):
+    """One explicit approval and an atomic reservation ledger per audit."""
+
+    __tablename__ = "audit_schedules"
+
+    audit_id: Mapped[str] = mapped_column(ForeignKey("audits.id", ondelete="CASCADE"), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    policy: Mapped[dict] = mapped_column(JSON, default=dict)
+    state: Mapped[dict] = mapped_column(JSON, default=dict)
+    check_at: Mapped[float] = mapped_column(Float, index=True)

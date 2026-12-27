@@ -14,6 +14,7 @@ import type { Monitor } from "./api";
 
 export type TriggerId =
   | "budget_warning"
+  | "audit_attention"
   | "gate_failed"
   | "trace_failed"
   | "cluster_new"
@@ -45,6 +46,12 @@ export const TRIGGERS: Record<TriggerId, TriggerMeta> = {
     family: "event",
     blurb: "Set a budget in Trends → Costs. Warn when projected spending exceeds it or spending reaches 80% or 100%.",
     fields: [],
+  },
+  audit_attention: {
+    label: "Scheduled audit needs attention",
+    family: "event",
+    blurb: "An automatic audit found a behaviour, had incomplete coverage or could not run.",
+    fields: ["contains"],
   },
   gate_failed: {
     label: "CI gate failed",

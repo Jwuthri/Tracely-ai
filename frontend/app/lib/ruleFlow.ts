@@ -17,6 +17,7 @@ export const CYCLE_ERROR = "Cycle detected in the flow — remove a connection t
 export type StepType = "condition" | "webhook" | "slack" | "send_email" | "llm_prompt" | "python_expression";
 
 export type TriggerId =
+  | "audit_attention"
   | "gate_failed"
   | "trace_failed"
   | "cluster_new"

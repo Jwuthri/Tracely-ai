@@ -54,6 +54,8 @@ def _scenario_dict(sc: Scenario, agent_slug: str | None = None) -> dict[str, Any
         "attacker_model": sc.attacker_model,
         "source_thread_id": sc.source_thread_id,
         "enabled": sc.enabled,
+        "audit_rollout_id": sc.audit_rollout_id,
+        "audit_dismissed": sc.audit_dismissed,
         "created_at": sc.created_at.isoformat() if sc.created_at else None,
     }
 
@@ -166,9 +168,18 @@ async def update_scenario(
     """
     def work():
         with SyncSessionLocal() as s:
-            sc = s.get(Scenario, scenario_id)
+            sc = s.get(Scenario, scenario_id, with_for_update=True)
             if not sc or sc.project_id != project_id:
                 return ("missing", None)
+            if sc.audit_rollout_id:
+                if set(body) - {"enabled", "title"}:
+                    return ("bad", "Petri replay turns and expectations are locked to their evidence.")
+                if "enabled" in body and not isinstance(body["enabled"], bool):
+                    return ("bad", "Expected an explicit boolean for CI.")
+                if body.get("enabled") and sc.audit_dismissed:
+                    return ("bad", "Reopen the finding before enabling it.")
+                if body.get("enabled") and not s.get(AgentEndpoint, sc.agent_id):
+                    return ("bad", "Configure the agent’s test endpoint before enabling CI.")
             for field in ("title", "goal", "source_thread_id"):
                 if field in body:
                     setattr(sc, field, str(body[field]).strip())
