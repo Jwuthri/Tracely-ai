@@ -1,13 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { DigitalTwin } from "./DigitalTwin";
 
 type Destination = { id: string; name: string; agent_key: string };
 type Seed = { audit: string; enabled: boolean };
 type Pattern = {
-  title: string; reasons: string[]; instruction: string; ref: string; agent_key: string;
+  version_count?: number; title: string; reasons: string[]; instruction: string; ref: string; agent_key: string;
   trace_ids: string[]; twin: string | null; seeds: Seed[];
   cases: { id: string; status: string; trace: string }[];
 };
@@ -51,6 +51,7 @@ function Review({ group, audits, onSave }: {
   return <details className="py-3">
     <summary className="cursor-pointer text-sm font-medium">
       {group.title}
+      {count>1 && <span className="ml-2 text-xs text-warn">Repeated pattern{(group.version_count ?? 0)>1 && " across "+group.version_count+" versions"}</span>}
       <span className="ml-2 text-xs font-normal text-fg-muted">
         {count} {count === 1 ? "trace" : "traces"} · {tested}/{count} with promoted cases
         {group.seeds.length > 0 && " · Seed saved"}
@@ -58,6 +59,10 @@ function Review({ group, audits, onSave }: {
     </summary>
     <div className="mt-3 space-y-3 pl-3 text-[13px] text-fg-muted">
       <p>{group.reasons.join(" · ")}</p>
+      <p className="text-fg">Suggested safeguard · {group.reasons.includes("Tool failure") || group.reasons.includes("Runtime error")
+        ? "Verify the operation state before retrying and require a confirmed result before reporting success."
+        : group.reasons.includes("Unusually long trace") ? "Limit repeated tool calls and offer a human handoff when progress stalls."
+        : "Validate the final answer against the requested constraints. Ask for clarification on missing details."}</p>
       <p className="rounded-lg border border-line p-3 leading-relaxed text-fg">{group.instruction}</p>
       <div className="flex flex-wrap gap-3">
         {group.trace_ids.map((id,i) => <Link key={id} prefetch={false} className="text-signal hover:underline"
@@ -91,7 +96,15 @@ function Review({ group, audits, onSave }: {
   </details>;
 }
 
-export function ProductionScenarios() {
+export function ProductionScenarios({monitor=false}:{monitor?:boolean} = {}) {
+  useEffect(() => {
+    if (!monitor) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void scan();
+    }, 60000);
+    void scan();
+    return () => clearInterval(timer);
+  },[monitor]);
   const [report, setReport] = useState<Report>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -99,16 +112,17 @@ export function ProductionScenarios() {
   async function scan() {
     setBusy(true);
     setError(false);
-    setReport(undefined);
+    if (!monitor) setReport(undefined);
     try { setReport(await request<Report>()); }
     catch { setError(true); }
     finally { setBusy(false); }
   }
   const groups = report?.groups.filter(g => !gaps || covered(g) < g.trace_ids.length) ?? [];
-  return <details className="card px-5 py-4" onToggle={e => {
-    if (e.currentTarget.open && !report && !busy) void scan();
+  return <details open={monitor || undefined} className="card px-5 py-4" onToggle={e => {
+    if (!monitor && e.currentTarget.open && !report && !busy) void scan();
   }}>
-    <summary className="cursor-pointer text-sm font-semibold">Suggest seeds from production</summary>
+    <summary className="cursor-pointer text-sm font-semibold">{monitor ? "Production signals" : "Suggest seeds from production"}</summary>
+    {monitor && <p className="mt-2 text-xs text-fg-muted">Refreshes every minute while visible. Repeated patterns are leads for review. Confirm recurrence with a regression test.</p>}
     <p className="mt-2 text-xs text-fg-muted">
       Recent errors, negative feedback and unusually long traces become fictional scenarios.
       Suggestions omit prompts, outputs and tool arguments. No model calls.

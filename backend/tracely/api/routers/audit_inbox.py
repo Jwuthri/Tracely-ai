@@ -26,6 +26,8 @@ def inbox(s: Session, project: str) -> list[dict]:
             cfg["audit_name"].as_string(),
             cfg["agent_slug"].as_string(),
             cfg["target"]["model"].as_string(),
+            AuditRollout.detail["defence_pair"].as_string(),
+            AuditRollout.detail["approved_pair"].as_string(),
             Scenario,
         )
         .join(AuditRun, AuditRun.id == AuditRollout.run_id)
@@ -41,18 +43,25 @@ def inbox(s: Session, project: str) -> list[dict]:
             AuditRun.mode != "rejudge",
             cfg["remediation"].as_string().is_(None),
         )
-        .options(load_only(Scenario.project_id, Scenario.turns, Scenario.audit_dismissed))
+        .options(
+            load_only(
+                Scenario.project_id, Scenario.turns, Scenario.audit_dismissed, Scenario.enabled
+            )
+        )
         .order_by(at.desc(), AuditRollout.id.desc())
         .limit(200)
     ).all()
     statuses = finding_statuses(s, project, [row[-1] for row in rows if row[-1]])
     items = []
-    for rid, audit, run, stamp, seed, results, name, agent, model, scenario in rows:
+    for rid, audit, run, stamp, seed, results, name, agent, model, pair, approved, scenario in rows:
         flagged = [d for d in results or [] if d.get("kind") == "behaviour" and d.get("flagged")]
         items.append(
             {
                 "id": rid,
                 "audit": audit,
+                "defence": ("Approved" if approved == pair else "Tested") if pair else None,
+                "ci": bool(scenario and scenario.enabled),
+                "gate": statuses[scenario.id]["gate"] if scenario else None,
                 "run": run,
                 "at": stamp,
                 "name": name or "Untitled audit",

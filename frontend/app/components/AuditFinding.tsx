@@ -1,7 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { createContext, useContext, useState } from "react";
 import type { RolloutDetail } from "@/app/lib/audits";
+
+export const RefreshFindings = createContext<() => void>(() => {});
 
 type Draft = {
   agents: { id: string; name: string; configured: boolean }[];
@@ -22,15 +24,17 @@ export function AuditFinding({ rollout }: {rollout: RolloutDetail}) {
   return <FindingPanel key={rollout.id} rolloutId={rollout.id} />;
 }
 
-export function FindingPanel({ rolloutId, onReview }: {
+export function FindingPanel({ rolloutId, onReview, initialExpectation = "" }: {
+  initialExpectation?: string;
   rolloutId: string;
   onReview?: (dismissed: boolean) => void;
 }) {
+  const refresh = useContext(RefreshFindings);
   const [data, setData] = useState<Draft | Finding>();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [agentId, setAgentId] = useState("");
-  const [expectation, setExpectation] = useState("");
+  const [expectation, setExpectation] = useState(initialExpectation.slice(0, 2000));
   const [enabled, setEnabled] = useState(false);
 
   async function request(method: "POST" | "GET" | "PATCH", payload?: object) {
@@ -45,6 +49,7 @@ export function FindingPanel({ rolloutId, onReview }: {
       if (result.agents) setAgentId(result.agents.find((a: Draft["agents"][number]) => a.name === result.source)?.id || "");
       if (method === "PATCH") onReview?.(result.status === "Dismissed");
       setData(result);
+      if (method !== "GET") refresh();
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Unable to load finding.");
     } finally {

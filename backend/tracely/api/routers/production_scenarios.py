@@ -85,6 +85,7 @@ def _draft(row: dict, long_trace: bool) -> tuple[str, str, list[str]] | None:
 
 def candidates(project: str, rows: list[dict]) -> list[dict]:
     groups = {}
+    versions = defaultdict(set)
     by_agent = defaultdict(list)
     for row in rows:
         by_agent[row["agent_id"]].append(row["spans"])
@@ -110,6 +111,9 @@ def candidates(project: str, rows: list[dict]) -> list[dict]:
                 seeds=[],
             ),
         )
+        if row["agent_id"] and row["versions"] == 1 and row.get("version_key"):
+            versions[ref].add(row["version_key"])
+        group["version_count"] = len(versions[ref])
         group["trace_ids"].append(row["trace_id"])
         if not group["twin"] and row["tools"] <= 5 and row["versions"] <= 1:
             group["twin"] = row["trace_id"]

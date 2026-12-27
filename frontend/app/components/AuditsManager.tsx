@@ -1,5 +1,7 @@
 "use client";
 
+import { RefreshFindings } from "./AuditFinding";
+import { Defences } from "./Defences";
 import { ReleaseComparison } from "./ReleaseComparison";
 import { ProductionScenarios } from "./ProductionScenarios";
 import { DownloadSuite, PairedSuite, type Suite } from "./PairedSuite";
@@ -27,7 +29,7 @@ import { PageHeader } from "./PageHeader";
 import { IconChevron } from "./icons";
 
 
-const tabs = ["overview", "audits", "findings", "automation"] as const;
+const tabs = ["overview", "audits", "findings", "defences", "automation"] as const;
 export type AuditTab = typeof tabs[number];
 
 export function AuditsManager({
@@ -45,6 +47,7 @@ export function AuditsManager({
   run?: string;
   cell?: string;
 }) {
+  const router = useRouter();
   const url = (view: AuditTab, sample = demo) => `/audits?tab=${view}&demo=${sample ? 1 : 0}`;
   return (
     <div className="min-w-0 space-y-5">
@@ -71,7 +74,17 @@ export function AuditsManager({
       {tab === "audits" && !demo && !composing && <ProductionScenarios />}
       {tab === "audits" && (composing ? <NewAuditForm catalog={catalog} agents={agents} /> :
         <AuditLibrary audits={initial} demo={demo} />)}
+      <RefreshFindings.Provider value={() => router.refresh()}>
       {tab === "findings" && <AuditFindingsInbox items={findings} demo={demo} run={run} cell={cell} />}
+      {tab === "defences" && <>
+        <Defences items={findings} demo={demo} />
+        {!demo && <>
+          <ProductionScenarios monitor />
+          <ReleaseComparison />
+          <AuditSafety agents={[...new Set([...initial.map(a => a.agent), ...agents.map(a => a.slug)].filter(Boolean))].sort()} />
+        </>}
+      </>}
+      </RefreshFindings.Provider>
       {tab === "automation" && <AuditAutomation audits={initial} schedules={schedules} demo={demo} />}
     </div>
   );

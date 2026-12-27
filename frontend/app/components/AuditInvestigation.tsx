@@ -1,12 +1,13 @@
 "use client";
 
+import { GroupDefence } from "./DefenceWorkbench";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { InboxItem } from "./AuditFindingsInbox";
 
 type Assignment = { owner: string; stage: string };
 type Excerpt = { turn: number; id: string; quote: string; prompt: string; tools: string[] };
-type Detail = {
+export type Detail = {
   assessments?: Assessment[];
   assignment: Assignment;
   members: Record<string, string>;
@@ -242,6 +243,7 @@ function Group({ items, demo }: { items: InboxItem[]; demo: boolean }) {
         </select>
         {!demo && <Link className={action} href={`/audits/${encodeURIComponent(item.audit)}/runs/${encodeURIComponent(item.run)}?rollout=${encodeURIComponent(item.id)}`}>Open rollout ↗</Link>}
       </div>
+      <GroupDefence key={item.id} item={item} demo={demo} />
       <FindingReview item={item} demo={demo} grouped />
     </div>}
   </div>;

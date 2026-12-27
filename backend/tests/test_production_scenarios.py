@@ -32,6 +32,17 @@ def _row(trace, **kw):
     return {**data, **kw}
 
 
+def test_recurrence_counts_only_unambiguous_versions_without_exposing_identifiers():
+    rows = [
+        _row(str(i), eval="FAIL", version_key=v)
+        for i, v in enumerate(["private1", "private1", "private2"])
+    ]
+    rows.append(_row("mixed", eval="FAIL", versions=2, version_key="private3"))
+    [group] = api.candidates("p", rows)
+    assert group["version_count"] == 2
+    assert "private" not in str(group)
+
+
 def test_patterns_include_outliers_and_group_only_same_agent():
     rows = [_row(str(i)) for i in range(5)] + [
         _row("long", spans=20, tools=6),

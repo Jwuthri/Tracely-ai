@@ -24,7 +24,8 @@ async def signals(project: str, ids: list[str]) -> list[dict]:
                            lower(metadata->>'tracely.metadata.feedback') = ANY(:negative) OR
                            lower(metadata->>'tracely.metadata.user.feedback') = ANY(:negative) OR
                            lower(metadata->>'user.feedback') = ANY(:negative)) AS negative,
-                   count(DISTINCT nullif(agent_version_id, '')) AS versions
+                   count(DISTINCT nullif(agent_version_id, '')) AS versions,
+                   max(nullif(agent_version_id, '')) AS version_key
             FROM events WHERE project_id = :p AND trace_id = ANY(:ids)
             GROUP BY trace_id
             HAVING bool_and(env = 'prod' AND internal_kind = '' AND name <> 'emulated.turn'
@@ -50,7 +51,8 @@ async def signals(project: str, ids: list[str]) -> list[dict]:
                        lower(metadata['tracely.metadata.feedback']) IN {negative:Array(String)} OR
                        lower(metadata['tracely.metadata.user.feedback']) IN {negative:Array(String)} OR
                        lower(metadata['user.feedback']) IN {negative:Array(String)}) > 0 AS negative,
-               uniqExactIf(agent_version_id, agent_version_id != '') AS versions
+               uniqExactIf(agent_version_id, agent_version_id != '') AS versions,
+               max(agent_version_id) AS version_key
         FROM events FINAL WHERE is_deleted = 0 AND project_id = {p:String} AND trace_id IN {ids:Array(String)}
         GROUP BY trace_id
         HAVING countIf(env != 'prod' OR internal_kind != '' OR name = 'emulated.turn'
