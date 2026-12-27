@@ -35,7 +35,8 @@ export function SeedDataPanel({ empty }: { empty: boolean }) {
     <section className="card p-5">
       <h2 className="text-[15px] font-semibold text-fg">Seed demo data</h2>
       <p className="mt-1.5 max-w-2xl text-[13px] leading-relaxed text-fg-muted">
-        This writes sample traces, clusters, cases and gates into the current workspace.
+        This adds four editable Petri audits with 16 seeds, plus sample traces, clusters, cases and gates.
+        The audits stay manual and no model calls are made during seeding.
         They appear alongside your own data. To explore without changing this workspace, choose Open demo above.
       </p>
 
@@ -49,7 +50,8 @@ export function SeedDataPanel({ empty }: { empty: boolean }) {
         </button>
         {state === "queued" && (
           <span className="text-[12.5px] text-fg-muted">
-            Queued — it takes a minute or two.{" "}
+            <a className="text-signal underline" href="/audits?tab=audits&demo=0">Open audit templates</a>
+            {" · "}Other demo data takes a minute or two.{" "}
             <button onClick={() => router.refresh()} className="text-signal hover:underline">
               Refresh
             </button>{" "}

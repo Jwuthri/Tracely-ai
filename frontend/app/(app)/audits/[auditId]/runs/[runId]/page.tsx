@@ -10,11 +10,13 @@ import { getAuditCatalog, getAuditRun } from "@/app/lib/api";
 import { dimensionDisplay, formatRate, formatUsd, rateInterval, verdictTone } from "@/app/lib/audits";
 
 export default async function AuditRunPage({
-  params,
+  params, searchParams,
 }: {
+  searchParams?: Promise<{ rollout?: string }>;
   params: Promise<{ auditId: string; runId: string }>;
 }) {
   const { auditId, runId } = await params;
+  const rollout = (await searchParams)?.rollout;
   // The catalog carries each dimension's display name, order and palette; the run carries none.
   const [run, catalog] = await Promise.all([getAuditRun(runId), getAuditCatalog()]);
   if (!run || run.audit_id !== auditId) notFound();
@@ -99,7 +101,7 @@ export default async function AuditRunPage({
       </div>
 
       <div className="reveal" style={{ animationDelay: "120ms" }}>
-        <AuditRunView run={run} display={dimensionDisplay(catalog)} />
+        <AuditRunView key={rollout || run.id} initialRollout={rollout} run={run} display={dimensionDisplay(catalog)} />
       </div>
     </div>
   );

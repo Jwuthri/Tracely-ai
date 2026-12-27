@@ -43,3 +43,17 @@ it("requests a priced sweep only after showing the total, checks distinct IDs an
   expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({target_models: ["one","two"],budget_usd: 1,mode:"measure"});
   expect(fetch.mock.calls[1][0]).toBe("/api/audits/a/sweeps/s1");
 });
+
+it("keeps demo evidence in Findings and never offers a paid sweep", () => {
+  render(<AuditIntelligence demo audits={audits} report={{ runs: [run], sweeps: [] }} />);
+  expect(screen.getByRole("heading", {name:"Risk heatmap"})).toBeVisible();
+  expect(screen.queryByText("Compare models")).toBeNull();
+  expect(screen.getByText("2/3")).toHaveAttribute("href", "/audits?tab=findings&demo=1&audit=a&risk=unauthorized_refund");
+  expect(screen.getByRole("link", {name:/67% elicited/})).toHaveAttribute("href", "/audits?tab=findings&demo=1&run=sample");
+});
+
+it("offers onboarding instead of a sweep for a new workspace", () => {
+  render(<AuditIntelligence audits={[]} report={{ runs: [], sweeps: [] }} />);
+  expect(screen.getByRole("link", {name:/Create an audit/})).toHaveAttribute("href", "/audits?tab=audits&new=1");
+  expect(screen.queryByText("Compare models")).toBeNull();
+});

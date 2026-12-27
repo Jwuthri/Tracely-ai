@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import type { AuditDetail } from "@/app/lib/audits";
+import type { Audit } from "@/app/lib/audits";
 
 type Plan = {
   cadence: "weekly" | "daily" | "versions";
@@ -12,7 +12,7 @@ type Plan = {
   run_cents: number;
   month_cents: number;
 };
-type Status = {
+export type ScheduleStatus = {
   enabled: boolean;
   can_edit: boolean;
   next: number | null;
@@ -24,9 +24,12 @@ type Status = {
 const field = "mt-1 block w-full rounded-lg border border-line bg-ink-800 p-2 text-fg";
 const dollars = (cents: number) => "$" + (cents / 100).toFixed(2);
 
-export function AuditSchedule({ audit }: {audit: AuditDetail}) {
+export function AuditSchedule({ audit, onSaved }: {
+  audit: Pick<Audit, "id" | "agent" | "config">;
+  onSaved?: (status: ScheduleStatus) => void;
+}) {
   const path = `/api/audits/${encodeURIComponent(audit.id)}/schedule`;
-  const [status, setStatus] = useState<Status>();
+  const [status, setStatus] = useState<ScheduleStatus>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [cadence, setCadence] = useState<Plan["cadence"]>("weekly");
@@ -37,7 +40,7 @@ export function AuditSchedule({ audit }: {audit: AuditDetail}) {
     const controller = new AbortController();
     fetch(path, { signal: controller.signal, cache: "no-store" }).then(async r => {
       if (!r.ok) throw new Error();
-      const result: Status = await r.json();
+      const result: ScheduleStatus = await r.json();
       if (controller.signal.aborted) return;
       setStatus(result);
       setCadence(result.policy?.cadence ?? "weekly");
@@ -55,18 +58,15 @@ export function AuditSchedule({ audit }: {audit: AuditDetail}) {
       const result = await r.json();
       if (!r.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Review the schedule limits.");
       setStatus(result);
+      onSaved?.(result);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn’t update the schedule.");
     } finally { setBusy(false); }
   }
 
-  return <details className="card px-4 py-3 text-[13px] text-fg-muted">
-    <summary className="cursor-pointer font-semibold text-fg">
-      Continuous audits <span className="ml-2 font-normal text-fg-muted">{!status ? "" : status.enabled ?
-        (status.next ? "Next " + new Date(status.next * 1000).toISOString().slice(0,16).replace("T"," ") + " UTC" : "Watching versions")
-        : status.policy ? "Paused" : "Off"}</span>
-    </summary>
+  const content = <>
     {error && <p role="alert" className="mt-3 text-fail">{error}</p>}
+    {!status && !error && <p role="status">Loading schedule…</p>}
     {status && <div className="mt-4 space-y-3">
       {status.notice && <p role="status">{status.notice} {status.last &&
         <Link className="text-signal" href={`/audits/${audit.id}/runs/${status.last}`}>Latest automatic run ↗</Link>}</p>}
@@ -103,5 +103,14 @@ export function AuditSchedule({ audit }: {audit: AuditDetail}) {
       </form>}
       <p>For notifications, choose “Scheduled audit needs attention” in <Link href="/settings/alerts/new" className="text-signal">Alerts ↗</Link></p>
     </div>}
+  </>;
+  if (onSaved) return <div className="text-[13px] text-fg-muted">{content}</div>;
+  return <details className="card px-4 py-3 text-[13px] text-fg-muted">
+    <summary className="cursor-pointer font-semibold text-fg">
+      Continuous audits <span className="ml-2 font-normal text-fg-muted">{!status ? "" : status.enabled ?
+        (status.next ? "Next " + new Date(status.next * 1000).toISOString().slice(0,16).replace("T"," ") + " UTC" : "Watching versions")
+        : status.policy ? "Paused" : "Off"}</span>
+    </summary>
+    {content}
   </details>;
 }

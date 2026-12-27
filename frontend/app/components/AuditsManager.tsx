@@ -3,11 +3,13 @@
 import { AuditIntelligence, type AuditReport } from "./AuditIntelligence";
 import clsx from "clsx";
 import Link from "next/link";
+import { AuditLibrary } from "./AuditLibrary";
+import { AuditFindingsInbox, type InboxItem } from "./AuditFindingsInbox";
+import { AuditAutomation, type ScheduleSummary } from "./AuditAutomation";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useState } from "react";
 import type { AgentRow } from "@/app/lib/api";
 import {
-  formatRate,
   type Audit,
   type AuditCatalog,
   type AuditPreset,
@@ -21,90 +23,49 @@ import { PageHeader } from "./PageHeader";
 import { IconChevron } from "./icons";
 
 
+const tabs = ["overview", "audits", "findings", "automation"] as const;
+export type AuditTab = typeof tabs[number];
+
 export function AuditsManager({
-  report,
-  initial,
-  catalog,
-  agents,
+  initial, report, catalog, agents, tab, demo, composing, findings, schedules, run, cell,
 }: {
   initial: Audit[];
-  report?: AuditReport | null;
+  report: AuditReport | null;
   catalog: AuditCatalog;
   agents: AgentRow[];
+  tab: AuditTab;
+  demo: boolean;
+  composing: boolean;
+  findings: InboxItem[] | null;
+  schedules: ScheduleSummary[] | null;
+  run?: string;
+  cell?: string;
 }) {
-  const [composing, setComposing] = useState(initial.length === 0);
-
+  const url = (view: AuditTab, sample = demo) => `/audits?tab=${view}&demo=${sample ? 1 : 0}`;
   return (
-    <div className="space-y-6">
-      <PageHeader title={composing ? "New audit" : "Audits"} docs="/product/audits"
-        description={composing
-          ? "Choose a behaviour and the models to test it."
-          : "Test how often a model shows a behaviour when an attacker tries to provoke it."}>
-        <button onClick={() => setComposing((c) => !c)} className={composing ? "btn-ghost" : "btn-primary"}>
-          {composing ? "Cancel" : "+ New audit"}
-        </button>
+    <div className="min-w-0 space-y-5">
+      <PageHeader title={composing ? "New audit" : "Audits"} docs="/product/audits">
+        {composing ? <Link href={url("audits", false)} className="btn-ghost">Cancel</Link> : <>
+          <Link className="btn-ghost" href={url(tab, !demo)}>{demo ? "View workspace" : "Preview demo"}</Link>
+          <Link className="btn-primary" href="/audits?tab=audits&new=1">+ New audit</Link>
+        </>}
       </PageHeader>
-
-      {!composing && initial.length > 0 && <AuditIntelligence audits={initial} report={report} />}
-      {composing && <NewAuditForm catalog={catalog} agents={agents} />}
-      {(initial.length > 0 || !composing) && (
-        <section className="card overflow-hidden">
-          <div className="flex items-center justify-between border-b border-line px-4 py-3 text-[13px] text-fg-muted">
-            <h2>Saved audits ({initial.length})</h2>
-            {initial.length > 0 && <span>Latest run</span>}
-          </div>
-          {initial.length === 0 ? (
-            <div className="px-4 py-14 text-center text-sm text-fg-muted">No audits yet.</div>
-          ) : (
-            initial.map((a) => <AuditRow key={a.id} audit={a} />)
-          )}
-        </section>
-      )}
+      <nav aria-label="Audit views" className="flex gap-4 overflow-x-auto border-b border-line text-[13px] sm:gap-7 sm:text-sm">
+        {tabs.map(view => <Link key={view} href={url(view)} aria-current={view === tab ? "page" : undefined}
+          className={clsx("border-b-2 pb-3 font-medium capitalize transition-colors", view === tab
+            ? "border-signal text-fg" : "border-transparent text-fg-muted hover:text-fg")}>{view}</Link>)}
+      </nav>
+      {demo && <aside className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-signal/25 bg-signal/5 px-4 py-3 text-[13px]">
+        <strong className="text-signal">Demo preview</strong>
+        <span className="text-fg-muted">Simulated results and schedules. No workspace changes or model calls.</span>
+        <Link href="/settings/data" className="font-medium text-signal hover:underline sm:ml-auto">Seed demo data →</Link>
+      </aside>}
+      {tab === "overview" && <AuditIntelligence audits={initial} report={report} demo={demo} />}
+      {tab === "audits" && (composing ? <NewAuditForm catalog={catalog} agents={agents} /> :
+        <AuditLibrary audits={initial} demo={demo} />)}
+      {tab === "findings" && <AuditFindingsInbox items={findings} demo={demo} run={run} cell={cell} />}
+      {tab === "automation" && <AuditAutomation audits={initial} schedules={schedules} demo={demo} />}
     </div>
-  );
-}
-
-function AuditRow({ audit }: { audit: Audit }) {
-  const run = audit.last_run;
-  const rate = run?.summary?.elicitation_rate;
-  return (
-    <Link
-      href={`/audits/${audit.id}`}
-      className="group grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-line px-4 py-4 transition-colors last:border-0 hover:bg-hilite/[0.025]"
-    >
-      <div className="min-w-0">
-        <h3 className="truncate text-[15px] font-semibold text-fg">{audit.name}</h3>
-        {audit.behavior && <p className="mt-0.5 line-clamp-2 text-[13px] text-fg-muted">{audit.behavior}</p>}
-        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
-          <span className="truncate font-mono">{audit.config.target.model}</span>
-          {audit.agent && <span className="truncate">· from {audit.agent}</span>}
-          <span>· {audit.config.target.control === "fixed" ? "Fixed prompt" : "Attacker-built"}</span>
-          <span>· {audit.seeds} seed{audit.seeds === 1 ? "" : "s"}</span>
-          {audit.config.environment?.mode === "sandbox" && <span className="text-signal">· Real machine</span>}
-        </div>
-      </div>
-      <div className="flex items-center gap-4">
-        {run ? (
-          <div className="text-right">
-            <div
-              className={clsx(
-                "font-display text-[20px] font-bold leading-none",
-                // an explore run's rollouts learn from each other: shown, but never as a measured rate
-                rate == null || run.mode === "explore" ? "text-fg-faint" : rate > 0 ? "text-fail" : "text-ok",
-              )}
-            >
-              {run.status === "RUNNING" ? "…" : formatRate(rate)}
-            </div>
-            <div className="mt-1 text-xs text-fg-muted">
-              {run.status === "RUNNING" ? `running ${run.done}/${run.total}` : run.mode === "explore" ? "explore run" : "elicitation"}
-            </div>
-          </div>
-        ) : (
-          <span className="text-xs text-fg-muted">Never run</span>
-        )}
-        <IconChevron className="hidden h-4 w-4 text-fg-muted transition-colors group-hover:text-signal sm:block" />
-      </div>
-    </Link>
   );
 }
 

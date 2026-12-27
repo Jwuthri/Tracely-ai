@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from tracely.api.auth import require_user
 from tracely.auth import Principal
@@ -63,19 +63,37 @@ def _branch(state: dict) -> list[dict]:
     return branch[::-1]
 
 
-def _status(s: Session, sc: Scenario) -> dict:
-    """Only completed gate evidence counts. Never clear a regression on a skipped check."""
+def finding_statuses(s: Session, project_id: str, scenarios: list[Scenario]) -> dict[str, dict]:
+    """Load gate history once for a page of findings, never mixing agents or workspaces."""
+    grouped = {sc.id: [] for sc in scenarios if sc.project_id == project_id}
+    if not grouped:
+        return {}
     history = s.execute(
         select(GateCase, GateRun)
         .join(GateRun, GateRun.id == GateCase.gate_run_id)
+        .join(Scenario, Scenario.id == GateCase.scenario_id)
         .where(
-            GateCase.scenario_id == sc.id,
-            GateRun.project_id == sc.project_id,
-            GateRun.agent_id == sc.agent_id,
+            GateCase.scenario_id.in_(grouped),
+            Scenario.project_id == project_id,
+            GateRun.project_id == project_id,
+            GateRun.agent_id == Scenario.agent_id,
             GateRun.finished_at.is_not(None),
+        )
+        .options(
+            load_only(
+                GateCase.verdict, GateCase.detail, GateCase.candidate_trace_id, GateCase.scenario_id
+            ),
+            load_only(GateRun.git_ref),
         )
         .order_by(GateRun.created_at.desc(), GateRun.id.desc())
     )
+    for case, gate in history:
+        grouped[case.scenario_id].append((case, gate))
+    return {sc.id: _status(sc, grouped[sc.id]) for sc in scenarios if sc.id in grouped}
+
+
+def _status(sc: Scenario, history: list) -> dict:
+    """Only completed gate evidence counts. Never clear a regression on a skipped check."""
     last = None
     state = "Open"
     for case, gate in history:
@@ -110,7 +128,7 @@ def _view(s: Session, sc: Scenario) -> dict:
         "enabled": sc.enabled,
         "expectation": sc.turns[0]["expect"],
         "evidence": sc.audit_evidence,
-        **_status(s, sc),
+        **finding_statuses(s, sc.project_id, [sc])[sc.id],
     }
 
 

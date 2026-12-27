@@ -11,6 +11,14 @@ An audit goes looking for a behaviour before it shows up in production. You desc
 
 The method follows two open-source tools from Anthropic, [Petri](https://www.anthropic.com/research/petri-open-source-auditing) and [Bloom](https://www.anthropic.com/research/bloom). Audits need an [OpenRouter key](/product/settings#openrouter-key), and they spend money on it.
 
+## Explore the workspace
+
+Open **Audits** to see four tabs. **Overview** shows the risk heatmap and history. **Audits** lists saved configurations and their seeds. **Findings** shows up to 200 recent elicited rollouts. **Automation** lists schedules and lets authorized users manage them.
+
+An empty workspace opens a **Demo preview** with four fictional agents. Select a heatmap cell to inspect sample findings or expand an audit to read its seed instructions. Switch to **View workspace** to see your own data. Previewing does not save anything, run models or schedule work.
+
+To save editable templates, choose **Settings → Data → Seed demo data**. This also adds the other workspace samples. The four audits come with 16 seeds and no schedules. Repeating the action preserves existing templates and edits. The illustrated results stay separate from real measurements. Start a Measure run explicitly to collect real results using your model budget.
+
 ## 1. Create an audit
 
 Choose **New audit**, then a preset or a sentence or two of your own. The attacker and the judges read this description. The model under test never does.
