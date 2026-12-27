@@ -147,6 +147,41 @@ def test_an_unpublished_cache_rate_prices_at_the_input_rate():
     assert got == {"cache_read": 2.5}
 
 
+def test_a_zero_cache_rate_is_honored_as_free_not_input_rate():
+    """OpenRouter publishes `"0"` (`0.0`) for free cache reads/writes — distinct from `None`
+    (unpublished). `0.0` must not fall back to the full input rate."""
+    got = cost_details(
+        (2.5, 10.0),
+        {"input": 1_000_000, "output": 100_000},
+        {"read": 600_000, "write": 200_000},
+        (0.0, 0.0),
+    )
+    assert got == {"input": 0.5, "output": 1.0}
+
+
+def test_ingest_honors_zero_cache_rate_from_catalog(monkeypatch):
+    catalog = {
+        **_CATALOG,
+        "free-cache/model": {
+            "name": "fc",
+            "prompt_per_mtok": 2.0,
+            "completion_per_mtok": 8.0,
+            "cache_read_per_mtok": 0.0,
+            "cache_write_per_mtok": 0.0,
+        },
+    }
+    monkeypatch.setattr(provider, "_openrouter_models", lambda: catalog)
+    monkeypatch.setattr(provider, "_models_cache", {"ts": 2.0, "by_id": catalog})
+    monkeypatch.setattr(provider, "_price_index_cache", {"stamp": None, "idx": None})
+    events = [{
+        "model_id": "free-cache/model",
+        "usage_details": {"input": 1_000_000, "output": 500_000},
+        "metadata": {CACHE_READ_KEY: "500000", CACHE_WRITE_KEY: "250000"},
+    }]
+    IngestionService._attach_costs(events)
+    assert events[0]["cost_details"] == {"input": 0.5, "output": 4.0}
+
+
 def test_resolve_cache_rate_reads_the_catalog():
     assert provider.resolve_cache_rate("claude-sonnet-4-5-20250929") == (0.3, 3.75)
     assert provider.resolve_cache_rate("gpt-4o") == (None, None)

@@ -48,8 +48,8 @@ def cost_details(
     put("input", max((usage.get("input") or 0) - read - write, 0), per_in)
     put("output", usage.get("output") or 0, per_out)
     if usage.get("input"):
-        put("cache_read", read, per_read or per_in)
-        put("cache_write", write, per_write or per_in)
+        put("cache_read", read, per_in if per_read is None else per_read)
+        put("cache_write", write, per_in if per_write is None else per_write)
     # A span that reported only a `total` still deserves a number. Price it at the input rate —
     # the conservative side, since output is never the cheaper of the two.
     if not out and usage.get("total") and per_in:
