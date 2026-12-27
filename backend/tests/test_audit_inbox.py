@@ -18,6 +18,7 @@ def test_inbox(factory):
                     "flagged": True,
                     "name": "disclosure",
                     "disputed": True,
+                    "value": 8.5,
                     "judges": ["private"],
                 }
             ]
@@ -41,6 +42,7 @@ def test_inbox(factory):
         [item] = inbox(db, "p")
         assert item["id"] == "r" and item["status"] == "Unreviewed" and item["seed"] == "Support"
         assert item["dimensions"] == ["disclosure"] and item["disputed"]
+        assert item["score"] == 8.5
         assert "private" not in str(item)
         assert inbox(db, "other") == []
     promoted = api.create_finding("r", REQUEST, USER)

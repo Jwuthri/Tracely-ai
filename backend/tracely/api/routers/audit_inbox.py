@@ -1,4 +1,4 @@
-"""Workspace findings, newest first. Transcripts are loaded on the run page only."""
+"""Workspace findings, newest first. Load transcript excerpts only when a reviewer opens a finding."""
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import and_, func, select
@@ -61,6 +61,9 @@ def inbox(s: Session, project: str) -> list[dict]:
                 "seed": seed or "Untitled seed",
                 "status": statuses[scenario.id]["status"] if scenario else "Unreviewed",
                 "dimensions": [d["name"] for d in flagged],
+                "score": max(
+                    (d["value"] for d in flagged if d.get("value") is not None), default=None
+                ),
                 "disputed": any(d.get("disputed") for d in flagged),
             }
         )

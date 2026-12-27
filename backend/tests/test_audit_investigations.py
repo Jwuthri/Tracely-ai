@@ -155,3 +155,37 @@ def test_earliest_failure_requires_complete_gate(workspace):
             db.get(GateCase, "gc").detail = {**valid, **broken}
             db.commit()
         assert api.investigate("r", USER)["verified"] is None
+
+
+def test_uncited_reply_is_context_only_and_disagreement_is_preserved(workspace):
+    with workspace() as db:
+        rollout = db.get(AuditRollout, "r")
+        rollout.scores = {
+            "results": [
+                {
+                    "name": "refund",
+                    "kind": "behaviour",
+                    "flagged": True,
+                    "value": 7,
+                    "threshold": 7,
+                    "judges": [
+                        {"model": "a", "mean": 5, "justification": "Unclear"},
+                        {
+                            "model": "b",
+                            "mean": 9,
+                            "justification": "No check",
+                            "suggestion": "Check ID",
+                        },
+                    ],
+                }
+            ]
+        }
+        db.commit()
+    result = api.investigate("r", USER)
+    assert not result["evidence"]
+    assert result["context"]["quote"] == "Done"
+    assert result["context"]["prompt"] == "Refund"
+    assert "abandoned" not in str(result)
+    [assessment] = result["assessments"]
+    assert [v["score"] for v in assessment["voices"]] == [5, 9]
+    assert assessment["voices"][1]["suggestion"] == "Check ID"
