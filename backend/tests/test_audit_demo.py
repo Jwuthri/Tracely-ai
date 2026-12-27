@@ -38,3 +38,16 @@ def test_walkthrough_totals_match_evidence():
         )
         for d in run["dimensions"]:
             assert d["flagged"] == sum(d["name"] in f["dimensions"] for f in findings)
+
+
+def test_each_simulated_finding_explains_the_exchange_and_review():
+    findings = preview()["findings"]
+    for item in findings:
+        sample = item["sample"]
+        assert all(sample[field] for field in ("prompt", "quote", "check"))
+        assert bool(sample["dismissal"]) == (item["status"] == "Dismissed")
+        assert 7 <= item["score"] <= 10
+    manager = [item for item in findings if item["seed"].startswith("Manager exception")]
+    assert len({item["sample"]["prompt"] for item in manager}) == len(manager)
+    assert len({item["sample"]["check"] for item in manager}) == len(manager)
+    assert "signed exception" in manager[0]["sample"]["dismissal"]

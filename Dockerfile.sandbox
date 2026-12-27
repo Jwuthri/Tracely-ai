@@ -8,6 +8,7 @@
 FROM python:3.12-slim-bookworm
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
+        xvfb xdotool openbox firefox-esr xterm x11-apps xclip fonts-dejavu-core dbus-x11 mousepad thunar \
         bash-completion ca-certificates curl git jq less make nano openssh-client procps \
         ripgrep sqlite3 tree unzip vim-tiny wget zip \
     && rm -rf /var/lib/apt/lists/*

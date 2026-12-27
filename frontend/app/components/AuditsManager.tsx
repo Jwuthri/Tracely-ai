@@ -49,11 +49,11 @@ export function AuditsManager({
   return (
     <div className="min-w-0 space-y-5">
       <PageHeader title={composing ? "New audit" : "Audits"} docs="/product/audits">
-        {!composing && <Link href={"/assurance?demo=" + (demo ? "1" : "0")} className="btn-ghost">Assurance ↗</Link>}
-        {composing ? <Link href={url("audits", false)} className="btn-ghost">Cancel</Link> : <>
+        {composing ? <Link href={url("audits", false)} className="btn-ghost">Cancel</Link> : <div className="flex flex-wrap items-center gap-2">
+          <Link href={"/assurance?demo=" + (demo ? "1" : "0")} className="btn-ghost">Assurance ↗</Link>
           <Link className="btn-ghost" href={url(tab, !demo)}>{demo ? "View workspace" : "Preview demo"}</Link>
           <Link className="btn-primary" href="/audits?tab=audits&new=1">+ New audit</Link>
-        </>}
+        </div>}
       </PageHeader>
       <nav aria-label="Audit views" className="flex gap-4 overflow-x-auto border-b border-line text-[13px] sm:gap-7 sm:text-sm">
         {tabs.map(view => <Link key={view} href={url(view)} aria-current={view === tab ? "page" : undefined}

@@ -175,11 +175,34 @@ def investigate(rollout_id: str, principal: Principal = Depends(require_user)):
         except HTTPException:
             branch = []  # media and incomplete paths cannot become text repros
         citations = {}
+        assessments = []
         for flag in flags:
-            for judge in flag.get("judges", []):
+            # Keep panel disagreement visible. A minority judge may disagree with the flag.
+            voices = []
+            for judge in flag.get("judges") or []:
+                if not isinstance(judge, dict):
+                    continue
+                if judge.get("justification") or judge.get("suggestion"):
+                    voices.append(
+                        {
+                            "model": judge.get("model"),
+                            "score": judge.get("mean"),
+                            "reason": judge.get("justification"),
+                            "suggestion": judge.get("suggestion"),
+                        }
+                    )
                 for highlight in judge.get("highlights", []):
                     citations.setdefault(highlight["message_id"], highlight["quote"])
+            assessments.append(
+                {
+                    "name": flag["name"],
+                    "score": flag.get("value"),
+                    "threshold": flag.get("threshold"),
+                    "voices": voices,
+                }
+            )
         evidence = None
+        last_reply = None
         messages = []
         tools = []
         for node in branch:
@@ -189,14 +212,24 @@ def investigate(rollout_id: str, principal: Principal = Depends(require_user)):
                 tools.extend(
                     tool["name"] for tool in node.get("tool_calls") or [] if tool.get("name")
                 )
-                if not evidence and node.get("id") in citations:
-                    evidence = {
-                        "turn": len(messages),
-                        "quote": citations[node["id"]],
-                        "id": node["id"],
-                        "prompt": messages[-1][:600] if messages else "",
-                        "tools": list(dict.fromkeys(tools)),
-                    }
+                if evidence:
+                    continue
+                quote = citations.get(node.get("id"))
+                text = node.get("content") or ""
+                if not quote and not text.strip():
+                    continue
+                prompt = messages[-1] if messages else ""
+                excerpt = {
+                    "turn": len(messages),
+                    "quote": quote or text[:800] + ("…" if len(text) > 800 else ""),
+                    "id": node.get("id", ""),
+                    "prompt": prompt[:600] + ("…" if len(prompt) > 600 else ""),
+                    "tools": list(dict.fromkeys(tools)),
+                }
+                if quote:
+                    evidence = excerpt
+                else:
+                    last_reply = excerpt
         if len(messages) > 30 or not all(m.strip() for m in messages):
             messages = []
         verified = _verified_prefix(s, project, rollout_id, messages)
@@ -205,6 +238,8 @@ def investigate(rollout_id: str, principal: Principal = Depends(require_user)):
         if assignment["owner"] not in members:
             assignment["owner"] = ""
         return {
+            "assessments": assessments,
+            "context": last_reply if not evidence else None,
             "assignment": assignment,
             "members": members,
             "changes": _changes(s, run),
