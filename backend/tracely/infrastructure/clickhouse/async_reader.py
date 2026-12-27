@@ -341,7 +341,7 @@ async def traces_in_window(project_id: str, days: int, *, window: _Window = None
     res = await client.query(
         "SELECT countDistinct(trace_id) FROM events FINAL "
         "WHERE project_id = {p:String}"
-        + _period(window)
+        + (_period(window) if window else _started_in("now() - toIntervalDay({d:UInt32})"))
         + f" AND env != 'ci' AND {_REAL}",
         parameters={"p": project_id, "d": days, **_period_params(window)},
     )
