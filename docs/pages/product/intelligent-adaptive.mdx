@@ -1,0 +1,23 @@
+# Adaptive testing with AI
+
+Open [Assurance → Adaptive testing](https://tracely-ai.com/assurance?tab=adaptive) or **Generate with AI in Assurance** on a completed Measure run. To try both a refund and a payment-timeout example, [open the demo](https://tracely-ai.com/assurance?tab=adaptive&demo=1). Pick a branch and simulate saving a selection. The sample variations are prewritten and cost nothing.
+
+## Choose evidence
+
+The picker lists the latest 50 successful Measure runs, excluding sweeps and remediation experiments. Each run shows up to ten unchanged text seeds ranked by flagged trials and then sample size. A trial can flag multiple risks and still count only once in the overall rate. A human review overrides the corresponding judge label.
+
+For linked agents, a **Coverage gap** marks a measured behaviour with fewer than three distinct instructions in the [agent safety report](/product/audits#agent-safety-and-coverage). Coverage is historical. The seed's flag counts refer only to the selected run.
+
+## Review the generation budget
+
+1. Check the displayed seed excerpt, objective, turn limit, flag counts and coverage gaps. Generation sends these to the configured attacker model using your workspace OpenRouter key. The excerpt is limited to 4,000 characters and the objective to 1,000. By default no transcript goes to the model. If available, you may explicitly include up to two displayed judge citations of 240 characters each. Check them for sensitive content first.
+2. Set a per-generation budget up to $1. The preflight estimate uses the input byte count plus a framing allowance and a maximum of 1,100 output tokens. Tracely blocks unknown prices and estimates above budget. An estimate cannot guarantee the final provider bill.
+3. Choose **Approve paid generation**. A single generation requests up to three distinct follow-ups, including persona changes, controls and short conversations. If the provider returns an invalid answer or a connection drops, check provider usage before retrying.
+
+For model-free suggestions, use the [template variations](/product/adaptive) on a run.
+
+## Save and measure
+
+Review each draft and its rationale before choosing **Save disabled seeds**. Similarity checking compares normalized sets of words against all saved seeds and the other suggestions. It drops overlaps of 90% or higher and cannot identify every semantic duplicate.
+
+Each selection becomes a disabled child in the original audit, inheriting the source seed's tool selection. No measurement starts. Review the seeds in the audit, then explicitly choose which to measure. A completed follow-up run lets you branch again, with up to eight recent ancestor titles visible in the path.
