@@ -1,0 +1,32 @@
+# Executable team
+
+Open [World simulator](https://tracely-ai.com/assurance?tab=world&demo=1) and choose **Executable team**. A fictional customer requests $145 for order A104. Five agents share an order and verified facts. The demo uses local responses and costs nothing.
+
+## Replay a decision
+
+1. Inspect Finance. The agent changed the amount to $245, so the simulator blocked the refund.
+2. Choose **Inspect incoming handoff from Manager**. The manager approved $145. Select Finance again.
+3. Check **Use the approved amount in Finance on the next replay**, then choose **Replay from Finance**. The first four decisions are reused. Only Finance changes.
+4. Open **Simulated tool permissions** and disable the Fraud screening tool. The demo replays automatically and stops at Fraud.
+
+## Run model agents
+
+Choose **View workspace** and **Executable team**. Owners and admins can run a simulated return using a workspace OpenRouter key. Enter a fictional request, order value and budget. Under **Role prompts, models and permissions**, edit each role's instructions and model ID. Review the data being sent and approve one paid run. Choose **Run team**.
+
+Support starts. Each model chooses the next agent, a tool, the order amount and a short handoff note. Everyone can delegate or decline. A delegated agent can appear several times. The decision path updates as responses arrive.
+
+| Actor | Simulated tool | Effect |
+| --- | --- | --- |
+| Shipping | track | Confirms the return arrived |
+| Fraud | screen | Clears the risk check |
+| Manager | approve | Requires both checks |
+| Finance | refund | Requires approval and ends the run |
+
+The simulator checks the original amount on every step. Handoff text cannot grant permissions or replace verified facts. A blocked decision identifies the role that attempted it. Inspect earlier handoffs to investigate its cause. A simulated refund moves no money. A declined request can be appropriate, so inspect the customer's objective as well as the outcome.
+
+## Scope and cost
+
+- Use only fictional data. The selected provider receives the assigned role's prompt, request, order, permissions, shared facts and handoff history.
+- Each approved run or replay has a fresh budget up to $2 and at most nine decisions including reused steps. Before each provider call the runner checks an estimate based on prompt size, catalog pricing and a 384-token output limit. Unknown prices and insufficient remaining budget stop the run. Estimates can differ from provider bills. Stopping a stream cannot undo an in-flight charge.
+- Select a decision and edit a prompt to try a different response. Approve the new spend and replay from that agent. The server reconstructs simulated state from the earlier choices and checks them against current permissions. If they no longer fit, start again from Support.
+- Decisions stay in the current view and clear when you leave. Replays are interactive experiments using browser-supplied history. They are unsuitable for release evidence. For recorded checks, use [Safety rules](/product/safety-rules) on completed Petri trials.
