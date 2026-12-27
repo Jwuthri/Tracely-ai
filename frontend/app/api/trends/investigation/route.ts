@@ -8,6 +8,7 @@ export async function GET(req: Request) {
   const url = new URL("/api/trends/investigation", API);
   const params = new URL(req.url).searchParams;
   for (const key of ["start", "end", "metric"]) url.searchParams.set(key, params.get(key) ?? "");
+  if (params.has("offset")) url.searchParams.set("offset", params.get("offset")!);
   try {
     const res = await fetch(url, {
       headers: { ...(await authHeaders()), "X-Expected-Project": project },

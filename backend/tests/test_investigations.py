@@ -69,7 +69,8 @@ async def test_investigation_window_and_project_scope(
         assert pid == mine.id
         return ["skip"]
 
-    async def load(pid, frm, to, metric, excluded):
+    async def load(pid, frm, to, metric, excluded, offset):
+        assert offset in (1, 7)
         assert (pid, frm, to, metric, excluded) == (mine.id, start, end, "failures", ["skip"])
         return [
             group("total", "", 10, 5), group("version", "a", 6, 4, item="v1"),
@@ -90,6 +91,9 @@ async def test_investigation_window_and_project_scope(
     assert (await fetch(metric="unknown")).status_code == 422
     assert (await fetch(end=start.isoformat())).status_code == 422
     assert (await fetch(end=(start + timedelta(hours=25)).isoformat())).status_code == 422
+    assert (await fetch(offset=0)).status_code == 422
+    assert (await fetch(offset=91)).status_code == 422
+    assert (await fetch(offset=7)).status_code == 200
     response = await fetch()
     assert response.status_code == 200 and "no-store" in response.headers["Cache-Control"]
     assert "hidden" not in response.text and "planner · v1.0" in response.text

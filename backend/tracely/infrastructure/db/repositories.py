@@ -830,15 +830,16 @@ def clusters_count(
     return int(s.execute(q).scalar_one())
 
 
-def recent_agent_versions(s: Session, project_id: str, days: int) -> list[dict]:
+def recent_agent_versions(s: Session, project_id: str, days: int, window: tuple[datetime, datetime] | None = None) -> list[dict]:
     now = datetime.now(UTC)
+    since, until = window or (now - timedelta(days=days), now)
     rows = s.execute(
         select(Agent.slug, AgentVersion)
         .join(AgentVersion, AgentVersion.agent_id == Agent.id)
         .where(
             Agent.project_id == project_id,
-            AgentVersion.created_at >= now - timedelta(days=days),
-            AgentVersion.created_at <= now,
+            AgentVersion.created_at >= since,
+            AgentVersion.created_at < until,
         )
         .order_by(AgentVersion.created_at.desc(), AgentVersion.id)
     )
@@ -1442,16 +1443,18 @@ def registry_counts(s: Session, project_id: str) -> dict:
     return {"agents": int(agents), "cases": int(cases), "open_clusters": int(open_clusters)}
 
 
-def gate_cluster_trends(s: Session, project_id: str, days: int) -> dict:
+def gate_cluster_trends(s: Session, project_id: str, days: int, window: tuple[datetime, datetime] | None = None) -> dict:
     """The Postgres side of /api/trends: gate pass-rate + per-day outcomes over the last `days`,
     plus the state "now" — open/resolved cluster counts, case count, and the MTTR proxy (cluster
     first-seen → promoted regression case), which are not windowed."""
     from collections import defaultdict
 
-    since = datetime.now(UTC) - timedelta(days=days)
+    now = datetime.now(UTC)
+    since, until = window or (now - timedelta(days=days), now)
     gates = list(
         s.execute(
-            select(GateRun).where(GateRun.project_id == project_id, GateRun.created_at >= since)
+            select(GateRun).where(GateRun.project_id == project_id, GateRun.created_at >= since,
+                                  GateRun.created_at < until)
         ).scalars()
     )
     gate_total = len(gates)

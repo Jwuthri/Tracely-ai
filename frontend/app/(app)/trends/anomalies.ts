@@ -29,19 +29,20 @@ function floor(metric: Metric, baseline: number, samples: number) {
   return Math.max(20, relative, 4 * Math.sqrt(baseline));
 }
 
-export function detectAnomalies(metric: Metric, samples: number[]) {
+export function detectAnomalies(metric: Metric, samples: number[], partial?: boolean[]) {
   const anomalies: Anomaly[] = [];
   let checked = 0;
   const minimum = metric.label === "p99 latency" ? 100 : 30;
   // A missing price or unreported usage also arrives as zero in the ops feed.
   const needsUsage = metric.format === usd || metric.format === tokens;
-  const valid = (i: number) => i > 0 && i < metric.values.length - 1 &&
+  const valid = (i: number) => i >= 0 && i < metric.values.length &&
+    !(partial ? partial[i] : i === 0 || i === metric.values.length - 1) &&
     samples[i] >= minimum && Number.isFinite(metric.values[i]) && (!needsUsage || metric.values[i]! > 0);
-  for (let i = 1; i < metric.values.length - 1; i++) {
+  for (let i = 0; i < metric.values.length; i++) {
     if (!valid(i)) continue;
     const history: number[] = [];
     const sizes: number[] = [];
-    for (let j = Math.max(1, i - 14); j < i; j++) {
+    for (let j = Math.max(0, i - 14); j < i; j++) {
       if (!valid(j)) continue;
       history.push(metric.values[j]!);
       sizes.push(samples[j]);

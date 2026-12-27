@@ -26,6 +26,19 @@ Mark an evaluator advisory while you're still tuning it. You'll see its scores w
 
 [Evaluations](/evaluations) covers how to choose a level, a model and a prompt.
 
+## Test a draft in the playground
+
+Open an evaluator or start a new one, then expand **Playground** near the save button. For JSON, define the output fields first.
+
+1. Choose one, three or five recent traces. **Preview & estimate** shows the sample and any recorded scores. This step makes no grading calls.
+2. Review the sample links, model and estimated cost. **Run draft** grades only this sample. AI grades use your workspace’s OpenRouter key. Structural checks are free.
+3. Compare **Recorded** and **Draft** and expand **Reasons**. A **New failure** means the old verdict was PASS and the draft says FAIL. A false positive requires a conflicting PASS from [your calibration labels](/product/calibration). A dash means no matching grade.
+4. Revise the draft and estimate again. Save separately when ready. Playground results never replace scores, trigger alerts or affect gates.
+
+The sample spans the workspace, regardless of automatic targeting or sampling. Conversation judges see distinct threads, and step judges use the first eligible step per trace. Prerequisites use recorded scores. Sequential judges require a full ordered run and are unavailable in the playground.
+
+The estimate assumes four bytes per input token and 256 output tokens for a text model. A decision model has no generated text. Unknown pricing is shown explicitly. The playground rejects estimates over $1 and individual inputs estimated above 32,000 tokens. Actual charges can vary with tokenization, retries, output length and fallback models. Preview spend is separate from recorded online grades.
+
 ## Shared Jev requests
 
 Tracely automatically sends compatible TypeSafe Jev questions together. For example, three

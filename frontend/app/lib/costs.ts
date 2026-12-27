@@ -1,6 +1,15 @@
 import { getJson } from "./api";
 
+export type ComparableSpend = {
+  input: number;
+  output: number;
+  calls: number;
+  usd: number;
+};
+
 export type Spend = {
+  comparable?: ComparableSpend;
+
   reported_usd: number;
   estimated_usd: number;
   unpriced_calls: number;
@@ -23,6 +32,8 @@ type AgentCosts = OutcomeCosts & { agent: string; slug: string; retry_trace: str
 export type Efficiency = OutcomeCosts & { agents: AgentCosts[]; retries: AgentCosts[] };
 
 export type CostReport = {
+  elapsed_days?: number;
+  gaps?: { missing_model: number; missing_tokens: number; missing_price: number };
   efficiency?: Efficiency | null;
   project_id: string;
   days: number;
@@ -41,4 +52,5 @@ export type CostReport = {
   };
 };
 
-export const getCosts = (days: number) => getJson<CostReport>(`/api/trends/costs?days=${days}`);
+export const getCosts = (days: number, period = "") =>
+  getJson<CostReport>(`/api/trends/costs?days=${days}${period ? "&" + period : ""}`);

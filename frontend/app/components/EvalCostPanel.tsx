@@ -27,13 +27,13 @@ function perThousand(totalCents: number, traces: number): string {
   return fmtCents(Math.round(centsPer1k));
 }
 
-export async function EvalCostPanel({ days = 30, evaluation }: { days?: number; evaluation?: CostReport["evaluation"] }) {
+export async function EvalCostPanel({ days = 30, evaluation, period }: { days?: number; period?: string; evaluation?: CostReport["evaluation"] }) {
   // Fetched independently of the trends payload — the cost surface is opt-in (no LLM-judge
   // configured / no auto-eval run yet → empty panel + a "configure a judge" hint instead of
   // failing the whole page).
   let data;
   try {
-    data = await getEvaluatorCost(days);
+    data = await getEvaluatorCost(days, period);
   } catch {
     return <p role="status" className="text-sm text-warn">Judge costs couldn’t load. Refresh to try again.</p>;
   }
@@ -56,7 +56,7 @@ export async function EvalCostPanel({ days = 30, evaluation }: { days?: number; 
             Judge column cost <DocLink path="/product/trends#judge-column-cost" />
           </h2>
           <p className="mt-1 text-[12px] text-fg-muted">
-            Estimated separately for each model used in the last {s.days} days.
+            Estimated separately for each model used in the selected range.
             {unpriced > 0 && <span className="text-warn"> {unpriced.toLocaleString()} unpriced {unpriced === 1 ? "run" : "runs"} excluded.</span>}
           </p>
         </div>

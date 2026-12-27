@@ -12,57 +12,75 @@ import { ModelPrices } from "./ModelPrices";
 import { MonthlyBudget } from "./MonthlyBudget";
 import { Breakdown } from "./Breakdown";
 import { GateSummary, Workspace } from "./Overview";
-import { calendar } from "./series";
+import { DateRange } from "./DateRange";
+import { range, ranges } from "./range";
+import type { Selection } from "./selection";
+import { SavedViews } from "./SavedViews";
 
 export const metadata = { title: "Trends" };
 const views = ["Overview", "Performance", "Costs", "Compare", "Analysis"];
-const ranges = [7, 14, 30, 90];
 
-type Query = { view?: string; days?: string; mode?: string; agent?: string; a?: string; b?: string };
+
+type Query = Selection & { view?: string; days?: string; mode?: string; agent?: string; a?: string; b?: string };
 
 export default async function TrendsPage({ searchParams }: {
   searchParams: Promise<Query>;
 }) {
-  const query = await searchParams;
+  const raw = await searchParams;
+  const query: Query = Object.fromEntries(Object.entries(raw).filter(([,v]) => typeof v === "string"));
   const view = views.find(v => v.toLowerCase() === query.view) ?? views[0];
-  const days = ranges.find(d => String(d) === query.days) ?? 14;
+  const chart = view !== "Compare" && view !== "Analysis";
+  const clock = Date.now();
+  const selected = range(chart ? query : { days: query.days }, clock);
+  if (!selected) return <section role="alert" className="card p-6 text-sm">
+    Choose a valid UTC range of up to 90 days. <Link href={`/trends?view=${view.toLowerCase()}`} className="text-signal">Reset dates</Link>
+  </section>;
+  const { days, dates, fixed, now } = selected;
   const RangeLink = view === "Compare" ? CompareRangeLink : Link;
   const link = (v: string, d: number) => `/trends?view=${v.toLowerCase()}&days=${d}`;
 
+  const tab = (v: string) => v === "Compare" || v === "Analysis" ? link(v, ranges.includes(days) ? days : 14)
+    : `/trends?view=${v.toLowerCase()}&${selected.params}`;
   return (
     <div className="space-y-5">
-      <PageHeader title="Trends" docs="/product/trends">
+      <PageHeader title="Trends" docs="/product/trends" description={fixed
+        ? `${dates[0]} – ${dates.at(-1)} UTC${query.asof ? " · Fixed window ending " + now.slice(0, 16).replace("T", " ") + " UTC" : ""}`
+        : undefined}>
         {view !== "Analysis" && (
-          <nav aria-label="Time range" className="flex rounded-lg border border-line bg-ink-900 p-1 text-[13px] font-medium tabular-nums">
+          <nav aria-label="Time range" className="flex flex-wrap rounded-lg border border-line bg-ink-900 p-1 text-[13px] font-medium tabular-nums">
             {ranges.map(d => (
               <RangeLink key={d} prefetch={false} scroll={false} href={link(view, d)} aria-label={`Last ${d} days`}
-                aria-current={days === d ? "true" : undefined}
-                className={`rounded-md px-3 py-1.5 transition-colors ${days === d ? "bg-ink-600 text-fg shadow-sm" : "text-fg-muted hover:text-fg"}`}>
+                aria-current={!fixed && days === d ? "true" : undefined}
+                className={`rounded-md px-3 py-1.5 transition-colors ${!fixed && days === d ? "bg-ink-600 text-fg shadow-sm" : "text-fg-muted hover:text-fg"}`}>
                 {d}d
               </RangeLink>
             ))}
+            {chart && <DateRange key={selected.params} view={view} today={new Date(clock).toISOString().slice(0,10)}
+              start={selected.custom ? dates[0] : dates[1]} end={dates[dates.length - 1]} fixed={fixed} />}
           </nav>
         )}
       </PageHeader>
       <nav className="flex flex-wrap gap-x-4 gap-y-1 border-b border-line text-[13px] sm:justify-start sm:gap-7 sm:text-sm" aria-label="Trends views">
         {views.map(v => (
-          <Link key={v} prefetch={false} scroll={false} href={link(v, days)} aria-current={view === v ? "page" : undefined}
+          <Link key={v} prefetch={false} scroll={false} href={tab(v)} aria-current={view === v ? "page" : undefined}
             className={`-mb-px border-b-2 pb-3 pt-1 font-medium transition-colors ${v === view ? "border-signal text-fg" : "border-transparent text-fg-muted hover:text-fg"}`}>
             {v}
           </Link>
         ))}
       </nav>
       {view === "Analysis" ? <MetaAnalysisPanel /> : (
-        <Dashboard query={query} key={view === "Compare" ? view : view + days} view={view} days={days} wider={link(view, 90)} />
+        <Dashboard query={query} key={view === "Compare" ? view : view + days} view={view} selected={selected} wider={link(view, 90)} />
       )}
     </div>
   );
 }
 
-async function Dashboard({ query, view, days, wider }: { query: Query; view: string; days: number; wider: string }) {
+async function Dashboard({ query, view, selected, wider }: {
+  query: Query; view: string; selected: NonNullable<ReturnType<typeof range>>; wider: string;
+}) {
+  const { days, dates, now, bounds, fixed } = selected;
   const overview = view === "Overview";
   const costs = view === "Costs";
-  const now = new Date().toISOString();
   if (view === "Compare") {
     const agents = await getAgentMetrics(days);
     const agentId = query.mode === "versions" ? query.agent || agents[0]?.agent_id || "" : undefined;
@@ -73,12 +91,14 @@ async function Dashboard({ query, view, days, wider }: { query: Query; view: str
       initialA={query.a} initialB={query.b} />;
   }
   const [trends, ops, history, report] = await Promise.all([
-    overview ? getTrends(days) : null,
-    getOps(days).catch(() => null),
-    getVersionHistory(days).catch(() => null),
-    costs ? getCosts(days).catch(() => null) : null,
+    overview ? getTrends(days, bounds) : null,
+    getOps(days, bounds).catch(() => null),
+    getVersionHistory(days, bounds).catch(() => null),
+    costs ? getCosts(days, bounds).catch(() => null) : null,
   ]);
-  const dates = calendar(now, days);
+  if (query.project && history?.project_id !== query.project) return (
+    <p role="alert" className="card p-5 text-sm">This view needs its original workspace. Check the active workspace and reload.</p>
+  );
   const hasData = trends ? trends.summary.total_traces > 0 : !!ops?.summary.traces;
   return (
     <>
@@ -87,8 +107,8 @@ async function Dashboard({ query, view, days, wider }: { query: Query; view: str
       ) : <p role="status" className="text-sm text-warn">Spend breakdown and budget couldn’t load. Refresh to try again.</p>)}
       {!ops && <p role="status" className="text-sm text-warn">Performance and usage data couldn’t load. Refresh to try again.</p>}
       {hasData ? (
-        <Explorer key={history?.project_id ?? now} history={history} dates={dates} now={now} days={days} trends={trends} ops={ops} costs={costs} />
-      ) : (trends || ops) && <NoTraces days={days} wider={wider} />}
+        <Explorer query={query} key={JSON.stringify([history?.project_id, query])} history={history} dates={dates} now={now} days={days} trends={trends} ops={ops} costs={costs} />
+      ) : (trends || ops) && <><SavedViews history={history} /><NoTraces days={days} fixed={fixed} wider={wider} /></>}
       {trends && (
         <div className="grid gap-5 lg:grid-cols-[1.25fr_1fr]">
           <GateSummary trends={trends} dates={dates} />
@@ -100,12 +120,12 @@ async function Dashboard({ query, view, days, wider }: { query: Query; view: str
         <section className="card pt-4"><ModelPrices key={report.project_id} costs={report} /></section>
       )}
       {report && report.application.calls > 0 && <Breakdown ops={ops} costs={report} />}
-      {costs && <EvalCostPanel days={days} evaluation={report?.evaluation} />}
+      {costs && <EvalCostPanel days={days} period={bounds} evaluation={report?.evaluation} />}
     </>
   );
 }
 
-function NoTraces({ days, wider }: { days: number; wider: string }) {
+function NoTraces({ days, wider, fixed }: { days: number; wider: string; fixed: boolean }) {
   return (
     <section className="card relative isolate overflow-hidden px-6 py-9 sm:px-10 sm:py-16">
       <svg aria-hidden="true" viewBox="0 0 600 300" preserveAspectRatio="xMaxYMid slice"
@@ -122,7 +142,7 @@ function NoTraces({ days, wider }: { days: number; wider: string }) {
             d={`M0 150 C160 150 190 ${268 - i * 4} 290 ${150 + i * 2} S410 ${-70 + i * 10} 505 ${105 + i * 4} Q555 ${185 + i * 2} 620 150`} />
         ))}
       </svg>
-      <h2 className="font-display text-xl font-semibold tracking-tight sm:text-2xl">No traces in the last {days} days</h2>
+      <h2 className="font-display text-xl font-semibold tracking-tight sm:text-2xl">No traces in {fixed ? "this date range" : `the last ${days} days`}</h2>
       <p className="mt-2 max-w-sm text-sm leading-6 text-fg-muted">
         {days < 90 ? "Try a longer range or connect your agent to see volume, failure rates and latency." : "Connect your agent or check the workspace receiving your traces."}
       </p>

@@ -477,8 +477,8 @@ export type EvaluatorCostPayload = {
   };
 };
 
-export async function getEvaluatorCost(days = 30): Promise<EvaluatorCostPayload> {
-  return getJson<EvaluatorCostPayload>(`/api/evaluators/cost?days=${days}`);
+export async function getEvaluatorCost(days = 30, period = ""): Promise<EvaluatorCostPayload> {
+  return getJson<EvaluatorCostPayload>(`/api/evaluators/cost?days=${days}${period ? "&" + period : ""}`);
 }
 
 export type ClusterMember = {
@@ -627,8 +627,8 @@ export type Trends = {
   };
 };
 
-export async function getTrends(days = 14): Promise<Trends> {
-  return getJson<Trends>(`/api/trends?days=${days}`);
+export async function getTrends(days = 14, period = ""): Promise<Trends> {
+  return getJson<Trends>(`/api/trends?days=${days}${period ? "&" + period : ""}`);
 }
 
 /** Latency / throughput / cost roll-up. Durations are milliseconds; `cost` comes from OTLP
@@ -657,8 +657,8 @@ export type Ops = {
   slowest: { name: string; type: string; calls: number; p50: number; p95: number; max: number; errors: number }[];
 };
 
-export async function getOps(days = 14): Promise<Ops> {
-  return getJson<Ops>(`/api/ops?days=${days}`);
+export async function getOps(days = 14, period = ""): Promise<Ops> {
+  return getJson<Ops>(`/api/ops?days=${days}${period ? "&" + period : ""}`);
 }
 
 export type SharedSession = {

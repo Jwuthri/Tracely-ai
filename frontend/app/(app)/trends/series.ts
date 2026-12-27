@@ -9,8 +9,8 @@ export const percent = (n: number) => n > 0 && n < .01 ? "<0.01%" : count(Number
 
 // Compare the same weekday, and only if both UTC buckets are complete.
 // Rates already carry percentage units, so their change is in percentage points.
-export function weeklyChange(metric: Metric, i: number) {
-  if (i <= 7 || i >= metric.values.length - 1) return null;
+export function weeklyChange(metric: Metric, i: number, partial?: boolean[]) {
+  if (i < 7 || (partial ? partial[i] || partial[i - 7] : i === 7 || i === metric.values.length - 1)) return null;
   const current = metric.values[i], previous = metric.values[i - 7];
   if (current === null || previous === null) return null;
   const rate = metric.format === percent;
@@ -29,16 +29,16 @@ export function calendar(now: string, days: number) {
     new Date(end - (days - i) * day).toISOString().slice(0, 10));
 }
 
-export function traceWindow(now: string, days: number, date?: string) {
+export function traceWindow(now: string, days: number, date?: string, since?: string) {
   const end = Date.parse(now);
-  const start = end - days * day;
+  const start = since ? Date.parse(since) : end - days * day;
   const from = date ? Math.max(start, Date.parse(date)) : start;
   const to = date ? Math.min(end, Date.parse(date) + day) : end;
   return { from: new Date(from).toISOString(), to: new Date(to).toISOString() };
 }
 
-export function tracesLink(now: string, days: number, date?: string, failing = false) {
-  const query = new URLSearchParams(traceWindow(now, days, date));
+export function tracesLink(now: string, days: number, date?: string, failing = false, since?: string) {
+  const query = new URLSearchParams(traceWindow(now, days, date, since));
   if (failing) query.set("filter", "failing");
   return "/traces?" + query;
 }

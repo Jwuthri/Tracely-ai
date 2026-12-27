@@ -15,6 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tracely.infrastructure.db.models import Project
 from starlette.concurrency import run_in_threadpool
 
+from tracely.api import trend_library
+from tracely.api.trend_window import bounds
 from tracely.api.advisory import advisory_score_names
 from tracely.api.auth import get_principal, get_project_id, require_role
 from tracely.auth import Principal
@@ -27,6 +29,7 @@ from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
 
 router = APIRouter(prefix="/api")
+router.post("/trends/library")(trend_library.update)
 
 
 @router.get("/onboarding/milestones")
@@ -42,23 +45,30 @@ async def onboarding_milestones(project_id: str = Depends(get_project_id)) -> di
 
 
 @router.get("/ops")
-async def ops(days: int = 14, project_id: str = Depends(get_project_id)) -> dict:
+async def ops(
+    days: int = 14, project_id: str = Depends(get_project_id),
+    start: datetime | None = None, end: datetime | None = None,
+) -> dict:
     """Latency / throughput / cost roll-up (the observability panel on Trends)."""
-    return await async_reader.ops_metrics(project_id, max(1, min(days, 90)))
+    return await async_reader.ops_metrics(project_id, max(1, min(days, 90)), **bounds(start, end))
 
 
 @router.get("/trends")
-async def trends(days: int = 14, project_id: str = Depends(get_project_id)) -> dict:
+async def trends(
+    days: int = 14, project_id: str = Depends(get_project_id),
+    start: datetime | None = None, end: datetime | None = None,
+) -> dict:
     days = max(1, min(days, 90))
+    span = bounds(start, end)
     advisory = await advisory_score_names(project_id)
-    daily = await async_reader.daily_trace_failures(project_id, days, advisory)
+    daily = await async_reader.daily_trace_failures(project_id, days, advisory, **span)
     total_traces, total_failures = await async_reader.trace_failure_totals(
-        project_id, days, advisory
+        project_id, days, advisory, **span
     )
 
     def registry():
         with SyncSessionLocal() as s:
-            return repo.gate_cluster_trends(s, project_id, days)
+            return repo.gate_cluster_trends(s, project_id, days, **span)
 
     rollups = await run_in_threadpool(registry)
     return {
@@ -90,12 +100,25 @@ async def compare_agents(days: int = 14, project_id: str = Depends(get_project_i
 
 
 @router.get("/trends/versions")
-async def trend_versions(days: int = 14, project_id: str = Depends(get_project_id)) -> dict:
+async def versions_with_library(
+    days: int = 14, principal: Principal = Depends(get_principal),
+    start: datetime | None = None, end: datetime | None = None,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    result = await trend_versions(days, principal.project_id, **bounds(start, end))
+    if principal.role:
+        project = await session.get(Project, principal.project_id)
+        if project:
+            result["library"] = trend_library.visible(project.trend_library, principal)
+    return result
+
+
+async def trend_versions(days: int, project_id: str, window=None) -> dict:
     """Version registration time is an observation, never a confirmed rollout time."""
 
     def registry():
         with SyncSessionLocal() as s:
-            return repo.recent_agent_versions(s, project_id, max(1, min(days, 90)))
+            return repo.recent_agent_versions(s, project_id, max(1, min(days, 90)), window=window)
 
     rows = await run_in_threadpool(registry)
     return {"project_id": project_id, "versions": rows}
@@ -134,7 +157,7 @@ async def compare_versions(
 @router.get("/trends/costs")
 async def cost_report(
     response: Response,
-    days: int = 14,
+    days: int = 14, start: datetime | None = None, end: datetime | None = None,
     principal: Principal = Depends(get_principal),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
@@ -142,6 +165,7 @@ async def cost_report(
     project_id = principal.project_id
     days = max(1, min(days, 90))
     now = datetime.now(UTC)
+    selected = bounds(start, end).get("window")
     month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
     def registry(s):
@@ -154,9 +178,9 @@ async def cost_report(
 
     budget, names, rates, advisory = await session.run_sync(registry)
     await session.close()
-    since = now - timedelta(days=days)
-    app, judges = await spending.usage(project_id, since, month, now)
-    outcomes = await efficiency.report(project_id, since, now, advisory, names) if app else None
+    since, until = selected or (now - timedelta(days=days), now)
+    app, judges = await spending.usage(project_id, since, month, now, **({"until": until} if selected else {}))
+    outcomes = await efficiency.report(project_id, since, until, advisory, names) if app else None
 
     def price():
         with provider.use_project_key(project_id):
@@ -167,6 +191,7 @@ async def cost_report(
         "can_edit": principal.role in ("OWNER", "ADMIN"),
         "efficiency": outcomes,
         "model_rates": rates if principal.role in ("OWNER", "ADMIN") else {},
+        "elapsed_days": (until - since).total_seconds() / 86400,
         "days": days,
         **await run_in_threadpool(price),
     }

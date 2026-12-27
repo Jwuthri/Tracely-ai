@@ -7,7 +7,11 @@ import { Cards } from "../../components/Cards";
 
 # Using the app
 
-Open **Overview** for today's activity. The chart links each UTC day to its traces. **What changed** compares the last two complete days so today's partial count never looks like a drop. Under **Investigate**, open a blocking CI run or a recurring failure to see the evidence.
+Open **Overview** to decide what needs attention. Start with a blocking CI gate or critical issue, then triage incidents, check regressions and investigate unusual changes. Overview considers the top three open issues and incidents from each inbox, the latest gate and anomalies from the last three complete UTC days. Select **More to review** to see the rest of the shortlist.
+
+On your next visit, Overview compares open incident and issue counts and the latest gate status with your previous visit in this browser. Each account and workspace has a separate history. These are net changes, so a closed issue and a new issue can cancel each other out.
+
+Expand **Trace activity** to see daily volume, open the traces for a day and compare the last two complete days. Today’s partial count stays separate.
 
 New here? Choose **Setup** to connect an agent, open your first live trace and investigate a failure. **Explore demo** opens a separate, read-only sample workspace. You can inspect the tool calls without sending traces or adding data to your project.
 
@@ -28,6 +32,7 @@ Prefer to watch? [The video walkthroughs](/tour/index.html) follow a refund acro
 <Cards items={[
   ["Trends", "/product/trends", "Is it getting better? Failures, latency, tokens and cost."],
   ["Traces", "/product/traces", "What did the agent do, step by step?"],
+  ["Incidents", "/product/alerts#incident-inbox", "Which alerts need a response?"],
   ["Issues", "/product/clusters", "What kinds of failure do we have?"],
   ["Evaluators", "/product/evaluators", "What counts as a failure?"],
   ["Regression cases", "/product/cases", "Which failures must never return?"],

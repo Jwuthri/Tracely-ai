@@ -11,6 +11,7 @@ Pure HTTP shaping — all Postgres access lives in `infrastructure.db.repositori
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -18,6 +19,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import USER_ROLES, get_principal, get_project_id, require_user
+from tracely.api.trend_window import bounds
 from tracely.auth import Principal
 from tracely.domain.evaluation import conditions, decision
 from tracely.domain.evaluation.evaluators import TEMPLATES
@@ -328,7 +330,8 @@ async def list_judge_models(project_id: str = Depends(get_project_id)) -> dict:
 
 @router.get("/evaluators/cost")
 async def evaluator_cost(
-    days: int = 30, project_id: str = Depends(get_project_id)
+    days: int = 30, project_id: str = Depends(get_project_id),
+    start: datetime | None = None, end: datetime | None = None,
 ) -> dict:
     """Per-evaluator LLM-judge cost over the last `days`: token counts + USD cents (priced from
     OpenRouter when reachable, else a static fallback table — see `provider.model_pricing`).
@@ -339,8 +342,9 @@ async def evaluator_cost(
     cost_usd_cents, model}}, summary: {days, traces_in_window, total_runs, total_input_tokens,
     total_output_tokens, total_cost_usd_cents}}`."""
     days = max(1, min(int(days), 365))
-    by_model = await async_reader.evaluator_cost(project_id, days)
-    traces = await async_reader.traces_in_window(project_id, days)
+    period = bounds(start, end)
+    by_model = await async_reader.evaluator_cost(project_id, days, **period)
+    traces = await async_reader.traces_in_window(project_id, days, **period)
 
     usage = ("runs", "input_tokens", "output_tokens", "total_tokens")
     evaluators: dict[str, dict] = {}
@@ -602,3 +606,81 @@ def _retract_scores(project_id: str, score_name: str) -> None:
         import structlog
 
         structlog.get_logger().warning("evaluator_score_retract_failed", name=score_name, error=str(exc))
+
+
+class PlaygroundRequest(BaseModel):
+    evaluator_id: str = Field(default="", max_length=80)
+    kind: str = "llm_judge"
+    level: str = "AGENT_RUN"
+    config: dict[str, Any]
+    limit: int = Field(default=3, ge=1, le=5)
+    # An empty sample always means estimate. Running requires an explicit, matching estimate.
+    sample: str = Field(default="", max_length=64)
+    trace_ids: list[str] = Field(default_factory=list, max_length=5)
+
+
+@router.post("/evaluators/playground")
+async def evaluator_playground(
+    body: PlaygroundRequest, principal: Principal = Depends(require_user)
+) -> dict:
+    """Estimate or test a draft. No score, recording, alert, or evaluator is created."""
+    from tracely.services.evaluator_playground import compare
+
+    pid = principal.project_id
+    if body.kind not in VALID_KINDS or body.level not in VALID_LEVELS:
+        raise HTTPException(400, "Unknown evaluator kind or level.")
+    config = _with_condition_deps(_stamp_advanced(repo._flat_config(body.config)))
+    _validate_evaluator(body.kind, body.level, config)
+    if str(config.get("execution_mode", "")).lower() == "sequential":
+        raise HTTPException(400, "The playground supports independent batch grades only.")
+    if body.kind == "llm_judge" and not decision.is_decision_output(config.get("output_type", "score")):
+        if not str(config.get("prompt") or "").strip():
+            raise HTTPException(400, "Write a prompt before estimating this draft.")
+
+    conversation = body.level == "CONVERSATION"
+    candidates = await async_reader.agent_trace_ids(pid, "", limit=100)
+    if body.sample:
+        by_id = {c["trace_id"]: c for c in candidates}
+        if not body.trace_ids or any(t not in by_id for t in body.trace_ids):
+            raise HTTPException(409, "The sample changed. Estimate again.")
+        candidates = [by_id[t] for t in body.trace_ids]
+    address = "thread" if conversation else "trace_id"
+    distinct = {}
+    for c in candidates:
+        distinct.setdefault(c[address], c)
+    items = list(distinct.values())[:body.limit]
+
+    def lookup():
+        with SyncSessionLocal() as s:
+            name = ""
+            if body.evaluator_id:
+                current = repo.evaluator_get(s, pid, body.evaluator_id)
+                if not current or current.kind != body.kind:
+                    raise HTTPException(404, "Evaluator not found in this workspace.")
+                name = current.score_name
+            _check_dependencies(s, pid, body.kind, body.level, config, name)
+            labels = {}
+            if name:
+                for item in items:
+                    for label in repo.score_annotations_for_trace(
+                        s, pid, trace_id="" if conversation else item["trace_id"],
+                        session_id=item["thread"] if conversation else "",
+                        labeled_by=principal.user_id or "default",
+                    ):
+                        if label.score_name == name and label.evaluation_level == body.level:
+                            key = (label.trace_id, label.session_id, label.observation_id)
+                            labels[key] = label.human_verdict
+            return name, labels
+
+    name, labels = await run_in_threadpool(lookup)
+    reader = async_reader.conversation_scores_by_thread if conversation else async_reader.scores_by_trace
+    scores = await reader(pid, [item[address] for item in items])
+    try:
+        result = await run_in_threadpool(
+            compare, pid, body.kind, body.level, config, name, items, scores, labels, body.sample,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    if result is None:
+        raise HTTPException(409, "Workspace, sample, draft or pricing changed. Estimate again.")
+    return result

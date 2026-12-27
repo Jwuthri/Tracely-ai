@@ -11,7 +11,13 @@ Trends shows whether your agents are getting better, and which day to look at wh
 
 ![Trends overview](/screenshots/trends.png)
 
-Choose 7, 14, 30 or 90 days. The link keeps your view and range, so you can share it.
+Choose 7, 14, 30 or 90 days for a rolling range. In **Overview**, **Performance** and **Costs**, choose **Custom** to select 1 to 90 UTC dates, including both the start and end dates. Today's data runs up to the time the chart loaded.
+
+## Save or share a view
+
+- Select **Copy link** on a chart to send a teammate the exact time window, metric, selected day, comparison date and breakdown. The recipient needs access to the same workspace. Opening the link queries the data again, so late traces can change the numbers.
+- Open **Saved views**, give the view a name and select **Save**. A rolling range keeps moving until you select a day. Investigations, custom dates and views opened from a fixed link retain their original UTC window.
+- Anyone in the workspace can open or add a saved view. The author, workspace owners and admins can remove it. Removing a view leaves the underlying traces intact.
 
 ## Overview
 
@@ -21,13 +27,13 @@ Select **Traces**, **Failure rate**, **p95 latency** or **Tokens** to change the
 - Select a day, then **View traces** to see what ran.
 - **Show table** lists the daily values, and **CSV** downloads them.
 
-A gap in a line means there was nothing to measure. Days are in UTC, and the first and last are partial.
+A gap in a line means there was nothing to measure. The chart marks partial UTC dates at the edges of a rolling range.
 
 **CI gates** shows how many runs passed. **Workspace** counts open issues and tests, and the average time from a failure to its regression test.
 
 ## Investigate a change
 
-Select a day on the chart, open a flagged anomaly or choose **Investigate** in the daily table. **What changed** compares the selected UTC hours with the same hours one day earlier. For example, at noon UTC, today's comparison covers midnight through noon on each day. This comparison is separate from the weekly tooltip and the longer anomaly baseline.
+Select a day on the chart, open a flagged anomaly or choose **Investigate** in the daily table. **What changed** compares the selected UTC hours with the same hours one day earlier by default. Use **Compare with** to choose any of the preceding 90 dates, even outside the chart. For example, at noon UTC, today's comparison covers midnight through noon on each day. This comparison is separate from the weekly tooltip and the longer anomaly baseline.
 
 Switch between **Agent**, **Model** and **Version** to see which groups moved with the overall metric. Each view counts every trace once. The agent is the root agent. A trace with multiple recorded models goes into **Multiple models**, and a trace without exactly one version for its root agent goes into **No unique version**.
 
@@ -60,7 +66,7 @@ Quiet days may not be checked at all, and a 7-day range has little history to co
 Diamonds mark the days a version first appeared or someone added a note. Open **Deployments** to go through them.
 
 - **First registered** is added when Tracely first sees a version, which you send with `tracely.agent("planner", version="v3")`. If traces arrive late, so does the marker.
-- **Manual** notes are yours. Select a day, type a label and choose **Add note**. They're saved in this browser only and aren't part of shared links.
+- **Manual** notes are yours. Select a day, type a label and choose **Add note**. New notes appear for everyone in the workspace. The author, owners and admins can remove them. Older notes marked **This browser** stay private on this device. If workspace storage is unavailable, check the message above the form before adding a note.
 
 A marker near an anomaly is a lead, not proof. Check the traces.
 
@@ -99,6 +105,14 @@ The monthly summary always uses the current calendar month in UTC. It combines a
 Workspace owners and admins can select **Set budget** to enter a monthly amount in USD. Everyone in the workspace sees a warning here at 80% of the budget, when the projection exceeds it, or when spending reaches the limit. Use **Edit budget** to change or remove the amount. Spending continues even after the budget is reached.
 
 To receive notifications, select **Create budget alert** and connect a Slack or email step in the [alert editor](/product/alerts). The worker checks the budget hourly. It sends each warning at most once per workspace budget each UTC month and combines thresholds crossed together into one message. Changing the budget amount resets these warnings. A test uses a sample budget and leaves the live thresholds alone.
+
+### Cost opportunities
+
+Expand **Cost opportunities** to find unpriced calls and see what to fix. Each excluded call counts once, under missing model ID, missing token usage or missing stored price. A missing price describes the data recorded at ingestion. A model may have a known price today.
+
+Enter alternative input and output rates in USD per million tokens to estimate a model switch. Only priced calls with a token breakdown qualify. The estimate holds usage constant and does not change prices, billing or stored data.
+
+The ranked scenarios show the effect of trimming tokens by 20%, halving spend on possible retries, or using the alternative rates. Token estimates assume proportional pricing. With at least 24 hours of data in the selected window, projections assume the same daily traffic for 30 days. Scenarios can overlap, so compare them individually. Check output quality and inspect repeated calls before making a change.
 
 ### Cost per successful conversation
 

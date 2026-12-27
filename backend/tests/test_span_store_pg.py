@@ -658,3 +658,27 @@ async def test_cost_efficiency_requires_full_price_and_decisive_grades(store, mo
     assert result["per_success"] == 3
     assert (result["retry_calls"], result["retry_usd"]) == (1, 2)
     assert result["retries"][0]["retry_trace"] == "one"
+
+
+async def test_custom_trend_bounds_include_only_traces_starting_within_range(store, monkeypatch):
+    from tracely.infrastructure import spans
+    from tracely.infrastructure.spans import reads, spending, writer
+
+    monkeypatch.setattr(spans, "POSTGRES", True)
+    start = NOW - timedelta(days=20)
+    end = start + timedelta(days=2)
+    writer.insert_events([
+        _span(str(i), "root", model_id="m", project_id="range", start_time=ts,
+              usage_details={"input": 20}, cost_details={"reported": .01})
+        for i, ts in enumerate((start - timedelta(seconds=1), start, end, NOW))
+    ])
+    window = (start, end)
+    assert (await reads.ops_metrics("range", 2, window=window))["summary"]["traces"] == 1
+    assert (await reads.daily_trace_failures("range", 2, window=window))[0]["traces"] == 1
+    assert await reads.trace_failure_totals("range", 2, window=window) == (1, 0)
+    assert await reads.traces_in_window("range", 2, window=window) == 1
+    assert await reads.evaluator_cost("range", 2, window=window) == []
+    rows, _ = await spending.usage("range", start, NOW - timedelta(days=1),
+                                   NOW + timedelta(seconds=1), until=end)
+    assert sum(r["calls"] for r in rows if r["selected"]) == 1
+    assert sum(r["calls"] for r in rows if r["monthly"]) == 1
