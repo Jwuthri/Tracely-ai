@@ -47,6 +47,14 @@ async def test_lab(client, make_workspace, audits, monkeypatch):
     url = f"/api/audit-rollouts/{rid}/remediation-lab"
     assert (await client.get(url, headers=_bearer("tk_ci"))).status_code == 403
     monkeypatch.setattr(provider, "model_pricing", lambda m: (1, 1))
+    with audits.session() as s:
+        source = s.get(AuditRun, oid)
+        config = source.config
+        source.config = {**config, "judge_models": []}
+        s.commit()
+        assert (await client.get(url, headers=headers)).status_code == 409
+        source.config = config
+        s.commit()
     preview = (await client.get(url, headers=headers)).json()
     assert preview["prompt"] == "Ask first."
     assert preview["scenarios"] == 1
