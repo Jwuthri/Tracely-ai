@@ -191,11 +191,15 @@ export function Explorer({ history = null, dates, now, days, trends, ops, costs,
   const rolling = !since && !selectedDate && !query.asof;
   const saved = selectionHref(selection, !rolling);
   const snapshot = selectionHref(selection, true);
+  // A plain dashboard follows the workspace switcher. Shared links, saved
+  // views and open investigations stay pinned to the original workspace.
+  const address = query.project || selectedDate ? saved
+    : selectionHref({ ...selection, project: undefined }, !rolling);
   useEffect(() => {
-    if (location.pathname === "/trends" && history?.project_id && location.pathname + location.search !== saved) {
-      window.history.replaceState(null, "", saved);
+    if (location.pathname === "/trends" && history?.project_id && location.pathname + location.search !== address) {
+      window.history.replaceState(null, "", address);
     }
-  }, [saved, history?.project_id]);
+  }, [address, history?.project_id]);
   const href = (date?: string) => tracesLink(now, days, date, metric.failing, since);
   const columns = series.flatMap(m => m.counts ? [m, { ...m.counts, format: count }] : [m]);
   const csv = [

@@ -162,3 +162,20 @@ it("keeps unsaved workspace notes editable on conflict without storing them loca
   expect(screen.getByLabelText("Deployment label")).toHaveValue("Draft");
   expect(localStorage.getItem("tracely:deployments:proj")).toBeNull();
 });
+
+it("keeps ordinary dashboards switchable while pinning selected investigations", () => {
+  const original = location.href;
+  try {
+    window.history.replaceState(null, "", "/trends");
+    render(<Explorer {...props} history={history} />);
+    const params = () => new URLSearchParams(location.search);
+    expect(params().has("project")).toBe(false);
+    fireEvent.keyDown(screen.getByRole("slider"), { key: "End" });
+    expect(params().get("project")).toBe("proj");
+    expect(params().get("day")).toBe(dates[14]);
+    fireEvent.click(screen.getByRole("button", { name: "Close investigation" }));
+    expect(params().has("project")).toBe(false);
+  } finally {
+    window.history.replaceState(null, "", original);
+  }
+});

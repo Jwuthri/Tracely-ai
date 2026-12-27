@@ -97,7 +97,9 @@ async function Dashboard({ query, view, selected, wider }: {
     costs ? getCosts(days, bounds).catch(() => null) : null,
   ]);
   if (query.project && history?.project_id !== query.project) return (
-    <p role="alert" className="card p-5 text-sm">This view needs its original workspace. Check the active workspace and reload.</p>
+    <p role="alert" className="card p-5 text-sm">This view needs its original workspace. Switch back or{" "}
+      <Link className="text-signal hover:underline" href={`/trends?view=${view.toLowerCase()}`}>open Trends for the current workspace</Link>.
+    </p>
   );
   const hasData = trends ? trends.summary.total_traces > 0 : !!ops?.summary.traces;
   return (
