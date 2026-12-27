@@ -34,6 +34,7 @@ from tracely.infrastructure.db.models import (
     CaseReplay,
     ClusterMember,
     ConversationAgent,
+    CostRecovery,
     EvalChainProgress,
     EvaluationCase,
     EvaluationSuite,
@@ -2054,6 +2055,7 @@ def project_data_delete(s: Session, project_id: str) -> dict[str, int]:
         incident=None, last_fired_at=None, last_fired_summary="", last_evaluated_at=None,
     ))
     wipe("incidents", delete(Incident).where(Incident.project_id == project_id))
+    wipe("cost_recoveries", delete(CostRecovery).where(CostRecovery.project_id == project_id))
     # children first — plain FKs, no ON DELETE CASCADE in the schema
     if gate_ids:
         wipe("gate_cases", delete(GateCase).where(GateCase.gate_run_id.in_(gate_ids)))
