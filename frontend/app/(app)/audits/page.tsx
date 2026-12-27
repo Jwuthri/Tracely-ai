@@ -1,8 +1,12 @@
 import { AuditsManager } from "@/app/components/AuditsManager";
-import { getAgents, getAuditCatalog, getAudits } from "@/app/lib/api";
+import { getJson, getAgents, getAuditCatalog, getAudits } from "@/app/lib/api";
+
+import type { AuditReport } from "@/app/components/AuditIntelligence";
 
 export default async function AuditsPage() {
-  const [audits, catalog, agents] = await Promise.all([getAudits(), getAuditCatalog(), getAgents()]);
+  const [audits, catalog, agents, report] = await Promise.all([getAudits(), getAuditCatalog(), getAgents(),
+    getJson<AuditReport>("/api/audit-intelligence").catch(() => null),
+  ]);
 
-  return <AuditsManager initial={audits} catalog={catalog} agents={agents} />;
+  return <AuditsManager initial={audits} report={report} catalog={catalog} agents={agents} />;
 }

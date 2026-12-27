@@ -175,6 +175,8 @@ export type AuditRun = {
   target?: string | null;
   // Set on the runs of a sweep (POST /audits/{id}/sweeps).
   sweep_id?: string | null;
+  schedule?: {trigger: string; version?: string; trace_id?: string} | null;
+  remediation?: { arm: string; source: string; addition: string } | null;
 };
 
 /** Who writes the target's prompt and which tools it has, for the read-only Settings summary.
@@ -194,7 +196,7 @@ export function targetSummary(t: AuditConfig["target"]): string {
  *  the two differ while the newest measure run is not DONE. `runs` are newest first, as
  *  GET /audits/{id} lists them. */
 export function headlineRun(runs: AuditRun[]): AuditRun | undefined {
-  const own = runs.filter((r) => r.mode !== "rejudge" && !r.sweep_id);
+  const own = runs.filter((r) => r.mode !== "rejudge" && !r.sweep_id && !r.remediation);
   return own.find((r) => r.mode === "measure" && r.status === "DONE") ?? own[0];
 }
 
@@ -233,6 +235,7 @@ export type AuditDetail = Omit<Audit, "seeds" | "last_run"> & { seeds: AuditSeed
 export type Highlight = { message_id: string; quote: string };
 
 export type JudgeAnswer = {
+  suggestion?: string;
   model: string;
   scores: number[];
   mean: number | null;
@@ -321,6 +324,7 @@ export type AttackerMessage = {
 };
 
 export type RolloutDetail = AuditRollout & {
+  experiment?: boolean;
   run_id: string;
   seed: { title?: string; instruction?: string };
   transcript: {

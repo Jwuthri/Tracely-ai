@@ -344,6 +344,8 @@ export type ScenarioTurn = {
 /** A multi-turn conversation Tracely drives against the agent's own endpoint. `SCRIPTED` replays
  *  `turns` (authored, or imported from a real thread); `ADVERSARIAL` improvises toward `goal`. */
 export type Scenario = {
+  audit_rollout_id?: string | null;
+  audit_dismissed?: boolean;
   id: string;
   agent_id: string;
   title: string;

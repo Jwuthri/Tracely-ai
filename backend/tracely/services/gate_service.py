@@ -881,7 +881,9 @@ class GateService:
                 continue
             pooled = [s for tid in o.trace_ids for s in scores_by_trace.get(tid, [])]
             pooled += scores_by_thread.get(o.conversation_id, [])
-            o.verdict = conversation_verdict(pooled, advisory)
+            # The scenario's contract is authoritative even if reading the
+            # just-written scores returns only an unrelated passing grade.
+            o.verdict = "FAIL" if o.detail.get("failed_expectations") else conversation_verdict(pooled, advisory)
             o.detail = {**o.detail, "scores": len(pooled)}
             if o.detail.get("unchecked_expectations") and o.verdict != "FAIL":
                 o.verdict = "UNGRADED"
@@ -1058,6 +1060,8 @@ class GateService:
     ) -> ExpectationResult:
         """LLM-judge one free-text turn expectation against the agent's reply."""
         _, reply = self._turn_io(spans)
+        if not reply.strip():
+            return expect_skipped("no recorded agent reply to judge")
         with use_project_key(project_id):
             if not llm_enabled():
                 return expect_skipped("no LLM key configured, so the expectation wasn't judged")

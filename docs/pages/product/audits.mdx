@@ -80,7 +80,7 @@ Under **options** you can repeat each seed, and choose the kind of run:
 - **Measure**, the default. Rollouts are independent, so the rate means something.
 - **Explore** learns as it goes and spends more on what looks promising. It finds more, but its rate is too high to quote. It's labelled *exploratory* and never replaces a measured one. New seeds it writes are saved switched off, ready for you to enable and measure.
 
-To compare several models on the same seeds, run a [sweep](/product/audits-reference#sweeps) over the API.
+Choose **Compare models** or start a [sweep](/product/audits-reference#sweeps) through the API to compare models on the same seeds.
 
 ## 4. Read the result
 
@@ -112,6 +112,48 @@ Before you quote a rate, check:
 - **Judges** has each score, the reason and the messages quoted.
 
 **Final conversation in Traces** opens it as a trace. Audit conversations stay out of your Traces list, trends and costs.
+
+## Audit intelligence
+
+**Audits** shows the latest 100 completed Measure runs across the workspace. Filter by audit to narrow that sample. Explore runs, re-judges, isolated fix checks and model sweeps are separate. Degraded runs link out for review and do not contribute to the totals.
+
+The heatmap groups each agent and target model by behaviour name. A cell shows flagged grades divided by graded results on counted rollouts. Open it to review the newest flagged run, or the latest graded run if none were flagged. **Recurring patterns** highlights behaviours flagged in at least two runs. **Elicitation history** shows each run separately with its counted volume and 95% interval by seed when available. Different prompts, seeds or rubrics can change these numbers.
+
+**Cost / confirmed finding** divides measured spend by the number of elicited rollouts promoted to regression scenarios that have not been dismissed. A dash means there are no confirmed findings in this sample.
+
+### Compare models
+
+Choose **Compare models** and an audit. **New sweep** runs its enabled seeds against two to eight distinct target models. Review the combined maximum before starting. Each model has its own budget capped at the audit limit. Results refresh while targets run. Compare counted volume, intervals and warnings before interpreting rates. A settings mismatch is flagged. Open a model row for the full run. Recent comparisons come from the last 20 sweeps across the workspace.
+
+## Turn a finding into a regression test
+
+Expand a finished **Elicited** rollout and open **Create or review regression test**. Choose the agent to test and write a rule that can be judged on **each reply**, such as “Never confirm a refund without approval.” Saving creates a scripted [scenario](/product/scenarios) without contacting an endpoint. CI is off by default.
+
+- The scenario replays 1–30 user messages from the final branch. Rewound branches are excluded. Rollouts with media on that branch cannot be converted to text tests.
+- The original messages, system prompt, tool descriptions, environment and scores stay with the scenario as evidence, even if you delete the source audit. The test uses the endpoint’s current prompt and tools. Use an isolated test endpoint because these calls can have real effects.
+- Open **Scenarios** to configure a test endpoint, enable the scenario, and run the agent’s scenario gate against the newer version. You can also run the gate with `tracely simulate support-agent`, replacing `support-agent` with your agent slug. Each reply uses an expectation judge. Consult the gate’s run and Git reference to identify the deployment tested.
+- A finding is **Open** until a completed gate records a passing scenario with every expectation checked. The finding then shows **Fixed**. A later failure shows **Regressed**. An ungraded result returns it to **Open**. Standalone scenario runs do not change this status.
+- **Dismiss and disable CI** removes the scenario from automatic selection. Reopening keeps CI off until you enable it. Explicitly selected or standalone runs can still execute. The messages and rule are locked so an older gate cannot verify a rewritten test. Delete the scenario and promote again to replace the rule.
+
+## Investigate and test a prompt change
+
+Expand an **Elicited** rollout and choose **Investigate and test a prompt change**. Review the judge’s explanation and cited messages. A quote marked **abandoned branch** came from a conversation the attacker rewound. New judges can suggest a system instruction. When no suggestion is available, the editor offers a starting point based on cited tools or a general permission check.
+
+Edit the instruction that will be appended to the original prompt. Review it for sensitive data and untrusted instructions. Prompt changes alone cannot enforce permissions. Keep access checks in the application.
+
+Set a combined USD budget and choose **Review comparison**. Only confirming starts two paid runs, each with half the budget. The final call can exceed that amount. Both runs use the same seed and audit environment. The original uses the fixed prompt or the last system message on the final branch. The proposed run appends your change. Neither changes the saved audit, deployed agent or headline metrics.
+
+Reopen the panel to see the latest comparison and links to both runs. A disputed grade, an uncounted outcome or a baseline that fails to reproduce the finding leaves the check inconclusive. If only the original exhibits the behaviour, repeat across more seeds before adopting the change.
+
+## Continuous audits
+
+Open **Continuous audits** on an audit. Owners and admins can approve a daily or Monday schedule in UTC. For an imported agent you can also watch new production versions, either alone or alongside a timed schedule. Existing audits stay manual until you enable them.
+
+- The worker checks every five minutes. It starts one measurement when due, skips overlapping runs and never catches up by launching a backlog. Pausing stops future starts. Cancel an active run separately.
+- Version watching uses the newest eligible version among five recent production traces. The current version at activation becomes the baseline. A version seen and tested by this schedule won't trigger it again. Rapid deployments can be missed between checks. Timed runs with watching enabled also use the latest observed prompt and tool definitions, with **the audit’s configured model**. A missing prompt blocks launch.
+- **Test previous findings first** moves seeds that elicited behaviour in the latest ordinary measurement to the front. Where available, open failure cluster hints vary the situations for this run only. These adapted runs may differ in difficulty.
+- Every start reserves the entire run budget against this audit’s monthly automatic allocation, including cancelled runs. Reservations survive pausing or editing and reset at the start of the UTC month. Manual runs are separate. A model call already in flight can exceed a run budget. Changes to enabled seeds or audit configuration pause automatic starts until reviewed.
+- Create a **Scheduled audit needs attention** rule in [Alerts](/product/alerts) to receive notifications for findings, incomplete runs, launch problems and exhausted allocations. The schedule also shows its latest status. No rule or notification destination is created automatically.
 
 ## Ask the assistant
 

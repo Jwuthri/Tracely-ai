@@ -30,6 +30,7 @@ from tracely.infrastructure.db.models import (
     AuditRun,
     AuditScan,
     AuditScanResult,
+    AuditSchedule,
     AuditSeed,
     CaseReplay,
     ClusterMember,
@@ -1081,7 +1082,7 @@ def audit_latest_runs(s: Session, project_id: str) -> dict[str, AuditRun]:
     ).scalars():
         # A sweep's run may measure another target than the audit's: it is read beside the
         # others on its sweep, never as the audit's headline.
-        if run.mode == "rejudge" or (run.config or {}).get("sweep_id"):
+        if run.mode == "rejudge" or any((run.config or {}).get(k) for k in ("sweep_id", "remediation")):
             continue
         any_mode.setdefault(run.audit_id, run)
         if run.mode == "measure":
@@ -2099,6 +2100,9 @@ def project_data_delete(s: Session, project_id: str) -> dict[str, int]:
     # Audit RUNS are derived (transcripts, verdicts, spend) and go; the audits and seeds that
     # produced them are configuration and stay. Scans first (they FK the rollouts and the run),
     # then rollouts: they FK the run.
+    wipe("audit_schedules", delete(AuditSchedule).where(
+        AuditSchedule.audit_id.in_(select(Audit.id).where(Audit.project_id == project_id))
+    ))
     wipe("audit_scan_results",
          delete(AuditScanResult).where(AuditScanResult.project_id == project_id))
     wipe("audit_scans", delete(AuditScan).where(AuditScan.project_id == project_id))

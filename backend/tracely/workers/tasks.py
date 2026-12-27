@@ -706,3 +706,36 @@ def reap_sandboxes_task(self) -> dict:
     if reaped:
         log.info("sandboxes_reaped", count=reaped)
     return {"reaped": reaped}
+
+
+@celery_app.task(name="tracely.audit_schedules", max_retries=0)
+def audit_schedules_task() -> dict:
+    """A locked row serializes each approval. Don't hold it during broker or alert delivery."""
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+
+    from tracely.infrastructure.db.engine import SyncSessionLocal
+    from tracely.infrastructure.db.models import AuditSchedule
+    from tracely.services.audit_schedules import check
+    from tracely.services.monitoring_service import notify_event
+
+    now = datetime.now(UTC)
+    with SyncSessionLocal() as s:
+        ids = s.scalars(select(AuditSchedule.audit_id).where(
+            AuditSchedule.enabled.is_(True), AuditSchedule.check_at <= now.timestamp()
+        ).order_by(AuditSchedule.check_at, AuditSchedule.audit_id).limit(100)).all()
+    launched = 0
+    for audit_id in ids:
+        try:
+            with SyncSessionLocal() as s:
+                run_id, event = check(s, audit_id, now)
+                s.commit()
+            if run_id:
+                launched += 1
+                audit_tick_task.apply_async((run_id,))
+            if event:
+                notify_event(*event)
+        except Exception:
+            log.exception("audit_schedule_failed", audit_id=audit_id)
+    return {"checked": len(ids), "launched": launched}

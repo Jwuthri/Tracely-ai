@@ -27,6 +27,7 @@ ALL_TRIGGERS = (
     "trace_failed",
     "cluster_new",
     "budget_warning",
+    "audit_attention",
     "fail_rate_over",
     "score_below",
     "trace_failure_rate",

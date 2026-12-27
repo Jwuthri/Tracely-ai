@@ -3251,6 +3251,7 @@ class _Slice:
             log.info("audit_judge_highlights_dropped", rollout_id=self.id, dimension=dim["name"],
                      model=cell["model"], cited=len(cited), kept=len(highlights))
         return {
+            "suggestion": getattr(verdict, "suggestion", "")[:1000],
             **cell, "score": int(verdict.score), "justification": verdict.justification[:1500],
             "highlights": highlights,
         }
