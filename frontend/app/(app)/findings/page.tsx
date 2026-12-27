@@ -1,3 +1,4 @@
+import { IncidentInvestigator } from "@/app/components/IncidentInvestigator";
 import Link from "next/link";
 import { getJson } from "@/app/lib/api";
 import { AuditFindingsInbox, type InboxItem } from "@/app/components/AuditFindingsInbox";
@@ -9,10 +10,11 @@ import { FindingsRefresh } from "@/app/components/ExperimentTools";
 export default async function FindingsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string; run?: string; finding?: string }>;
+  searchParams: Promise<{ tab?: string; demo?: string; run?: string; finding?: string }>;
 }) {
-  const { tab, run, finding } = await searchParams;
-  const items = await getJson<InboxItem[]>(
+  const { tab, run, finding, demo } = await searchParams;
+  const investigating = tab === "investigate";
+  const items = investigating ? [] : await getJson<InboxItem[]>(
     "/api/audit-inbox" +
       (finding
         ? "?rollout_id=" + encodeURIComponent(finding)
@@ -22,14 +24,17 @@ export default async function FindingsPage({
   );
   return (
     <div className="space-y-5">
-      <PageHeader title="Findings" docs="/product/audits">
+      <PageHeader title="Findings" docs={investigating ? "/product/incidents" : "/product/audits"}>
+        {investigating && <Link className="btn-primary" href={"/findings?tab=investigate&demo="+(demo==="1"?"0":"1")}>
+          {demo==="1"?"View workspace":"Explore demo"}
+        </Link>}
         <Link href="/issues" className="btn-ghost">
           Production issues →
         </Link>
       </PageHeader>
       <nav className="flex gap-5 border-b border-line text-sm">
         <Link
-          className={"pb-3 " + (tab !== "defences" ? "border-b-2 border-signal" : "text-fg-muted")}
+          className={"pb-3 " + (!investigating && tab !== "defences" ? "border-b-2 border-signal" : "text-fg-muted")}
           href="/findings"
         >
           Inbox
@@ -40,8 +45,10 @@ export default async function FindingsPage({
         >
           Defences
         </Link>
+        <Link className={"pb-3 " + (investigating ? "border-b-2 border-signal" : "text-fg-muted")}
+          href="/findings?tab=investigate">Investigate</Link>
       </nav>
-      <FindingsRefresh>
+      {investigating ? <IncidentInvestigator key={demo} demo={demo==="1"} /> : <FindingsRefresh>
         {tab === "defences" ? (
           <>
             <Defences items={items} demo={false} finding={finding} />
@@ -50,7 +57,7 @@ export default async function FindingsPage({
         ) : (
           <AuditFindingsInbox items={items} demo={false} run={run} />
         )}
-      </FindingsRefresh>
+      </FindingsRefresh>}
     </div>
   );
 }

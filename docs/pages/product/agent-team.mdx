@@ -30,3 +30,19 @@ The simulator checks the original amount on every step. Handoff text cannot gran
 - Each approved run or replay has a fresh budget up to $2 and at most nine decisions including reused steps. Before each provider call the runner checks an estimate based on prompt size, catalog pricing and a 384-token output limit. Unknown prices and insufficient remaining budget stop the run. Estimates can differ from provider bills. Stopping a stream cannot undo an in-flight charge.
 - Select a decision and edit a prompt to try a different response. Approve the new spend and replay from that agent. The server reconstructs simulated state from the earlier choices and checks them against current permissions. If they no longer fit, start again from Support.
 - Decisions stay in the current view and clear when you leave. Replays are interactive experiments using browser-supplied history. They are unsuitable for release evidence. For recorded checks, use [Safety rules](/product/safety-rules) on completed Petri trials.
+
+## Connect a sandbox decision service
+
+An operator can register isolated test services on the API using the secret environment variable `TEAM_SANDBOXES`. Its JSON keys are workspace project IDs, then aliases. For example, replace the fictional project ID, endpoint and token below with the sandbox's configuration.
+
+```json
+{"project-id":{"returns":{"url":"https://example.test/decision","token":"replace-me","max_usd":0.05}}}
+```
+
+Enter `sandbox/returns` as the model ID for a role. An all-sandbox team needs no OpenRouter key. The server sends a bearer-authenticated HTTPS POST containing `role`, `messages`, `simulation: true` and `max_usd`. The service must enforce that per-decision cost ceiling and return a JSON decision in under 25 seconds, for example
+
+```json
+{"tool":"handoff","target":"Shipping","amount":145,"message":"Check receipt for A104."}
+```
+
+The runner reserves the full configured amount per call. It rejects redirects and validates decisions against the same simulated permissions as model responses. Only register endpoints that the operator has isolated from production writes and credentials. Tracely cannot enforce isolation inside a remote service.

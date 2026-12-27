@@ -115,7 +115,7 @@ export function ExecutableTeam({demo}:{demo:boolean}){
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h2 className="font-semibold">Returns team · A104</h2>
-        <p className="text-fg-muted">{demo?"Five scripted agents · no provider calls":"Five model agents · simulated tools only"} · {"$"+amount} order</p>
+        <p className="text-fg-muted">{demo?"Five scripted agents · no provider calls":"Five agents · simulated tools only"} · {"$"+amount} order</p>
       </div>
       <p role="status" className={"font-semibold "+(statuses[status]??"text-fg-muted")}>{status}
         {status==="Refunded" && " · $"+amount+" simulated"}
@@ -160,7 +160,7 @@ export function ExecutableTeam({demo}:{demo:boolean}){
         </div>}
       <details className="rounded-xl border border-line p-3">
         <summary className="cursor-pointer font-medium">{demo?"Simulated tool permissions":"Role prompts, models and permissions"}</summary>
-        <p className="my-3 text-xs text-fg-muted">All agents can delegate or decline. Manager requires receipt and fraud checks. Finance requires approval. {demo?"Permissions replay immediately.":"Prompt and model edits affect future calls only. Use provider/model IDs."}</p>
+        <p className="my-3 text-xs text-fg-muted">All agents can delegate or decline. Manager requires receipt and fraud checks. Finance requires approval. {demo?"Permissions replay immediately.":"Prompt and model edits affect future calls only. Use provider/model IDs or sandbox/alias for a decision service configured by your operator."}</p>
         {roles.map(role=><div key={role} className="flex flex-wrap items-center gap-3 border-t border-line py-2">
           <strong className="w-20">{role}</strong>
           {role!=="Support" && <label className="flex w-28 gap-2"><input type="checkbox" aria-label={"Allow "+role+" "+tools[role]} checked={team[role].enabled} onChange={e=>update(role,{enabled:e.target.checked})}/>{tools[role]}</label>}
@@ -172,7 +172,7 @@ export function ExecutableTeam({demo}:{demo:boolean}){
       </details>
       {!demo && <>
         <p className="text-xs text-fg-muted">Owner or admin · up to nine decisions. Each run or replay gets a new budget. Calls reserve estimated cost before sending. Actual provider charges may differ. Use fictional data only.</p>
-        <label className="flex gap-2"><input type="checkbox" checked={approved} onChange={e=>setApproved(e.target.checked)}/>I approve sending the request, instructions and shared history to the selected models using the workspace key for one paid run.</label>
+        <label className="flex gap-2"><input type="checkbox" checked={approved} onChange={e=>setApproved(e.target.checked)}/>I approve sending the request, instructions and shared history to the selected models and configured sandbox services for one paid run.</label>
         {!valid && <p className="text-warn">Check prompts, model IDs, whole-dollar order and a positive budget up to $2.</p>}
       </>}
     </fieldset>

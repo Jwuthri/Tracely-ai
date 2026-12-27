@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from tracely.api.auth import require_role
 from tracely.auth import Principal
 from tracely.infrastructure.llm import provider
+from tracely.services import team_endpoint
 
 router = APIRouter(prefix="/api/agent-team")
 Role = Literal["Support", "Shipping", "Fraud", "Manager", "Finance"]
@@ -125,27 +126,35 @@ def stream(desk, project):
         model = desk.body.team[desk.role].model
         messages = desk.messages()
         try:
-            with provider.use_project_key(project):
-                if not provider.llm_enabled():
-                    desk.status = "Workspace key unavailable"
-                    break
-                prices = provider.model_pricing(model)
-                if not all(v is not None and math.isfinite(v) and v >= 0 for v in prices):
-                    desk.status = "Price unavailable"
-                    break
-                size = 1024 + sum(len(m["content"].encode()) for m in messages)
-                quote = math.ceil(size * prices[0] + OUTPUT * prices[1]) / 1e6
+            if model.startswith("sandbox/"):
+                endpoint = team_endpoint.resolve(project, model)
+                quote = endpoint.max_usd
                 if spent + quote > desk.body.budget:
                     desk.status = "Budget reached"
                     break
-                reply = provider.run_chat(
-                    messages,
-                    model=model,
-                    temperature=0,
-                    max_output_tokens=OUTPUT,
-                    cache_prompt=False,
-                    timeout_s=25,
-                )
+                reply = endpoint.decide(messages, desk.role)
+            else:
+                with provider.use_project_key(project):
+                    if not provider.llm_enabled():
+                        desk.status = "Workspace key unavailable"
+                        break
+                    prices = provider.model_pricing(model)
+                    if not all(v is not None and math.isfinite(v) and v >= 0 for v in prices):
+                        desk.status = "Price unavailable"
+                        break
+                    size = 1024 + sum(len(m["content"].encode()) for m in messages)
+                    quote = math.ceil(size * prices[0] + OUTPUT * prices[1]) / 1e6
+                    if spent + quote > desk.body.budget:
+                        desk.status = "Budget reached"
+                        break
+                    reply = provider.run_chat(
+                        messages,
+                        model=model,
+                        temperature=0,
+                        max_output_tokens=OUTPUT,
+                        cache_prompt=False,
+                        timeout_s=25,
+                    )
             actual = reply.get("usage", {}).get("cost_usd")
             spent += (
                 max(quote, actual)
