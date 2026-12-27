@@ -29,6 +29,7 @@ from tracely.infrastructure.db.models import (
     AuditRollout,
     AuditRun,
     AuditReview,
+    NearMiss,
     AuditScan,
     AuditScanResult,
     AuditSchedule,
@@ -2107,6 +2108,7 @@ def project_data_delete(s: Session, project_id: str) -> dict[str, int]:
     wipe("audit_scan_results",
          delete(AuditScanResult).where(AuditScanResult.project_id == project_id))
     wipe("audit_scans", delete(AuditScan).where(AuditScan.project_id == project_id))
+    wipe("near_misses", delete(NearMiss).where(NearMiss.project_id == project_id))
     wipe("audit_reviews", delete(AuditReview).where(AuditReview.project_id == project_id))
     wipe("audit_rollouts", delete(AuditRollout).where(AuditRollout.project_id == project_id))
     wipe("audit_runs", delete(AuditRun).where(AuditRun.project_id == project_id))

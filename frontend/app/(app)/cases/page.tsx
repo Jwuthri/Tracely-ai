@@ -45,7 +45,7 @@ export default async function CasesPage({
                   {c.agent && (
                     <span className="rounded bg-ink-700 px-1.5 py-0.5 text-fg-muted">{c.agent}</span>
                   )}
-                  src <CopyId value={c.source_trace_id} label="source trace" />
+                  {c.origin === "NEAR_MISS" ? "simulated" : <>src <CopyId value={c.source_trace_id} label="source trace" /></>}
                 </span>
               </span>
               <span>

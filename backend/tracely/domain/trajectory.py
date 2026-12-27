@@ -40,6 +40,7 @@ class Trajectory:
     trace_id: str
     agent_run_id: str
     steps: list[TrajectoryStep] = field(default_factory=list)
+    root_index: int | None = None  # transient evidence, including a parented app root
 
     def to_json(self) -> dict:
         return {
@@ -54,8 +55,11 @@ def build_trajectory(spans: list[dict]) -> Trajectory:
     trace_id = spans[0].get("trace_id", "") if spans else ""
     run_id = ""
     steps: list[TrajectoryStep] = []
-    for s in spans:
+    root_index = None
+    for i, s in enumerate(spans):
         is_root = s.get("parent_span_id", "") == "" or s.get("is_app_root")
+        if root_index is None and is_root:
+            root_index = i
         if not run_id and is_root:
             run_id = s.get("agent_run_id", "") or trace_id
         level = s.get("level", "DEFAULT")
@@ -72,7 +76,7 @@ def build_trajectory(spans: list[dict]) -> Trajectory:
                 input=s.get("input"),
             )
         )
-    return Trajectory(trace_id=trace_id, agent_run_id=run_id or trace_id, steps=steps)
+    return Trajectory(trace_id=trace_id, agent_run_id=run_id or trace_id, steps=steps, root_index=root_index)
 
 
 def tool_sequence(traj: Trajectory) -> list[str]:

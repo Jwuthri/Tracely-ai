@@ -3,6 +3,7 @@ export default {
   index: "Overview",
   trends: "Trends",
   traces: "Traces and conversations",
+  "near-misses": "Near misses",
   clusters: "Issues",
   evaluators: "Evaluators",
   cases: "Regression cases",

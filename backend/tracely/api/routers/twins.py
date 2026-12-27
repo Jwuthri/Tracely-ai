@@ -83,6 +83,7 @@ def _capture(project: str, trace_id: str):
         s.get("env") != "prod"
         or s.get("internal_kind")
         or s.get("name") == "emulated.turn"
+        or s.get("scope_name") == "tracely.simulation"
         or str((s.get("metadata") or {}).get("tracely.sample")).lower() in {"1", "true"}
         for s in spans
     ):
@@ -121,6 +122,10 @@ def _capture(project: str, trace_id: str):
             }
         )
     result = {
+        "agent_id": next(iter(agents), ""),
+        "root_name": root.get("name") or "",
+        "long_tool_name": any(len(str(s.get("name") or "")) >= 150 for s in calls),
+        "thread_id": next((s["conversation_id"] for s in spans if s.get("conversation_id")), trace_id),
         "version": next(iter(versions), ""),
         "model": next((s["model_id"] for s in reversed(history) if s.get("model_id")), ""),
         "prompt": prompt[:6000],
