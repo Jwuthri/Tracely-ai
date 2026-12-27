@@ -1,8 +1,7 @@
 """Failure-intelligence pipeline: embed failing runs -> pgvector -> UMAP+HDBSCAN ->
-per-cluster agent (semantic description) -> meta-consolidation agent (Issues).
+mechanism checks and evidence-based issue analysis.
 
-Triggered on demand ("Analyze failures"). Replaces the cheap signature clusters with
-embedding+LLM Issues. Needs `OPENROUTER_API_KEY`. All heavy imports are lazy.
+Triggered on demand ("Analyze failures"). Enriches stable structural issues with embedding and LLM evidence. Needs `OPENROUTER_API_KEY`. All heavy imports are lazy.
 
 The orchestration is a class (`FailureIntelService`) because there's a lot of shared state per
 rebuild (the embedder, cluster engine, the per-trace summary and embed-text caches). Pure
@@ -16,16 +15,17 @@ import hashlib
 import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import structlog
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from tracely.domain.failure.clustering import ClusterEngine
-from tracely.domain.failure.signature import text_part
+from tracely.domain.failure.signature import FailureSignature, features
 from tracely.domain.failure.text import embedding_text, summarize_failure
 from tracely.domain.traces.spans import root_span
-from tracely.infrastructure.spans import TraceReader
+from tracely.infrastructure.db import issues as store
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.db.models import (
     ClusterMember,
@@ -35,6 +35,7 @@ from tracely.infrastructure.db.models import (
 from tracely.infrastructure.llm import analysis_agents as agents
 from tracely.infrastructure.llm import provider
 from tracely.infrastructure.llm.embeddings import Embedder, embeddings_enabled
+from tracely.infrastructure.spans import TraceReader
 
 log = structlog.get_logger()
 
@@ -51,6 +52,8 @@ class FailureIntelService:
         self.trace_reader = trace_reader or TraceReader()
         self.embedder = embedder or Embedder()
         self.cluster_engine = cluster_engine or ClusterEngine()
+        self.signatures = {}
+        self.times = {}
 
     def rebuild_clusters(self, project_id: str) -> dict:
         """Recompute the per-agent embedding clusters for this project."""
@@ -59,15 +62,14 @@ class FailureIntelService:
                 return {"error": "OPENROUTER_API_KEY not configured"}
 
             reasons_by_tid = self.trace_reader.failing_trace_reasons(project_id)
+            self.signatures = {}
+            self.times = {}
             by_agent = self._group_by_agent(project_id, reasons_by_tid)
 
             issues = 0
             pruned = 0
             with SyncSessionLocal() as s:
-                # drop clusters for agents with no current failing traces, then rebuild the rest —
-                # keeps the project consistent instead of accumulating stale clusters from agents
-                # that dropped out.
-                pruned = self._prune_orphan_clusters(s, project_id, set(by_agent))
+                # The detector feed is bounded. Absence cannot prove resolution or deletion.
                 for agent_id, items in by_agent.items():
                     issues += self._rebuild_agent(s, project_id, agent_id, items)
             log.info(
@@ -90,11 +92,18 @@ class FailureIntelService:
             agent_id = root_span(spans).get("agent_id")
             if not agent_id:
                 continue
+            self.signatures[tid] = FailureSignature.compute(
+                [SimpleNamespace(name=n, comment=c) for n, c in reasons], spans
+            )
+            self.times[tid] = min(
+                (store.utc(t) for span in spans if isinstance(t := span.get("start_time"), datetime)),
+                default=datetime.now(timezone.utc),
+            )
             by_agent[agent_id].append(
                 (
                     tid,
                     summarize_failure(spans, reasons),
-                    embedding_text(spans),
+                    self.signatures[tid].signature + " | " + embedding_text(spans),
                 )
             )
         return by_agent
@@ -110,9 +119,7 @@ class FailureIntelService:
         return len(cluster_ids)
 
     @classmethod
-    def _prune_orphan_clusters(
-        cls, session: Session, project_id: str, keep_agent_ids: set[str]
-    ) -> int:
+    def _prune_orphan_clusters(cls, session: Session, project_id: str, keep_agent_ids: set[str]) -> int:
         """Drop every cluster in this project whose agent is NOT being rebuilt this run, so the
         rebuild is project-wide-consistent. An empty `keep_agent_ids` means nothing is failing,
         so ALL of the project's clusters are pruned."""
@@ -124,6 +131,41 @@ class FailureIntelService:
         if n:
             session.commit()
         return n
+
+    def _repair_legacy(self, session, project, agent, tids):
+        """Recover mechanisms hidden by the original blanket number/quote mask.
+
+        Only partition an untouched issue if every member was read. Keep the largest
+        partition under the original URL. Leave partial windows and manual work alone.
+        """
+        included = set(tids)
+        legacy = {
+            m.cluster_id
+            for m in store.memberships(session, project, agent)
+            if not m.evidence and m.trace_id in included
+        }
+        if not legacy:
+            return
+        for cl in store.lock(session, project, legacy).values():
+            if cl.status != "OPEN" or cl.triage or cl.candidate_case_id:
+                continue
+            members = store.elect(session, cl.id)
+            if not members or any(m.trace_id not in included for m in members):
+                continue
+            partitions = defaultdict(list)
+            for m in members:
+                sig = self.signatures[m.trace_id]
+                m.evidence = {"signature": sig.signature[:2000], "match": "reclassified"}
+                m.added_at = self.times[m.trace_id]
+                partitions[tuple(features(sig.signature)[0])].append(m.trace_id)
+            groups = sorted(partitions.values(), key=lambda g: (-len(g), min(g)))
+            primary = self.signatures[min(groups[0])]
+            cl.signature = primary.signature[:2000]
+            for group in groups[1:]:
+                sig = self.signatures[min(group)]
+                store.edit(session, project, cl.id, "split", sig.label, group, automatic=True)
+            store.elect(session, cl.id)
+        session.commit()
 
     # ── the per-agent rebuild (large, but cohesive — kept as one method) ──────
 
@@ -145,53 +187,72 @@ class FailureIntelService:
         # 2. cluster
         tids = [tid for tid, _, _ in items]
         labels = self.cluster_engine.labels_for([vec_by_tid[t] for t in tids])
-        raw: dict[int, list[str]] = defaultdict(list)
-        for tid, lab in zip(tids, labels):
-            if lab != -1:  # drop HDBSCAN noise
-                raw[lab].append(tid)
-        if not raw:
-            # every failing trace was HDBSCAN noise -> no clusters this run; clear stale ones.
-            stale = list(
-                session.execute(
-                    select(FailureCluster.id).where(
-                        FailureCluster.project_id == project_id,
-                        FailureCluster.agent_id == agent_id,
-                    )
+        # Never feed contradictory HTTP/tool evidence to the model as one diagnosis.
+        # Use the online assignment for noise and never override a manual boundary.
+        import numpy as np
+
+        self._repair_legacy(session, project_id, agent_id, tids)
+        known = {m.trace_id: m.cluster_id for m in store.memberships(session, project_id, agent_id)}
+        curated = {
+            c.id
+            for c in session.scalars(
+                select(FailureCluster).where(
+                    FailureCluster.project_id == project_id, FailureCluster.agent_id == agent_id
                 )
-                .scalars()
-                .all()
             )
-            if self._delete_clusters(session, stale):
-                session.commit()
-            return 0
+            if (c.triage or {}).get("curated")
+        }
+        raw = defaultdict(list)
+        for tid, lab in zip(tids, labels):
+            sig = self.signatures[tid]
+            anchors, path, _ = features(sig.signature)
+            cid = known.get(tid)
+            bucket = (cid or sig.key) if lab == -1 or cid in curated or len(tids) < 4 else lab
+            raw[bucket, tuple(anchors), tuple(path)].append(tid)
 
-        # 3. per-cluster analysis agent
-        analyses = []  # (ClusterAnalysis, [tids])
-        for ctids in raw.values():
-            text = "\n\n".join(f"[trace {t}]\n{summary_by_tid[t]}" for t in ctids[:15])
-            analyses.append((agents.analyze_cluster(text), ctids))
-
-        # 4. meta-consolidation -> Issues
-        if len(analyses) > 1:
-            briefs = [
-                {"index": i, "title": a.title, "description": a.description, "taxonomy": a.taxonomy}
-                for i, (a, _) in enumerate(analyses)
-            ]
-            groups = agents.consolidate(briefs).issues
-        else:
-            a0 = analyses[0][0]
-            groups = [
-                agents.IssueGroup(
-                    title=a0.title,
-                    description=a0.description,
-                    member_cluster_indices=[0],
-                )
-            ]
-
-        # 5. replace ALL of this agent's clusters with the consolidated Issues, carrying over
-        #    promotion / ignore state (and linked case + first-seen time) from any old cluster
-        #    whose traces overlap a new issue. This collapses cheap signature clusters into the
-        #    richer embedding Issues without losing a promotion or duplicating it.
+        analyses = []
+        self.mergeable = set()
+        for (bucket, _, _), ctids in sorted(raw.items(), key=lambda item: -len(item[1])):
+            if len(analyses) >= 100 or (len(ctids) == 1 and len(tids) > 15):
+                # Do not bill one model call per outlier. Keep the structural
+                # evidence visible, including traces from before online grouping.
+                for t in ctids:
+                    if t not in known:
+                        sig = self.signatures[t]
+                        fallback = agents.ClusterAnalysis(
+                            title=sig.label,
+                            description="",
+                            severity="",
+                            taxonomy=sig.taxonomy,
+                            proposed_fix="",
+                        )
+                        analyses.append((fallback, [t]))
+                continue
+            x = np.asarray([vec_by_tid[t] for t in ctids], dtype=float)
+            x /= np.maximum(np.linalg.norm(x, axis=1, keepdims=True), 1e-12)
+            # Maximum summed cosine similarity is the cosine medoid. Then sample
+            # farthest-first so the prompt also covers less common variants.
+            selection = [int(np.argmax(x @ x.sum(axis=0)))]
+            nearest = x @ x[selection[0]]
+            # HDBSCAN can chain distant endpoints. Every member must also be close
+            # to the actual central trace before identities are combined.
+            if not isinstance(bucket, str) and min(nearest) >= 0.87:
+                self.mergeable.add(frozenset(ctids))
+            while len(selection) < min(15, len(ctids)):
+                nearest[selection] = 2
+                selection.append(int(np.argmin(nearest)))
+                nearest = np.maximum(nearest, x @ x[selection[-1]])
+            sample = [ctids[i] for i in selection]
+            text = "\n\n".join(f"[trace {t}]\n{summary_by_tid[t]}" for t in sample)
+            analyses.append(
+                (agents.analyze_cluster(text), [sample[0], *(t for t in ctids if t != sample[0])])
+            )
+        # Consolidation is constrained by the evidence above. Never let generated
+        # indices silently drop a group or overwrite an unrelated investigation.
+        groups = [
+            agents.IssueGroup(title=a.title, description=a.description, member_cluster_indices=[i])
+            for i, (a, _) in enumerate(analyses)
+        ]
         return self._replace_with_issues(session, project_id, agent_id, analyses, groups)
 
     def _embed_with_cache(
@@ -208,7 +269,7 @@ class FailureIntelService:
         to_embed = []
         for tid, _, _ in items:
             row = session.get(FailureEmbedding, {"project_id": project_id, "trace_id": tid})
-            if row is not None:
+            if row is not None and row.summary == summary_by_tid[tid][:4000]:
                 vec_by_tid[tid] = row.embedding
             else:
                 to_embed.append(tid)
@@ -238,119 +299,119 @@ class FailureIntelService:
         analyses: list[tuple],
         groups,
     ) -> int:
-        existing = (
-            session.execute(
-                select(FailureCluster).where(
-                    FailureCluster.project_id == project_id,
-                    FailureCluster.agent_id == agent_id,
-                )
-            )
-            .scalars()
-            .all()
-        )
-        # (id, status, candidate_case_id, first_seen_at, {trace_ids}) — only carried-over fields
-        old_state: list[tuple[str, str, str | None, datetime | None, set[str]]] = []
-        # Masked failure text of each old cluster, so the replacement issues keep a joinable
-        # signature. With `signature=""` a new structural failure could never fuzzy-match an
-        # embedding cluster and every failure after an Analyze re-opened a duplicate row.
-        old_texts: dict[str, str] = {ec.id: text_part(ec.signature or "") for ec in existing}
-        for ec in existing:
-            mtids = set(
-                session.execute(
-                    select(ClusterMember.trace_id).where(ClusterMember.cluster_id == ec.id)
-                )
-                .scalars()
-                .all()
-            )
-            old_state.append((ec.id, ec.status, ec.candidate_case_id, ec.first_seen_at, mtids))
-        old_ids = [ec.id for ec in existing]
-        if old_ids:
-            # Stage the delete but DON'T commit here — the old carried-over state is captured in
-            # `old_state` above, and committing now would expose a window where the project has ZERO
-            # clusters (and a crash before the inserts would wipe all promote/ignore state). The new
-            # rows use fresh uuids, so there's no PK conflict with the staged deletes. One commit at
-            # the end makes the whole replace atomic.
-            session.execute(delete(ClusterMember).where(ClusterMember.cluster_id.in_(old_ids)))
-            session.execute(delete(FailureCluster).where(FailureCluster.id.in_(old_ids)))
-            session.flush()
-
-        consumed: set[str] = set()
-
-        def _match(member_tids: set[str]) -> tuple | None:
-            best, best_ov = None, 0
-            for rec in old_state:
-                cid, status, _case, _first, tids = rec
-                if cid in consumed or status not in ("PROMOTED", "IGNORED") or not tids:
-                    continue
-                ov = len(member_tids & tids)
-                if ov > best_ov and ov >= len(tids) / 2:
-                    best, best_ov = rec, ov
-            if best:
-                consumed.add(best[0])
-            return best
-
+        known = {m.trace_id: m.cluster_id for m in store.memberships(session, project_id, agent_id)}
+        existing = store.lock(session, project_id, set(known.values()))
+        seen = set()
         now = datetime.now(timezone.utc)
-        written = 0
-        keys: set[str] = set()
         for g in groups:
             idxs = [i for i in g.member_cluster_indices if 0 <= i < len(analyses)]
             if not idxs:
                 continue
-            member_tids: set[str] = set()
-            per_trace: dict[str, str] = {}
-            for i in idxs:
-                analysis, ctids = analyses[i]
-                member_tids.update(ctids)
-                for ts in analysis.trace_summaries:
-                    per_trace[ts.trace_id] = ts.summary
-            # Keyed on the title AND the traces: the consolidating model can give two distinct
-            # issues one title, and a title-only key broke `uq_cluster_project_agent_key` — the
-            # run died after the API had said "started", with earlier agents already rebuilt.
-            # Same title and same traces is the same issue listed twice: kept once.
-            key_src = g.title + "\x00" + ",".join(sorted(member_tids))
-            cluster_key = hashlib.sha256(key_src.encode()).hexdigest()[:16]
-            if cluster_key in keys:
-                log.info("failure_issue_duplicate_skipped", agent_id=agent_id, title=g.title)
-                continue
-            keys.add(cluster_key)
-            first = analyses[idxs[0]][0]
-            match = _match(member_tids)
-            status = match[1] if match else "OPEN"
-            case_id = match[2] if match else None
-            seen = match[3] if (match and match[3]) else now
-            # No evaluator half (" ## " prefix): a synthesized signature gates on text alone.
-            merged_texts = sorted(
-                {t for cid, _st, _c, _f, tids in old_state if tids & member_tids and (t := old_texts.get(cid))}
+            tids = list(dict.fromkeys(t for i in idxs for t in analyses[i][1]))
+            summaries = {ts.trace_id: ts.summary for i in idxs for ts in analyses[i][0].trace_summaries}
+            analysis = analyses[idxs[0]][0]
+            targets = sorted(
+                {known[t] for t in tids if t in known and known[t] in existing},
+                key=lambda cid: (-sum(known.get(t) == cid for t in tids), cid),
             )
-            cl = FailureCluster(
-                id=str(uuid.uuid4()),
-                project_id=project_id,
-                agent_id=agent_id,
-                cluster_key=cluster_key,
-                label=g.title,
-                taxonomy=first.taxonomy,
-                signature=(" ## " + " || ".join(merged_texts))[:2000] if merged_texts else "",
-                description=g.description,
-                proposed_fix=first.proposed_fix,
-                severity=first.severity,
-                method="embedding",
-                count=len(member_tids),
-                status=status,
-                candidate_case_id=case_id,
-                first_seen_at=seen,
-                last_seen_at=now,
-            )
-            session.add(cl)
-            session.flush()
-            for j, tid in enumerate(sorted(member_tids)):
-                session.add(
-                    ClusterMember(
-                        cluster_id=cl.id,
-                        trace_id=tid,
-                        is_medoid=(j == 0),
-                        summary=per_trace.get(tid, ""),
-                    )
+            if len(targets) > 1 and frozenset(tids) in getattr(self, "mergeable", set()):
+                # Only merge complete, untouched groups. Never absorb the rest of
+                # a large issue when the detector feed contained only a sample.
+                common = set(tids)
+                eligible = [
+                    existing[i]
+                    for i in targets
+                    if not existing[i].triage
+                    and existing[i].status == "OPEN"
+                    and not existing[i].candidate_case_id
+                    and all(m.trace_id in common for m in store.elect(session, i))
+                ]
+                eligible.sort(key=lambda c: (-c.count, c.first_seen_at, c.id))
+                for source in eligible[1:]:
+                    store.edit(session, project_id, source.id, "merge", eligible[0].id, automatic=True)
+                    targets.remove(source.id)
+                    for t in tids:
+                        if known.get(t) == source.id:
+                            known[t] = eligible[0].id
+            new = [t for t in tids if t not in known]
+            if new:
+                sig = getattr(self, "signatures", {}).get(new[0])
+                cl = next(
+                    (
+                        existing[i]
+                        for i in targets
+                        if sig
+                        and sig.matches(existing[i].signature, 0.5)
+                        and not (existing[i].triage or {}).get("curated")
+                    ),
+                    None,
                 )
-            written += 1
+                if cl is None:
+                    key = (
+                        sig.key
+                        if sig
+                        else hashlib.sha256(",".join(sorted(new)).encode()).hexdigest()[:16]
+                    )
+                    cl = session.scalar(
+                        select(FailureCluster).where(
+                            FailureCluster.project_id == project_id,
+                            FailureCluster.agent_id == agent_id,
+                            FailureCluster.cluster_key == key,
+                        )
+                    )
+                    if cl is not None and cl.status == "MERGED":
+                        cl = existing.get((cl.triage or {}).get("redirect"))
+                        if not cl:
+                            continue
+                    if cl is None:
+                        times = [getattr(self, "times", {}).get(t, now) for t in new]
+                        cl = FailureCluster(
+                            id=str(uuid.uuid4()),
+                            project_id=project_id,
+                            agent_id=agent_id,
+                            cluster_key=key,
+                            signature=sig.signature[:2000] if sig else "",
+                            first_seen_at=min(times),
+                            last_seen_at=max(times),
+                        )
+                        session.add(cl)
+                        session.flush()
+                    existing[cl.id] = cl
+                    targets.append(cl.id)
+                for tid in new:
+                    ts = getattr(self, "times", {}).get(tid, now)
+                    known[tid] = cl.id
+                    signature = getattr(self, "signatures", {}).get(tid)
+                    session.add(
+                        ClusterMember(
+                            cluster_id=cl.id,
+                            trace_id=tid,
+                            added_at=ts,
+                            summary=summaries.get(tid, "")[:1000],
+                            evidence={
+                                "match": "semantic",
+                                "signature": signature.signature[:2000] if signature else "",
+                            },
+                        )
+                    )
+                    cl.last_seen_at = max(store.utc(cl.last_seen_at), ts)
+                    cl.first_seen_at = min(store.utc(cl.first_seen_at), ts)
+            for cid in targets:
+                cl = existing[cid]
+                members = store.elect(session, cid)
+                cl.count = len(members)
+                if cid in seen or cl.status == "MERGED":
+                    continue
+                seen.add(cid)
+                if not (cl.triage or {}).get("renamed"):
+                    cl.label = g.title[:256]
+                cl.description = g.description[:4000]
+                cl.taxonomy = analysis.taxonomy[:64]
+                cl.severity = analysis.severity[:16]
+                cl.proposed_fix = analysis.proposed_fix[:4000]
+                cl.method = "embedding" if analysis.severity else "signature"
+                if {m.trace_id for m in members} == set(tids):
+                    for member in members:
+                        member.is_medoid = member.trace_id == tids[0]
         session.commit()
-        return written
+        return len(seen)

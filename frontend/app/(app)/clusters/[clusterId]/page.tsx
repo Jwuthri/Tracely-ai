@@ -24,8 +24,8 @@ export default async function ClusterPage({ params }: { params: Promise<{ cluste
   if (!c) {
     return (
       <div className="card p-10 text-center">
-        <p className="text-fg-muted">Cluster not found.</p>
-        <a href="/clusters" className="mt-3 inline-block text-signal">← failure clusters</a>
+        <p className="text-fg-muted">Issue not found.</p>
+        <a href="/clusters" className="mt-3 inline-block text-signal">← issues</a>
       </div>
     );
   }
@@ -41,7 +41,7 @@ export default async function ClusterPage({ params }: { params: Promise<{ cluste
     <div className="space-y-6">
       <header className="reveal">
         <a href="/clusters" className="inline-flex items-center gap-1.5 text-[13px] text-fg-muted transition-colors hover:text-signal">
-          <IconArrowLeft className="h-4 w-4" /> Failure clusters
+          <IconArrowLeft className="h-4 w-4" /> Issues
         </a>
       </header>
 

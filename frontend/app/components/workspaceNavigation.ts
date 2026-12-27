@@ -15,7 +15,7 @@ export const primary: Destination[] = [
   { href: "/trends", label: "Trends", Icon: IconTrend, keywords: "analytics performance" },
   { href: "/traces", label: "Traces", Icon: IconActivity, keywords: "sessions conversations" },
   { href: "/incidents", label: "Incidents", Icon: IconBell, keywords: "inbox active alerts snoozed" },
-  { href: "/clusters", label: "Failure clusters", Icon: IconLayers, keywords: "issues" },
+  { href: "/issues", label: "Issues", Icon: IconLayers, keywords: "failure clusters triage" },
   { href: "/evaluators", label: "Evaluators", Icon: IconCheck, keywords: "evals judges scores" },
   { href: "/cases", label: "Regression cases", Icon: IconShield, keywords: "tests" },
   { href: "/gates", label: "CI gates", Icon: IconGate, keywords: "release" },

@@ -896,13 +896,13 @@ def case_linked_by_other_cluster(
     s: Session, project_id: str, case_id: str, cluster_id: str
 ) -> bool:
     """Whether a cluster other than `cluster_id` names `case_id` as its promoted case."""
-    return s.execute(
-        select(FailureCluster.id).where(
-            FailureCluster.project_id == project_id,
-            FailureCluster.candidate_case_id == case_id,
-            FailureCluster.id != cluster_id,
-        ).limit(1)
-    ).first() is not None
+    return any(
+        (cid != cluster_id and primary == case_id) or case_id in (triage or {}).get("cases", {}).values()
+        for cid, primary, triage in s.execute(
+            select(FailureCluster.id, FailureCluster.candidate_case_id, FailureCluster.triage)
+            .where(FailureCluster.project_id == project_id)
+        )
+    )
 
 
 def cluster_members(
@@ -937,8 +937,18 @@ def clusters_delete(s: Session, project_id: str, cluster_ids: list[str]) -> int:
     )
     if not owned:
         return 0
-    s.execute(delete(ClusterMember).where(ClusterMember.cluster_id.in_(owned)))
-    s.execute(delete(FailureCluster).where(FailureCluster.id.in_(owned)))
+    # Remove redirects to a deleted issue too, so a future failure can claim its key.
+    aliases = {
+        cid: (data or {}).get("redirect")
+        for cid, data in s.execute(select(FailureCluster.id, FailureCluster.triage).where(
+            FailureCluster.project_id == project_id, FailureCluster.status == "MERGED"
+        ))
+    }
+    remove = set(owned)
+    while more := {cid for cid, target in aliases.items() if target in remove} - remove:
+        remove.update(more)
+    s.execute(delete(ClusterMember).where(ClusterMember.cluster_id.in_(remove)))
+    s.execute(delete(FailureCluster).where(FailureCluster.id.in_(remove)))
     s.commit()
     return len(owned)
 
@@ -1455,22 +1465,23 @@ def gate_cluster_trends(s: Session, project_id: str, days: int) -> dict:
     clusters = list(
         s.execute(select(FailureCluster).where(FailureCluster.project_id == project_id)).scalars()
     )
-    open_c = sum(1 for cl in clusters if cl.status == "OPEN")
-    resolved_c = sum(1 for cl in clusters if cl.status == "PROMOTED")
+    open_c = sum(1 for cl in clusters if cl.status in ("OPEN", "PROMOTED"))
+    resolved_c = sum(1 for cl in clusters if cl.status == "RESOLVED")
     all_cases = list(
         s.execute(select(EvaluationCase).where(EvaluationCase.project_id == project_id)).scalars()
     )
 
-    # MTTR proxy: hours from a cluster's first-seen to the regression case it was promoted into
-    case_created = {c.id: c.created_at for c in all_cases}
+    # A linked regression case protects against recurrence. Resolution is explicit.
     spans: list[float] = []
     for cl in clusters:
-        if cl.status == "PROMOTED" and cl.candidate_case_id and cl.first_seen_at:
-            created = case_created.get(cl.candidate_case_id)
-            if created:
-                h = (created - cl.first_seen_at).total_seconds() / 3600.0
-                if h >= 0:
-                    spans.append(h)
+        resolved = (cl.triage or {}).get("resolved")
+        if cl.status == "RESOLVED" and resolved and cl.first_seen_at:
+            start = cl.first_seen_at
+            if not start.tzinfo:
+                start = start.replace(tzinfo=UTC)
+            h = (datetime.fromisoformat(resolved) - start).total_seconds() / 3600
+            if h >= 0:
+                spans.append(h)
     mttr_hours = round(sum(spans) / len(spans), 1) if spans else None
 
     return {

@@ -1,4 +1,4 @@
-"""Failure cluster endpoints: list, detail, rebuild, promote, unpromote, ignore.
+"""Issues inbox, investigation, curation and legacy cluster API.
 
 Slim wrapper: HTTP shaping only. Business logic lives in:
 - `domain/evaluation/evaluator_suggestion.py` (suggested evaluator generation)
@@ -10,10 +10,11 @@ Slim wrapper: HTTP shaping only. Business logic lives in:
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import get_project_id, require_user
@@ -21,14 +22,16 @@ from tracely.config import settings
 from tracely.domain.evaluation.evaluator_suggestion import suggest_evaluator
 from tracely.domain.failure.histogram import histogram
 from tracely.domain.failure.versions import VersionRow, introduced_in
-from tracely.infrastructure.spans import TraceReader
+from tracely.infrastructure.db import issues as issue_db
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.db.models import Agent, FailureCluster
 from tracely.infrastructure.llm import provider
 from tracely.infrastructure.llm.embeddings import embeddings_enabled
 from tracely.infrastructure.llm.provider import llm_enabled
+from tracely.infrastructure.spans import TraceReader
 from tracely.infrastructure.text import message_text
+from tracely.services import issue_service
 from tracely.services.regression_service import CLUSTER_PROMOTE, NotFound, RegressionService
 from tracely.workers.tasks import rebuild_clusters_task
 
@@ -99,8 +102,14 @@ async def list_clusters(
                 "items": [
                     {**_cluster_dict(cl, slug), "agent_total": total}
                     for cl, slug, total in repo.clusters_list_with_agent(
-                        s, project_id, floor, limit=limit, offset=offset,
-                        sort=sort, ascending=direction == "asc", open_only=open_only,
+                        s,
+                        project_id,
+                        floor,
+                        limit=limit,
+                        offset=offset,
+                        sort=sort,
+                        ascending=direction == "asc",
+                        open_only=open_only,
                     )
                 ],
                 "total": opened if open_only else repo.clusters_count(s, project_id, floor),
@@ -129,9 +138,95 @@ def _versions(rows: list[dict], labels: dict[str, str]) -> dict[str, Any]:
     }
 
 
+@router.get("/issues")
+def issue_list(
+    project_id: str = Depends(get_project_id),
+    days: int = Query(30, ge=2, le=365),
+    agent: str = "",
+    env: str = "",
+    model: str = "",
+    version: str = "",
+    q: str = "",
+    min_size: int = Query(1, ge=1),
+    status: Literal["open", "new", "regressed", "trending", "resolved", "ignored", "all"] = "open",
+    sort: Literal[
+        "priority", "growth", "last", "severity", "frequency", "users", "impact", "reach"
+    ] = "priority",
+    direction: Literal["asc", "desc"] = "desc",
+    offset: int = Query(0, ge=0),
+    limit: int = Query(25, ge=1, le=100),
+):
+    with SyncSessionLocal() as s:
+        return issue_service.inbox(
+            s,
+            project_id,
+            days,
+            agent,
+            env,
+            model,
+            version,
+            q,
+            min_size,
+            status,
+            sort,
+            direction == "asc",
+            offset,
+            limit,
+        )
+
+
+class IssueChange(BaseModel):
+    action: Literal[
+        "resolve",
+        "ignore",
+        "reopen",
+        "split",
+        "merge",
+        "move",
+        "assign",
+        "rename",
+        "confirm",
+        "clear",
+        "cover",
+    ]
+    value: str = Field("", max_length=256)
+    traces: list[str] = Field(default_factory=list, max_length=50)
+
+
+@router.post("/issues/{issue_id}", dependencies=[Depends(require_user)])
+def change_issue(issue_id: str, body: IssueChange, project_id: str = Depends(get_project_id)):
+    try:
+        with SyncSessionLocal() as s:
+            if body.action == "cover":
+                with provider.use_project_key(project_id):
+                    return {"id": issue_service.cover(s, project_id, issue_id, body.traces)}
+            dest = issue_db.edit(s, project_id, issue_id, body.action, body.value.strip(), body.traces)
+            s.commit()
+            return {"id": dest}
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/issues/{cluster_id}")
+async def issue_detail(
+    cluster_id: str,
+    project_id: str = Depends(get_project_id),
+    focus: str = "",
+    offset: int = Query(0, ge=0),
+):
+    return await get_cluster(cluster_id, project_id, 25, True, focus, offset)
+
+
 @router.get("/clusters/{cluster_id}")
 async def get_cluster(
-    cluster_id: str, project_id: str = Depends(get_project_id), members: int = 25
+    cluster_id: str,
+    project_id: str = Depends(get_project_id),
+    members: int = 25,
+    investigate: bool = False,
+    focus: str = "",
+    offset: int = 0,
 ) -> dict:
     """One cluster, with the first `members` linked traces.
 
@@ -148,17 +243,20 @@ async def get_cluster(
             cl = repo.cluster_get(s, project_id, cluster_id)
             if not cl:
                 return None
-            all_ids = [m.trace_id for m in repo.cluster_members(s, cl.id)]
-            page = repo.cluster_members(s, cl.id, limit=cap)
+            if cl.status == "MERGED":
+                return {"redirect": (cl.triage or {}).get("redirect")}
+            all_members = repo.cluster_members(s, cl.id)
+            if investigate:
+                all_members.sort(key=lambda m: (m.is_medoid, m.added_at), reverse=True)
+            all_ids = [m.trace_id for m in all_members]
+            page = all_members[max(0, offset) : max(0, offset) + cap]
             meta = reader.member_meta(project_id, [m.trace_id for m in page])
             # WHY each member failed. `summary` is only written when the cluster went through LLM
             # analysis, and a crash trace carries no input at all — so with neither of these the
             # member list is 25 opaque trace ids, which is no help in deciding what to do.
             fails = {
                 tid: [sc for sc in scores if sc.get("verdict") == "FAIL"]
-                for tid, scores in reader.scores_by_trace(
-                    project_id, [m.trace_id for m in page]
-                ).items()
+                for tid, scores in reader.scores_by_trace(project_id, [m.trace_id for m in page]).items()
             }
             # Drop members whose trace no longer exists in events (wiped, or aged out by
             # ClickHouse TTL retention) so the detail shows real linked traces.
@@ -167,9 +265,12 @@ async def get_cluster(
                     "trace_id": m.trace_id,
                     "is_medoid": m.is_medoid,
                     "summary": m.summary,
+                    "evidence": m.evidence,
                     "input": message_text(meta[m.trace_id].get("input", "")),
                     "latency_ms": meta[m.trace_id].get("latency_ms", 0.0),
-                    "ts": meta[m.trace_id].get("ts"),
+                    "ts": issue_db.utc(ts)
+                    if isinstance(ts := meta[m.trace_id].get("ts"), datetime)
+                    else ts,
                     "error": meta[m.trace_id].get("error", ""),
                     "failed": [
                         {"name": sc["name"], "reason": sc.get("comment", "")}
@@ -190,6 +291,9 @@ async def get_cluster(
                 reader.version_breakdown(project_id, cl.agent_id, all_ids),
                 repo.agent_version_labels(s, cl.agent_id),
             )
+            if investigate:
+                chosen = focus if focus in all_ids else (shown[0]["trace_id"] if shown else "")
+                d.update(issue_service.investigation(s, project_id, cl, all_ids, chosen))
             return d
 
     res = await run_in_threadpool(work)
@@ -281,9 +385,7 @@ class DeleteClustersBody(BaseModel):
 
 
 @router.delete("/clusters", dependencies=[Depends(require_user)])
-async def delete_clusters(
-    body: DeleteClustersBody, project_id: str = Depends(get_project_id)
-) -> dict:
+async def delete_clusters(body: DeleteClustersBody, project_id: str = Depends(get_project_id)) -> dict:
     """Delete clusters (multi-select in the UI). Clusters are derived from the traces, so a later
     Analyze re-forms any issue whose failing traces still exist — this prunes noise and orphans."""
     ids = [c for c in dict.fromkeys(body.cluster_ids) if c]

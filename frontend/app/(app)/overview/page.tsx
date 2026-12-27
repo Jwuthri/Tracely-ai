@@ -32,7 +32,7 @@ export default async function OverviewPage() {
     getJson<Snapshot>("/api/project/ingestion").catch(unavailable),
     getJson<Attention>("/api/incidents?compact=true&limit=3").catch(unavailable),
   ]);
-  const missing = [!trends && "trace activity", !clusters && "failure clusters", !gates && "CI gates", !incidents && "incidents"]
+  const missing = [!trends && "trace activity", !clusters && "issues", !gates && "CI gates", !incidents && "incidents"]
     .filter((name): name is string => !!name);
   // The rolling seven-day query includes part of an eighth UTC date. Leave that
   // leading fragment out of the daily chart and never compare today to a full day.
@@ -92,8 +92,8 @@ export default async function OverviewPage() {
           <section className="min-w-0">
             <div className="flex flex-wrap items-center justify-between gap-x-3 border-b border-line pb-2">
               <h2 className={heading}>Investigate</h2>
-              {clusters && <Link prefetch={false} href={clusterHref(priority)} className={link}>
-                {clusters.open ? `${count(clusters.open)} open ${clusters.open === 1 ? "cluster" : "clusters"}` : "Open clusters"} →
+              {clusters && <Link prefetch={false} href={clusterHref(priority).replace("/clusters","/issues")} className={link}>
+                {clusters.open ? `${count(clusters.open)} open ${clusters.open === 1 ? "issue" : "issues"}` : "Open issues"} →
               </Link>}
             </div>
             <ul className="divide-y divide-line">
@@ -101,8 +101,8 @@ export default async function OverviewPage() {
               {open.map(c => {
                 const level = severity(c.severity);
                 return (
-                  <Investigation key={c.id} href={`/clusters/${encodeURIComponent(c.id)}`}
-                    title={c.label || c.taxonomy || "Failure cluster"} Icon={IconLayers} ts={c.last_seen_at}
+                  <Investigation key={c.id} href={`/issues/${encodeURIComponent(c.id)}`}
+                    title={c.label || c.taxonomy || "Issue"} Icon={IconLayers} ts={c.last_seen_at}
                     detail={<>
                       {level && <span className={level === "high" ? "text-fail" : level === "medium" ? "text-warn" : ""}>{level[0].toUpperCase() + level.slice(1)} severity · </span>}
                       {traceCount(c.count)}{c.agent && ` · ${c.agent}`}
@@ -117,9 +117,9 @@ export default async function OverviewPage() {
             </ul>
             {!hasRows && (
               <p className="py-4 text-sm leading-6 text-fg-muted">
-                {clusters?.open === 0 && "No open clusters. "}
+                {clusters?.open === 0 && "No open issues. "}
                 {trends?.summary.total_failures === 0 && "No evaluation failures in the last 7 days."}
-                {!!clusters?.open && "Open the cluster list to see all issues."}
+                {!!clusters?.open && "View all issues."}
               </p>
             )}
           </section>

@@ -5,8 +5,8 @@ import { count, dateLabel, percent } from "./series";
 
 export function Workspace({ summary: s }: { summary: Trends["summary"] }) {
   const rows = [
-    { link: "/clusters", Icon: IconLayers, label: "Open issues", value: s.open_clusters, detail: count(s.resolved_clusters) + " resolved" },
-    { link: "/cases", Icon: IconShield, label: "Regression tests", value: s.cases, detail: s.mttr_hours != null ? s.mttr_hours + "h from failure to test on average" : "" },
+    { link: "/issues", Icon: IconLayers, label: "Open issues", value: s.open_clusters, detail: count(s.resolved_clusters) + " resolved" },
+    { link: "/cases", Icon: IconShield, label: "Regression tests", value: s.cases, detail: s.mttr_hours != null ? s.mttr_hours + "h to resolve on average" : "" },
   ];
   return (
     <section className="card px-5 pt-5">

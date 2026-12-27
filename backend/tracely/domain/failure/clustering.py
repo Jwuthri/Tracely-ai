@@ -36,7 +36,7 @@ class ClusterEngine:
         X = np.asarray(matrix, dtype="float64")
         n = len(X)
         if n < 4:
-            return [0] * n  # too few to cluster meaningfully -> one group
+            return [-1] * n  # defer to structural evidence on small samples
 
         import hdbscan
 

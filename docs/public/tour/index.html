@@ -97,13 +97,13 @@
           <li>Select a failed step to jump back to that moment.</li>
         </template>
       <h2>Test a change</h2>
-      <a href="#clusters" data-title="Turn a missing tool call into a test"><span>05</span><span class="label">Failure clusters</span><time datetime="PT20S">0:20</time></a>
+      <a href="#clusters" data-title="Investigate a refund issue and capture five regression cases"><span>05</span><span class="label">Issues</span><time datetime="PT26S">0:26</time></a>
         <template>
-          <li>Start with a recurring failure. Here, the model asked for a tool.</li>
-          <li>Tool consistency caught the missing call even though the run finished.</li>
-          <li>Compare the requests and failure reasons across linked traces.</li>
-          <li>Promote the cluster to save the failure as a regression test.</li>
-          <li>The case records the original failure and the expected tool call.</li>
+          <li>Open a regressed issue and check its production reach.</li>
+          <li>Compare the traces. The refund tool returned HTTP 401 at step three.</li>
+          <li>Select varied requests to exercise different inputs.</li>
+          <li>Add the selected traces to the regression suite.</li>
+          <li>Review cases and CI results. Resolve the issue after verifying the fix.</li>
         </template>
       <a href="#cases" data-title="Check the rules and find the replay command"><span>06</span><span class="label">Regression cases</span><time datetime="PT19S">0:19</time></a>
         <template>

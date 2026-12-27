@@ -49,7 +49,7 @@ describe("Workspace overview", () => {
     vi.unstubAllGlobals();
   });
 
-  it("uses five scoped requests and links a blocking gate and server-ranked open clusters to their evidence", async () => {
+  it("uses five scoped requests and links a blocking gate and server-ranked open issues to their evidence", async () => {
     const fetch = responses([today], {
       "/api/clusters": { items: [cluster, { ...cluster, id: "c2", label: "Other", count: 70, severity: "low" }], open: 12 },
       "/api/gates": { items: [gate] },
@@ -68,10 +68,10 @@ describe("Workspace overview", () => {
     expect(paths).toContain("/api/incidents?compact=true&limit=3");
     expect(screen.queryByText("Needs attention")).toBeNull();
     const issues = within(screen.getByRole("list")).getAllByRole("link");
-    expect(issues.map(el => el.getAttribute("href"))).toEqual(["/gates/g1", "/clusters/c1", "/clusters/c2"]);
+    expect(issues.map(el => el.getAttribute("href"))).toEqual(["/gates/g1", "/issues/c1", "/issues/c2"]);
     expect(issues[0]).toHaveTextContent("PR #17 · 1 failed case");
     expect(issues[1]).toHaveTextContent("High severity · 4 traces");
-    expect(href(/12 open clusters/)).toBe("/clusters?sort=severity&dir=desc&status=open");
+    expect(href(/12 open issues/)).toBe("/issues?sort=severity&dir=desc&status=open");
   });
 
   it("shows a compact incident link even when trace volume is zero", async () => {
@@ -131,16 +131,16 @@ describe("Workspace overview", () => {
     responses([], { "/api/trends": 503, "/api/clusters": { items: [cluster], open: 1 } });
     render(await OverviewPage());
     expect(screen.getByRole("alert")).toHaveTextContent("Couldn’t load trace activity");
-    expect(href(/Tool timed out/)).toBe("/clusters/c1");
+    expect(href(/Tool timed out/)).toBe("/issues/c1");
     expect(screen.queryByText(/No traces/)).toBeNull();
   });
 
   it("never renders an outage as an empty or healthy workspace", async () => {
     responses([], { "/api/trends": 500, "/api/clusters": 500, "/api/gates": 500 });
     render(await OverviewPage());
-    expect(screen.getByRole("alert")).toHaveTextContent("trace activity, failure clusters, and CI gates");
+    expect(screen.getByRole("alert")).toHaveTextContent("trace activity, issues, and CI gates");
     expect(href(/Try again/)).toBe("/overview");
-    expect(screen.queryByText(/No traces|No open clusters|Set up tracing/)).toBeNull();
+    expect(screen.queryByText(/No traces|No open issues|Set up tracing/)).toBeNull();
   });
 
   it("preserves the API client's expired-session redirect", async () => {

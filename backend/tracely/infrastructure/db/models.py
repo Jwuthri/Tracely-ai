@@ -595,6 +595,7 @@ class Evaluator(Base):
 
 
 class FailureCluster(Base):
+    triage: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     __tablename__ = "failure_clusters"
     __table_args__ = (
         UniqueConstraint("project_id", "agent_id", "cluster_key", name="uq_cluster_project_agent_key"),
@@ -620,6 +621,9 @@ class FailureCluster(Base):
 
 class ClusterMember(Base):
     __tablename__ = "cluster_members"
+    __table_args__ = (Index("ix_cluster_members_trace_id", "trace_id"),)
+
+    evidence: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     cluster_id: Mapped[str] = mapped_column(ForeignKey("failure_clusters.id"), primary_key=True)
     trace_id: Mapped[str] = mapped_column(String(64), primary_key=True)

@@ -48,7 +48,7 @@ export function WipeDataPanel() {
       <div className="space-y-4 p-5">
         <p className="text-[13.5px] leading-relaxed text-fg-muted">
           Removes every trace, span and score in this project, plus everything derived from them —
-          agents, regression cases and replays, gate runs, failure clusters, meta-analyses, rolling
+          agents, regression cases and replays, gate runs, issues, meta-analyses, rolling
           summaries and judge annotations. Your ingest keys, evaluator columns, monitors and team
           stay, so the workspace works the moment the next trace lands.
         </p>

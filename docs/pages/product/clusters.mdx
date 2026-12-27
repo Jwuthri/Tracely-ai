@@ -1,53 +1,57 @@
 ---
-title: Failure clusters
-description: "Failing runs grouped by what went wrong, ranked by severity, frequency and impact, with a proposed fix for each."
+title: Issues
+description: "Prioritize recurring failures, compare runs, and turn representative traces into regression cases."
 ---
 
-import { Callout } from "nextra/components";
+# Issues
 
-# Failure clusters
+Open **Issues** to see which failures keep happening for each agent. Start with **Regressed** to find a problem that returned after a fix, or **Trending** to find a sudden increase.
 
-A cluster is a group of runs that failed the same way. Work through kinds of failure here instead of one trace at a time.
+![The Issues inbox shows activity, affected users and production reach for a support agent.](/screenshots/clusters.png)
 
-![The Failure clusters page](/screenshots/clusters.png)
+## Decide what to investigate
 
-## Decide what to fix first
+Search for a tool, error message, evaluator, owner or issue title. Use **Filters** to narrow the results to an agent, environment, model, version or minimum number of occurrences. Select **Apply**.
 
-Select a column heading to sort.
+**Priority** weighs severity, recurrence, production reach, growth, users and volume. Choose another sort to focus on one signal. The activity bars divide the selected time range into 14 equal intervals.
 
-- **Severity** is high, medium or low, set by **Analyze failures**. Clusters that haven't been analyzed are **Unrated**.
-- **Frequency** is the number of traces in the cluster.
-- **Impact** is this cluster's share of one agent's clustered failures. A cluster of 12 traces out of 40 has an impact of 30%.
+| Signal | How to read it |
+| --- | --- |
+| Events | Matching traces in this issue. The share below is the proportion of the agent’s qualifying issue occurrences across statuses. |
+| 24h Δ | Occurrences in the last 24 hours minus the previous 24. Trending requires at least three recent events, an increase of at least two and at least 50% growth when the previous count was positive. |
+| Users | Distinct recorded user IDs. A dash means no IDs were available. |
+| Reach | Affected production conversations divided by all production conversations for that agent, time range, model and release. Each conversation counts once. Without a conversation ID, each trace counts separately. |
 
-Read impact together with frequency: an agent's only cluster has an impact of 100%, even with three traces. It doesn't measure affected users or lost money.
+For example, 42 failed turns out of 117 failure occurrences account for 35.9% of failures. If they happened in 42 different conversations out of 217 in production, the issue reached 19.4% of conversations.
 
-**Min occurrences** hides small clusters, and changes what impact is a share of. **Open only** hides clusters you've promoted or ignored.
+## Find the first difference
 
-## Open a cluster
+![A refund tool returns HTTP 401 on step three. The same tool succeeds in the comparison run.](/screenshots/cluster-detail.png)
 
-![A failure cluster](/screenshots/cluster-detail.png)
+**Execution comparison** pairs a representative failure with a recent, graded pass from the same agent and environment. Tracely compares input words to choose a baseline and highlights the first difference in recorded calls, models or error state. Follow either trace link for the full run. Choose **Compare** on another example to change the failing side.
 
-| Section | Tells you |
-|---|---|
-| **Occurrences** | When it happens. A spike suggests a deploy, and a flat line suggests it was always there. |
-| **By agent version** | Which release introduced it, if you send a [version](/instrumentation#agent-run) |
-| **Analysis** and **Proposed fix** | What goes wrong, and what to change |
-| **Suggested evaluator** | A draft that would catch this from now on. Review it before you save. |
-| **Linked traces** | Every run in the cluster |
+In this example, both runs found the order. Only the refund call failed. An HTTP 401 is a reason to check credentials. Record a **confirmed cause** once you verify what happened. A model suggestion remains a hypothesis until someone confirms it.
 
-A release is only named when earlier versions ran at least 20 times without this failure.
+**Release impact** compares affected runs with all runs for each [agent version](/instrumentation#agent-run). Tracely identifies a possible introduction point only after at least 20 clean runs on earlier versions.
 
-Then choose:
+## Correct a grouping
 
-- **Promote** to turn a representative run into a [regression case](/product/cases).
-- **Ignore** for noise or a limitation you've accepted. The traces are kept.
+- **Rename** an issue or assign it to a workspace member.
+- In **Linked traces**, select a subset, then **Move or split selection**. Move those traces to an issue for the same agent or give them a new title.
+- **Merge** sends all traces and future matches to another issue for that agent. The old link forwards to the destination.
+- **Ignore** keeps the history while taking the issue out of the open list.
+- **Draft GitHub issue** opens a prefilled form for the repository you enter. Review the title, trace links and any confirmed cause before publishing.
 
-## How runs are grouped
+## Verify a fix
 
-**As they arrive.** Runs that failed the same evaluators with the same error are grouped within seconds. IDs, numbers and quoted text are ignored when comparing errors.
+Choose up to five varied inputs from the current page or select examples yourself. **Add to regression suite** captures [regression cases](/product/cases) for those traces. Identical inputs reuse a case. Review the expectations, run a [CI gate](/product/gates), then check the most recent verdict beside each case.
 
-**When you choose Analyze failures.** Tracely groups failures again by meaning, so two different errors with one cause end up together. A model then writes each analysis, rates the severity, and merges or splits clusters. Your promoted and ignored clusters are kept. This needs an [OpenRouter key](/product/settings#openrouter-key).
+Mark the issue **Resolved** after verification. A new matching production trace after resolution reopens it as **Regressed**. Reprocessing a known trace leaves its status alone. The detail page counts retained production occurrences since the last resolution.
 
-<Callout type="info">
-  Get told when something new breaks: create an [alert](/product/alerts) with the trigger **New failure mode**.
-</Callout>
+## How grouping works
+
+Tracely masks variable IDs and values while preserving error classes, HTTP status codes, failed or missing tools and call order. Within an agent it looks for an exact signature first, then ranks compatible matches. This works without a model key.
+
+With an [OpenRouter key](/product/settings#openrouter-key), **Analyze failures** compares embeddings and samples central and varied examples for a diagnosis, severity and proposed fix. Conflicting mechanisms stay separate. Small samples and outliers retain structural grouping. Analysis preserves manual corrections and the history of existing issues.
+
+To hear about newly detected issues, create a **New failure mode** [alert](/product/alerts).

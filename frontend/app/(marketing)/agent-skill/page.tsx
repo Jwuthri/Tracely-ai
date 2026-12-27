@@ -71,7 +71,7 @@ const JSON_LD = [
         name: "How is the skill different from the Tracely MCP server?",
         acceptedAnswer: {
           "@type": "Answer",
-          text: "The MCP server gives an agent your data — traces, failure clusters, evaluators and trends from your workspace. The skill gives it the know-how: how to instrument code, what to evaluate, and how to wire the gate. They compose, and using both is the intended setup.",
+          text: "The MCP server gives an agent your data — traces, issues, evaluators and trends from your workspace. The skill gives it the know-how: how to instrument code, what to evaluate, and how to wire the gate. They compose, and using both is the intended setup.",
         },
       },
       {

@@ -3,7 +3,7 @@ export default {
   index: "Overview",
   trends: "Trends",
   traces: "Traces and conversations",
-  clusters: "Failure clusters",
+  clusters: "Issues",
   evaluators: "Evaluators",
   cases: "Regression cases",
   gates: "CI gates",

@@ -50,7 +50,7 @@ export default async function ClustersPage({
   ]);
   return (
     <div className="space-y-5">
-      <PageHeader title="Failure clusters" docs="/product/clusters"
+      <PageHeader title="Issues" docs="/product/clusters"
         description="Find recurring failures and turn them into regression tests.">
         <div className="flex min-w-0 flex-wrap items-center gap-3">
           <Badge variant="warn">{open} open</Badge>

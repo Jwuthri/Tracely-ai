@@ -249,7 +249,7 @@ BASE_INPUTS: tuple[dict[str, Any], ...] = (
     {
         "path": "cluster.id",
         "type": "string",
-        "description": "Failure cluster id",
+        "description": "Issue id",
         "example": "51bf5c90-3f9d",
         "triggers": _CLUSTER,
     },
@@ -257,7 +257,7 @@ BASE_INPUTS: tuple[dict[str, Any], ...] = (
         "path": "cluster.url",
         "type": "string",
         "description": "Link to the cluster",
-        "example": "https://app.tracely.dev/clusters/51bf5c90",
+        "example": "https://app.tracely.dev/issues/51bf5c90",
         "triggers": _CLUSTER,
     },
     {

@@ -95,7 +95,7 @@ including simulated traffic history and sample judge scores.
 | Connect an agent | [Find the ingest key and choose models](docs/public/tour/settings.mp4) |
 | Investigate a customer report | [Filter and search traces](docs/public/tour/traces.mp4) · [Inspect inputs and retries](docs/public/tour/timeline.mp4) |
 | Follow a multi-agent conversation | [Jump to a failed step in Replay](docs/public/tour/replay.mp4) · [Follow handoffs in Fleet](docs/public/tour/fleet.mp4) |
-| Catch a recurring bug | [Promote a failure cluster](docs/public/tour/clusters.mp4) · [Review the regression case](docs/public/tour/cases.mp4) |
+| Catch a recurring bug | [Investigate an issue and capture five regression cases](docs/public/tour/clusters.mp4) · [Review the regression case](docs/public/tour/cases.mp4) |
 | Check a release | [Compare failing and passing gates](docs/public/tour/gates.mp4) · [Configure a Slack alert](docs/public/tour/alerts.mp4) |
 | Define a good answer | [Inspect a judge’s inputs and labels](docs/public/tour/evaluators.mp4) · [Compare its verdict with yours](docs/public/tour/calibration.mp4) |
 | Test behavior before release | [Add a turn expectation](docs/public/tour/scenarios.mp4) · [Set up an audit](docs/public/tour/audits.mp4) |
@@ -105,8 +105,11 @@ including simulated traffic history and sample judge scores.
 [![Trends shows two weeks of demo traffic, failure rate, p95 latency, tokens and gate results.](.github/assets/trends.png)](docs/public/tour/trends.mp4)
 
 In **Trends**, select **Failure rate**, pick a day, then choose **View traces**.
-Open a failing turn to see the evaluator’s reason. If it keeps happening, open **Failure clusters**
-and choose **Promote cluster to regression test**. Review the expectations before you rely on the case in CI.
+Open a failing turn to see the evaluator’s reason. If it keeps happening, open **Issues**.
+Compare a failing run with a passing one, select several inputs under **Linked traces**, and choose
+**Add to regression suite**. Review the expectations before relying on those cases in CI.
+
+[![Issues compares a refund failure with a passing trace and highlights the HTTP 401 at step three.](docs/public/screenshots/cluster-detail.png)](docs/public/tour/clusters.mp4)
 
 ## Send your first trace
 

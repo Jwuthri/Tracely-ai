@@ -20,12 +20,12 @@ from sqlalchemy.orm import Session
 
 from tracely.config import settings
 from tracely.domain.failure.signature import FailureSignature
+from tracely.infrastructure.db import issues
 from tracely.infrastructure.db.models import ClusterMember, FailureCluster
 
 log = structlog.get_logger()
 
-# ponytail: only the N most recently active clusters of an agent are considered for a fuzzy
-# merge. Older ones are re-formed by Analyze anyway; raise it if agents run many failure modes.
+# Bound fuzzy scoring on the worker. Exact keys and redirects cover all history.
 _MERGE_SCAN_LIMIT = 200
 
 
@@ -46,12 +46,18 @@ class StructuralClusteringService:
         """Returns the cluster id (existing or new), or None if there's nothing to cluster."""
         if not agent_id or not eval_failures:
             return None
+        previous = issues.lookup(self.session, project_id, trace_id, agent_id)
+        if previous:
+            return previous.id
         sig = FailureSignature.compute(eval_failures, spans)
         # The cluster's own signature is MASKED (that is what makes two traces the same failure);
         # the member keeps the unmasked reason, so the linked-traces list can say what went wrong
         # in THIS trace instead of showing a wall of identical ids.
         summary = "; ".join(f.comment for f in eval_failures if f.comment)[:1000]
-        now = datetime.now(timezone.utc)
+        times = [issues.utc(t) for span in spans if isinstance(t := span.get("start_time"), datetime)]
+        now = min(times, default=datetime.now(timezone.utc))
+        env = next((s["env"] for s in spans if s.get("env")), "prod")
+        evidence = {"signature": sig.signature[:2000], "match": "exact", "score": 1.0, "env": env}
 
         cl = self._find_existing(project_id, agent_id, sig.key) or self._find_similar(
             project_id, agent_id, sig
@@ -59,7 +65,7 @@ class StructuralClusteringService:
         if cl is None:
             try:
                 cl = self._create(project_id, agent_id, sig, now)
-                self._record_member(cl, trace_id, now, summary)
+                self._record_member(cl, trace_id, now, summary, evidence)
                 self.session.commit()
                 self._notify_new_cluster(cl)
                 return cl.id
@@ -71,7 +77,19 @@ class StructuralClusteringService:
                 if cl is None:
                     raise
 
-        self._record_member(cl, trace_id, now, summary)
+        while cl:
+            cl = issues.lock(self.session, project_id, [cl.id]).get(cl.id)
+            if not cl or cl.agent_id != agent_id:
+                return None
+            if cl.status != "MERGED":
+                break
+            evidence["match"] = "semantic" if (cl.triage or {}).get("automatic") else "manual"
+            cl = self.session.get(FailureCluster, (cl.triage or {}).get("redirect"))
+        if not cl:
+            return None
+        if evidence["match"] == "exact" and cl.cluster_key != sig.key:
+            evidence.update(match="similar", score=round(sig.score(cl.signature), 3))
+        self._record_member(cl, trace_id, now, summary, evidence)
         self.session.commit()
         return cl.id
 
@@ -90,9 +108,7 @@ class StructuralClusteringService:
 
     # ── internals ─────────────────────────────────────────────────────────────
 
-    def _find_existing(
-        self, project_id: str, agent_id: str, cluster_key: str
-    ) -> FailureCluster | None:
+    def _find_existing(self, project_id: str, agent_id: str, cluster_key: str) -> FailureCluster | None:
         return self.session.execute(
             select(FailureCluster).where(
                 FailureCluster.project_id == project_id,
@@ -122,7 +138,12 @@ class StructuralClusteringService:
             .order_by(desc(FailureCluster.last_seen_at))
             .limit(_MERGE_SCAN_LIMIT)
         ).scalars()
-        return next((c for c in candidates if sig.matches(c.signature or "", threshold)), None)
+        scored = ((sig.score(c.signature or ""), c) for c in candidates)
+        return max(
+            ((score, c) for score, c in scored if score and score >= threshold),
+            key=lambda pair: (pair[0], pair[1].count, pair[1].id),
+            default=(0, None),
+        )[1]
 
     def _create(
         self,
@@ -149,7 +170,7 @@ class StructuralClusteringService:
         return cl
 
     def _record_member(
-        self, cl: FailureCluster, trace_id: str, now: datetime, summary: str = ""
+        self, cl: FailureCluster, trace_id: str, now: datetime, summary: str, evidence: dict
     ) -> None:
         member = self.session.get(ClusterMember, (cl.id, trace_id))
         if member is None:
@@ -159,9 +180,23 @@ class StructuralClusteringService:
                     trace_id=trace_id,
                     is_medoid=(cl.count == 0),
                     summary=summary,
+                    added_at=now,
+                    evidence=evidence,
                 )
             )
             cl.count = (cl.count or 0) + 1
-        elif summary and not member.summary:
-            member.summary = summary  # heal a row recorded before summaries were kept
-        cl.last_seen_at = now
+            cl.first_seen_at = min(issues.utc(cl.first_seen_at), now)
+            cl.last_seen_at = max(issues.utc(cl.last_seen_at), now)
+            resolved = (cl.triage or {}).get("resolved")
+            if (
+                cl.status == "RESOLVED"
+                and resolved
+                and now > datetime.fromisoformat(resolved)
+                and evidence["env"] in ("prod", "production")
+            ):
+                cl.status = "OPEN"
+                issues.update(cl, "Recurred in production", regressed=now.isoformat())
+            # Bound write amplification on hot issues. Re-elect every trace at small
+            # sizes, then at powers of two, and on every curation or analysis.
+            if cl.count > 1 and (cl.count <= 64 or not cl.count & (cl.count - 1)):
+                issues.elect(self.session, cl.id)

@@ -29,6 +29,7 @@ const nextConfig = {
       })),
       // Keep dashboard links from sign-in, invites and marketing pointed at the workspace home.
       { source: "/dashboard", destination: "/overview", permanent: false },
+      { source: "/clusters/:path*", destination: "/issues/:path*", permanent: false },
     ];
   },
 };

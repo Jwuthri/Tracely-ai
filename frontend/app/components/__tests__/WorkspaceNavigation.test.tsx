@@ -45,7 +45,7 @@ describe("Workspace navigation", () => {
     const settings = screen.getByText("Settings").closest("details");
     expect(advanced).not.toHaveAttribute("open");
     expect(settings).not.toHaveAttribute("open");
-    for (const name of ["Overview", "Trends", "Traces", "Failure clusters", "Evaluators", "Regression cases", "CI gates"]) {
+    for (const name of ["Overview", "Trends", "Traces", "Issues", "Evaluators", "Regression cases", "CI gates"]) {
       expect(screen.getByRole("link", { name }).closest("details")).toBeNull();
     }
     path = "/audits/123/runs/456";
