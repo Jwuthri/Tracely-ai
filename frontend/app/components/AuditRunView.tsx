@@ -1,5 +1,6 @@
 "use client";
 
+import { AdaptiveAudit } from "./AdaptiveAudit";
 import { AuditFinding } from "./AuditFinding";
 import { Remediation } from "./Remediation";
 import clsx from "clsx";
@@ -166,6 +167,7 @@ export function AuditRunView({ run, display: catalog = {}, initialRollout }: { r
 
   return (
     <section className="card overflow-hidden">
+      <AdaptiveAudit run={run} />
       {run.remediation && <div className="border-b border-line p-4 text-sm">
         <strong>Prompt check · {run.remediation.arm}</strong>
         <p className="text-fg-muted">Isolated test. The saved audit and agent are unchanged.</p>
