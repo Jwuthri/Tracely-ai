@@ -31,6 +31,17 @@ A gap in a line means there was nothing to measure. The chart marks partial UTC 
 
 **CI gates** shows how many runs passed. **Workspace** counts open issues and tests, and the average time from a failure to its regression test.
 
+### Release health
+
+Open **Release health** in Overview to see the latest version of each agent first observed in production during the selected range. Tracely looks back seven extra days. A returning version can appear new if it was quiet throughout that lookback. Simultaneous first observations are ambiguous and omitted. Registering a version alone does not create a release.
+
+Expand an agent to compare equal UTC periods around its first trace, up to seven days per side. **Before** uses the busiest other version in the preceding period. **After** uses only the new version, even if older versions still serve traffic. **Compare example traces** opens one run from each version, prioritizing failures, runtime errors and slow runs.
+
+- Failure rate uses traces with a decisive grade. Advisory grades are excluded. A failure takes priority. Errors and skipped checks prevent a pass.
+- Runtime error rate and p95 latency use all included traces. Mean cost uses only fully priced traces.
+- Each metric needs at least 20 relevant traces and 60% coverage on each side. **Review** flags increases of at least 5 percentage points in either rate, or 20% for p95 latency and mean cost. Latency must also rise by at least 100 ms and cost by at least USD 0.0001 per trace. Decreases use the same thresholds.
+- Confidence is **Limited** when any metric lacks enough data. Otherwise it is **Moderate**, rising to **High** when both periods include at least 50 traces with at least 80% graded and 80% priced. This describes data coverage. Differences in traffic can also cause shifts, so check the examples before attributing a change to the release.
+
 ## Investigate a change
 
 Select a day on the chart, open a flagged anomaly or choose **Investigate** in the daily table. **What changed** compares the selected UTC hours with the same hours one day earlier by default. Use **Compare with** to choose any of the preceding 90 dates, even outside the chart. For example, at noon UTC, today's comparison covers midnight through noon on each day. This comparison is separate from the weekly tooltip and the longer anomaly baseline.
@@ -105,6 +116,14 @@ The monthly summary always uses the current calendar month in UTC. It combines a
 Workspace owners and admins can select **Set budget** to enter a monthly amount in USD. Everyone in the workspace sees a warning here at 80% of the budget, when the projection exceeds it, or when spending reaches the limit. Use **Edit budget** to change or remove the amount. Spending continues even after the budget is reached.
 
 To receive notifications, select **Create budget alert** and connect a Slack or email step in the [alert editor](/product/alerts). The worker checks the budget hourly. It sends each warning at most once per workspace budget each UTC month and combines thresholds crossed together into one message. Changing the budget amount resets these warnings. A test uses a sample budget and leaves the live thresholds alone.
+
+### Recover missing costs
+
+Workspace owners and admins can open **Recover missing costs** under **Costs** and choose **Preview estimates** for the selected period. Tracely uses today’s catalog, then an exact custom model price when the catalog has no price. These estimates can differ from historical invoices. Calls need a model ID and usable token counts. Existing costs, including a reported zero, stay unchanged.
+
+Check the rates, change in pricing coverage and current-month spend before choosing **Apply estimates**. This permanently updates the selected application calls and their trace totals. Current-month spend can trigger budget alerts. If the calls or rates change, preview again.
+
+Each confirmation covers up to 250 calls. Repeat the preview to review another batch. Choose a shorter period if it contains more than 5,000 unpriced candidates. **Recovery history** shows the most recent 20 batches across the workspace with the reviewer, period, rates and amounts. Applying estimates requires the Postgres span store. ClickHouse supports previews only.
 
 ### Cost opportunities
 

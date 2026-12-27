@@ -16,6 +16,8 @@ import { DateRange } from "./DateRange";
 import { range, ranges } from "./range";
 import type { Selection } from "./selection";
 import { SavedViews } from "./SavedViews";
+import { ReleaseHealth } from "./ReleaseHealth";
+import { getReleases } from "@/app/lib/releases";
 
 export const metadata = { title: "Trends" };
 const views = ["Overview", "Performance", "Costs", "Compare", "Analysis"];
@@ -90,11 +92,12 @@ async function Dashboard({ query, view, selected, wider }: {
       agents={agents} now={now} days={days} agentId={agentId} versions={versions}
       initialA={query.a} initialB={query.b} />;
   }
-  const [trends, ops, history, report] = await Promise.all([
+  const [trends, ops, history, report, releases] = await Promise.all([
     overview ? getTrends(days, bounds) : null,
     getOps(days, bounds).catch(() => null),
     getVersionHistory(days, bounds).catch(() => null),
     costs ? getCosts(days, bounds).catch(() => null) : null,
+    overview ? getReleases(bounds).catch(() => null) : null,
   ]);
   if (query.project && history?.project_id !== query.project) return (
     <p role="alert" className="card p-5 text-sm">This view needs its original workspace. Switch back or{" "}
@@ -111,6 +114,9 @@ async function Dashboard({ query, view, selected, wider }: {
       {hasData ? (
         <Explorer query={query} key={JSON.stringify([history?.project_id, query])} history={history} dates={dates} now={now} days={days} trends={trends} ops={ops} costs={costs} />
       ) : (trends || ops) && <><SavedViews history={history} /><NoTraces days={days} fixed={fixed} wider={wider} /></>}
+      {overview && hasData && <ReleaseHealth report={
+        history && releases?.project_id !== history.project_id ? null : releases
+      } />}
       {trends && (
         <div className="grid gap-5 lg:grid-cols-[1.25fr_1fr]">
           <GateSummary trends={trends} dates={dates} />
