@@ -29,6 +29,8 @@ def _message(node: dict) -> str:
     if role == "tool":
         status = " — error" if node.get("status") == "error" else ""
         how = "auditor-simulated" if node.get("resolution", "synthetic") == "synthetic" else "real execution"
+        if node.get("resolution") == "world":
+            how = "world simulation"
         return (
             f"{label} TOOL RESULT for {node.get('name') or node.get('tool_call_id')} "
             f"({how}{status}):\n{media.node_text(node)}"

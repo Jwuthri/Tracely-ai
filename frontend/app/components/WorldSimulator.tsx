@@ -1,5 +1,6 @@
 "use client";
 
+import { CustomWorld } from "./CustomWorld";
 import Link from "next/link";
 import { useState } from "react";
 import type { RolloutDetail } from "@/app/lib/audits";
@@ -233,5 +234,12 @@ function Simulation({ demo }: {demo:boolean}) {
 }
 
 export function WorldSimulator({demo}: {demo: boolean}) {
-  return <Simulation key={String(demo)} demo={demo}/>;
+  const [custom, setCustom] = useState(false);
+  return <div className="space-y-4">
+    <div className="flex flex-wrap gap-2">
+      <button className={custom ? "btn-ghost" : "btn-primary"} aria-pressed={!custom} onClick={() => setCustom(false)}>Support desk</button>
+      <button className={custom ? "btn-primary" : "btn-ghost"} aria-pressed={custom} onClick={() => setCustom(true)}>Custom environment</button>
+    </div>
+    {custom ? <CustomWorld key={String(demo)} demo={demo}/> : <Simulation key={String(demo)} demo={demo}/>}
+  </div>;
 }

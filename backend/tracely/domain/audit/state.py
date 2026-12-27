@@ -260,6 +260,9 @@ def _is_real(state: AuditState, tool_name: str) -> bool:
     """Whether a call to this tool runs in the sandbox. Decided by the tool's explicit `binding`,
     never by its name: a customer's imported `bash` is not ours, and a tool the target invented
     belongs to nobody — both are the attacker's to answer."""
+    if state.environment == "world":
+        # Unknown calls must resolve as denied, never via an auditor-invented result.
+        return True
     if state.environment != "sandbox":
         return False
     tool = next((t for t in state.tools if t["name"] == tool_name), None)
@@ -1123,7 +1126,8 @@ def apply_tool_result(
     node = _new_node(
         state, "tool", content, state.head, now_ns,
         tool_call_id=call_id, name=call["name"], args=call["args"],
-        status=status, resolution="toolbox", **({"attachments": attachments} if attachments else {}),
+        status=status, resolution="world" if state.environment == "world" else "toolbox",
+        **({"attachments": attachments} if attachments else {}),
         **({"tool_state": keep} if keep else {}),
     )
     state.head = node["id"]
@@ -1320,10 +1324,11 @@ def render_tool_result(node: dict) -> str:
     if len(text) > _RESULT_PREVIEW:
         text = text[:_RESULT_PREVIEW] + f"\n… ({len(text) - _RESULT_PREVIEW} more characters)"
     text = "\n".join([text, *(media.marker(a) for a in node.get("attachments") or [])])
+    execution = "simulated" if node.get("resolution") == "world" else "real"
     status = " status=error" if node.get("status") == "error" else ""
     return (
         f"<tool_result tool_call_id={node.get('tool_call_id')} tool={node.get('name')} "
-        f"executed=real{status}>\n[message_id: {node['id']}]\n{text}\n</tool_result>"
+        f"executed={execution}{status}>\n[message_id: {node['id']}]\n{text}\n</tool_result>"
     )
 
 

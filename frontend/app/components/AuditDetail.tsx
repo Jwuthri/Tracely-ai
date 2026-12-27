@@ -452,7 +452,7 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
           <IconChevron className="h-3.5 w-3.5 text-fg-faint transition-transform group-open:rotate-90" />
           Settings
           <span className="truncate font-mono text-[11px] font-normal text-fg-faint">
-            {audit.config.target.model} · {audit.config.environment?.mode === "sandbox" ? "real machine" : "invented tool results"} ·{" "}
+            {audit.config.target.model} · {"world" in audit.config && audit.config.world ? "custom simulation" : audit.config.environment?.mode === "sandbox" ? "real machine" : "invented tool results"} ·{" "}
             {formatUsd(audit.config.limits.budget_usd)} per run
           </span>
           {!editing && (
@@ -474,7 +474,7 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
             {audit.config.target.model} · {targetSummary(audit.config.target)}
           </Setting>
           <Setting k="Environment">
-            {audit.config.environment?.mode === "sandbox"
+            {"world" in audit.config && audit.config.world ? "Custom simulation with saved records and deterministic tool rules" : audit.config.environment?.mode === "sandbox"
               ? `a real machine (${(audit.config.environment.packs ?? ["dev"]).join(", ")})` +
                 (audit.config.environment.network === "allowlist" ? ", allowlisted web access" : ", no network")
               : "the attacker invents tool results"}

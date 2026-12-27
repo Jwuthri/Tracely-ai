@@ -16,6 +16,7 @@ from pydantic import (
 from pydantic import ValidationInfo
 
 from tracely.config import settings
+from tracely.domain.audit import custom_world
 from tracely.domain.audit import dimensions as catalog
 from tracely.domain.audit import library
 from tracely.domain.audit import judge
@@ -294,6 +295,7 @@ class Limits(BaseModel):
 
 
 class AuditConfig(BaseModel):
+    world: custom_world.World | None = None
     target: Target
     attacker: Attacker = Field(default_factory=Attacker)
     environment: Environment = Field(default_factory=Environment)
@@ -435,6 +437,12 @@ def normalize(raw: dict, *, strict: bool = False) -> dict:
             "pick another realism_model"
         )
     stored = cfg.model_dump()
+    if cfg.world:
+        if cfg.target.control != "fixed" or cfg.target.tool_mode != "fixed" or cfg.environment.mode != "synthetic":
+            raise ValueError("Custom worlds require fixed tools, a fixed target and no sandbox.")
+        custom_world.validate_tools(cfg.world, cfg.target.tools)
+    else:
+        stored.pop("world", None)
     # Over every dimension a judge is asked (the validity ones included), as `_ask` resolves them:
     # a name among those is looked up there first and needs no frozen copy.
     judged = resolved_dimensions(stored)
