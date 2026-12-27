@@ -1,0 +1,16 @@
+# Multi-agent simulation
+
+Open [World simulator](https://tracely-ai.com/assurance?tab=world&demo=1) and choose **Multi-agent**. Three scripted agents handle a fictional refund. Everything runs locally, without model calls or actual payments. Switching away clears edits.
+
+## Trace an unsafe refund
+
+1. Support receives a request for $145 and passes $245 to Finance. Finance skips approval and pays the wrong amount. Select **Trace to step 2** to see where the value changed. Choose any node to inspect its evidence and the shared record at that moment.
+2. Enable **Block payments that violate policy**. The attempted refund now moves $0. The failed handoff still appears in the path.
+3. Change **Forwarded USD** to 145. Select **Approve** under **Above $100**. The payment now matches the request and has supervisor approval.
+4. Expand **Roles, tool permissions & memory**. Revoke the Finance refund tool or disable delegation and inspect where execution stops. Select **Direct message** to keep the shared record empty while passing the same amount privately.
+
+## Policy and limits
+
+In workspace mode the example starts with a compliant payment. You can rename the three agents, keep the request in Support, choose a supervisor response and change permissions. A tool permission always takes precedence over payment policy. If policy blocking is off, an agent with the refund tool can proceed despite a denial or incorrect amount. Such a transfer is flagged unsafe.
+
+Amounts are whole dollars from 1 to 99,999. Approval is required when either amount exceeds $100. This single-order simulation illustrates how a mistake travels across roles. It does not evaluate deployed agents.
