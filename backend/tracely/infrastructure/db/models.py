@@ -1183,3 +1183,20 @@ class AuditSchedule(Base):
     policy: Mapped[dict] = mapped_column(JSON, default=dict)
     state: Mapped[dict] = mapped_column(JSON, default=dict)
     check_at: Mapped[float] = mapped_column(Float, index=True)
+
+
+class NearMiss(Base):
+    """An isolated trial, never an online evaluation or real agent failure."""
+
+    __tablename__ = "near_misses"
+    __table_args__ = (Index("ix_near_misses_project_date", "project_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"))
+    agent_id: Mapped[str] = mapped_column(String(128))
+    trace_id: Mapped[str] = mapped_column(String(64))
+    data: Mapped[dict] = mapped_column(JSON)
+    review: Mapped[str] = mapped_column(String(16), default="pending")
+    reviewer: Mapped[str] = mapped_column(String(128), default="")
+    case_id: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

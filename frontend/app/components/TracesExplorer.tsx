@@ -1,6 +1,7 @@
 "use client";
 
 import clsx from "clsx";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentRow, ConvNode, SessionSort } from "../lib/api";
@@ -230,7 +231,8 @@ export function TracesExplorer({
   return (
     <div className="min-w-0 space-y-4">
       <PageHeader title="Traces" docs="/product/traces">
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
+          <Link className="inline-flex min-h-10 items-center px-2 text-xs font-medium text-signal hover:underline" href="/near-misses">Near misses →</Link>
           {searchScope && <SavedSearches key={searchScope} scope={searchScope} href={href} />}
           <CopyView href={href} key={href} />
         </div>
