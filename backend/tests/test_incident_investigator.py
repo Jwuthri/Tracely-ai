@@ -73,6 +73,18 @@ async def test_investigation(client, make_workspace, audits, monkeypatch):
     data.update(action="compare", audit=aid, fingerprint=g["audits"][0]["fingerprint"], budget=1)
     assert (await post(dict(data, fingerprint="stale"))).status_code == 409
     assert (await post(dict(data, budget=6))).status_code == 409
+    captured = []
+
+    def analyze(messages, **kw):
+        captured.append(messages)
+        return {
+            "content": '{"hypothesis":"Timeout","verify":"Inspect ledger","fix":"Check ledger"}'
+        }
+
+    monkeypatch.setattr(api.provider, "run_chat", analyze)
+    assert (await post(dict(data, action="diagnose", budget=0.1))).json()["fix"] == "Check ledger"
+    assert "private" not in str(captured) and "Handle refunds" not in str(captured)
+    data["addition"] = "Check ledger"
     assert not audits.ticks
     res = await post(data)
     assert res.status_code == 200, res.text

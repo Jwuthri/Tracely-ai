@@ -10,6 +10,10 @@ Try saving a disabled regression with the approval checkbox. **Reset demo** disc
 2. Open **Trace evidence**. Version counts include traces with one identifiable agent version. A spike can reflect traffic volume. Compare the trace details and release history before attributing a cause.
 3. Review the hypothesis and proposed prompt addition. Both come from templates selected by the leading signal. The synthetic probe is generated from categories and counts. It omits production prompts, outputs and tool arguments. Check that it represents the incident.
 
+## Get an AI second opinion
+
+Expand **AI second opinion** and select **Simulate diagnosis** in the demo. In a workspace, choose a fixed audit first. A separately approved model call sends only the synthetic probe, signal categories and aggregate counts to the selected model. Its estimated budget is at most $0.10 or the lower audit limit. This produces a hypothesis, an evidence check and a suggested prompt addition. Review it before approving a comparison or choose **Use template instead**. The regression expectation stays independent of the suggested fix.
+
 ## Test a proposed fix
 
 Select an audit linked to this agent with a fixed prompt, synthetic tools and at least one enabled seed. Check its configuration first. Tracely uses the audit's target and models with a temporary probe and an authorized control request. Even when a version appears in the trace list, confirm that your baseline prompt matches that release.

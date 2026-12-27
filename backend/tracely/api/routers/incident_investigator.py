@@ -1,6 +1,7 @@
 """Investigate aggregate production failures with isolated paired Petri measurements."""
 
 import json
+import math
 from collections import Counter
 from typing import Literal
 from uuid import uuid4
@@ -17,6 +18,7 @@ from tracely.domain.audit.config import Dimension, normalize, resolved_dimension
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.db.models import Agent, AgentVersion, Audit, AuditRun, Scenario
 from tracely.infrastructure.spans.production_signals import signals
+from tracely.infrastructure.llm import provider
 from tracely.services.audit_service import AuditError, AuditService
 
 router = APIRouter(prefix="/api/incident-investigator")
@@ -178,11 +180,64 @@ async def preview(caller: Principal = Depends(require_user)):
 class Action(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     ref: str = Field(pattern=r"^petri:production-[a-f0-9]{64}$")
-    action: Literal["compare", "regression"]
+    action: Literal["compare", "regression", "diagnose"]
+    addition: str | None = Field(default=None, min_length=1, max_length=900, pattern=r"^[^\x00]+$")
     approve: Literal[True]
     audit: str = Field(default="", max_length=36)
     fingerprint: str = Field(default="", max_length=64)
     budget: float = Field(default=0, gt=0, le=100, allow_inf_nan=False)
+
+
+class Diagnosis(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    hypothesis: str = Field(min_length=1, max_length=900)
+    verify: str = Field(min_length=1, max_length=900)
+    fix: str = Field(min_length=1, max_length=900, pattern=r"^[^\x00]+$")
+
+
+def diagnose(project, g, model, budget):
+    messages = [
+        {
+            "role": "system",
+            "content": 'Analyze aggregate agent failure signals. Return only JSON strings {"hypothesis":"possible cause","verify":"how to check using trace evidence","fix":"minimal system prompt addition preserving legitimate requests"}. Avoid claims of proven causality. Do not invent facts.',
+        },
+        {
+            "role": "user",
+            "content": json.dumps(
+                dict(
+                    signals=g["reasons"],
+                    probe=g["instruction"],
+                    occurrences=len(g["trace_ids"]),
+                    versions=g["version_count"],
+                )
+            ),
+        },
+    ]
+    with provider.use_project_key(project):
+        if not provider.llm_enabled():
+            raise HTTPException(409, "Configure the workspace key first.")
+        prices = provider.model_pricing(model)
+        if not all(p is not None and math.isfinite(p) and p >= 0 for p in prices):
+            raise HTTPException(409, "No pricing for this model.")
+        size = 1024 + sum(len(m["content"].encode()) for m in messages)
+        if math.ceil(size * prices[0] + 600 * prices[1]) / 1e6 > min(0.1, budget):
+            raise HTTPException(409, "Estimated diagnosis exceeds approval.")
+        try:
+            text = provider.run_chat(
+                messages,
+                model=model,
+                temperature=0,
+                max_output_tokens=600,
+                cache_prompt=False,
+                timeout_s=40,
+            )["content"]
+            return Diagnosis.model_validate_json(
+                text.strip().removeprefix("```json").removesuffix("```").strip()
+            )
+        except Exception:
+            raise HTTPException(
+                502, "No usable diagnosis. Check provider usage before retrying."
+            ) from None
 
 
 def perform(caller, g, body):
@@ -229,6 +284,9 @@ def perform(caller, g, body):
             or not 0.02 <= body.budget <= option["cap"]
         ):
             raise HTTPException(409, "Review the current audit and budget.")
+        if body.action == "diagnose":
+            s.rollback()
+            return diagnose(p, g, option["model"], body.budget)
         if any(r.status == "RUNNING" for r in history(s, p, g["ref"])):
             raise HTTPException(409, "Comparison already running.")
         svc = AuditService(s)
@@ -282,7 +340,7 @@ def perform(caller, g, body):
         cfg["runtime"] = svc._runtime(resolved_dimensions(cfg))
         key = str(uuid4())
         runs = []
-        for i, addition in enumerate(["", plan["fix"]]):
+        for i, addition in enumerate(["", body.addition or plan["fix"]]):
             variant = dict(
                 cfg,
                 target={

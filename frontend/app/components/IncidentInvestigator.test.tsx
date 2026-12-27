@@ -9,6 +9,9 @@ it("simulates both decisions and a disabled regression without touching the work
   vi.stubGlobal("fetch",fetch);
   render(<IncidentInvestigator demo/>);
   expect(screen.getByText(/v2.8.1/)).toBeVisible();
+  fireEvent.click(screen.getByText("AI second opinion"));
+  fireEvent.click(screen.getByText("Simulate diagnosis"));
+  expect(screen.getByText(/Verify · Compare the actions/)).toBeVisible();
   fireEvent.click(screen.getByText("Simulate comparison"));
   expect(screen.getByText("Review fix")).toBeVisible();
   expect(screen.getByText("Save disabled regression")).toBeDisabled();

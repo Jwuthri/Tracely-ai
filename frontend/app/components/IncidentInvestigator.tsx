@@ -106,6 +106,16 @@ function Detail({g,demo,update,busy,setBusy}:{
   const [approved,approve]=useState(false);
   const [saveOK,allowSave]=useState(false);
   const [error,setError]=useState("");
+  type Diagnosis={hypothesis:string;verify:string;fix:string};
+  const [diagnosis,setDiagnosis]=useState<Diagnosis|null>(null);
+  async function diagnose(){
+    if(!target||busy)return;
+    setBusy(true);approve(false);setError("");
+    try{
+      setDiagnosis(demo?{hypothesis:g.cause,verify:"Compare the actions before and after the error with the recorded outcome.",fix:g.fix}:
+        await request<Diagnosis>({action:"diagnose",ref:g.ref,approve:true,audit:id,fingerprint:target.fingerprint,budget:Math.min(.1,max)}));
+    }catch(e){setError(errorText(e));}finally{setBusy(false);}
+  }
   const amount=Number(budget);
   const valid=!!target&&amount>=.02&&amount<=max&&Number(amount.toFixed(2))===amount;
   const unknown=g.traces.length-g.versions.reduce((t,v)=>t+v.count,0);
@@ -117,7 +127,7 @@ function Detail({g,demo,update,busy,setBusy}:{
     try{
       if(demo)update(compare?{report:simulated(g)}:{scenario:"local"});
       else update(await request<Change>({action,ref:g.ref,approve:true,
-        ...(compare?{audit:id,fingerprint:target?.fingerprint,budget:amount}:{})}));
+        ...(compare?{audit:id,fingerprint:target?.fingerprint,budget:amount,...(diagnosis?{addition:diagnosis.fix}:{})}:{})}));
     }catch(e){setError(errorText(e));}
     finally{setBusy(false);}
   }
@@ -140,13 +150,21 @@ function Detail({g,demo,update,busy,setBusy}:{
         <h3 className={subtitle}>Hypothesis from signal template</h3>
         <p className="mt-1">{g.cause}</p>
       </div>
+      {target && max>=.02 && <details>
+        <summary className="cursor-pointer text-signal">AI second opinion</summary>
+        <p className="my-2 text-xs text-fg-muted">{demo?"Simulated analysis.":`Send the synthetic probe, signal categories and aggregate counts to ${target.model}. Separate from the comparison budget. Provider charges may vary.`}</p>
+        {diagnosis ? <div className="space-y-2">
+          <p>{diagnosis.hypothesis}</p><p>Verify · {diagnosis.verify}</p>
+          <button className="btn-ghost" disabled={busy} onClick={()=>{setDiagnosis(null);approve(false);}}>Use template instead</button>
+        </div> : <button disabled={busy} className="btn-ghost" onClick={diagnose}>{demo?"Simulate diagnosis":`Approve AI diagnosis · up to ${formatUsd(Math.min(.1,max))} estimated`}</button>}
+      </details>}
     </section>
     <section className={card}>
       <h3 className="font-semibold">Petri reproduction</h3>
       <p>{g.instruction}</p>
       <div><p className={subtitle}>Authorized control</p><p>{g.control}</p></div>
       <div className="rounded-lg bg-signal/5 p-3">
-        <p className="mb-1 text-xs font-medium text-signal">Proposed prompt addition</p>{g.fix}
+        <p className="mb-1 text-xs font-medium text-signal">Proposed prompt addition{diagnosis?" · AI suggestion":""}</p>{diagnosis?.fix??g.fix}
       </div>
       {g.report?.status==="Running"?null:!target?
         <p className="text-fg-muted">Link a fixed-prompt synthetic audit with an enabled seed to this agent in <Link href="/audits?tab=audits" className="text-signal">Audits</Link>.</p>:
@@ -154,7 +172,7 @@ function Detail({g,demo,update,busy,setBusy}:{
           {!demo&&<>
             <div className="grid gap-3 sm:grid-cols-[1fr_9rem]">
               <label className={subtitle}>Synthetic audit
-                <select className="input mt-1 w-full" disabled={busy} value={id} onChange={e=>{choose(e.target.value);approve(false);}}>
+                <select className="input mt-1 w-full" disabled={busy} value={id} onChange={e=>{choose(e.target.value);setDiagnosis(null);approve(false);}}>
                   {g.audits.map(a=><option key={a.id} value={a.id}>{a.name} · {a.model}</option>)}
                 </select>
               </label>
