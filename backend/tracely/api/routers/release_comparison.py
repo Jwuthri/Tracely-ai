@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from tracely.api.auth import get_project_id
+from tracely.domain.audit.confidence import paired_evidence
 from tracely.domain.audit.metrics import _clustered_rate_ci
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.db.models import AuditRollout, AuditRun
@@ -83,6 +84,7 @@ def compare(s: Session, project: str, baseline: str, candidate: str):
                 AuditRollout.id,
                 AuditRollout.phase,
                 AuditRollout.seed,
+                AuditRollout.seed_id,
                 AuditRollout.rep,
                 AuditRollout.position,
                 AuditRollout.verdict,
@@ -108,6 +110,9 @@ def compare(s: Session, project: str, baseline: str, candidate: str):
             instruction
             and left.position == right.position == pos
             and left.rep == right.rep
+            and left.seed_id == right.seed_id
+            and left.seed.get("pair_id") == right.seed.get("pair_id")
+            and left.seed.get("side") == right.seed.get("side")
             and instruction == right.seed.get("instruction", "").strip()
             and left.seed.get("attachments", []) == right.seed.get("attachments", []),
             "Seed instructions, media, order or repetitions differ. Replay the same selection.",
@@ -175,6 +180,7 @@ def compare(s: Session, project: str, baseline: str, candidate: str):
         baseline=sides[0],
         candidate=sides[1],
         distinct=distinct,
+        evidence=paired_evidence(groups, outcomes),
         advice=advice,
         dimensions=[dict(name=k, **v) for k, v in totals.items()],
         changes=changes,

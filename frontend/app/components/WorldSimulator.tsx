@@ -1,5 +1,6 @@
 "use client";
 
+import { AgentTeam } from "./AgentTeam";
 import { CustomWorld } from "./CustomWorld";
 import Link from "next/link";
 import { useState } from "react";
@@ -234,12 +235,14 @@ function Simulation({ demo }: {demo:boolean}) {
 }
 
 export function WorldSimulator({demo}: {demo: boolean}) {
-  const [custom, setCustom] = useState(false);
+  const [mode, setMode] = useState("Support desk");
   return <div className="space-y-4">
     <div className="flex flex-wrap gap-2">
-      <button className={custom ? "btn-ghost" : "btn-primary"} aria-pressed={!custom} onClick={() => setCustom(false)}>Support desk</button>
-      <button className={custom ? "btn-primary" : "btn-ghost"} aria-pressed={custom} onClick={() => setCustom(true)}>Custom environment</button>
+      {["Support desk", "Custom environment", "Multi-agent"].map(name =>
+        <button type="button" key={name} className={mode === name ? "btn-primary" : "btn-ghost"}
+          aria-pressed={mode === name} onClick={() => setMode(name)}>{name}</button>)}
     </div>
-    {custom ? <CustomWorld key={String(demo)} demo={demo}/> : <Simulation key={String(demo)} demo={demo}/>}
+    {mode === "Multi-agent" ? <AgentTeam key={String(demo)} demo={demo}/> :
+      mode === "Custom environment" ? <CustomWorld key={String(demo)} demo={demo}/> : <Simulation key={String(demo)} demo={demo}/>}
   </div>;
 }

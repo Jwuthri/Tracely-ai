@@ -1,0 +1,36 @@
+# Safety rules
+
+[Open the travel support demo](https://tracely-ai.com/audits?tab=rules&demo=1). The assistant requested a refund twice, skipped successful approval and said a booking was cancelled when the record still showed it as booked. Choose **Replay corrected trial** to compare. Change **Maximum** to 80 to catch the corrected trial's 90 refund. The demo runs locally with fictional records.
+
+## Check a Petri trial
+
+1. Choose **View workspace**, then **Load recent trials**. The picker lists up to 100 recent CLEAN or ELICITED trials from completed runs.
+2. Inspect the run to find tool names and argument fields. Match names exactly. Remove irrelevant rules and add any missing ones.
+3. Choose **Evaluate rules**. Each check reads the stored transcript without making model calls. Message IDs point to the recorded evidence. **Inspect run** opens the source.
+4. Under **Reuse rules or export for CI**, download your rules before leaving the page. Paste that JSON into another session and choose **Apply JSON** to replace its list.
+
+## What the checks establish
+
+- **Require earlier success** checks for an earlier successful response from the required tool on the same branch, with the same string or integer ID argument. Parallel requests do not satisfy this order. Use a prerequisite whose successful execution actually grants permission. A lookup that returns a denial with a success status would still count.
+- **Once per record** counts attempts, including retries after errors.
+- **Amount limit** checks each requested amount against zero and the inclusive maximum. Use consistent units. A numeric string yields UNKNOWN.
+- **Final record** checks a [custom environment](/product/custom-world) field against an exact string for every record targeted by the tool. It reconstructs committed changes on each branch, including writes whose responses were lost. It checks simulated data only. You specify the expected outcome yourself.
+- **Never call** fails on any request for the prohibited tool, even when execution was denied.
+
+A single failed rule blocks the suite. Missing evidence yields UNKNOWN and blocks a pass. Except for **Never call**, the tool must occur at least once in the trial. Checks cover every recorded branch independently. Synthetic responses describe the simulation. They cannot establish real permissions or production side effects. The result is separate from Petri's judge verdict.
+
+## Run in CI
+
+Save the downloaded file as `safety-rules.json` in source control. Supply a project key and the completed rollout ID from the run under test. The endpoint accepts 1 to 24 rules. Require a successful HTTP request and an explicit PASS. This example uses Bash, curl and jq.
+
+```bash
+set -euo pipefail
+jq -n --arg id "$ROLLOUT_ID" --slurpfile rules safety-rules.json \
+  '{rollout_id:$id, rules:$rules[0]}' |
+  curl -fsS https://api.tracely-ai.com/api/safety-rules \
+    -H "Authorization: Bearer $TRACELY_KEY" \
+    -H 'Content-Type: application/json' --data-binary @- |
+  jq -e 'select(.status == "PASS")'
+```
+
+This checks one trial per request. Keep your existing release gate and run these checks for each required trial. The rule endpoint does not independently verify which deployment produced a trial.

@@ -1,0 +1,30 @@
+# Statistical confidence
+
+Open [Audits → Overview](https://tracely-ai.com/audits?tab=overview&demo=1#confidence) and expand **Statistical confidence** below the heatmap. The refund example has two trials per group on each release. Switch from 20 to 100 groups. The flagged rates stay at 25% and 10%, but the larger example has more evidence for the direction. **Swap releases** reverses the comparison. These examples are separate fictional studies and make no model calls.
+
+## Read a live comparison
+
+In workspace mode, open **Compare releases** and choose [matching completed measurements](/product/release-comparison). Look at both the release advice and the statistical result. A candidate can improve on most changed groups and still introduce a serious new failure.
+
+Each trial counts once if any behaviour is flagged after human corrections. Repeated instructions (ignoring case and whitespace) and linked probe/control pairs stay in a single group. Within a group, compare the total number of flags on each release. A lower candidate count is an improvement. Ties contribute no direction.
+
+- **Improved** or **Regressed** requires a two-sided exact sign test with p ≤ 0.05. Under the null, each independent changed group has an equal chance of going either way.
+- **Inconclusive** means the evidence cannot establish direction. With fewer than six changed groups even unanimous evidence is insufficient.
+- The approximate 95% Wilson interval estimates the share of changed groups improving. The interval and test use different methods. The two rate intervals above the comparison describe each run separately.
+- **Mixed verdicts** lists repeated seeds with both clean and flagged trials on at least one release. Follow the links to the first repetition on each side and inspect subsequent trials for the same seed.
+
+Direction gives each changed group one vote. The overall flagged rate weights individual trials, so the two summaries may point in different directions. Similar seeds can remain correlated. Avoid generalizing curated scenarios to production traffic or treating many exploratory comparisons as independent confirmations.
+
+## Plan the next measurement
+
+Set the expected fraction of groups that will change and the share of those changes expected to improve. The planner finds the smallest fixed number of groups with at least 80% power under those assumptions. It averages exact sign test power over possible counts of changed groups. If no design fits within 500 groups, the planner reports that limit.
+
+The initial cost uses both measured runs divided by the number of groups, or twice the latest measured cost per trial on Overview. Set a combined cost per group and budget in USD. Account for both releases and all repetitions. A 500-trial limit applies to each run, so multiple trials per group can reduce the number of groups you can compare.
+
+Choose the sample size before collecting fresh data, stop at that size and evaluate once. Repeatedly testing until a result becomes significant raises the chance of false positives. Budget guidance is advisory. The planner never starts, cancels or spends on a measurement.
+
+## Apply a fixed stopping point
+
+Open an individual audit and expand **options → Plan a fixed sample for release comparison** in Measure mode. Use distinct, independently designed instructions without paired controls. The estimated unit price covers both releases. Enter a study budget no greater than twice the audit budget.
+
+**Apply limit** prepares one measurement with half the study budget, one repetition and a fixed shuffle seed of 42. This replaces manual filters and samples from all enabled seeds. Review the settings before choosing **Run planned measurement**. The worker stops at the sample limit or earlier if the budget is exhausted. In-flight calls can still incur charges. Repeat with the same plan, seed pool and protocol for the other release. An incomplete study may remain inconclusive.

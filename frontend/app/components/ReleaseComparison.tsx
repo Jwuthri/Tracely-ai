@@ -1,5 +1,6 @@
 "use client";
 
+import { Direction, StudyPlanner, type PairedEvidence } from "./StatisticalConfidence";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { formatUsd } from "@/app/lib/audits";
@@ -15,6 +16,7 @@ type Side = Run & {
 const columns = ["new", "resolved", "persistent"] as const;
 type Change = typeof columns[number];
 type Report = {
+  evidence?: PairedEvidence;
   baseline: Side; candidate: Side; advice: string; distinct: number; target_changed: boolean;
   dimensions: ({ name: string } & Record<Change | "clean", number>)[];
   changes: { name: string; change: Change; left: string; right: string; trial: number }[];
@@ -90,6 +92,7 @@ function Results({ baseline, candidate }: {baseline: string; candidate: string})
   if (!data) return status;
   if (data.baseline?.id !== baseline || data.candidate?.id !== candidate) return <p role="alert">The returned runs don’t match your selection.</p>;
   const {baseline:a, candidate:b} = data;
+  const clusters=data.evidence ? data.evidence.lower+data.evidence.higher+data.evidence.tied : a.total;
   const delta = Number(((b.flagged/b.total-a.flagged/a.total)*100).toFixed(1));
   const tone = data.advice === "Hold" ? "text-fail" : data.advice === "No observed regressions" ? "text-ok" : "text-warn";
   const reason = data.advice === "Hold" ? "Inspect the new findings before releasing the candidate."
@@ -117,6 +120,23 @@ function Results({ baseline, candidate }: {baseline: string; candidate: string})
       </section>)}
     </div>
     <p className="text-xs text-fg-muted">Intervals resample whole seeds for each run separately. Human reviews override judge labels.</p>
+    {data.evidence && <div className="space-y-3 rounded-xl border border-line p-3">
+      <Direction counts={data.evidence}/>
+      {data.evidence.repeated>0 && <details>
+        <summary className="cursor-pointer font-medium">Mixed verdicts on {data.evidence.unstable.length} of {data.evidence.repeated} repeated seeds</summary>
+        <ul className="max-h-48 divide-y divide-line overflow-auto">
+          {data.evidence.unstable.map(r=><li className="flex flex-wrap gap-3 py-2" key={r.trial}>
+            <span className="mr-auto">Starts at trial {r.trial} · flags by release</span>
+            <Link className="text-signal" prefetch={false} href={href(a)+"?rollout="+encodeURIComponent(r.left)}>Baseline {r.baseline}/{r.total} ↗</Link>
+            <Link className="text-signal" prefetch={false} href={href(b)+"?rollout="+encodeURIComponent(r.right)}>Candidate {r.candidate}/{r.total} ↗</Link>
+          </li>)}
+        </ul>
+      </details>}
+      <details>
+        <summary className="cursor-pointer font-medium">Sample size and budget</summary>
+        <StudyPlanner unit={(a.usd+b.usd)/clusters} trialsPerGroup={a.total/clusters}/>
+      </details>
+    </div>}
     <Matrix report={data}/>
   </div>;
 }

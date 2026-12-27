@@ -76,3 +76,19 @@ it("guides workspaces with no two measurements of the same audit", async () => {
   expect(await screen.findByText(/Finish two healthy Measure runs/)).toBeVisible();
   expect(screen.queryByRole("combobox")).toBeNull();
 });
+
+it("separates improvement from a release hold and links mixed repeats", async () => {
+  const evidence={lower:7,higher:0,tied:3,repeated:10,
+    unstable:[{trial:7,baseline:2,candidate:1,total:2,left:"first",right:"second"}]};
+  vi.stubGlobal("fetch",vi.fn().mockResolvedValueOnce(response(runs))
+    .mockResolvedValueOnce(response({...report,evidence})));
+  render(<ReleaseComparison/>);
+  open();
+  await choose();
+  expect(await screen.findByText("Hold")).toBeVisible();
+  expect(screen.getByText("Improved")).toBeVisible();
+  fireEvent.click(screen.getByText(/Mixed verdicts/));
+  expect(screen.getByText(/Candidate 1\/2/)).toHaveAttribute("href","/audits/support/runs/two?rollout=second");
+  fireEvent.click(screen.getByText("Sample size and budget"));
+  expect(screen.getByLabelText(/USD per group/)).toHaveValue(.3);
+});

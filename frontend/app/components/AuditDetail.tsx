@@ -1,5 +1,6 @@
 "use client";
 
+import { StudyPlanner } from "./StatisticalConfidence";
 import clsx from "clsx";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -71,7 +72,12 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
   // A chosen tag whose last enabled seed was switched off keeps filtering (to nothing) and stays
   // on show, marked: dropping it would silently widen the run to the seeds the user left out.
   const runTagChoices = [...new Set([...carried, ...runTags])].sort();
-  const rollouts = runSeedCount(seeds, runTags, limit) * reps;
+  const [study, setStudy] = useState<{n:number;usd:number}|null>(null);
+  const eligible = seeds.filter(s=>s.enabled);
+  const independent = !eligible.some(s=>s.metadata?.pair_id) &&
+    new Set(eligible.map(s=>s.instruction.trim().toLowerCase().replace(/\s+/g," "))).size === enabled;
+  const rollouts = study ? study.n : runSeedCount(seeds, runTags, limit) * reps;
+  const invalidPlan = study && (!independent || enabled < study.n || study.usd > audit.config.limits.budget_usd);
   const tags = catalog.library?.petri.tags ?? [];
   const variations = catalog.variations ?? [];
   const last = headlineRun(audit.runs);
@@ -84,7 +90,9 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
       const r = await fetch(`/api/audits/${audit.id}/runs`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(runStartBody({ reps, mode, tags: runTags, limit, shuffleSeed: shuffle })),
+        body: JSON.stringify(study ? {
+          mode:"measure", reps:1, limit:study.n, shuffle_seed:42, budget_usd:study.usd,
+        } : runStartBody({ reps, mode, tags: runTags, limit, shuffleSeed: shuffle })),
       });
       if (r.ok) {
         const d = await r.json();
@@ -204,24 +212,37 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
           </p>
         )}
         <div className="flex flex-col items-start gap-1.5 sm:items-end">
-          <button onClick={run} disabled={busy || rollouts === 0} className="btn-primary">
+          <button onClick={run} disabled={busy || rollouts === 0 || !!invalidPlan} className="btn-primary">
             <IconPlay className="h-4 w-4" />
-            {busy ? "Starting…" : mode === "explore" ? "Explore" : "Run audit"}
+            {busy ? "Starting…" : study ? "Run planned measurement" : mode === "explore" ? "Explore" : "Run audit"}
           </button>
           <span className="text-[13px] text-fg-muted">
             {enabled === 0
               ? "add a seed first"
               : rollouts === 0
                 ? "no enabled seed carries those tags"
-                : `${rollouts} rollout${rollouts === 1 ? "" : "s"} · up to ${formatUsd(audit.config.limits.budget_usd)}`}
+                : `${rollouts} rollout${rollouts === 1 ? "" : "s"} · up to ${formatUsd(study?.usd ?? audit.config.limits.budget_usd)}`}
             {" · "}
-            <button onClick={() => setOptions((o) => !o)} aria-expanded={options} className="text-signal underline-offset-2 hover:underline">
+            <button hidden={!!study} onClick={() => setOptions((o) => !o)} aria-expanded={options} className="text-signal underline-offset-2 hover:underline">
               options
             </button>
           </span>
         </div>
-        {options && (
+        {study && <div className="sm:col-span-2 text-sm">
+          One Measure run · {study.n} seeds · one trial each · shuffle 42 · {formatUsd(study.usd)} budget.
+          Use the same seed pool and settings on both releases. In-flight calls can exceed the budget.
+          {invalidPlan && <p role="alert">Study no longer fits this audit. Clear the plan and check your seeds and budget.</p>}
+          <button className="btn-ghost" disabled={busy} onClick={()=>setStudy(null)}>Clear plan</button>
+        </div>}
+        {options && !study && (
           <div className="flex flex-wrap items-start gap-x-8 gap-y-3 border-t border-line pt-4 sm:col-span-2">
+            {mode==="measure" && <details className="basis-full text-sm">
+              <summary className="cursor-pointer">Plan a fixed sample for release comparison</summary>
+              <p className="my-2">Uses all enabled seeds as the pool, ignoring tag filters. Applying replaces manual options for one run. Review before starting.</p>
+              <StudyPlanner unit={last?.total ? 2*last.spend_usd/last.total : 0}
+                runOptions={{available:independent ? enabled : 0,cap:audit.config.limits.budget_usd,
+                  apply:(n,usd)=>{setStudy({n,usd});setOptions(false);}}}/>
+            </details>}
             <div>
               <label className={LABEL} htmlFor={`${uid}-reps`}>Times per seed</label>
               <span className="mt-1 block w-24">

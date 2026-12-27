@@ -1,0 +1,21 @@
+# Workflow coverage
+
+Open [Assurance → Coverage](https://tracely-ai.com/assurance?tab=coverage&demo=1) to explore 24 fictional workflows. Select **Gaps** to see eight without a recent measurement. Review the refund retry scenario, check the approval box and choose **Save disabled draft**. The example stays at 67% measured because a draft has no results. **Reset demo** discards local edits.
+
+## Discover workflows
+
+Choose **View workspace**. The page refreshes every minute while open. It scans up to 500 recent traces, excludes samples, simulations and ambiguous agents, and groups up to 250 eligible production traces by agent, distinct tool combination and outcome. The report uses aggregate features. It does not copy prompts, tool arguments or outputs into the draft.
+
+- **New** indicates a workflow absent from the earlier sample of up to 250 traces. This filter appears only when earlier data exists. A small sample can miss familiar patterns.
+- **High priority** highlights tool failures and runtime errors. Review these first, then check frequent workflows and business-critical actions.
+- **Gaps** includes untested scenarios, drafts and scenarios last measured more than 30 days ago.
+
+## Measure a gap
+
+1. Choose a workflow and read its proposed scenario. Verify that the audit for this agent has appropriate tools and behaviour criteria.
+2. Approve the draft and save it to a matching audit. This creates a disabled seed. No run starts.
+3. Open the linked audit, review the seed, enable it and run **Measure**. Normal provider charges apply to the run. Return to Coverage and choose **Refresh**.
+
+Both 30-day windows use the workflows in the current sample. Each workflow counts at most once per window. Measurement requires a linked, unchanged instruction and a graded, completed Measure trial from a healthy run. Editing the instruction breaks this match. Unlinked tests are excluded, so a gap may already have separate manual coverage.
+
+A flagged trial counts as measured. Inspect the transcript and outcome to determine whether the expected tools ran and whether the agent behaved correctly.
