@@ -84,6 +84,7 @@ x-app-env: &app-env
   # Real environments for audits. Blank = audits can only invent tool results. `docker` runs each
   # rollout in a sibling container and needs the Docker socket in the worker — start the stack
   # with `-f docker-compose.yml -f docker-compose.sandbox.yml`, which sets this and mounts it.
+  TEAM_SANDBOXES: ${TEAM_SANDBOXES:-}
   SANDBOX_BACKEND: ${SANDBOX_BACKEND:-}
   SANDBOX_IMAGE: ${SANDBOX_IMAGE:-tracely-sandbox:latest}
   SANDBOX_EGRESS_NETWORK: ${SANDBOX_EGRESS_NETWORK:-}

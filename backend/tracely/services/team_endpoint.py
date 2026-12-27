@@ -39,5 +39,5 @@ class Endpoint(BaseModel):
 
 
 def resolve(project, model):
-    registry = json.loads(settings.team_sandboxes.get_secret_value())
+    registry = json.loads(settings.team_sandboxes.get_secret_value() or "{}")
     return Endpoint.model_validate(registry[project][model.removeprefix("sandbox/")])
