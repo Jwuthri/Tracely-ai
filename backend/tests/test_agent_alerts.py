@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from tracely.api.routers.monitors import _validate_condition, _validate_scope
 from tracely.domain.alerting import build_context, catalog_for_trigger
 from tracely.domain.monitoring.agent_health import spike
+from tracely.infrastructure import spans
 from tracely.infrastructure.db.models import Agent, Incident, Monitor, MonitorStep
 from tracely.infrastructure.spans import monitor_metrics
 from tracely.services import monitoring_service as ms
@@ -163,3 +164,16 @@ def test_disarm_clears_incident_but_renaming_keeps_it(session):
     assert m.incident
     ms.repo.monitor_update(session, "project", m.id, {"enabled": False})
     assert m.incident is None
+
+
+async def test_clickhouse_needs_a_price_on_every_model_call(monkeypatch):
+    async def query(sql, parameters):
+        billable = "(arraySum(mapValues(usage_details)) > 0 OR model_id != '')"
+        assert f"countIf({billable} AND empty(cost_details)) = 0" in " ".join(sql.split())
+        return SimpleNamespace(column_names=["recent", "priced"], result_rows=[(1, 3)])
+
+    client = AsyncMock(return_value=SimpleNamespace(query=query))
+    monkeypatch.setattr(spans, "POSTGRES", False)
+    monkeypatch.setattr(monitor_metrics.ch, "get_async_client", client)
+    current, _ = await monitor_metrics.windows("project", "a1", datetime.now(UTC), 30, [])
+    assert current == {"priced": 3}

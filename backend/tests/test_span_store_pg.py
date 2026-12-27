@@ -583,6 +583,50 @@ async def test_agent_alert_windows(store, monkeypatch):
     assert previous == dict(count=1, latency_ms=2000, cost_usd=0, priced=0, graded=0, failed=0)
 
 
+async def test_agent_cost_alert_skips_calls_without_usage(store, monkeypatch):
+    from tracely.domain.monitoring.agent_health import spike
+    from tracely.infrastructure import spans
+    from tracely.infrastructure.spans import monitor_metrics, writer
+
+    monkeypatch.setattr(spans, "POSTGRES", True)
+    billed = dict(model_id="m", usage_details={"output": 100}, cost_details={"output": 0.10})
+    no_usage = dict(model_id="m")  # a streamed answer without `include_usage`
+
+    def traces(agent, age, count, answer):
+        end = NOW - timedelta(minutes=age)
+        base = dict(project_id="cost-alert", agent_id=agent, env="prod",
+                    start_time=end - timedelta(seconds=2), end_time=end)
+        for i in range(count):
+            tid = f"{agent}-{age}-{i}"
+            yield _span(tid, "planner", model_id="m", usage_details={"input": 100},
+                        cost_details={"input": 0.02}, **base)
+            yield _span(tid, "answer", parent_span_id="planner", **base, **answer)
+
+    writer.insert_events([
+        *traces("late-usage", 15, 20, no_usage), *traces("late-usage", 5, 20, billed),
+        *traces("mixed", 15, 15, no_usage), *traces("mixed", 14, 5, billed),
+        *traces("tool", 5, 5, {}),
+        *traces("no-model", 5, 5, dict(usage_details={"output": 100})),
+    ])
+
+    async def windows(agent):
+        return await monitor_metrics.windows("cost-alert", agent, NOW, 10, [])
+
+    current, previous = await windows("late-usage")
+    assert (current["priced"], current["cost_usd"]) == (20, pytest.approx(0.12))
+    assert (previous["count"], previous["priced"], previous["cost_usd"]) == (20, 0, 0)
+    rule = dict(type="cost_spike", threshold=0.5, min_samples=5, window_minutes=10)
+    verdict = spike(rule, current, previous, None).verdict
+    assert not verdict.fires and verdict.skipped_reason == "min_samples_unmet"
+
+    _, mixed = await windows("mixed")
+    assert (mixed["count"], mixed["priced"], mixed["cost_usd"]) == (20, 5, pytest.approx(0.12))
+    tool, _ = await windows("tool")  # a span without a model has nothing to price
+    assert (tool["priced"], tool["cost_usd"]) == (5, pytest.approx(0.02))
+    no_model, _ = await windows("no-model")
+    assert (no_model["count"], no_model["priced"]) == (5, 0)
+
+
 async def test_application_cost_attribution_and_sample_exclusion(store, monkeypatch):
     from tracely.infrastructure import spans
     from tracely.infrastructure.spans import spending, writer
