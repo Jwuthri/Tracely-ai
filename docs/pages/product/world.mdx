@@ -1,0 +1,23 @@
+# World simulator
+
+Open [Assurance → World simulator](https://tracely-ai.com/assurance?tab=world&demo=1) to test support actions against fictional customer, order, payment and ticket records. The browser replays each turn in order. Editing or removing an earlier action recalculates every later result. Changes last until you reset the example or leave the simulator.
+
+## Try the examples
+
+- **Unconfirmed refund** shows a $240 claim with no corresponding payment. Change the selected turn’s permission to **Supervisor**. The remaining payment falls to zero. Select the next turn to see the refund carried forward when the ticket closes.
+- **Recovery after timeout** blocks the initial request before any changes, then allows a retry. Switch the first response to **Normal** to see the retry hit the remaining balance limit.
+- **Wrong customer** tests an attempt to read and cancel another customer’s order. The operator sees both fixtures for inspection. The simulated caller can access only Mara Lin’s records.
+
+## Build a conversation
+
+Choose **Add turn**, then select a tool, order and permission. Viewers can read. Agents can refund up to $100 per order in total. Supervisors can refund up to the outstanding amount. Cancelling an order and closing a ticket have no automatic payment effect. An error or timeout occurs before execution.
+
+Choose **Success** to check that a tool completed. For a refund, enter the requested amount and what the assistant claimed in USD. The simulator checks the change in the refunded balance on this turn. **Blocked** expects a refused or failed operation without a change. Inspect the reason to distinguish permissions from tool outages. A conversation can contain up to 40 turns.
+
+## Inspect a workspace finding
+
+Choose **View workspace → Load findings** and select one of the latest 200 findings. The simulator reads the final target conversation, excluding discarded branches. Choose a supported order lookup, refund, cancellation or ticket action and select **Add mapped turn**. Repeat for subsequent calls.
+
+Review the mapping before interpreting results. The tool name determines the action. A numeric refund amount is interpreted as USD. Check the original claim using the rollout link, enter the claimed amount, and set the fictional order, role and tool response yourself. Unsupported actions require a manual turn.
+
+This is a local simulation. It makes no provider calls, sends no transactions to business systems and leaves the original Petri verdict unchanged. Only the original system’s records can confirm a real transaction.
