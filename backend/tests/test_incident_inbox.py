@@ -170,3 +170,21 @@ async def test_polled_incidents_ignore_test_and_missing_samples_then_recover(db,
         saved = s.scalar(select(models.Incident))
         assert saved.timeline[-1]["label"] == "Recovered"
         assert saved.resolved_at and not saved.snoozed_until
+
+
+async def test_a_judge_outage_does_not_recover_a_fail_rate_incident(db, monkeypatch):
+    with db() as s:
+        repo.monitor_update(s, "a", "rule", {
+            "condition": dict(
+                type="fail_rate_over", threshold=.3, score_name="quality", min_samples=5,
+            ),
+        })
+    failing = [{"verdict": "FAIL", "value": 0.0}] * 5
+    outage = [{"verdict": "ERROR", "value": None}] * 5
+    monkeypatch.setattr(
+        async_reader, "score_samples_in_window", AsyncMock(side_effect=[failing, outage]),
+    )
+    monitor = ms.MonitoringService()
+    assert (await monitor.evaluate_all())["fired"] == 1
+    assert (await monitor.evaluate_all())["fired"] == 0
+    assert len(_inbox(db)["items"]) == 1

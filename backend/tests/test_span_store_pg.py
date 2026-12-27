@@ -302,6 +302,32 @@ async def test_a_monitor_counts_a_trace_by_its_last_activity(store):
     assert await reads.traces_in_window(P, 1) == 5  # T1, T2, A, B, C all started in the day
 
 
+async def test_a_fail_rate_monitor_leaves_out_judge_errors(store, monkeypatch):
+    """5 judge calls failed, 2 FAIL, 3 PASS: the rate is 2 of 5, not 2 of 10."""
+    from types import SimpleNamespace
+
+    from tracely.domain.evaluation.evaluators.llm_judge import LLMJudgeEvaluator
+    from tracely.domain.monitoring.conditions import evaluate_condition
+    from tracely.infrastructure.spans import pg_deletes, reads
+    from tracely.infrastructure.spans.score_writer import ScoreWriter
+    from tracely.services import monitoring_service as ms
+
+    pg_deletes.delete_project_rows("p-alert")
+    error = LLMJudgeEvaluator()._error("test/model", RuntimeError("429"))
+    error.name = "judge"
+    results = [error] * 5 + [_Res("judge", "FAIL")] * 2 + [_Res("judge", "PASS")] * 3
+    for i, result in enumerate(results):
+        ScoreWriter().write_eval_scores("p-alert", f"t{i}", "", [result])
+    monkeypatch.setattr(ms, "async_reader", reads)
+    condition = dict(type="fail_rate_over", score_name="judge", threshold=0.3, min_samples=5)
+    samples = await ms._samples_for(
+        SimpleNamespace(project_id="p-alert", condition=condition, target_agent="")
+    )
+    assert len(samples) == 10
+    verdict = evaluate_condition(condition, samples)
+    assert (verdict.fires, verdict.score, verdict.sample_size) == (True, 0.4, 5)
+
+
 def test_deletes_keep_the_rollup_in_step(store):
     from tracely.infrastructure.spans import pg_deletes, writer
     from tracely.infrastructure.spans.score_writer import ScoreWriter
