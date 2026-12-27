@@ -1,3 +1,4 @@
+import { extraKeys } from "@/app/lib/tracesView";
 import { NextRequest, NextResponse } from "next/server";
 import { authHeaders } from "@/app/lib/auth";
 
@@ -28,7 +29,7 @@ export async function GET(req: NextRequest) {
   const agent = sp.get("agent");
   if (agent) qs.set("agent", agent);
   // Status / multi-turn / text filters run server-side over the whole thread set (W7).
-  for (const k of ["failing", "multi", "q"] as const) {
+  for (const k of ["failing", "multi", "q", ...extraKeys] as const) {
     const v = sp.get(k);
     if (v) qs.set(k, v);
   }

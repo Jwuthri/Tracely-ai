@@ -24,7 +24,7 @@ export function EvaluatorsManager() {
 
   async function toggle(ev: EvaluatorDef, enabled: boolean) {
     try {
-      const d = await updateEvaluator(ev.id, { enabled });
+      const d = await updateEvaluator(ev.id, { enabled, expected_revision: ev.revision });
       setRows((prev) => prev?.map((x) => (x.id === d.id ? d : x)) ?? null);
     } catch {
       setErr(`Could not ${enabled ? "enable" : "disable"} “${ev.name}”.`);

@@ -25,6 +25,7 @@ _TABLES = [
     models.OrgMembership.__table__,
     models.Invitation.__table__,
     models.Evaluator.__table__,
+    models.EvaluatorRevision.__table__,
     models.EvalChainProgress.__table__,
     models.ProjectModel.__table__,
     models.ScoreAnnotation.__table__,
@@ -836,3 +837,91 @@ async def test_playground_estimates_jev_locally_and_keeps_provider_errors_neutra
     assert len(calls) == 1
     assert result["rows"][0]["after"]["verdict"] == "ERROR"
     assert "provider diagnostic" not in str(result)
+
+
+async def test_version_history_restore_is_append_only_scoped_and_guarded(client, sync_db, make_workspace):
+    headers = _bearer(await _owner_token(client))
+    first = (await client.post("/api/evaluators", headers=headers, json={
+        "name": "History", "config": {"prompt": "Original", "threshold": 0.25},
+    })).json()
+    url = "/api/evaluators/" + first["id"]
+    assert first["revision"] == 1
+    edit = {"expected_revision": 1, "name": "Edited", "config": {"prompt": "Updated"}}
+    second = (await client.patch(url, headers=headers, json=edit)).json()
+    assert second["revision"] == 2
+    noop = await client.patch(url, headers=headers, json={"name": "Edited"})
+    assert noop.json()["revision"] == 2
+    assert (await client.patch(url, headers=headers, json=edit)).status_code == 409
+    restore = {"expected_revision": 2, "restore_revision": 1}
+    assert (await client.patch(url, headers=headers, json={"restore_revision": 1})).status_code == 422
+    assert (await client.patch(url, headers=headers, json={**restore, "name": "X"})).status_code == 422
+    third = (await client.patch(url, headers=headers, json=restore)).json()
+    assert third["revision"] == 3
+    assert third["config"] == first["config"] and third["name"] == first["name"]
+    assert (await client.patch(url, headers=headers, json=restore)).status_code == 409
+    data = (await client.get(url + "/versions", headers=headers)).json()
+    assert data["current"] == 3
+    assert [v["revision"] for v in data["versions"]] == [3, 2, 1]
+    assert data["versions"][0]["restored_from"] == 1
+    assert data["versions"][1]["config"] == second["config"]
+    assert data["versions"][2]["config"] == first["config"]
+    older = (await client.get(url + "/versions?before=2", headers=headers)).json()
+    assert older["versions"] == data["versions"][2:]
+    await make_workspace("other", "tk_other_key", "other@x.test")
+    other = _bearer("tk_other_key")
+    created = await client.post("/api/evaluators", headers=other, json={"name": "Secret"})
+    foreign = "/api/evaluators/" + created.json()["id"]
+    assert (await client.get(foreign + "/versions", headers=other)).status_code == 403
+    assert (await client.patch(foreign, headers=other, json={"name": "Changed"})).status_code == 200
+    assert (await client.patch(foreign, headers=other, json=restore)).status_code == 403
+    assert (await client.get(foreign + "/versions", headers=headers)).status_code == 404
+    assert (await client.patch(foreign, headers=headers, json=restore)).status_code == 404
+
+
+async def test_two_saved_versions_share_estimate_and_sample(client, sync_db, playground, monkeypatch):
+    _workspace_key(monkeypatch)
+    headers = _bearer(await _owner_token(client))
+    calls, _, _, _ = playground
+    model = "openai/gpt-6-luna"
+    first = (await client.post("/api/evaluators", headers=headers, json={
+        "name": "Compare", "config": {"prompt": "Original", "threshold": 0.2, "model": model},
+    })).json()
+    url = "/api/evaluators/" + first["id"]
+    updated = await client.patch(url, headers=headers, json={
+        "config": {"prompt": "Changed", "threshold": 0.5, "model": model},
+    })
+    assert updated.status_code == 200
+    pair = {"versions": [1, 2], "evaluator_id": first["id"], "config": {"prompt": "Ignore me"}}
+    with monkeypatch.context() as unpriced:
+        unpriced.setattr("tracely.infrastructure.llm.provider.has_known_price", lambda model: False)
+        blocked = await client.post(_PLAY, headers=headers, json=pair)
+        assert blocked.status_code == 400 and "Pricing" in blocked.json()["detail"]
+    estimate = (await client.post(_PLAY, headers=headers, json=pair)).json()
+    assert estimate["grades"] == 4 and estimate["estimated_usd"] > 0
+    run = {**pair, "sample": estimate["sample"], "trace_ids": ["t1", "t2"]}
+    for versions, status in [([1, 3], 404), ([2, 1], 409), ([2, 2], 400)]:
+        assert (await client.post(_PLAY, headers=headers, json={**run, "versions": versions})).status_code == status
+    assert not calls
+    results = (await client.post(_PLAY, headers=headers, json=run)).json()
+    assert [c[1]["system_prompt"] for c in calls] == ["Original", "Changed"] * 2
+    assert [r["trace_id"] for r in results["rows"]] == ["t1", "t2"]
+    for row in results["rows"]:
+        assert row["before"]["verdict"] == "PASS"
+        assert row["after"]["verdict"] == "FAIL"
+
+
+def test_structural_scores_reference_the_dispatched_revision(monkeypatch):
+    from tracely.domain.evaluation.results import RunContext
+    from tracely.infrastructure.clickhouse.score_writer import _score_metadata
+    from tracely.services.evaluation_service import EvaluationService
+
+    _workspace_key(monkeypatch, key="")
+    root = {"name": "Agent", "type": "SPAN", "span_id": "root", "level": "ERROR"}
+    ctx = RunContext("workspace", "trace", "run", [root], root)
+    spec = {"id": "eval", "revision": 3, "kind": "structural", "score_name": "outcome",
+            "level": "AGENT_RUN", "config": {"check": "run_outcome"}}
+    result, = EvaluationService()._dispatch_specs([spec], ctx)
+    assert _score_metadata(result) == {"eval.evaluator_id": "eval", "eval.revision": "3"}
+    events = []
+    EvaluationService._emit(events.append, [result], trace_id="trace", thread_id="thread")
+    assert events[0]["evaluator_revision"] == 3 and events[0]["evaluator_id"] == "eval"

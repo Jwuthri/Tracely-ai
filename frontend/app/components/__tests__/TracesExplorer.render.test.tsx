@@ -105,3 +105,47 @@ it("distinguishes a failed request from no matching conversations and retries", 
   fireEvent.click(screen.getByText("Try again"));
   expect(await screen.findByText(/No conversations match/)).toBeVisible();
 });
+
+it("applies the same combined filters to rows and count and removes individual chips", async () => {
+  const fetch = vi.fn(async (url: string) => response(url.includes("count") ? { total: 1 } : [{ ...conv, failing: 0, grade: "ERROR" }]));
+  vi.stubGlobal("fetch", fetch);
+  mount("?filter=multi");
+  fireEvent.click(screen.getByText("Filters"));
+  function change(label: string, value: string) {
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  }
+  change("Verdict", "ERROR");
+  change("Model", "o1");
+  change("Metadata value", "009");
+  change("Total cost (USD) Min", "0");
+  change("Slowest turn (ms) Max", "500");
+  fireEvent.click(screen.getByText("Apply filters"));
+  expect(screen.getByRole("alert")).toHaveTextContent("metadata key");
+  change("Metadata key", "store");
+  fireEvent.click(screen.getByText("Apply filters"));
+  await screen.findByText("1 matching");
+  const criteria = "grade=ERROR&model=o1&meta_key=store&meta_value=009&max_latency_ms=500&min_cost_usd=0";
+  expect(window.location.search).toBe("?filter=multi&" + criteria);
+  expect(fetch.mock.calls.filter(([url]) => url.includes("multi=true&" + criteria))).toHaveLength(2);
+  expect(screen.getByRole("button", { name: /Where is my refund/ })).toHaveTextContent("Evaluation error");
+  fireEvent.click(screen.getByTitle("Remove store = 009"));
+  expect(window.location.search).not.toContain("meta_");
+  await screen.findByText("1 matching");
+});
+
+it("saves and removes named views within a workspace and user scope", () => {
+  const query = "?range=7d&grade=UNGRADED&model=o1";
+  window.history.replaceState(null, "", "/traces" + query);
+  const props = { initial: [], pageSize: 50, hasMore: false, initialView: viewFromParams(Object.fromEntries(new URLSearchParams(query))) };
+  const { rerender } = render(<TracesExplorer {...props} searchScope="project-a" />);
+  fireEvent.click(screen.getByText("Saved searches"));
+  fireEvent.change(screen.getByLabelText("Save the current view"), { target: { value: "Needs review" } });
+  fireEvent.click(screen.getByText("Save"));
+  expect(screen.getByText("Needs review")).toHaveAttribute("href", "/traces" + query);
+  rerender(<TracesExplorer {...props} searchScope="project-b" />);
+  expect(screen.queryByText("Needs review")).toBeNull();
+  rerender(<TracesExplorer {...props} searchScope="project-a" />);
+  fireEvent.click(screen.getByText("Saved searches"));
+  fireEvent.click(screen.getByLabelText("Remove saved search Needs review"));
+  expect(screen.queryByText("Needs review")).toBeNull();
+});

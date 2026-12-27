@@ -33,9 +33,12 @@ function Grade({ cell }: { cell?: Cell | null }) {
   </span>;
 }
 
-export function EvaluatorPlayground({ evaluatorId, kind, level, draft }: {
+export function EvaluatorPlayground({ evaluatorId, kind, level, draft, versions }: {
+  versions?: [number, number];
   evaluatorId?: string; kind: string; level: EvaluatorLevel; draft: () => EvaluatorConfig;
 }) {
+  const [left, right] = versions ? versions.map(v => "v" + v) : ["Recorded", "Draft"];
+  const runLabel = versions ? "Run both versions" : "Run draft";
   const [limit, setLimit] = useState(3);
   const [busy, setBusy] = useState(false);
   const [sample, setSample] = useState<Sample | null>(null);
@@ -52,7 +55,7 @@ export function EvaluatorPlayground({ evaluatorId, kind, level, draft }: {
       const res = await fetch("/api/evaluators/playground", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          evaluator_id: evaluatorId, kind, level, limit, config,
+          evaluator_id: evaluatorId, kind, level, limit, config, versions,
           ...(run && sample ? { sample: sample.sample, trace_ids: sample.rows.map(r => r.trace_id) } : {}),
         }),
       });
@@ -68,7 +71,8 @@ export function EvaluatorPlayground({ evaluatorId, kind, level, draft }: {
   }
 
   return <div className="space-y-3 pt-3 text-xs leading-relaxed">
-    <p className="text-fg-muted">Try this draft without saving or replacing scores. The sample uses recent workspace
+    <p className="text-fg-muted">{versions ? "Test both saved versions on the same sample without replacing scores." :
+      "Try this draft without saving or replacing scores."} The sample uses recent workspace
       {conversations ? " conversations" : " traces"} across all agents and environments.
       {!conversations && level !== "AGENT_RUN" && " Only the first eligible step per trace is checked."}
       {isJudge && " Prerequisites use recorded scores."}</p>
@@ -86,7 +90,7 @@ export function EvaluatorPlayground({ evaluatorId, kind, level, draft }: {
     {error && <p role="alert" className="text-fail">{error}</p>}
     {sample && (sample.rows.length === 0 ? <p role="status">No traces to sample in this workspace yet.</p> : <>
       <div role="status" className="flex flex-wrap items-center justify-between gap-2">
-        <span className="font-medium">{ran ? [
+        <span className="font-medium">{ran && versions && right + " · "}{ran ? [
           [sample.rows.filter(r => r.after?.verdict === "PASS").length, "passed"],
           [sample.rows.filter(r => r.after?.verdict === "FAIL").length, "failed"],
           [sample.rows.filter(r => !["PASS", "FAIL"].includes(r.after!.verdict)).length, "without verdict"],
@@ -94,16 +98,16 @@ export function EvaluatorPlayground({ evaluatorId, kind, level, draft }: {
           : !isJudge ? "Structural check · Free"
           : sample.grades === 0 ? "No model calls expected"
           : sample.estimated_usd === null ? "Price unavailable · charges may apply"
-          : "Estimated cost " + fmtUsd(sample.estimated_usd)}</span>
+          : (versions ? "Estimated cost for both versions " : "Estimated cost ") + fmtUsd(sample.estimated_usd)}</span>
         {!ran && <button type="button" disabled={busy} onClick={() => request(true)}
-          className="btn-primary">Run draft</button>}
+          className="btn-primary">{runLabel}</button>}
       </div>
       {!ran && isJudge && sample.grades > 0 && <p className="break-words text-fg-muted">
-        Run draft sends {sample.grades} {sample.grades === 1 ? "item" : "items"} to {sample.models.join(", ")} using your workspace key.
+        {runLabel} sends {sample.grades} {sample.grades === 1 ? "item" : "items"} to {sample.models.join(", ")} using your workspace key.
         Actual charges can vary with output length, retries and fallback models.
       </p>}
       <div className="grid grid-cols-[1fr_1fr_1fr] gap-2 text-fg-muted">
-        <span>Sample</span><span>Recorded</span><span>Draft</span>
+        <span>Sample</span><span>{left}</span><span>{right}</span>
       </div>
       {sample.rows.map((r, index) => <div key={r.trace_id} className="border-t border-line pt-2">
         <div className="grid grid-cols-[1fr_1fr_1fr] gap-2">
@@ -118,8 +122,8 @@ export function EvaluatorPlayground({ evaluatorId, kind, level, draft }: {
         {change(r) && <p className="font-medium text-warn">{change(r)}</p>}
         {r.after && (r.before?.comment || r.after.comment) && <details className="mt-1 text-fg-muted">
           <summary className="cursor-pointer hover:text-fg">Reasons</summary>
-          {r.before?.comment && <p className="[overflow-wrap:anywhere]">Recorded · {r.before.comment}</p>}
-          {r.after.comment && <p className="[overflow-wrap:anywhere]">Draft · {r.after.comment}</p>}
+          {r.before?.comment && <p className="[overflow-wrap:anywhere]">{left} · {r.before.comment}</p>}
+          {r.after.comment && <p className="[overflow-wrap:anywhere]">{right} · {r.after.comment}</p>}
         </details>}
       </div>)}
     </>)}

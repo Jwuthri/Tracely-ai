@@ -36,6 +36,7 @@ import {
 } from "./DecisionQuestionEditor";
 import { OutputSchemaBuilder } from "./OutputSchemaBuilder";
 import { RunIfEditor, runIfProblem } from "./RunIfEditor";
+import { EvaluatorVersions } from "./EvaluatorVersions";
 import { EvaluatorPlayground } from "./EvaluatorPlayground";
 import { PromptPreview } from "./PromptPreview";
 
@@ -507,6 +508,7 @@ export function AddColumnModal({
       const config = draftConfig();
       const saved = editing
         ? await updateEvaluator(editing.id, {
+            expected_revision: editing.revision,
             name: form.name.trim(),
             description: form.description.trim(),
             level: form.level,
@@ -1235,6 +1237,8 @@ export function AddColumnModal({
                 Run automatically on new traces
               </label>
 
+              {editing?.revision && <EvaluatorVersions key={editing.id} evaluator={editing}
+                onRestored={saved => { onSaved(saved); onClose(); }} />}
               {(isStructural || form.outputType !== "json") && playground}
 
               {error && <p className="text-[12px] text-fail">{error}</p>}

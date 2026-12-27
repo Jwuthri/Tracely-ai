@@ -8,7 +8,7 @@ in `tracely.infrastructure.spans`). Two sources:
 
 The SQL twins every caller relies on, defined once each:
 
-- `_FAILING` / `_FAILING_THREADS` — the verdict policy: a FAIL on a NON-advisory evaluator,
+- `_FAILING` / `session_filters.GRADE` — the verdict policy: a FAIL on a NON-advisory evaluator,
   `name <> ALL(:adv)` (an empty array excludes nothing, exactly like ClickHouse `NOT IN []`).
   Mirror of `domain.evaluation.verdict`; change them together.
 - `_REAL` — `internal_kind = ''`: Tracely's own eval/sim recordings stay out of every list, count
@@ -23,8 +23,10 @@ from collections import defaultdict
 from collections.abc import Sequence
 from datetime import datetime
 
+from tracely.domain.traces.filters import TraceFilters
 from tracely.domain.traces.metadata import parse_thread_meta
 from tracely.domain.traces.spans import system_prompt
+from tracely.infrastructure.spans import session_filters
 from tracely.infrastructure.spans._pg import aquery, aquery_rows, like
 
 _ONLINE = "source = 'EVAL' AND evaluation_case_id = ''"
@@ -32,13 +34,10 @@ _FAILING = (
     f"SELECT trace_id FROM scores WHERE project_id = :p AND {_ONLINE} AND verdict = 'FAIL' "
     "AND name <> ALL(:adv)"
 )
-_FAILING_THREADS = (
-    f"SELECT session_id FROM scores WHERE project_id = :p AND {_ONLINE} AND verdict = 'FAIL' "
-    "AND evaluation_level = 'CONVERSATION' AND name <> ALL(:adv)"
-)
 _REAL = "internal_kind = ''"
 _SCORE_COLS = (
-    "name, evaluation_level, observation_id, value, string_value, verdict, comment, data_type"
+    "name, evaluation_level, observation_id, value, string_value, verdict, comment, data_type, "
+    "metadata->>'eval.revision' AS evaluator_revision, metadata->>'eval.evaluator_id' AS evaluator_id"
 )
 
 # The span columns the eval runner / regression / gate / FI read (`trace_reader._SPAN_COLS`).
@@ -161,7 +160,7 @@ async def trace_spans(project_id: str, trace_id: str) -> list[dict]:
     return await aquery(
         "SELECT span_id, parent_span_id, name, type, level, status_message, "
         "start_time, end_time, completion_start_time, agent_id, agent_run_id, turn_id, step_name, "
-        "model_id, input, output, metadata, conversation_id, tokens, cost "
+        "model_id, input, output, metadata, conversation_id, tokens, cost, cost_details <> '{}'::jsonb AS priced "
         "FROM events WHERE project_id = :p AND trace_id = :t ORDER BY start_time",
         {"p": project_id, "t": trace_id},
     )
@@ -388,6 +387,7 @@ async def sessions_overview(
     multi: bool | None = None,
     q: str = "",
     count_only: bool = False,
+    filters: TraceFilters | None = None,
 ) -> list[dict] | int:
     """Traces grouped into threads from the `traces` rollup. See the ClickHouse twin for the
     contract (filters over the whole set, content-less 1-turn threads dropped, text fetched for
@@ -405,6 +405,8 @@ async def sessions_overview(
         params["ag"] = agent_id
     filter_clause, fparams = session_filter_clauses(failing, multi, q)
     params.update(fparams)
+    extra_turn, extra_thread, extra_where = session_filters.refine(filters, params, pg=True)
+    filter_clause += extra_where
     hits_cte = hit_col = hit_join = text_hit = ""
     if "q" in fparams:
         # any span's text in the thread (GENERATION inputs excluded: whole history + system prompt)
@@ -416,10 +418,20 @@ async def sessions_overview(
         hit_join = "LEFT JOIN hits h ON h.trace_id = tr.trace_id"
         text_hit = ", bool_or(t_q) AS text_hit"
     body = f"""
-        WITH fail_t AS ({_FAILING}), fail_th AS ({_FAILING_THREADS}){hits_cte},
+        WITH grades AS (
+          SELECT trace_id, session_id, evaluation_level, verdict FROM scores
+          WHERE project_id=:p AND {_ONLINE} AND name <> ALL(:adv)
+            AND verdict IN ('PASS','FAIL','ERROR','SKIP')
+        ){hits_cte},
         t AS (
-          SELECT tr.*, (f.trace_id IS NOT NULL) AS t_failing{hit_col}
-          FROM traces tr LEFT JOIN (SELECT DISTINCT trace_id FROM fail_t) f ON f.trace_id = tr.trace_id
+          SELECT tr.*, coalesce(ts.r, 0) AS turn_rank, coalesce(cs.r, 0) AS thread_rank
+                 {hit_col}{extra_turn}
+          FROM traces tr
+          LEFT JOIN (SELECT trace_id, {session_filters.RANK} AS r FROM grades
+                     WHERE evaluation_level <> 'CONVERSATION' GROUP BY trace_id) ts USING (trace_id)
+          LEFT JOIN (SELECT session_id, {session_filters.RANK} AS r FROM grades
+                     WHERE evaluation_level = 'CONVERSATION' GROUP BY session_id) cs
+                 ON cs.session_id = tr.thread_id
           {hit_join}
           WHERE tr.project_id = :p{where}
         ),
@@ -446,10 +458,12 @@ async def sessions_overview(
             min(t.ts_min)                                           AS first_ts,
             max(t.ts_max)                                           AS last_ts,
             (array_agg(t.trace_id ORDER BY t.ts_max DESC))[1]       AS last_trace_id,
-            CASE WHEN bool_or(t.t_failing) OR t.thread_id IN (SELECT session_id FROM fail_th)
+            max(t.latency_ms) AS max_latency,
+            {session_filters.GRADE} AS grade,
+            CASE WHEN max(turn_rank)=4 OR max(thread_rank)=4
                  THEN 1 ELSE 0 END                                  AS failing,
             max(t.internal_kind)                                    AS internal_kind,
-            max(t.subject_id)                                       AS subject_id{text_hit}
+            max(t.subject_id)                                       AS subject_id{text_hit}{extra_thread}
           FROM t GROUP BY t.thread_id
         ),
         x AS (
@@ -481,6 +495,7 @@ async def sessions_overview(
         root_name = d.pop("_root_name")
         d.pop("_has_content")
         d.pop("text_hit", None)
+        session_filters.clean(d)
         if d["internal_kind"]:
             d["first_input"], d["last_output"] = root_name, d["subject_id"]
         else:

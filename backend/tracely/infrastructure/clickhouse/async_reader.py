@@ -13,10 +13,12 @@ from collections import defaultdict
 from collections.abc import Sequence
 from datetime import datetime
 
+from tracely.domain.traces.filters import TraceFilters
 from tracely.domain.traces.metadata import parse_thread_meta
 from tracely.domain.traces.spans import system_prompt
 from tracely.infrastructure.clickhouse.client import get_async_client
 from tracely.infrastructure.clickhouse.trace_reader import _SPAN_COLS
+from tracely.infrastructure.spans import session_filters
 
 # Online-eval score filter: auto/on-demand evaluator results only (regression/gate verdict
 # rows carry an evaluation_case_id and are excluded everywhere in the UI reads).
@@ -34,19 +36,9 @@ _FAILING = (
     "AND name NOT IN {adv:Array(String)}"
 )
 
-# The conversation-level half: a CONVERSATION score is written with no trace_id (it is about the
-# thread, addressed by session_id), so `_FAILING` can never see it. A thread fails when any of its
-# turns fails OR its conversation-level verdict does — the same rule `domain.evaluation.verdict`
-# applies on the trace page. Without this the list showed a green dot (and the "failing" filter
-# hid the thread) while the trace page said FAIL.
-_FAILING_THREADS = (
-    "SELECT session_id FROM scores FINAL WHERE project_id = {p:String} "
-    f"AND {_ONLINE} AND verdict = 'FAIL' AND evaluation_level = 'CONVERSATION' "
-    "AND name NOT IN {adv:Array(String)}"
-)
-
 _SCORE_COLS = (
-    "name, evaluation_level, observation_id, value, string_value, verdict, comment, data_type"
+    "name, evaluation_level, observation_id, value, string_value, verdict, comment, data_type, "
+    "metadata['eval.revision'] AS evaluator_revision, metadata['eval.evaluator_id'] AS evaluator_id"
 )
 
 # Recordings of Tracely's own work (an evaluation, a scenario run — see `domain/introspection.py`)
@@ -237,7 +229,8 @@ async def trace_spans(project_id: str, trace_id: str) -> list[dict]:
                agent_id, agent_run_id, turn_id, step_name,
                model_id, input, output, metadata, conversation_id,
                toUInt64(arraySum(mapValues(usage_details)))               AS tokens,
-               toFloat64(arraySum(mapValues(cost_details)))               AS cost
+               toFloat64(arraySum(mapValues(cost_details)))               AS cost,
+               notEmpty(cost_details) AS priced
         FROM events FINAL
         PREWHERE trace_id = {t:String}
         WHERE project_id = {p:String} AND is_deleted = 0
@@ -640,6 +633,7 @@ async def sessions_overview(
     multi: bool | None = None,
     q: str = "",
     count_only: bool = False,
+    filters: TraceFilters | None = None,
 ) -> list[dict] | int:
     """Traces grouped into threads by conversation (a trace with no conversation is its own
     1-turn thread), newest-last-activity first, with per-thread rollups + parsed metadata.
@@ -697,6 +691,8 @@ async def sessions_overview(
         params["ag"] = agent_id
     filter_clause, fparams = session_filter_clauses(failing, multi, q)
     params.update(fparams)
+    extra_turn, extra_thread, extra_where = session_filters.refine(filters, params, pg=False)
+    filter_clause += extra_where
     # The text filter's per-span half — a flag, so no message is kept in the aggregation state.
     q_inner = q_outer = ""
     if "q" in fparams:
@@ -729,12 +725,14 @@ async def sessions_overview(
           min(ts_min)                           AS first_ts,
           max(ts_max)                           AS last_ts,
           argMax(trace_id, ts_max)              AS last_trace_id,
-          toUInt8(max(t_failing) = 1 OR thread IN ({_FAILING_THREADS})) AS failing,
+          max(dateDiff('millisecond', ts_min, ts_max)) AS max_latency,
+          {session_filters.GRADE} AS grade,
+          toUInt8(grade = 'FAIL') AS failing,
           max(t_internal)                       AS internal_kind,
           max(t_subject)                        AS subject_id,
           toJSONString(CAST(
             (groupArrayArray(mapKeys(t_meta)), groupArrayArray(mapValues(t_meta))),
-            'Map(String, String)'))             AS metadata{q_outer}
+            'Map(String, String)'))             AS metadata{q_outer}{extra_thread}
         FROM (
           SELECT trace_id,
             max(conversation_id)                                          AS conv,
@@ -750,7 +748,6 @@ async def sessions_overview(
             toFloat64(sum(arraySum(mapValues(cost_details))))             AS t_cost,
             min(start_time)                                               AS ts_min,
             max(coalesce(end_time, start_time))                           AS ts_max,
-            maxIf(1, trace_id IN ({_FAILING}))                            AS t_failing,
             max(internal_kind)                                            AS t_internal,
             max(subject_id)                                               AS t_subject,
             {_root("name")}                                               AS t_root_name,
@@ -758,11 +755,25 @@ async def sessions_overview(
             CAST(
               (groupArrayArray(mapKeys(mapFilter((k, v) -> startsWith(k, 'tracely.metadata.'), CAST(metadata, 'Map(String, String)')))),
                groupArrayArray(mapValues(mapFilter((k, v) -> startsWith(k, 'tracely.metadata.'), CAST(metadata, 'Map(String, String)'))))),
-              'Map(String, String)')                                      AS t_meta{q_inner}
+              'Map(String, String)')                                      AS t_meta{q_inner}{extra_turn}
           FROM events FINAL {internal_prewhere}WHERE project_id = {{p:String}} AND is_deleted = 0{time_clause}
           GROUP BY trace_id
           {agent_clause}
-        )
+        ) AS t
+        LEFT JOIN (
+            SELECT trace_id, {session_filters.RANK} AS turn_rank
+            FROM scores FINAL WHERE project_id={{p:String}} AND is_deleted=0 AND {_ONLINE}
+              AND verdict IN ('PASS','FAIL','ERROR','SKIP')
+              AND name NOT IN {{adv:Array(String)}} AND evaluation_level!='CONVERSATION'
+            GROUP BY trace_id
+        ) AS ts USING (trace_id)
+        LEFT JOIN (
+            SELECT session_id, {session_filters.RANK} AS thread_rank
+            FROM scores FINAL WHERE project_id={{p:String}} AND is_deleted=0 AND {_ONLINE}
+              AND verdict IN ('PASS','FAIL','ERROR','SKIP')
+              AND name NOT IN {{adv:Array(String)}} AND evaluation_level='CONVERSATION'
+            GROUP BY session_id
+        ) AS cs ON cs.session_id = if(t.conv != '', t.conv, t.trace_id)
         GROUP BY thread
         -- Drop 1-turn threads with no message content on either side (e.g. a lone TOOL/RETRIEVER
         -- span the output-normalizer couldn't map to text) unless an evaluator flagged it — pure
@@ -789,6 +800,7 @@ async def sessions_overview(
         root_name = d.pop("_root_name")
         d.pop("_has_content")
         d.pop("text_hit", None)
+        session_filters.clean(d)
         if d["internal_kind"]:
             d["first_input"], d["last_output"] = root_name, d["subject_id"]
         else:

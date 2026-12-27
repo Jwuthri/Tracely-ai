@@ -1,5 +1,6 @@
 "use client";
 
+import { gradeLabels } from "../../lib/tracesView";
 import clsx from "clsx";
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -67,6 +68,7 @@ function Details({ conv, checks, registry, turns }: {
         <Link prefetch={false} href={href + "/evals"} className={link}>Evaluations</Link>
         <span className="text-xs tabular-nums text-fg-muted sm:ml-auto">
           {conv.tokens.toLocaleString("en-US")} tokens · {fmtUsd(conv.cost)}
+          {conv.max_latency != null && <> · Slowest turn {fmtMs(conv.max_latency)}</>}
         </span>
       </div>
       <Checks scores={checks} registry={registry} />
@@ -157,9 +159,13 @@ export function InvestigationList({ conversations }: { conversations: ConvNode[]
                     <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       {conv.failing ? (
                         <span className="inline-flex items-center gap-1 rounded-md bg-fail/10 px-2 py-1 font-medium text-fail">
-                          <IconError aria-hidden className="h-3.5 w-3.5" /> Failing
+                          <IconError aria-hidden className="h-3.5 w-3.5" /> {gradeLabels.FAIL}
                         </span>
-                      ) : <span>No failures</span>}
+                      ) : (
+                        <span className={clsx(conv.grade === "PASS" && "text-ok", conv.grade === "ERROR" && "text-warn")}>
+                          {gradeLabels[conv.grade ?? "UNGRADED"]}
+                        </span>
+                      )}
                       <span className="sm:hidden" suppressHydrationWarning>{updated.slice(5, 16)} · {duration}</span>
                     </span>
                     <time className="hidden sm:block" dateTime={conv.last_ts} suppressHydrationWarning>{updated.slice(0, 16)}</time>

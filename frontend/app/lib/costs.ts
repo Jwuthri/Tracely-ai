@@ -32,6 +32,7 @@ type AgentCosts = OutcomeCosts & { agent: string; slug: string; retry_trace: str
 export type Efficiency = OutcomeCosts & { agents: AgentCosts[]; retries: AgentCosts[] };
 
 export type CostReport = {
+  recovery?: { start: string; end: string; can_apply: boolean };
   elapsed_days?: number;
   gaps?: { missing_model: number; missing_tokens: number; missing_price: number };
   efficiency?: Efficiency | null;

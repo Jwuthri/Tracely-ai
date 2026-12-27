@@ -4,7 +4,8 @@ import clsx from "clsx";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentRow, ConvNode, SessionSort } from "../lib/api";
-import { DEFAULT_SORT, DEFAULT_VIEW, PRESETS, paramsFromView, queryFromView, viewFromParams, type SortBy, type View } from "../lib/tracesView";
+import { AdvancedFilters, FilterChips, SavedSearches } from "./TraceSearchTools";
+import { appendFilters, DEFAULT_SORT, DEFAULT_VIEW, PRESETS, paramsFromView, queryFromView, viewFromParams, type SortBy, type View } from "../lib/tracesView";
 export { DEFAULT_VIEW, paramsFromView, queryFromParams, queryFromView, viewFromParams, type View } from "../lib/tracesView";
 import { IconCheck, IconCopy, IconGrid, IconSearch } from "./icons";
 import { AgentPicker } from "./AgentPicker";
@@ -69,8 +70,10 @@ export function TracesExplorer({
   pageSize,
   hasMore: initialHasMore,
   agents = [],
+  searchScope,
 }: {
   initial: ConvNode[];
+  searchScope?: string;
   initialTotal?: number;
   initialView?: View;
   pageSize: number;
@@ -119,6 +122,7 @@ export function TracesExplorer({
         if (q.failing) qs.set("failing", "true");
         if (q.multi) qs.set("multi", "true");
         if (q.q) qs.set("q", q.q);
+        appendFilters(qs, q);
         const countQs = new URLSearchParams(qs);
         countQs.delete("limit");
         countQs.delete("offset");
@@ -214,7 +218,10 @@ export function TracesExplorer({
   }
 
   const rangeActive = view.range.from != null || view.range.to != null;
-  const extra = Number(rangeActive) + Number(!!view.agentId);
+  const { grade, model, meta_key, min_latency_ms, max_latency_ms, min_cost_usd, max_cost_usd } = view.advanced ?? {};
+  const extra = [rangeActive, view.agentId, grade, model, meta_key, min_latency_ms || max_latency_ms,
+    min_cost_usd || max_cost_usd].filter(Boolean).length;
+  const activeShortcut = view.filter === "all" && grade ? null : view.filter;
   const filtered = extra > 0 || view.filter !== "all" || view.q !== "";
   const href = viewHref(view, table);
   const dateLabel = (iso: string | null) => iso && new Date(iso).toLocaleDateString();
@@ -223,7 +230,10 @@ export function TracesExplorer({
   return (
     <div className="min-w-0 space-y-4">
       <PageHeader title="Traces" docs="/product/traces">
-        <CopyView href={href} key={href} />
+        <div className="flex items-center gap-1">
+          {searchScope && <SavedSearches key={searchScope} scope={searchScope} href={href} />}
+          <CopyView href={href} key={href} />
+        </div>
       </PageHeader>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -231,11 +241,15 @@ export function TracesExplorer({
           {(["all", "failing", "multi"] as const).map((f) => (
             <button
               key={f}
-              onClick={() => apply({ ...view, filter: f })}
-              aria-pressed={view.filter === f}
+              onClick={() => {
+                const advanced = { ...view.advanced };
+                if (f !== "multi") delete advanced.grade;
+                apply({ ...view, filter: f, advanced });
+              }}
+              aria-pressed={activeShortcut === f}
               className={clsx(
                 "flex min-h-9 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-3 text-[13px] font-medium transition-colors sm:min-h-8",
-                view.filter === f ? "bg-ink-600 text-fg shadow-sm" : "text-fg-muted hover:text-fg",
+                activeShortcut === f ? "bg-ink-600 text-fg shadow-sm" : "text-fg-muted hover:text-fg",
               )}
             >
               {f === "failing" && <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-fail" />}
@@ -291,6 +305,8 @@ export function TracesExplorer({
             onApply={applyCustom}
           />
         </div>
+        {filtersOpen && <AdvancedFilters key={JSON.stringify([searchScope, view.advanced, view.filter])} view={view}
+          onApply={(next) => { apply(next); setFiltersOpen(false); }} />}
       </div>
 
       <div className="space-y-2">
@@ -310,6 +326,7 @@ export function TracesExplorer({
               {view.preset === "custom" ? [dateLabel(view.range.from) || "Start", dateLabel(view.range.to) || "Now"].join(" – ") : view.preset} ×
             </button>
           )}
+          {!filtersOpen && <FilterChips view={view} onApply={apply} />}
           {filtered && (
             <button className="min-h-8 rounded text-xs text-signal hover:underline"
               onClick={() => { setQText(""); apply({ ...DEFAULT_VIEW, sortBy: view.sortBy }); }}>

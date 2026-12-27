@@ -248,6 +248,7 @@ def _stamp_advanced(config: dict[str, Any]) -> dict[str, Any]:
 def _evaluator_dict(e: Evaluator) -> dict[str, Any]:
     return {
         "id": e.id,
+        "revision": e.revision,
         "name": e.name,
         "description": e.description,
         "kind": e.kind,
@@ -273,6 +274,8 @@ class EvaluatorCreate(BaseModel):
 
 
 class EvaluatorUpdate(BaseModel):
+    expected_revision: int | None = Field(default=None, ge=1, strict=True)
+    restore_revision: int | None = Field(default=None, ge=1, strict=True)
     name: str | None = Field(default=None, min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=400)
     level: str | None = None
@@ -507,6 +510,21 @@ async def create_evaluator(
     return await run_in_threadpool(work)
 
 
+@router.get("/evaluators/{evaluator_id}/versions")
+async def evaluator_versions(
+    evaluator_id: str, before: int | None = None, principal: Principal = Depends(require_user),
+) -> dict:
+    """Newest first, without exposing historical prompts to ingest keys."""
+    def work():
+        with SyncSessionLocal() as s:
+            e = repo.evaluator_get(s, principal.project_id, evaluator_id)
+            if not e:
+                raise HTTPException(404, "Evaluator not found in this workspace.")
+            return {"current": e.revision, "versions": repo.evaluator_history(s, e, before)}
+
+    return await run_in_threadpool(work)
+
+
 @router.patch("/evaluators/{evaluator_id}")
 async def update_evaluator(
     evaluator_id: str, body: EvaluatorUpdate, principal: Principal = Depends(get_principal)
@@ -517,14 +535,26 @@ async def update_evaluator(
 
     def work():
         with SyncSessionLocal() as s:
-            patch = body.model_dump(exclude_unset=True)
-            # Only recompute advanced-ness when the config (hence the prompt) is actually being
-            # changed — an untouched config must not be clobbered by exclude_unset.
-            if isinstance(patch.get("config"), dict):
-                patch["config"] = _with_condition_deps(_stamp_advanced(patch["config"]))
-            existing = repo.evaluator_get(s, project_id, evaluator_id)
+            patch = body.model_dump(exclude_unset=True, exclude={"expected_revision", "restore_revision"})
+            existing = repo.evaluator_for_update(s, project_id, evaluator_id)
             if existing is None:
                 return None
+            if body.expected_revision is not None and existing.revision != body.expected_revision:
+                raise HTTPException(409, "The evaluator changed. Reload before editing it again.")
+            if body.restore_revision is not None:
+                if principal.role not in USER_ROLES:
+                    raise HTTPException(403, "Restoring a version requires a signed-in user.")
+                if body.expected_revision is None or patch or body.restore_revision == existing.revision:
+                    raise HTTPException(422, "Choose an earlier version and supply the current revision.")
+                patch = repo.evaluator_revision(s, existing, body.restore_revision)
+                if patch is None:
+                    raise HTTPException(404, "Version not found.")
+            if any(value is None for value in patch.values()):
+                raise HTTPException(422, "Evaluator fields cannot be null.")
+            # Only recompute advanced-ness when the config (hence the prompt) is actually being
+            # changed — an untouched config must not be clobbered by exclude_unset.
+            if body.restore_revision is None and isinstance(patch.get("config"), dict):
+                patch["config"] = _with_condition_deps(_stamp_advanced(patch["config"]))
             _validate_evaluator(
                 existing.kind,
                 patch.get("level", existing.level),
@@ -563,8 +593,8 @@ async def update_evaluator(
                     status_code=403,
                     detail=f"{'; '.join(loosened)}, so it needs a signed-in user, not an ingest key",
                 )
-            e = repo.evaluator_update(s, project_id, evaluator_id, patch)
-            return None if e is None else (_evaluator_dict(e), level_changed)
+            e = repo.evaluator_update(s, existing, patch, restored_from=body.restore_revision)
+            return _evaluator_dict(e), level_changed
 
     res = await run_in_threadpool(work)
     if res is None:
@@ -614,6 +644,7 @@ class PlaygroundRequest(BaseModel):
     level: str = "AGENT_RUN"
     config: dict[str, Any]
     limit: int = Field(default=3, ge=1, le=5)
+    versions: tuple[int, int] | None = None
     # An empty sample always means estimate. Running requires an explicit, matching estimate.
     sample: str = Field(default="", max_length=64)
     trace_ids: list[str] = Field(default_factory=list, max_length=5)
@@ -629,14 +660,8 @@ async def evaluator_playground(
     pid = principal.project_id
     if body.kind not in VALID_KINDS or body.level not in VALID_LEVELS:
         raise HTTPException(400, "Unknown evaluator kind or level.")
-    config = _with_condition_deps(_stamp_advanced(repo._flat_config(body.config)))
-    _validate_evaluator(body.kind, body.level, config)
-    if str(config.get("execution_mode", "")).lower() == "sequential":
-        raise HTTPException(400, "The playground supports independent batch grades only.")
-    if body.kind == "llm_judge" and not decision.is_decision_output(config.get("output_type", "score")):
-        if not str(config.get("prompt") or "").strip():
-            raise HTTPException(400, "Write a prompt before estimating this draft.")
-
+    if body.versions and (not body.evaluator_id or len(set(body.versions)) != 2 or min(body.versions) < 1):
+        raise HTTPException(400, "Choose two distinct saved versions of one evaluator.")
     conversation = body.level == "CONVERSATION"
     candidates = await async_reader.agent_trace_ids(pid, "", limit=100)
     if body.sample:
@@ -653,12 +678,35 @@ async def evaluator_playground(
     def lookup():
         with SyncSessionLocal() as s:
             name = ""
+            configs = [body.config]
             if body.evaluator_id:
                 current = repo.evaluator_get(s, pid, body.evaluator_id)
                 if not current or current.kind != body.kind:
                     raise HTTPException(404, "Evaluator not found in this workspace.")
                 name = current.score_name
-            _check_dependencies(s, pid, body.kind, body.level, config, name)
+                if body.versions:
+                    configs = []
+                    for revision in body.versions:
+                        snapshot = repo.evaluator_revision(s, current, revision)
+                        if not snapshot:
+                            raise HTTPException(404, "Version not found.")
+                        if snapshot["level"] != body.level:
+                            raise HTTPException(400, "Choose two versions at the same evaluation level.")
+                        configs.append(snapshot["config"])
+            for i, raw in enumerate(configs):
+                # Replay saved definitions exactly as the online runner loads them.
+                config = repo._flat_config(raw)
+                if not body.versions:
+                    config = _with_condition_deps(_stamp_advanced(config))
+                _validate_evaluator(body.kind, body.level, config)
+                if str(config.get("execution_mode", "")).lower() == "sequential":
+                    raise HTTPException(400, "The playground supports independent batch grades only.")
+                if (body.kind == "llm_judge"
+                        and not decision.is_decision_output(config.get("output_type", "score"))
+                        and not str(config.get("prompt") or "").strip()):
+                    raise HTTPException(400, "A prompt is required before estimating.")
+                _check_dependencies(s, pid, body.kind, body.level, config, name)
+                configs[i] = config
             labels = {}
             if name:
                 for item in items:
@@ -670,14 +718,15 @@ async def evaluator_playground(
                         if label.score_name == name and label.evaluation_level == body.level:
                             key = (label.trace_id, label.session_id, label.observation_id)
                             labels[key] = label.human_verdict
-            return name, labels
+            return name, labels, configs
 
-    name, labels = await run_in_threadpool(lookup)
+    name, labels, configs = await run_in_threadpool(lookup)
     reader = async_reader.conversation_scores_by_thread if conversation else async_reader.scores_by_trace
     scores = await reader(pid, [item[address] for item in items])
     try:
         result = await run_in_threadpool(
-            compare, pid, body.kind, body.level, config, name, items, scores, labels, body.sample,
+            compare, pid, body.kind, body.level, configs, name, items, scores, labels, body.sample,
+            body.evaluator_id, body.versions,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None

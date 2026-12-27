@@ -14,17 +14,28 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.advisory import advisory_score_names
-from tracely.config import settings
 from tracely.api.auth import get_project_id, require_user
-from tracely.domain.traces.replay import build_replay
+from tracely.config import settings
 from tracely.domain.evaluation.template_resolver import AgentView, collect_agents
 from tracely.domain.evaluation.verdict import rollup_verdict
-from tracely.infrastructure.spans import async_reader, deletes
+from tracely.domain.traces.filters import TraceFilters
+from tracely.domain.traces.replay import build_replay
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
+from tracely.infrastructure.spans import async_reader, deletes
 from tracely.services.rolling_summary_service import RollingSummaryService
 
 router = APIRouter(prefix="/api")
+
+
+def _filters(filters: TraceFilters = Depends()) -> TraceFilters:
+    if filters.meta_value and not filters.meta_key:
+        raise HTTPException(422, "A metadata value requires a key.")
+    for low, high in ((filters.min_cost_usd, filters.max_cost_usd),
+                      (filters.min_latency_ms, filters.max_latency_ms)):
+        if low is not None and high is not None and low > high:
+            raise HTTPException(422, "Minimum must not exceed maximum.")
+    return filters
 
 
 @router.get("/sessions")
@@ -41,6 +52,7 @@ async def list_sessions(
     multi: bool | None = None,
     q: str = "",
     project_id: str = Depends(get_project_id),
+    filters: TraceFilters = Depends(_filters),
 ) -> list[dict]:
     """Traces grouped into threads by conversation/session (a trace with no conversation is its
     own 1-turn thread). Each row: first user input, last agent answer, turns, tokens, cost,
@@ -63,7 +75,11 @@ async def list_sessions(
 
     `failing` / `multi` / `q` filter server-side over every thread (see
     `async_reader.session_filter_clauses` for exactly what `q` searches); `GET /sessions/count`
-    with the same parameters returns how many match."""
+    with the same parameters returns how many match.
+
+    Combine grade, exact model, metadata key/value, slowest turn latency (ms) and
+    total cost (USD). Bounds are inclusive. Unpriced calls exclude a conversation
+    from cost-filtered results."""
     advisory = await advisory_score_names(project_id)
     rows = await async_reader.sessions_overview(
         project_id,
@@ -79,6 +95,7 @@ async def list_sessions(
         failing=failing,
         multi=multi,
         q=q,
+        filters=filters,
     )
     assert isinstance(rows, list)
     conv_scores = await async_reader.conversation_scores_by_thread(
@@ -112,13 +129,14 @@ async def count_sessions(
     multi: bool | None = None,
     q: str = "",
     project_id: str = Depends(get_project_id),
+    filters: TraceFilters = Depends(_filters),
 ) -> dict:
     """How many threads match the same filters `GET /sessions` takes — so the list's empty state,
     its displayed count and its pages describe one result set."""
     advisory = await advisory_score_names(project_id)
     total = await async_reader.sessions_overview(
         project_id, 0, 0, from_ts, to_ts, advisory, include_internal=evals, agent_id=agent,
-        failing=failing, multi=multi, q=q, count_only=True,
+        failing=failing, multi=multi, q=q, filters=filters, count_only=True,
     )
     return {"total": int(total)}
 

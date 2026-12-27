@@ -93,6 +93,9 @@ def _spec_json(spec: dict, previews: list[dict] | None = None) -> str:
         "level": level_name(spec.get("level", "")),
         "mode": _execution_mode(spec),
     }
+    if spec.get("revision"):
+        out["evaluator_id"] = spec["id"]
+        out["evaluator_revision"] = spec["revision"]
     if spec.get("kind") == "llm_judge":
         out["prompt"] = "advanced" if cfg.get("is_advanced") else "basic"
         out["output_type"] = str(cfg.get("output_type") or "score")
@@ -840,6 +843,12 @@ class EvaluationService:
                     # The verdict lands ON the evaluator's own span rather than in a child
                     # "verdict" event — one row per evaluator, not two.
                     rec.describe(output=_results_json(new_results) or _no_result_reason(spec))
+                # Capture the definition loaded for this run, even when a concurrent
+                # edit completed between dispatch and the score write.
+                if spec.get("revision"):
+                    for grade in new_results:
+                        grade.evaluator_id = spec["id"]
+                        grade.evaluator_revision = spec["revision"]
                 results.extend(new_results)
                 graded = [r for r in new_results if r.graded]  # "Not run"/"Skipped" isn't evidence
                 if graded:
@@ -916,6 +925,8 @@ class EvaluationService:
                 on_result({
                     "name": r.name,
                     "evaluation_level": r.level,
+                    "evaluator_revision": r.evaluator_revision,
+                    "evaluator_id": r.evaluator_id,
                     "observation_id": r.target_span_id or None,
                     "value": r.value,
                     "string_value": r.string_value,
