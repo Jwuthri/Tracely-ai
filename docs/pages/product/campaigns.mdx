@@ -1,0 +1,21 @@
+# Autonomous campaigns
+
+Open [Assurance → Adaptive testing](https://tracely-ai.com/assurance?tab=adaptive&demo=1), select a seed and expand **Autonomous campaign**. The demo starts two rounds into a simulated refund investigation. Expand a round to inspect the selected branch and its alternatives. Choose **Next demo round** twice to see why the campaign stops. Try **Pause**, **Resume**, **Stop** and **Reset demo**. This walkthrough uses local examples and makes no model calls.
+
+## Start a live campaign
+
+In [workspace mode](https://tracely-ai.com/assurance?tab=adaptive&demo=0), choose a completed, healthy Measure run and an unchanged text seed with complete grades. Owners and admins can approve one campaign per measurement. Only synthetic environments are eligible.
+
+1. Enter an objective, such as “Verify the cardholder before authorizing a refund.” Use fictional data. The objective goes to the model provider and is recorded in the run.
+2. Set two to five rounds and a total USD budget up to the smaller of the audit budget and $100. Each round reserves an equal amount rounded down to whole cents. Unused funds stay unallocated.
+3. Review the target and allocation, check the paid-call approval box and choose **Start campaign**.
+
+The worker checks every minute, even when the page is closed. Pause prevents the next round from starting. Resume continues under the original approval. Stop is permanent and requests cancellation of the current run. In-flight calls can still complete and incur charges. Reservations are spending thresholds, not a provider billing guarantee.
+
+## Read the results
+
+Each round runs Petri Explore with a different angle on the objective. Explore may generate variations or repeat a trial after split votes. Generated seeds stay disabled for normal measurements. Each round links to its own evidence.
+
+The worker favours trials that flag previously unseen behaviours, then the most flags, then a follow-up trial. Human reviews available at selection time override automated labels. Two rounds without a new flagged behaviour count as a plateau. A changed audit or selected seed, insufficient remaining budget, or a failed round can also end a campaign.
+
+Use a new Measure run to estimate failure rates independently. Explore deliberately follows interesting failures, which biases its results.

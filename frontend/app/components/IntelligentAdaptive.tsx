@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { CampaignPanel } from "./CampaignPanel";
 import { useEffect, useState } from "react";
 
 type Draft = { title: string; reason: string; instruction: string };
@@ -60,7 +61,8 @@ function BranchEditor({ run, plan, demo }: { run: string; plan: Plan; demo: bool
   const [error, fail] = useState("");
   const [saves, setSaves] = useState<Record<string, number>>({});
   const branch = plan.parents[index];
-  if (!branch) return <p className="card p-5">No unchanged text seeds with complete grades. Choose another run.</p>;
+  if (!branch) return <><p className="card p-5">No unchanged text seeds with complete grades. Choose another run.</p>
+    <CampaignPanel source={{run,parent:"",fingerprint:""}} title="" demo={demo}/></>;
   const { source, parent, fingerprint } = branch;
   const batch = demo ? { drafts: examples[parent] } : generated[parent];
   const saved = saves[parent];
@@ -117,6 +119,7 @@ function BranchEditor({ run, plan, demo }: { run: string; plan: Plan; demo: bool
     <section className="card min-w-0 space-y-4 p-5 [overflow-wrap:anywhere]">
       <p className="text-xs text-fg-muted">{branch.path.join(" → ")}</p>
       <h3 className="text-lg font-semibold">{branch.path.at(-1)}</h3>
+      <CampaignPanel key={parent} source={ref} title={branch.path.at(-1) || parent} demo={demo}/>
       <p>{source.instruction}</p>
       {source.objective && <p className="text-fg-muted">{source.objective}</p>}
       <div className="flex flex-wrap gap-2">
@@ -200,7 +203,8 @@ function Workspace() {
         {runs.map(r=><option key={r.id} value={r.id}>{r.name || r.id} · {new Date(r.finished).toLocaleString()}</option>)}
       </select>
     </label>}
-    {error ? <p role="alert" className="text-fail">{error}</p> : plan ? <BranchEditor key={run} run={run} plan={plan} demo={false}/> :
+    {error ? <><p role="alert" className="text-fail">{error}</p>
+      {run && <CampaignPanel key={run} source={{run,parent:"",fingerprint:""}} title="" demo={false}/>}</> : plan ? <BranchEditor key={run} run={run} plan={plan} demo={false}/> :
       ready&&!run ? <p className="card p-5">Complete a Measure run to generate follow-ups. <Link className="text-signal" href="/audits?tab=audits&demo=0">Open audits →</Link></p> :
       <p role="status">Loading measurements…</p>}
   </>;

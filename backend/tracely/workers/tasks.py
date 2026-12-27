@@ -739,3 +739,32 @@ def audit_schedules_task() -> dict:
         except Exception:
             log.exception("audit_schedule_failed", audit_id=audit_id)
     return {"checked": len(ids), "launched": launched}
+
+
+@celery_app.task(name="tracely.audit_campaigns", max_retries=0)
+def audit_campaigns_task() -> dict:
+    """A round and its reservation commit together before dispatch to the normal audit queue."""
+    import time
+
+    from sqlalchemy import select
+
+    from tracely.infrastructure.db.engine import SyncSessionLocal
+    from tracely.infrastructure.db.models import AuditCampaign
+    from tracely.services.campaigns import advance
+
+    with SyncSessionLocal() as s:
+        ids = s.scalars(select(AuditCampaign.source_id).where(
+            AuditCampaign.status == "Running", AuditCampaign.check_at <= time.time()
+        ).order_by(AuditCampaign.check_at, AuditCampaign.source_id).limit(100)).all()
+    launched = 0
+    for source_id in ids:
+        try:
+            with SyncSessionLocal() as s:
+                run_id = advance(s, source_id)
+                s.commit()
+            if run_id:
+                launched += 1
+                audit_tick_task.apply_async((run_id,))
+        except Exception:
+            log.exception("audit_campaign_failed", source_id=source_id)
+    return {"checked": len(ids), "launched": launched}
