@@ -16,6 +16,31 @@ _admin = require_role("OWNER", "ADMIN")
 _path = "/audits/{audit_id}/schedule"
 
 
+def _summary(row: AuditSchedule | None, now: datetime) -> dict:
+    state = (row.state if row else {}) or {}
+    return {
+        "enabled": bool(row and row.enabled),
+        "policy": row.policy if row else None,
+        "reserved": state.get("reserved", 0) if state.get("month") == now.strftime("%Y-%m") else 0,
+        "next": state.get("next"),
+        "notice": state.get("notice") or "",
+    }
+
+
+@router.get("/audit-schedules")
+def schedules(principal: Principal = Depends(require_user)):
+    """List approved and paused schedules without exposing approval or version history."""
+    now = datetime.now(UTC)
+    with SyncSessionLocal() as s:
+        rows = s.scalars(
+            select(AuditSchedule)
+            .join(Audit, Audit.id == AuditSchedule.audit_id)
+            .where(Audit.project_id == principal.project_id)
+            .order_by(AuditSchedule.audit_id)
+        )
+        return [{"audit_id": row.audit_id, **_summary(row, now)} for row in rows]
+
+
 def _access(audit_id: str, principal: Principal, action="read", plan: Plan | None = None):
     now = datetime.now(UTC)
     with SyncSessionLocal() as s:
@@ -36,17 +61,10 @@ def _access(audit_id: str, principal: Principal, action="read", plan: Plan | Non
                 raise HTTPException(422, str(exc)) from None
         elif row and action == "pause":
             row.enabled = False
-        state = (row.state if row else {}) or {}
         data = {
+            **_summary(row, now),
             "can_edit": principal.role in ("OWNER", "ADMIN"),
-            "enabled": bool(row and row.enabled),
-            "policy": row.policy if row else None,
-            "reserved": state.get("reserved", 0)
-            if state.get("month") == now.strftime("%Y-%m")
-            else 0,
-            "next": state.get("next"),
-            "last": state.get("last"),
-            "notice": state.get("notice") or "",
+            "last": (row.state or {}).get("last") if row else None,
         }
         if editing:
             s.commit()

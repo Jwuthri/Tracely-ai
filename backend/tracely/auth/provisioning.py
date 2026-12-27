@@ -396,6 +396,15 @@ async def create_workspace(
     key = IngestKey(id=str(uuid4()), project_id=project.id, key=new_ingest_key())
     session.add(key)
     await seed_recommended_evaluators(session, project.id)
+    if settings.seed_new_workspaces:
+        from tracely.services.audit_demo import seed
+
+        try:
+            async with session.begin_nested():
+                await session.run_sync(seed, project.id)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("demo_audit_seed_failed")
     await session.commit()
     # Fill it with the demo dataset so it opens on a working product rather than empty pages.
     # Detached and best-effort — after the commit, so a seeding hiccup can't undo the workspace.
