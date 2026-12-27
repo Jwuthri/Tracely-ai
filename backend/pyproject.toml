@@ -66,6 +66,7 @@ dependencies = [
   # (assistant and audit uploads). Floors are the versions already locked.
   "pyyaml>=6.0.3",
   "python-multipart>=0.0.32",
+  "pypdf>=7.4.2",
 ]
 
 [build-system]

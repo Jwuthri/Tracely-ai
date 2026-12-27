@@ -960,6 +960,7 @@ class Audit(Base):
     name: Mapped[str] = mapped_column(String(200), default="")
     agent_slug: Mapped[str] = mapped_column(String(128), default="")
     behavior: Mapped[str] = mapped_column(Text, default="")
+    policy: Mapped[dict | None] = mapped_column(JSON, deferred=True)
     investigations: Mapped[dict | None] = mapped_column(JSON, deferred=True)
     config: Mapped[dict] = mapped_column(JSON, default=dict)
     created_by: Mapped[str] = mapped_column(String(128), default="ui")
