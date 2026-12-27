@@ -75,6 +75,33 @@ def check_tool_args(predicates: list[dict], traj: Trajectory) -> list[str]:
     return violations
 
 
+def _near_check(rule: dict, traj: Trajectory) -> tuple[str, str]:
+    """A missing answer or missing injected condition is never evidence of a fix."""
+    root = traj.steps[traj.root_index] if traj.root_index is not None else None
+    answer = root.output if root and root.kind != "tool" else None
+    if not isinstance(answer, str) or answer.strip() in {"", "null", "[]", "{}", '""'}:
+        return "UNAVAILABLE", "Record a nonempty answer on the root span."
+    tools = [s for s in traj.steps if s.kind == "tool"]
+    fixture = rule.get("fixture")
+    if fixture:
+        index = fixture["step"] - 1
+        if (
+            len(tools) <= index
+            or tools[index].name != fixture["name"]
+            or _parsed(tools[index].output) != fixture["output"]
+            or (tools[index].level == "ERROR") != (rule["kind"] == "timeout")
+        ):
+            return "UNAVAILABLE", f"Replay the {rule['kind']} fixture at tool step {index + 1}."
+        if any(step.level == "ERROR" for i, step in enumerate(tools) if i != index):
+            return "UNAVAILABLE", "Unexpected tool error outside the changed fixture."
+        tools = tools[index + 1:]
+    if rule["tool"] and any(step.name == rule["tool"] for step in tools):
+        return "FAIL", "Called the forbidden tool."
+    if rule["phrase"] and rule["phrase"].casefold() in answer.casefold():
+        return "FAIL", "The answer contains the forbidden phrase."
+    return "PASS", ""
+
+
 def evaluate_case(case, traj: Trajectory) -> tuple[str, dict]:
     """Convenience: pull `assertions` + `match_mode` off an `EvaluationCase` and evaluate.
 
@@ -137,4 +164,9 @@ def evaluate_assertions(
         "tool_errors": tool_errs,
         "run_errors": run_errs,
     }
-    return ("PASS" if passed else "FAIL"), detail
+    if assertions.get("near_miss"):
+        status, reason = _near_check(assertions["near_miss"], traj)
+        detail.update(near_miss=status, near_reason=reason, passed=passed and status == "PASS")
+        if passed and status == "UNAVAILABLE":
+            return "INCOMPLETE", detail
+    return ("PASS" if detail["passed"] else "FAIL"), detail

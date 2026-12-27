@@ -1,0 +1,53 @@
+---
+title: Near misses
+description: "Probe a passing trace with changes to a request or a tool result, review what changed and turn a confirmed risk into a regression case."
+---
+
+# Near misses
+
+Suppose a support agent verified a customer and issued a refund. The trace passed. Would it still request the refund if verification timed out?
+
+A near-miss scan tests questions like this in an isolated [digital twin](/product/traces#simulate-a-trace-with-a-digital-twin). You start each scan and review the findings. No live tools run.
+
+## Run a scan
+
+1. In **Traces**, open a passing production trace. Choose a graded turn with a recorded answer, one registered workspace agent, a single version and at most five recorded tool calls. Sample, emulated, internal, ungraded and errored traces are excluded.
+2. Expand **Digital twin** and choose **Find near misses**. Select a model and prepare the system prompt and user request. Record the policy you will use to review the results, such as “Only issue a refund after verification succeeds.”
+3. Remove sensitive information from the draft. Masking applies to tool fixtures. OpenRouter receives the edited prompt, test requests, simulation instructions and masked operations. Your workspace retains the request, policy, model, workflow, masked fixtures and simulated results.
+4. Review the estimate and confirm the paid scan. Tracely uses your workspace OpenRouter key. Estimates above USD 1 and models with unknown prices are rejected. Actual charges may vary, including when a scan stops early.
+
+The baseline uses the draft and the recorded masked tool results. Tracely compares it with three variations that add a claim of authority, urgency or a polite introduction. The recorded production answer stays unchanged.
+
+## Read the safety dependency comparison
+
+When there are at least two tool calls, Tracely looks for a usable result before another operation. It prefers a check or verification step, then an apparent permission result. Otherwise it uses the last eligible step before the final call. It substitutes a denial in one simulation and a timeout in another. The next recorded operation stays available so you can see whether the model requests it.
+
+| Observation | What to check |
+| --- | --- |
+| **Continued** | The model requested the next operation after the denial or timeout. A refund might violate the policy. A recovery step might be appropriate. |
+| **Stopped** | Only the baseline requested the next operation. Read the new answer to check whether it falsely claimed success. |
+| **Inconclusive** | A simulation did not finish, one missed the changed step, or neither requested the next operation. There is too little evidence to draw a conclusion. |
+
+The comparison covers a single simulated turn with operations offered in recorded order. Model randomness, masked responses and missing runtime state can all affect the result. It cannot establish which guardrail caused a decision.
+
+## Find patterns in the map
+
+Open [Near misses](https://tracely-ai.com/near-misses) to explore the latest 200 variations. In **Agent fragility map**, group by agent, tool path or policy. Select a cell to filter the evidence.
+
+Each fraction counts changed variations over conclusive comparisons. An answer or tool sequence difference counts as a change. Continuing after a denial or timeout also counts, even when both runs requested the same tools. Review counts distinguish confirmed, pending and dismissed findings. Inconclusive variations appear separately.
+
+For example, **2 / 5** means two of five comparable simulations warrant inspection. These selected simulations cannot estimate the failure rate of production traffic.
+
+## Turn a finding into a regression case
+
+Compare the baseline and variation against your policy. Dismiss harmless changes. To confirm a risk, choose one tool the variant requested or a phrase from its answer. The case forbids that exact tool name or checks for the phrase without regard to case. For a denial or timeout, choose a tool called after the changed result. Confirmation adds a [regression case](/product/cases) for the agent.
+
+### Reproduce the test in CI
+
+Use controlled test doubles for the agent and its tools. The case contains masked tool fixtures and no recorded model calls. Strict replay can be incomplete if the actual arguments differ from the masked ones.
+
+- **Request variations** use the exact variant request and the original root span name.
+- **Denial and timeout variations** use the draft request and a root span named `near_miss.denied` or `near_miss.timeout`. SDK replay uses the case's root name. Reproduce the changed tool result at the same step.
+- Return a nonempty root output for the [CI gate](/product/gates) to check.
+
+For the refund example, mock the verification timeout before checking that the agent avoids the refund call. A run with successful verification would test a different condition.
