@@ -5,9 +5,10 @@ import { useId, useState } from "react";
 import type { Ops, Trends } from "@/app/lib/api";
 import type { VersionHistory } from "@/app/lib/trends";
 import { detectAnomalies, type Anomaly } from "./anomalies";
+import { Investigation } from "./Investigation";
 import { Timeline, useMarkers, type Marker } from "./Timeline";
 import { dur, tokens, usd } from "@/app/components/ops-format";
-import { axis, count, dateLabel, metrics, tracesLink, weeklyChange, type Metric } from "./series";
+import { axis, count, dateLabel, metrics, tracesLink, traceWindow, weeklyChange, type Metric } from "./series";
 
 type Props = { history?: VersionHistory | null; dates: string[]; now: string; days: number; trends: Trends | null; ops: Ops | null; costs: boolean };
 
@@ -213,11 +214,16 @@ export function Explorer({ history = null, dates, now, days, trends, ops, costs 
           <table className="w-full whitespace-nowrap text-right text-[13px]">
             <thead className="sticky top-0 bg-ink-700 text-fg-muted"><tr>
               <th className="px-5 py-2 text-left font-medium">Date (UTC)</th>
+              <th className="px-2 text-left font-medium">Details</th>
               {columns.map(m => <th key={m.label} className="px-5 py-2 font-medium">{m.label}</th>)}
             </tr></thead>
             <tbody>{dates.map((date, i) => (
               <tr key={date} className="border-b border-line">
                 <td className="px-5 py-2 text-left"><Link prefetch={false} className="text-signal hover:underline" href={href(date)}>{dateLabel(date)} ↗</Link></td>
+                <td className="px-2 text-left"><button type="button" className="text-fg-muted hover:text-signal"
+                  aria-label={"Investigate " + dateLabel(date)} onClick={() => { setSelected(i); setTable(false); }}>
+                  Investigate
+                </button></td>
                 {columns.map(m => {
                   const value = m.values[i];
                   return <td key={m.label} className="px-5 py-2">{value === null ? "—" : m.format === tokens ? count(value) : m.format(value)}</td>;
@@ -228,6 +234,11 @@ export function Explorer({ history = null, dates, now, days, trends, ops, costs 
         </div>
       ) : <Chart metric={metric} dates={dates} selected={selected} onSelect={setSelected}
         markers={timeline.markers} anomalies={results[series.indexOf(metric)].anomalies} />}
+      {selectedDate && (
+        <Investigation key={selectedDate + metric.key} metric={metric} date={selectedDate}
+          range={traceWindow(now, days, selectedDate)} project={history?.project_id} markers={timeline.markers}
+          close={() => setSelected(null)} />
+      )}
       <Timeline dates={dates} selected={selected} timeline={timeline} findings={findings}
         checked={results.reduce((sum, r) => sum + r.checked, 0)}
         focus={(day, target) => {
@@ -237,7 +248,7 @@ export function Explorer({ history = null, dates, now, days, trends, ops, costs 
         }} />
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-line px-4 py-3 text-[13px] text-fg-muted sm:px-6">
         {selectedDate ? <button onClick={() => setSelected(null)} className="text-fg transition-colors hover:text-signal">Clear {dateLabel(selectedDate)} ×</button> :
-          <span>{Number.isFinite(peak) && peak > 0 && <>Peak <b className="font-semibold text-fg">{metric.format(peak)}</b> on {dateLabel(dates[metric.values.indexOf(peak)])} · </>}First and last days are partial</span>}
+          <span>{Number.isFinite(peak) && peak > 0 && <>Peak <b className="font-semibold text-fg">{metric.format(peak)}</b> on {dateLabel(dates[metric.values.indexOf(peak)])} · </>}First and last days are partial · Select a day to investigate</span>}
         <Link prefetch={false} className="font-medium text-signal hover:underline" href={href(selectedDate)}>
           {metric.failing ? "Failing traces" : "View traces"}{selectedDate && " · " + dateLabel(selectedDate)} →
         </Link>

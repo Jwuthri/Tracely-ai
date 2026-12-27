@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from tracely.domain.billing import PLAN_FREE
 
+from tracely.infrastructure.db import incidents
 from tracely.infrastructure.db.models import (
     Agent,
     AssistantChat,
@@ -42,6 +43,7 @@ from tracely.infrastructure.db.models import (
     FailureEmbedding,
     GateCase,
     GateRun,
+    Incident,
     IngestKey,
     Invitation,
     Membership,
@@ -1872,8 +1874,10 @@ def monitor_update(s: Session, project_id: str, monitor_id: str, patch: dict) ->
     m = monitor_get(s, project_id, monitor_id)
     if m is None:
         return None
+    s.refresh(m, with_for_update=True)
     if any(field in patch and patch[field] != getattr(m, field)
            for field in ("target_agent", "condition", "enabled")):
+        incidents.close_rule(s, m, "Rule disabled" if patch.get("enabled") is False else "Rule changed")
         m.incident = None
         m.last_fired_summary = ""
     for field_name, value in patch.items():
@@ -1887,6 +1891,8 @@ def monitor_delete(s: Session, project_id: str, monitor_id: str) -> bool:
     m = monitor_get(s, project_id, monitor_id)
     if m is None:
         return False
+    s.refresh(m, with_for_update=True)
+    incidents.close_rule(s, m, "Rule deleted")
     s.delete(m)
     s.commit()
     return True
@@ -1985,6 +1991,10 @@ def project_data_delete(s: Session, project_id: str) -> dict[str, int]:
     def wipe(key: str, stmt) -> None:
         counts[key] = int(s.execute(stmt).rowcount or 0)
 
+    s.execute(update(Monitor).where(Monitor.project_id == project_id).values(
+        incident=None, last_fired_at=None, last_fired_summary="", last_evaluated_at=None,
+    ))
+    wipe("incidents", delete(Incident).where(Incident.project_id == project_id))
     # children first — plain FKs, no ON DELETE CASCADE in the schema
     if gate_ids:
         wipe("gate_cases", delete(GateCase).where(GateCase.gate_run_id.in_(gate_ids)))

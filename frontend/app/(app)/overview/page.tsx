@@ -3,6 +3,7 @@ import { unstable_rethrow } from "next/navigation";
 import { compactCount } from "@/app/components/ClusterMeter";
 import { IconActivity, IconChevron, IconGate, IconLayers } from "@/app/components/icons";
 import { TimeAgo } from "@/app/components/TimeAgo";
+import { severityTone, type Attention } from "../incidents/types";
 import type { Snapshot } from "../settings/ingestion/IngestionPanel";
 import { getJson, getClusters, getGates, getTrends, type GateRun, type Trends } from "@/app/lib/api";
 import { clusterHref, severity, type ClusterQuery } from "@/app/lib/clusterPriority";
@@ -24,13 +25,14 @@ function unavailable(error: unknown) {
 
 export default async function OverviewPage() {
   const now = new Date().toISOString();
-  const [trends, clusters, gates, ingestion] = await Promise.all([
+  const [trends, clusters, gates, ingestion, incidents] = await Promise.all([
     getTrends(7).catch(unavailable),
     getClusters(undefined, 3, 0, priority).catch(unavailable),
     getGates(1).catch(unavailable),
     getJson<Snapshot>("/api/project/ingestion").catch(unavailable),
+    getJson<Attention>("/api/incidents?compact=true&limit=3").catch(unavailable),
   ]);
-  const missing = [!trends && "trace activity", !clusters && "failure clusters", !gates && "CI gates"]
+  const missing = [!trends && "trace activity", !clusters && "failure clusters", !gates && "CI gates", !incidents && "incidents"]
     .filter((name): name is string => !!name);
   // The rolling seven-day query includes part of an eighth UTC date. Leave that
   // leading fragment out of the daily chart and never compare today to a full day.
@@ -55,6 +57,23 @@ export default async function OverviewPage() {
           <span>Couldn’t load {new Intl.ListFormat("en").format(missing)}.</span>
           <a className={link} href="/overview">Try again</a>
         </div>
+      )}
+
+      {incidents && incidents.counts.open > 0 && (
+        <section className="card px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-x-4">
+            <h2 className={heading}>Needs attention</h2>
+            <Link prefetch={false} href="/incidents" className={link}>{count(incidents.counts.open)} open {incidents.counts.open === 1 ? "incident" : "incidents"} →</Link>
+          </div>
+          {incidents.items.map(i => (
+            <Link key={i.id} prefetch={false} href={`/incidents?focus=${i.id}#${i.id}`}
+              className="flex min-h-10 items-center gap-3 border-t border-line text-[13px] hover:text-signal">
+              <span className={`w-14 shrink-0 text-xs font-semibold capitalize ${severityTone[i.severity]}`}>{i.severity}</span>
+              <span className="min-w-0 truncate">{i.name}{i.agent && <span className="text-fg-muted"> · {i.agent}</span>}</span>
+              <TimeAgo ts={i.opened_at} className="ml-auto shrink-0 text-xs text-fg-muted" />
+            </Link>
+          ))}
+        </section>
       )}
 
       {trends && (active ? <Activity trends={trends} days={days} now={now} /> : (

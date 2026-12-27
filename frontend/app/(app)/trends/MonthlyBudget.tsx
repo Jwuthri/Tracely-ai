@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
+import { BUDGET_RECIPE } from "@/app/lib/alerts";
 import { useRouter } from "next/navigation";
 import { usd } from "@/app/components/ops-format";
 import type { CostReport } from "@/app/lib/costs";
@@ -82,6 +84,8 @@ export function MonthlyBudget({ month, can_edit, project_id }: Props) {
             <p role="status" className={`text-xs ${used >= 1 ? "text-fail" : warning ? "text-warn" : "text-fg-muted"}`}>
               {warning || "Within budget"} · {usd(Math.abs(spent - budget))} {spent > budget ? "over" : "remaining"}
             </p>
+            {can_edit && <Link className="mt-1 inline-block text-xs text-signal hover:underline"
+              href={`/settings/alerts/new?recipe=${BUDGET_RECIPE}`}>Create budget alert →</Link>}
           </> : <p className="mt-1 text-xs text-fg-muted">Monitor application and judge spending together.</p>}
         </div>
       </div>

@@ -24,6 +24,7 @@ from tracely.api.routers import (
     gate,
     health,
     ingestion,
+    investigations,
     meta_analysis,
     models,
     monitors,
@@ -161,6 +162,7 @@ app.include_router(scenarios.router)
 app.include_router(audits.router)
 app.include_router(clusters.router)
 app.include_router(analytics.router)
+app.include_router(investigations.router)
 app.include_router(assistant.router)
 app.include_router(evaluators.router)
 app.include_router(evaluations.router)

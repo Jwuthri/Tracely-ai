@@ -1236,11 +1236,27 @@ class ContextOverflowError(RuntimeError):
     most of these before any spend; this is the authoritative backstop when the estimate is off."""
 
 
+class DecisionRequestRejected(RuntimeError):
+    """The provider rejected the shape or size of a Decisions request."""
+
+
 class DecisionIncompleteError(RuntimeError):
     """A successful HTTP response omitted answers but may still have incurred usage."""
 
-    def __init__(self, message: str, receipt: Any, model: str):
+    def __init__(self, message: str, receipt: Any, model: str, *, answers: dict | None = None):
         super().__init__(message)
+        self.answers = answers or {}
+        parsed = _DecisionReceipt(receipt, model)
+        self.usage = parsed.usage
+        self.usage_status = parsed.usage_status
+        self.cost_status = parsed.cost_status
+        self.reported_cost_usd = parsed.reported_cost_usd
+
+
+class _DecisionReceipt:
+    """Apply the same accounting limits to successful and partial replies."""
+
+    def __init__(self, receipt: Any, model: str):
         self.usage: dict[str, Any] = {}
         self.usage_status = "unknown"
         self.cost_status = "unknown"
@@ -1363,6 +1379,8 @@ def _recorded(prompt: str, system_prompt: str | None, model: str | None) -> Iter
         usage = {}
         if isinstance(exc, DecisionIncompleteError):
             usage = exc.usage
+            if exc.answers:
+                output["answers"] = exc.answers
             output["usage_status"] = exc.usage_status
             output["cost_status"] = exc.cost_status
             if usage:
@@ -1555,6 +1573,28 @@ _DECISION_RETRY_STATUSES = (429, 502, 503, 529)
 _DECISION_ATTEMPTS = 3
 
 
+def _valid_decision(question: dict, answer: Any) -> bool:
+    """Never turn a missing probability into a zero or an unknown label into a PASS."""
+    if not isinstance(answer, dict):
+        return False
+    kind = question.get("type")
+    if answer.get("type", kind) != kind:
+        return False
+
+    def probability(p: Any) -> bool:
+        return type(p) in (int, float) and 0 <= p <= 1
+
+    if kind == "noul":
+        return probability(answer.get("noul"))
+    if kind == "choice":
+        label = answer.get("choice")
+        if not isinstance(label, str) or label not in question["criteria"]:
+            return False
+        if "confidence" in answer and not probability(answer["confidence"]):
+            return False
+    return True
+
+
 def run_decision(
     state: Any,
     questions: dict[str, dict[str, Any]],
@@ -1609,27 +1649,29 @@ def run_decision(
                     f"OpenRouter rejected the API key (401: {detail}). It was probably deleted or "
                     "disabled — set a new one in Settings -> OpenRouter key."
                 )
+            if resp.status_code in (400, 422):
+                raise DecisionRequestRejected(f"Decisions API {resp.status_code} for {mid}: {detail}")
             raise RuntimeError(f"Decisions API {resp.status_code} for {mid}: {detail}")
         data = resp.json()
-        answers = data.get("answers") or {}
-        missing = [qid for qid in questions if not isinstance(answers.get(qid), dict)]
+        if not isinstance(data, dict):
+            raise DecisionIncompleteError(f"Malformed Decisions API response for {mid}", None, mid)
+        if data.get("error") and not data.get("answers"):
+            raise RuntimeError(f"Decisions API error for {mid}: {_error_message(resp)}")
+        raw = data.get("answers")
+        answers = {
+            qid: raw[qid] for qid, question in questions.items()
+            if isinstance(raw, dict) and _valid_decision(question, raw.get(qid))
+        }
+        missing = [qid for qid in questions if qid not in answers]
         if missing:
             # Preserve validated usage without making a verdict from an incomplete answer.
             raise DecisionIncompleteError(
-                f"Decisions API left {missing} unanswered for {mid}: {str(data)[:300]}",
+                f"Decisions API left {missing} unanswered or invalid for {mid}",
                 data.get("usage"),
                 mid,
+                answers=answers,
             )
-        answers = {qid: answers[qid] for qid in questions}
-        u = data.get("usage") or {}
-        usage = {
-            "input_tokens": int(u.get("input_tokens") or 0),
-            "output_tokens": int(u.get("output_tokens") or 0),
-            "total_tokens": int(u.get("input_tokens") or 0) + int(u.get("output_tokens") or 0),
-            "model": mid,
-        }
-        if isinstance(u.get("cost"), (int, float)):
-            usage["cost_usd"] = float(u["cost"])
+        usage = _DecisionReceipt(data.get("usage"), mid).usage
         sink.append((json.dumps(answers, indent=2, ensure_ascii=False), usage))
     if on_usage is not None:
         on_usage(usage)

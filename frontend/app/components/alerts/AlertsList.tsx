@@ -31,7 +31,7 @@ function FlowStrip({ monitor }: { monitor: Monitor }) {
       <span className="font-mono text-[11px] text-fg-faint">
         {channels.length > 0
           ? `${channels.map((c) => c.type).join(" + ")} · no flow yet`
-          : "no steps — this alert does nothing"}
+          : "Inbox only"}
       </span>
     );
   }

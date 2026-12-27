@@ -2,8 +2,9 @@
 
 import { useState } from "react";
 import type { Ops } from "@/app/lib/api";
-import type { CostReport, Spend } from "@/app/lib/costs";
+import type { CostReport, Efficiency, Spend } from "@/app/lib/costs";
 import { dur, tokens, ttft, usd } from "@/app/components/ops-format";
+import { ModelPrices } from "./ModelPrices";
 import { count } from "./series";
 
 type Row = [string, ...(number | null)[]];
@@ -43,7 +44,7 @@ export function Breakdown({ ops, costs }: { ops: Ops | null; costs?: CostReport 
         <div>
           <h2 className="text-[15px] font-semibold">Application spend · {costs.days} days</h2>
           <p className="mt-1 text-xs text-fg-muted">
-            {usd(app.reported_usd)} reported · {usd(app.estimated_usd)} estimated
+            {app.calls > 0 && <>{Math.floor(100 * (app.calls - app.unpriced_calls) / app.calls)}% priced · </>}{usd(app.reported_usd)} reported · {usd(app.estimated_usd)} estimated
             {app.unpriced_calls > 0 && <span className="text-warn"> · {count(app.unpriced_calls)} unpriced {app.unpriced_calls === 1 ? "call" : "calls"} excluded</span>}
           </p>
         </div>
@@ -56,10 +57,62 @@ export function Breakdown({ ops, costs }: { ops: Ops | null; costs?: CostReport 
           ))}
         </div>
       </div>
+      {costs.efficiency && <Outcomes data={costs.efficiency} />}
+      {costs.can_edit && <ModelPrices key={costs.project_id} costs={costs} />}
       <SortableTable key={label} title={`Application spend by ${label.toLowerCase()}`} rows={rows} initial={1}
         headers={[label, "Cost", "Reported", "Estimated", "Unpriced calls", "Calls", "Tokens", ...(byAgent ? [] : ["p50", "p95", "TTFT"])]}
         formats={[usd, usd, usd, count, count, tokens, dur, dur, ttft]} />
     </section>
+  );
+}
+
+function Outcomes({ data }: { data: Efficiency }) {
+  return (
+    <details className="mx-5 mb-4 rounded-lg border border-line px-3 py-2.5 text-xs tabular-nums">
+      <summary className="cursor-pointer font-medium">
+        Cost per successful conversation
+        <span className="ml-2 text-signal">{data.per_success === null ? "—" : usd(data.per_success)}</span>
+        <span className="ml-2 font-normal text-fg-muted">
+          {count(data.successes)} successful · {count(data.eligible)} eligible
+          {data.retry_calls > 0 && <> · {count(data.retry_calls)} possible retries
+            {data.retry_usd !== null && <> ({usd(data.retry_usd)} priced)</>}</>}
+        </span>
+      </summary>
+      <p className="mt-3 max-w-3xl leading-relaxed text-fg-muted">
+        {count(data.eligible)} of {count(data.conversations)} conversations with model calls were fully priced and graded.
+        {" "}We divide their application spend, including failures, by the number that passed.
+        {" "}A dash means there were no eligible successes.
+      </p>
+      <div className="mt-4 grid gap-x-6 gap-y-4 md:grid-cols-2">
+        <div className="min-w-0">
+          <h3 className="mb-1 font-medium">Highest cost per success</h3>
+          {data.agents.length === 0 && <span className="text-fg-muted">Waiting for priced, graded conversations.</span>}
+          {data.agents.map(a => (
+            <div key={a.agent} className="flex items-baseline gap-3 border-t border-line py-2">
+              <span className="min-w-0 flex-1 truncate" title={a.slug}>{a.slug}</span>
+              <span className="text-fg-muted">{count(a.successes)}/{count(a.eligible)} passed</span>
+              <span>{a.per_success === null ? "—" : usd(a.per_success)}</span>
+            </div>
+          ))}
+        </div>
+        <div className="min-w-0">
+          <h3 className="mb-1 font-medium">Possible retries by spend</h3>
+          {data.retries.map(a => (
+            <div key={a.agent} className="flex items-baseline gap-3 border-t border-line py-2">
+              <a href={`/traces/${encodeURIComponent(a.retry_trace ?? "")}`} title={a.slug}
+                aria-label={`Inspect possible retries for ${a.slug}`}
+                className="min-w-0 flex-1 truncate text-signal hover:underline">{a.slug} ↗</a>
+              <span className="text-fg-muted">{count(a.retry_calls)} repeated</span>
+              <span>{a.retry_usd === null ? "Unpriced" : usd(a.retry_usd)}</span>
+            </div>
+          ))}
+          <p className="leading-relaxed text-fg-muted">
+            {data.retry_calls ? "The same model operation repeated after an error in one trace. Open an agent’s example to check." : "No repeated model calls after errors."}
+            {data.retry_unpriced > 0 && <> {count(data.retry_unpriced)} unpriced repeats excluded from spend.</>}
+          </p>
+        </div>
+      </div>
+    </details>
   );
 }
 

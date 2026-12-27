@@ -24,6 +24,7 @@ function responses(daily: typeof today[], overrides: Record<string, unknown> = {
     "/api/clusters": { items: [], open: 0 },
     "/api/gates": { items: [] },
     "/api/project/ingestion": { agents: [], errors: [] },
+    "/api/incidents": { items: [], counts: { open: 0 } },
     ...overrides,
   };
   const fetch = vi.fn(async (url: string, _init: RequestInit) => {
@@ -48,13 +49,13 @@ describe("Workspace overview", () => {
     vi.unstubAllGlobals();
   });
 
-  it("uses four scoped requests and links a blocking gate and server-ranked open clusters to their evidence", async () => {
+  it("uses five scoped requests and links a blocking gate and server-ranked open clusters to their evidence", async () => {
     const fetch = responses([today], {
       "/api/clusters": { items: [cluster, { ...cluster, id: "c2", label: "Other", count: 70, severity: "low" }], open: 12 },
       "/api/gates": { items: [gate] },
     });
     render(await OverviewPage());
-    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(fetch).toHaveBeenCalledTimes(5);
     const paths = fetch.mock.calls.map(([url, init]) => {
       expect(init.cache).toBe("no-store");
       expect(init.headers).toMatchObject({ Authorization: "Bearer test", "X-Tracely-Project": "project-a" });
@@ -64,11 +65,23 @@ describe("Workspace overview", () => {
     expect(paths).toContain("/api/gates?limit=1&offset=0");
     expect(paths).toContain("/api/trends?days=7");
     expect(paths).toContain("/api/project/ingestion");
+    expect(paths).toContain("/api/incidents?compact=true&limit=3");
+    expect(screen.queryByText("Needs attention")).toBeNull();
     const issues = within(screen.getByRole("list")).getAllByRole("link");
     expect(issues.map(el => el.getAttribute("href"))).toEqual(["/gates/g1", "/clusters/c1", "/clusters/c2"]);
     expect(issues[0]).toHaveTextContent("PR #17 · 1 failed case");
     expect(issues[1]).toHaveTextContent("High severity · 4 traces");
     expect(href(/12 open clusters/)).toBe("/clusters?sort=severity&dir=desc&status=open");
+  });
+
+  it("shows a compact incident link even when trace volume is zero", async () => {
+    responses([], { "/api/incidents": { counts: { open: 5 }, items: [
+      { id: "i1", name: "Offline", agent: "support", severity: "high", opened_at: now },
+    ] } });
+    render(await OverviewPage());
+    expect(screen.getByText("Needs attention")).toBeVisible();
+    expect(href(/5 open incidents/)).toBe("/incidents");
+    expect(href(/Offline/)).toBe("/incidents?focus=i1#i1");
   });
 
   it("separates today from complete UTC days and drills down into the matching time range", async () => {

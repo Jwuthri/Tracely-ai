@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from tracely.api.routers.monitors import _validate_condition, _validate_scope
 from tracely.domain.alerting import build_context, catalog_for_trigger
 from tracely.domain.monitoring.agent_health import spike
-from tracely.infrastructure.db.models import Agent, Monitor, MonitorStep
+from tracely.infrastructure.db.models import Agent, Incident, Monitor, MonitorStep
 from tracely.infrastructure.spans import monitor_metrics
 from tracely.services import monitoring_service as ms
 
@@ -73,7 +73,7 @@ def test_invalid_rules(patch):
 @pytest.fixture
 def session():
     engine = create_engine("sqlite://")
-    for model in (Agent, Monitor, MonitorStep):
+    for model in (Agent, Incident, Monitor, MonitorStep):
         model.__table__.create(engine)
     with Session(engine, expire_on_commit=False) as s:
         s.add(Agent(id="a1", project_id="project", slug="writer"))

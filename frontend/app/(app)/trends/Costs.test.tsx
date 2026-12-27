@@ -110,3 +110,28 @@ it("shows each judge model and flags unpriced grades", async () => {
   expect(screen.getByText(/1 unpriced run excluded/)).toBeVisible();
   expect(within(screen.getAllByRole("row")[2]).queryByText("<¢")).toBeNull();
 });
+
+it("shows coverage and saves a workspace fallback for an unpriced model", async () => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({ model_rates: { private: { input: 1.5, output: 4 } } }));
+  vi.stubGlobal("fetch", fetch);
+  render(<Breakdown ops={null} costs={report} />);
+  expect(screen.getByText(/75% priced/)).toBeVisible();
+  fireEvent.click(screen.getByText(/Custom model prices/));
+  fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "private" } });
+  fireEvent.change(screen.getByLabelText(/Input USD/), { target: { value: "1.5" } });
+  fireEvent.change(screen.getByLabelText(/Output USD/), { target: { value: "4" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add price" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Price saved for future calls");
+  expect(fetch).toHaveBeenCalledWith("/api/trends/costs/price", expect.objectContaining({
+    headers: expect.objectContaining({ "X-Expected-Project": "scope" }),
+    body: JSON.stringify({ model: "private", rates: {input: 1.5, output: 4} }),
+  }));
+});
+
+it("links to a budget warning recipe only once a limit is set", () => {
+  const { rerender } = render(<MonthlyBudget {...props} />);
+  expect(screen.getByRole("link", { name: /Create budget alert/ })).toHaveAttribute(
+    "href", expect.stringMatching(/\/settings\/alerts\/new\?recipe=\d+$/));
+  rerender(<MonthlyBudget {...props} month={{ ...month, budget_cents: null }} />);
+  expect(screen.queryByRole("link")).toBeNull();
+});

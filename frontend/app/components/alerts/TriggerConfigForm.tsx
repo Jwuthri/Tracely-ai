@@ -64,7 +64,7 @@ export function TriggerConfigForm({
               ))}
             </select>
           </div>
-          <div className="space-y-1">
+          {draft.type !== "budget_warning" && <div className="space-y-1">
             <label htmlFor="tr-agent" className={LABEL}>
               Agent
             </label>
@@ -77,8 +77,8 @@ export function TriggerConfigForm({
               allLabel={meta.incident ? undefined : "all agents"}
               className={FIELD}
             />
-          </div>
-          {meta.incident ? null : <div className="space-y-1">
+          </div>}
+          {meta.incident || draft.type === "budget_warning" ? null : <div className="space-y-1">
             <label htmlFor="tr-interval" className={LABEL}>
               Rate limit
             </label>
@@ -208,7 +208,9 @@ export function TriggerConfigForm({
         <p className="text-[11.5px] leading-snug text-fg-muted">
           {meta.blurb}{" "}
           <span className="text-fg-faint">
-            {meta.incident
+            {draft.type === "budget_warning"
+              ? "Checked hourly. Each warning fires once per budget per UTC month."
+              : meta.incident
               ? "Checked every 5 minutes. The flow runs once when the alert opens and once on recovery."
               : meta.family === "event"
               ? "Fires the moment it happens, and the flow runs inline."

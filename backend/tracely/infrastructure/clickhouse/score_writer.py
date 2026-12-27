@@ -40,12 +40,16 @@ def _usage_metadata(usage: dict | None) -> dict[str, str]:
     is attributable per evaluator). Empty for structural checks (no LLM call)."""
     if not usage:
         return {}
-    return {
+    metadata = {
         "eval.input_tokens": str(int(usage.get("input_tokens") or 0)),
         "eval.output_tokens": str(int(usage.get("output_tokens") or 0)),
         "eval.total_tokens": str(int(usage.get("total_tokens") or 0)),
         "eval.model": str(usage.get("model") or ""),
     }
+    if usage.get("allocation") == "estimated":
+        metadata["eval.allocation"] = "estimated"
+        metadata["eval.batch_columns"] = str(usage["batch_columns"])
+    return metadata
 
 _REGRESSION_VERDICT_COLS = [
     "project_id", "id", "trace_id", "name", "source", "data_type", "value",

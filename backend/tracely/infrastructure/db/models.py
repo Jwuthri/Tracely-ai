@@ -127,6 +127,8 @@ class Project(Base):
     # NULL leaves inactivity warnings disabled, including on existing workspaces.
     ingestion_warning_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     monthly_budget_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    model_rates: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    budget_notifications: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Workspace UI defaults (migration 0032): today only `hiddenTypes` — span types the trace
     # views hide by default. A browser's explicit localStorage filter overrides these.
     ui_prefs: Mapped[dict | None] = mapped_column(JSON, nullable=True)
@@ -1086,3 +1088,34 @@ class AuditScanResult(Base):
     error: Mapped[str] = mapped_column(Text, default="")
     attempt: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Incident(Base):
+    """An episode of one rule for one agent. Its timeline survives edits to the rule."""
+
+    __tablename__ = "incidents"
+    __table_args__ = (
+        Index("ix_incidents_project_resolution", "project_id", "resolved_at", "opened_at"),
+        Index(
+            "uq_incidents_active", "monitor_id", "agent", unique=True,
+            postgresql_where=text("resolved_at IS NULL"), sqlite_where=text("resolved_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"))
+    monitor_id: Mapped[str | None] = mapped_column(ForeignKey("monitors.id", ondelete="SET NULL"))
+    name: Mapped[str] = mapped_column(String(120))
+    trigger: Mapped[str] = mapped_column(String(40))
+    agent: Mapped[str] = mapped_column(String(256))
+    summary: Mapped[str] = mapped_column(String(500))
+    evidence: Mapped[str] = mapped_column(Text)
+    observations: Mapped[int] = mapped_column(BigInteger, default=1)
+    severity: Mapped[str] = mapped_column(String(10))
+    assignee: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    snoozed_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    timeline: Mapped[list] = mapped_column(JSON, default=list)

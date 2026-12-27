@@ -29,17 +29,22 @@ export function calendar(now: string, days: number) {
     new Date(end - (days - i) * day).toISOString().slice(0, 10));
 }
 
-export function tracesLink(now: string, days: number, date?: string, failing = false) {
+export function traceWindow(now: string, days: number, date?: string) {
   const end = Date.parse(now);
   const start = end - days * day;
   const from = date ? Math.max(start, Date.parse(date)) : start;
   const to = date ? Math.min(end, Date.parse(date) + day) : end;
-  const query = new URLSearchParams({ from: new Date(from).toISOString(), to: new Date(to).toISOString() });
+  return { from: new Date(from).toISOString(), to: new Date(to).toISOString() };
+}
+
+export function tracesLink(now: string, days: number, date?: string, failing = false) {
+  const query = new URLSearchParams(traceWindow(now, days, date));
   if (failing) query.set("filter", "failing");
   return "/traces?" + query;
 }
 
 export type Metric = {
+  key: "traces" | "failures" | "errors" | "tokens" | "cost" | "p50" | "p95" | "p99";
   label: string;
   total: number;
   values: (number | null)[];
@@ -57,10 +62,10 @@ export function metrics(dates: string[], trends: Trends | null, ops: Ops | null,
     const map = new Map(trends.daily.map(d => [d.date, d]));
     const daily = dates.map(d => map.get(d));
     result.push(
-      { label: "Traces", total: t.total_traces, format: count, color: "signal",
+      { key: "traces", label: "Traces", total: t.total_traces, format: count, color: "signal",
         detail: count(Number((t.total_traces / trends.days).toFixed(1))) + " per day",
         values: daily.map(d => d?.traces ?? 0) },
-      { label: "Failure rate", total: t.total_failures * 100 / t.total_traces, format: percent,
+      { key: "failures", label: "Failure rate", total: t.total_failures * 100 / t.total_traces, format: percent,
         color: "fail", failing: true,
         counts: { label: "Failures", values: daily.map(d => d?.failures ?? 0) },
         detail: count(t.total_failures) + " failing traces",
@@ -72,24 +77,24 @@ export function metrics(dates: string[], trends: Trends | null, ops: Ops | null,
   const map = new Map(ops.daily.map(d => [d.date, d]));
   const daily = dates.map(d => map.get(d));
   if (costs && s.cost > 0) {
-    result.push({ label: "Application cost", total: s.cost, format: usd, color: "signal",
+    result.push({ key: "cost", label: "Application cost", total: s.cost, format: usd, color: "signal",
       detail: usd(s.cost * 1000 / s.traces) + " per 1k traces",
       values: daily.map(d => d?.cost ?? 0) });
   }
   if (!costs) {
     const percentiles = trends ? ["p95"] as const : ["p50", "p95", "p99"] as const;
     for (const key of percentiles) {
-      result.push({ label: key + " latency", total: s[key], format: dur,
+      result.push({ key, label: key + " latency", total: s[key], format: dur,
         color: { p50: "signal", p95: "t-agent", p99: "warn" }[key],
         detail: { p50: "Median trace", p95: trends ? dur(s.p50) + " median" : "95th percentile", p99: "99th percentile" }[key],
         values: daily.map(d => d?.traces ? d[key] : null) });
     }
   }
   if (trends || costs) {
-    result.push({ label: "Tokens", total: s.tokens, format: tokens, color: "ok",
+    result.push({ key: "tokens", label: "Tokens", total: s.tokens, format: tokens, color: "ok",
       detail: count(s.llm_calls) + " LLM calls", values: daily.map(d => d?.tokens ?? 0) });
   } else {
-    result.push({ label: "Error rate", total: s.errors * 100 / s.traces, format: percent, color: "fail",
+    result.push({ key: "errors", label: "Error rate", total: s.errors * 100 / s.traces, format: percent, color: "fail",
       detail: count(s.errors) + " traces with errors",
       counts: { label: "Errors", values: daily.map(d => d?.errors ?? 0) },
       values: daily.map(d => d?.traces ? d.errors * 100 / d.traces : null) });

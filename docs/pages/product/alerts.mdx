@@ -13,6 +13,20 @@ An alert watches for something and runs a flow when it happens. Find them under 
 
 The quickest start is a template from the gallery: paste your Slack URL, save and turn it on.
 
+## Incident inbox
+
+Open **Incidents** in the sidebar to triage alerts. **Needs attention** on Overview shows the first three open incidents by severity and the total waiting for review. Select one to see the latest measurement, the opening evidence, duration and timeline in UTC.
+
+An enabled rule groups repeated matches for the same agent into one incident. Workspace-wide thresholds share one incident per rule. The count is the number of matching events or checks that crossed the threshold. Overlapping checks can include the same traces. A matched trigger still appears if its notification is rate limited or a later step in the flow filters it out. Test runs do not create incidents.
+
+- **Acknowledge** moves a reviewed incident off Overview. The rule keeps running.
+- Choose a current teammate to assign the incident. Assignment is recorded in the timeline without sending a message.
+- Set **Severity** to change the priority. Agent inactivity, failure spikes and failed gates start at high. Other rules start at medium.
+- **Snooze** for 1, 4 or 24 hours to pause repeat notifications. Observations continue and recovery notifications still go out. **Unsnooze** or let the timer expire to return to the previous state.
+- **Resolve** an event such as a failed gate after investigating it. The next match opens a new incident. Monitored metrics resolve automatically on a healthy reading. Missing samples keep an incident open.
+
+Disabling, deleting or changing a rule’s scope or condition closes its incidents with the reason recorded. The timeline keeps the opening observation and the latest 99 changes. The inbox refreshes every minute while visible.
+
 ## When it fires
 
 ![The alert editor](/screenshots/alerts-flow.png)
@@ -21,12 +35,13 @@ Select the **When** node to choose a trigger, and filter it to one agent, evalua
 
 | Trigger | Fires when |
 |---|---|
-| **CI gate failed** | A [gate](/product/gates) ends in `FAIL`, `NO_COVERAGE` or `INCOMPLETE` |
+| **CI gate failed** | A [gate](/product/gates) ends in `FAIL`, `NO_COVERAGE`, `INCOMPLETE` or `INCONCLUSIVE` |
 | **Conversation failed** | A production turn fails a non-advisory evaluator |
 | **New failure mode** | A new [cluster](/product/clusters) appears |
 | **Evaluator FAIL rate over** | One evaluator's failure rate passes your limit |
 | **Average score below** | One evaluator's average drops under your limit |
 | **Overall failure rate over** | The share of failing runs passes your limit |
+| **Monthly budget warning** | An hourly check finds spending at 80% or 100% of the [workspace budget](/product/trends#monthly-budget), or a forecast above it |
 
 The first three fire right away. The rate triggers are checked every five minutes over a window you choose. Set **Min samples** so that one failure out of one doesn't count as 100%.
 

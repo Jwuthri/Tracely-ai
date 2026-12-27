@@ -582,3 +582,79 @@ async def test_application_cost_attribution_and_sample_exclusion(store, monkeypa
     assert sum(row["reported_usd"] for row in rows if row["agent_id"] == "owner") == 0.5
     assert sum(row["estimated_usd"] for row in rows if row["monthly"]) == 0
     assert sum(row["estimated_usd"] for row in rows) == 0.1
+
+
+async def test_investigation_aggregates_whole_traces_in_matching_windows(store, monkeypatch):
+    from tracely.infrastructure import spans
+    from tracely.infrastructure.spans import investigations, writer
+
+    monkeypatch.setattr(spans, "POSTGRES", True)
+    _seed(store)
+    start, end = NOW, NOW + timedelta(minutes=2)
+    writer.insert_events([
+        _span("prior", "r", start_time=NOW - timedelta(days=1), agent_id="a", agent_version_id="v"),
+        _span("prior", "g", start_time=NOW - timedelta(days=1), agent_id="b", agent_version_id="w",
+              parent_span_id="r", model_id="one"),
+        _span("prior", "g2", start_time=NOW - timedelta(days=1), parent_span_id="r", model_id="two"),
+        _span("outside", "x", start_time=NOW - timedelta(hours=1)),
+        _span("upper", "x", start_time=end),
+        _span("foreign", "x", project_id=P + "-other"),
+    ])
+
+    async def load(metric, adv=()):
+        return await investigations.groups(P, start, end, metric, list(adv))
+
+    rows = await load("failures", ["quality"])
+    latest = next(r for r in rows if r["dimension"] == "total" and r["recent"])
+    assert (latest["n"], latest["amount"], latest["example"]) == (2, 1, "T1")
+    prior = {r["dimension"]: r for r in rows if not r["recent"]}
+    assert prior["total"]["n"] == 1 and prior["mixed"]["n"] == 1
+    assert (prior["version"]["owner_id"], prior["version"]["item"]) == ("a", "v")
+    assert not any(r["amount"] for r in await load("failures", ["tool_ok", "quality"]))
+    for metric, expected in (("errors", 1), ("traces", 2), ("cost", .25), ("tokens", 15), ("p95", 1900)):
+        current = next(r for r in await load(metric) if r["dimension"] == "total" and r["recent"])
+        assert current["amount"] == expected
+
+
+async def test_cost_efficiency_requires_full_price_and_decisive_grades(store, monkeypatch):
+    from tracely.infrastructure import spans
+    from tracely.infrastructure.spans import efficiency, writer
+    from tracely.infrastructure.spans.score_writer import ScoreWriter
+
+    monkeypatch.setattr(spans, "POSTGRES", True)
+    project = "cost-efficiency"
+
+    def call(tid, n=0, price=1, error=False, **kw):
+        start = NOW + timedelta(seconds=n)
+        return _span(tid, str(n), start_time=start, end_time=start + timedelta(seconds=2),
+                     agent_id="a", type="GENERATION", model_id="model", project_id=project,
+                     cost_details={"reported": price} if price is not None else {},
+                     level="ERROR" if error else "DEFAULT", **kw)
+
+    writer.insert_events([
+        call("one", error=True, conversation_id="ok"),
+        call("one", 3, 2, conversation_id="ok"),
+        call("two", 6, conversation_id="ok"),
+        call("failed"), call("unpriced", price=None), call("ungraded"),
+        call("partial", conversation_id="missing"), call("no-grade", conversation_id="missing"),
+        call("broken"), call("internal", internal_kind="eval"),
+        call("parallel", error=True), call("parallel", 1),
+        call("later", 8, conversation_id="thread"),
+    ])
+    scores = ScoreWriter()
+    for tid, thread, results in [
+        ("one", "ok", [_Res("goal", "PASS"), _Res("quality", "FAIL")]),
+        ("two", "ok", [_Res("goal", "PASS")]),
+        ("failed", "failed", [_Res("goal", "PASS"), _Res("thread", "FAIL", "CONVERSATION")]),
+        ("unpriced", "", [_Res("goal", "PASS")]),
+        ("partial", "missing", [_Res("goal", "PASS")]),
+        ("broken", "", [_Res("goal", "PASS"), _Res("other", "ERROR")]),
+        ("later", "thread", [_Res("thread", "PASS", "CONVERSATION")]),
+    ]:
+        scores.write_eval_scores(project, tid, "", results, thread)
+
+    result = await efficiency.report(project, NOW, NOW + timedelta(minutes=1), ["quality"], {})
+    assert (result["conversations"], result["eligible"], result["successes"]) == (8, 3, 2)
+    assert result["per_success"] == 3
+    assert (result["retry_calls"], result["retry_usd"]) == (1, 2)
+    assert result["retries"][0]["retry_trace"] == "one"
