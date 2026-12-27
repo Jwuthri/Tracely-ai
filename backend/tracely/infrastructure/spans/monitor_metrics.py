@@ -10,7 +10,8 @@ _PG = f"""
 WITH runs AS (
     SELECT t.trace_id, t.ts_max >= :cut AS recent, t.latency_ms, t.cost,
            bool_or(e.cost_details <> '{{}}'::jsonb) AND
-           NOT bool_or(e.tokens > 0 AND e.cost_details = '{{}}'::jsonb) AS priced
+           NOT bool_or((e.tokens > 0 OR e.model_id <> '')
+               AND e.cost_details = '{{}}'::jsonb) AS priced
     FROM traces t JOIN events e USING (project_id, trace_id)
     WHERE t.project_id = :p AND t.agent_id = :a AND t.internal_kind = ''
       AND t.ts_max >= :lo AND t.ts_max < :hi
@@ -38,7 +39,8 @@ WITH runs AS (
            dateDiff('millisecond', min(start_time), last_ts) AS ms,
            sum(arraySum(mapValues(cost_details))) AS spend,
            countIf(notEmpty(cost_details)) > 0 AND
-           countIf(arraySum(mapValues(usage_details)) > 0 AND empty(cost_details)) = 0 AS has_price
+           countIf((arraySum(mapValues(usage_details)) > 0 OR model_id != '')
+               AND empty(cost_details)) = 0 AS has_price
     FROM events FINAL WHERE project_id = {{p:String}} AND is_deleted = 0
       AND start_time >= fromUnixTimestamp64Milli({{scan:Int64}})
     GROUP BY trace_id

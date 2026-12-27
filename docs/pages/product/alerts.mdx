@@ -58,7 +58,7 @@ Select **An agent went quiet** or **Agent performance changed**, then choose one
 | Agent cost increased | Percentage increase in mean cost per fully priced production trace. |
 | Agent failure rate increased | Percentage point increase among production traces graded by non-advisory evaluators. A move from 2% to 12% is a 10-point increase. |
 
-Spike rules compare the current window to the immediately preceding window of the same length. A 60-minute rule needs enough eligible traces in **both** hours. Set **Min samples** to at least 5. Cost and latency comparisons require a positive baseline. Sample data, simulations and internal health checks are excluded.
+Spike rules compare the current window to the immediately preceding window of the same length. A 60-minute rule needs enough eligible traces in **both** hours. Set **Min samples** to at least 5. Cost and latency comparisons require a positive baseline. A trace is fully priced when every model call in it has a cost, which takes [token usage](/automatic#streaming) or a reported cost. An agent that sends neither gets no cost alert. Sample data, simulations and internal health checks are excluded.
 
 The flow runs once when the incident opens and once when the agent recovers. This replaces the rate limit for these four triggers. A sustained spike keeps its original baseline until the metric returns within the limit. Missing data cannot close an incident. Disabling the rule or changing its agent or condition resets it.
 
