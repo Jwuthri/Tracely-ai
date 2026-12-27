@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { formatRate, formatUsd, type Audit } from "@/app/lib/audits";
+import { StatisticalConfidence } from "./StatisticalConfidence";
 import { SweepComparison } from "./SweepComparison";
 
 type Run = {
@@ -133,6 +134,7 @@ function Measurements({ runs, demo }: { runs: Run[]; demo: boolean }) {
     {!!recurring.length && <div className="flex flex-wrap items-center gap-3"><h3 className="font-semibold">Recurring patterns</h3>
       {recurring.map(k => <Link key={k} prefetch={false} className="text-signal hover:underline" href={evidenceLink(patterns.get(k)!.evidence,demo)}>
         {k.replaceAll("_", " ")} · {patterns.get(k)!.repeats} runs ↗</Link>)}</div>}
+    <StatisticalConfidence demo={demo} key={runs[0].id} unit={2*runs[0].spend/runs[0].total}/>
     <RunHistory runs={runs} demo={demo}/>
   </>;
 }

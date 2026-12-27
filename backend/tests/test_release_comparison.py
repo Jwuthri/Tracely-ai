@@ -104,3 +104,29 @@ def test_no_misleading_results(db, issue):
     with pytest.raises(HTTPException) as exc:
         compare(db, "p", "a", "b")
     assert exc.value.status_code == (404 if issue == "tenant" else 422)
+
+
+def test_clusters_repeat_instability_and_pair_links(db):
+    report = compare(db, "p", "a", "b")
+    assert report["evidence"] == dict(lower=1, higher=1, tied=1, repeated=0, unstable=[])
+    for key in ("a", "b"):
+        for i in (0, 1):
+            row = db.get(AuditRollout, f"{key}{i}")
+            row.seed = {"instruction": "same request", "pair_id": "pair", "side": "probe"}
+            row.rep = i
+            row.seed_id = "probe"
+        row = db.get(AuditRollout, f"{key}2")
+        row.seed = {**row.seed, "pair_id": "pair", "side": "control"}
+    db.commit()
+    report = compare(db, "p", "a", "b")
+    assert report["evidence"] == dict(
+        lower=0,
+        higher=0,
+        tied=1,
+        repeated=1,
+        unstable=[dict(trial=1, total=2, baseline=1, candidate=1, left="a0", right="b0")],
+    )
+    db.get(AuditRollout, "a2").seed = {"instruction": "private scenario 2"}
+    db.commit()
+    with pytest.raises(HTTPException):
+        compare(db, "p", "a", "b")
