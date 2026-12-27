@@ -22,6 +22,9 @@ const pages = [
 
 // Subviews stay out of the unfiltered menu and appear when searched for directly.
 const shortcuts = [
+  { type: "page", sub: "Assurance", label: "Adaptive testing", href: "/assurance?tab=adaptive", Icon: IconTrend, keywords: "red teaming" },
+  { type: "page", sub: "Assurance", label: "Policy studio", href: "/assurance?tab=policy", Icon: IconSearch, keywords: "clauses compliance" },
+  { type: "page", sub: "Assurance", label: "World simulator", href: "/assurance?tab=world", Icon: IconPlay, keywords: "tool effects" },
   { type: "page", sub: "Trends", label: "Compare versions", href: "/trends?view=compare&mode=versions", Icon: IconTrend, keywords: "releases version comparison" },
   { type: "page", sub: "Setup", label: "Explore demo", href: "/demo", Icon: IconPlay, keywords: "sample workspace" },
 ];
