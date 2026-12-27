@@ -1,0 +1,44 @@
+name: Tracely Release Guardian
+
+on:
+  workflow_call:
+    inputs:
+      policy:
+        required: true
+        type: string
+    secrets:
+      TRACELY_KEY:
+        required: true
+
+permissions: {}
+
+jobs:
+  guardian:
+    name: Verify release evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require all four checks for the exact commit
+        env:
+          POLICY: ${{ inputs.policy }}
+          KEY: ${{ secrets.TRACELY_KEY }}
+          REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$KEY"
+          jq -e -s --arg ref "$REF" '
+            if length == 1 and (.[0] | type) == "object"
+            then .[0] + {ref:$ref}
+            else error("Provide exactly one policy") end
+          ' <<<"$POLICY" |
+            curl --silent --show-error --fail --max-time 240 \
+              -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+              --data-binary @- https://api.tracely-ai.com/api/guardian > "$RUNNER_TEMP/decision.json"
+          jq -r '.checks[] | [.name, .passed, .detail] | @tsv' "$RUNNER_TEMP/decision.json"
+          jq -es --arg ref "$REF" '
+            length == 1 and (.[0] |
+              .ref == $ref and .status == "READY"
+              and (.checks | type == "array" and length == 4 and all(.passed == true))
+            )
+          ' "$RUNNER_TEMP/decision.json"

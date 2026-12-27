@@ -188,6 +188,7 @@ export function ReleaseReadiness({ agents, gates }: Props) {
       <span aria-hidden className="ml-auto text-signal">{open ? "−" : "+"}</span>
     </button>
     {open && <div className="space-y-4 border-t border-line p-5">
+      <Link className={link} href="/gates?guardian=1">Evaluate a commit with Release Guardian →</Link>
       {agent ? <>
         <label className="block">Agent
           <select className={field} value={agent.id} onChange={e => setId(e.target.value)}>
