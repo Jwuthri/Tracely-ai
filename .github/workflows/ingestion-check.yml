@@ -1,0 +1,33 @@
+name: Production ingestion check
+
+# Run manually after deployment. Use the same project as the regression gate.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  doctor:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install the checked-in SDK
+        run: uv sync --package tracely-ai --frozen --no-dev
+      - name: Verify public OTLP delivery and storage
+        env:
+          TRACELY_API: ${{ secrets.TRACELY_API }}
+          TRACELY_KEY: ${{ secrets.TRACELY_KEY }}
+        run: |
+          case "${TRACELY_API%/}" in
+            https://api.tracely-ai.com|https://api.tracely-studio.xyz) ;;
+            *) echo "::error::Expected the production Tracely API origin."; exit 1 ;;
+          esac
+          .venv/bin/tracely doctor --api https://api.tracely-ai.com --timeout 30

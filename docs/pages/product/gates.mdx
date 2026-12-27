@@ -1,61 +1,79 @@
 ---
-description: "CI gates in the app: what a gate run checks (regression cases and scenarios), the statuses PASS / FAIL / NO_COVERAGE / UNGRADED, soft warnings on latency and tokens, and running a gate from the UI or from CI."
+title: CI gates
+description: "Read a gate run, start one from the app, and understand PASS, FAIL, NO_COVERAGE, INCOMPLETE and UNGRADED."
 ---
 
 import { Callout } from "nextra/components";
 
 # CI gates
 
-A gate is one verdict on one agent for one candidate build: *does every promoted production failure stay fixed, and does every enabled scenario still pass?* It runs in CI through the GitHub Action and the [CLI](/cli); this page is where the runs live.
+A gate checks one version of an agent against its [regression cases](/product/cases) and [scenarios](/product/scenarios), and gives one verdict. Most run in CI. This page lists them all.
 
-<img className="screenshot" src="/screenshots/gates.png" alt="The CI gates list" />
+![The CI gates page](/screenshots/gates.png)
 
-## The list
+To run gates on pull requests, set up the [GitHub Action](/cli#github-actions).
 
-Per run: the **result**, the agent, the environment and git ref / PR it was about, **passed / failed / skipped** counts, and any soft warnings.
+## Release readiness
 
-## Run gate
+Open **Release readiness** in **CI gates** and choose an agent. Leave **Git reference** empty to check its latest gate, or enter the exact reference for a candidate and choose **Check release**. The report reads existing evidence. Refresh after collecting traces, reviewing audits or finishing a gate.
 
-<img className="screenshot" src="/screenshots/run-gate.png" alt="The Run gate control: agent picker and the Run gate button" />
+**Ready** requires all five checks to pass. A failed check makes the decision **Blocked**, even if another check lacks data. Otherwise a missing check gives **Insufficient evidence**. The report does not deploy the release.
 
-Pick the **agent to gate** (the picker is ranked by how many promoted cases each agent has; the line under the button says what will run — *1 case · 2 scenarios*) and click **Run gate**. The run starts immediately and the list refreshes as it finishes. Cases are evaluated against the latest `env=ci` traces for that agent (a CI run is matched to its case by the digest of the input, or paired explicitly by `tracely replay`); scenarios are driven at the registered endpoint.
+- **Regression gate** uses the newest gate for the reference. It must have finished within seven days, with at least one case and every case passing. Review the linked gate to see what it covered.
+- **Petri safety** uses the agent’s [safety coverage](/product/audits) across versions over 30 days. This is historical evidence. It cannot establish that the candidate itself was audited. The default minimum score is 95 out of 100.
+- **Failure rate**, **p95 latency** and **cost per trace** compare the same seven days of staging and production traffic. Set `tracely.env` to `staging` throughout the candidate trace and tag the agent with `tracely.agent.version` matching the gate Git reference exactly. For a commit, send the full SHA. Production uses `prod`. Only fully priced traces count toward mean cost. Only decisive evaluator grades count toward failure rate.
 
-## A gate run
+By default, each metric needs at least 20 usable traces per environment and at least 80% coverage. The maximum increases are 2 percentage points for failure rate and 20% each for latency and mean cost. Owners and admins can select **Edit release policy**, review the changes and confirm them for the selected agent. Those limits apply to later readiness checks in both the app and CI.
 
-<img className="screenshot" src="/screenshots/gate-detail.png" alt="A gate run: status banner, warnings, per-case verdicts" />
+Use [`tracely readiness`](/cli#tracely-readiness) for a GitHub Actions summary and optional pull request comment.
 
-- **Status banner** —
+## Run a gate from the app
 
-  | Status | Meaning |
-  |---|---|
-  | **PASS** | every case and scenario passed |
-  | **FAIL** | at least one production failure recurred, or a scenario failed |
-  | **NO_COVERAGE** | no candidate trace matched a case — the gate could not check anything, and says so instead of going green |
-  | **INCOMPLETE** | a case ran but could not be fully checked: a required judge returned no result (no LLM key, judge disabled) or the recorded replay did not complete. Nothing failed, nothing was shown to pass |
-  | **UNGRADED** | a conversation produced no gradeable scores |
+Choose **Run gate** and pick an agent. Everything it has is selected. Expand the cases or scenarios to run only some of them.
 
-  `NO_COVERAGE`, `INCOMPLETE` and `UNGRADED` block the merge exactly like `FAIL`: an empty or half-checked gate is not a passed gate.
+![Choosing what to run in a gate](/screenshots/run-gate.png)
 
-  Each run records its **execution manifest**: the run id that produced the candidates (every trace the CLI emitted is stamped with it), the execution mode, and per case the pairing strategy — `run` (this execution's trace, the only pairing that verifies a candidate), `explicit-unscoped`, or `digest-fallback` (the latest trace with the same input, used when no run id was supplied; the run carries a warning). A candidate that is not this run's, has a different input, was not found, or whose command failed is `INCOMPLETE` with that reason.
+Cases are checked against the agent's latest traces with `env="ci"`. Scenarios call the registered endpoint right away.
 
-  Every case verdict is built from named **checks** — `tools`, `no_error`, and one `quality:<judge>` per judge the case was promoted from — each *required* or *advisory*, each `PASS` / `FAIL` / `UNAVAILABLE`, plus the execution evidence (mode, completed, divergence). A case is `PASS` only when every required check ran and passed under a completed execution; a required check that is unavailable makes it `INCOMPLETE`; a required `FAIL` is `FAIL`. Advisory checks stay visible and never decide. The same contract grades the manual **Replay** on a case page, so the UI, the CLI and CI cannot disagree about one candidate.
+## Read a gate run
 
-- **Warnings** — the candidate's latency and token usage are compared with the last green gate for the same agent; a regression beyond 25 % is a warning. Warnings are **non-blocking** unless the gate is configured to block on them. Fail-to-pass is the only hard rule.
-- **Score drops** (scenario gates) — each [evaluator](/product/evaluators)'s mean score is compared, scenario by scenario, with the conversations of the last green gate. A drop of 0.1 or more is a warning (`score drop: goal_success -0.22 vs last green gate …`); run `tracely simulate --max-score-drop 0.1` and it fails the gate, even when every conversation passed.
-- **Cases** — one row per case: verdict, the candidate trace it was checked against (click through to the trace), and the assertion that failed.
+![A gate run](/screenshots/gate-detail.png)
 
-## In CI
+| Status | Meaning | What to do |
+|---|---|---|
+| **PASS** | Everything passed | |
+| **FAIL** | A production failure came back, or a scenario failed | Open the failing row and compare the runs |
+| **NO_COVERAGE** | No run matched a case, or there was nothing to run | Check that CI sends traces, or that the endpoint is registered |
+| **INCOMPLETE** | A run or a required judge didn't finish | Look at the reason on the row, often a missing model key |
+| **INCONCLUSIVE** | A required comparison or scenario expectation lacked evidence | Restore the missing evaluator or establish a baseline, then rerun |
+| **UNGRADED** | A conversation got no scores | Add an evaluator that covers this agent |
 
-```yaml
-# .github/workflows/tracely-gate.yml — the two common shapes
-- run: tracely replay planner --entrypoint weather_agent:run   # re-run the agent on its cases, hermetically
-- run: tracely simulate --all                                   # drive every enabled scenario at the staging endpoint
-```
+Only **PASS** lets a merge through.
 
-Each command posts a commit status and a PR comment and exits non-zero on anything but `PASS`. The [CI gate CLI](/cli) page covers flags, `--env`, and the Action.
+Each row names the checks that ran and links to the trace. Checks are required or advisory, and only required ones decide. The result is the same here, in the CLI and on the case page.
+
+### Score comparison coverage
+
+Run the suite once without `--max-score-drop` to establish a passing baseline. Then
+`tracely simulate support-agent --max-score-drop 0.1` requires a comparison for every
+selected scenario. Each row shows how many of the baseline’s non-advisory scores
+on a 0–1 scale could be compared. A missing score, a judge error or an absent
+baseline blocks the gate as **INCONCLUSIVE**. A measured regression that exceeds
+the limit still gives **FAIL**.
+
+An authored tool or reply expectation that could not run also blocks the gate,
+even if a different evaluator passed. Check that the agent propagates the trace
+context for tool checks, and that the judge has a working model key for replies.
+
+### Warnings
+
+Warnings are advisory by default. With `GATE_BLOCK_ON_WARNINGS=true`, missing or
+errored comparisons block even without a score drop limit. A first run can still seed a baseline.
+
+- **Latency and tokens** more than 25% worse than the last green gate.
+- **Score drops** of 0.1 or more in an evaluator's average, compared with the last green gate that ran the same scenario. To block on these, use `tracely simulate --max-score-drop 0.1`.
+- **Unscoped runs**, when a case was matched by input alone. Set a [run ID](/cli#tracely-gate) so that only this build's traces count.
 
 <Callout type="info">
-  The gate is deliberately a *fail-to-pass* check on real production failures, not a score threshold: a release is blocked because a specific thing that broke last Tuesday would break again, and the comment on the PR names it.
+  To hear about failed gates in Slack, add an [alert](/product/alerts) with the trigger **CI gate failed**. It also fires for gates that couldn't check anything.
 </Callout>
-
-Want it in Slack as well as on the PR — including the run that could not execute at all? [Alerts](/product/alerts) fire on `FAIL` and on `NO_COVERAGE`.

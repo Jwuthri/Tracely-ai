@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends
 from tracely.api.advisory import advisory_score_names
 from tracely.api.auth import get_project_id
 from tracely.api.dto.traces import SpanOut, TraceDetail
-from tracely.domain.evaluation.verdict import rollup_verdict
+from tracely.domain.evaluation.verdict import rollup_verdict, trace_grade
 from tracely.infrastructure.spans import async_reader
 
 router = APIRouter(prefix="/api")
@@ -53,6 +53,7 @@ def _span_out(d: dict) -> SpanOut:
         model_id=d["model_id"],
         tokens=int(d.get("tokens") or 0),
         cost=float(d.get("cost") or 0.0),
+        priced=d.get("priced"),
         metadata={str(k): str(v) for k, v in (d.get("metadata") or {}).items()},
         input=d["input"],
         output=d["output"],
@@ -71,7 +72,8 @@ async def get_trace(
             thread_id = d["conversation_id"]
         spans.append(_span_out(d))
     scores = await async_reader.trace_scores(project_id, trace_id, thread_id)
-    eval_verdict = rollup_verdict(scores, await advisory_score_names(project_id))
+    advisory = await advisory_score_names(project_id)
     return TraceDetail(
-        trace_id=trace_id, thread_id=thread_id, spans=spans, scores=scores, eval_verdict=eval_verdict
+        trace_id=trace_id, thread_id=thread_id, spans=spans, scores=scores,
+        eval_verdict=rollup_verdict(scores, advisory), grade=trace_grade(scores, advisory),
     )

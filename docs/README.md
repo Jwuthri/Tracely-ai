@@ -1,7 +1,7 @@
-# `docs/` — Tracely SDK documentation site
+# `docs/` — Tracely documentation site
 
-A [Nextra](https://nextra.site) (Next.js + MDX) site documenting the **`tracely-ai`** — how it
-works, how to instrument an agent, the full API reference, hermetic replay, and the CI gate CLI.
+A [Nextra](https://nextra.site) (Next.js + MDX) site: how to send traces with the
+**`tracely-ai`** SDK, evaluate and gate agents, use the app, and self-host.
 
 ## Run it
 
@@ -26,9 +26,12 @@ or `make docs` from the repo root for local dev.
 | Path | What |
 |---|---|
 | `pages/*.mdx` | the content (one file per nav entry) |
-| `pages/product/*.mdx` | the product guide — one page per dashboard screen, with screenshots; the app's **Docs ↗** pills deep-link here (`/product/<page>#<section>`), so keep headings stable |
-| `public/screenshots/` | the app screenshots the product guide embeds (1440×900 @1.5×, dark theme) |
-| `pages/_meta.js` | sidebar order + labels |
+| `pages/product/*.mdx` | the product guide — one page per app screen, with screenshots; the app's **Docs ↗** pills deep-link here (`/product/<page>#<section>`), so keep headings stable |
+| `public/screenshots/` | app screenshots (1200 px wide @2×, dark theme, 256-colour PNG). Embed them as Markdown images, which adds click-to-zoom |
+| `public/tour/` | the video walkthroughs |
+| `components/Cards.jsx` | the link-card grid |
+| `styles/globals.css` | design tokens for light and dark, and theme overrides |
+| `pages/_meta.js`, `pages/product/_meta.js` | sidebar groups, order and labels |
 | `pages/_app.jsx` | required Nextra app shell |
 | `theme.config.jsx` | logo, links, footer, colors |
 | `next.config.mjs` | the Nextra plugin wiring |

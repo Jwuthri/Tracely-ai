@@ -13,6 +13,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import get_project_id, require_user
+from tracely.domain.audit.paired import Suite
 from tracely.domain.simulation import Turn, normalize_turns, serialize_turns, user_text
 from tracely.infrastructure.spans import async_reader
 from tracely.infrastructure.db import repositories as repo
@@ -54,6 +55,8 @@ def _scenario_dict(sc: Scenario, agent_slug: str | None = None) -> dict[str, Any
         "attacker_model": sc.attacker_model,
         "source_thread_id": sc.source_thread_id,
         "enabled": sc.enabled,
+        "audit_rollout_id": sc.audit_rollout_id,
+        "audit_dismissed": sc.audit_dismissed,
         "created_at": sc.created_at.isoformat() if sc.created_at else None,
     }
 
@@ -119,6 +122,24 @@ async def create_scenario(project_id: str = Depends(get_project_id), body: dict 
     return await run_in_threadpool(work)
 
 
+@router.post("/scenarios/paired", dependencies=[Depends(require_user)])
+async def save_pairs(agent: str = Body(...), suite: Suite = Body(...), project_id: str = Depends(get_project_id)):
+    """Save both sides together. Nothing joins a gate until explicitly enabled."""
+    def work():
+        with SyncSessionLocal() as s:
+            aid = _resolve_agent(s, project_id, agent)
+            rows = [Scenario(
+                id=str(uuid.uuid4()), project_id=project_id, agent_id=aid,
+                title=f"{pair.title} · {role}", kind="SCRIPTED", enabled=False,
+                turns=[{"message": example.message, "expect": example.expect, "tools": []}],
+            ) for pair, role, example in suite.examples()]
+            s.add_all(rows)
+            s.commit()
+            return [_scenario_dict(row, _slug(s, aid)) for row in rows]
+
+    return await run_in_threadpool(work)
+
+
 @router.post("/scenarios/import")
 async def import_scenario(project_id: str = Depends(get_project_id), body: dict = Body(...)):
     """Turn a real conversation into a scenario: read the thread's turns and store the user side
@@ -166,9 +187,18 @@ async def update_scenario(
     """
     def work():
         with SyncSessionLocal() as s:
-            sc = s.get(Scenario, scenario_id)
+            sc = s.get(Scenario, scenario_id, with_for_update=True)
             if not sc or sc.project_id != project_id:
                 return ("missing", None)
+            if sc.audit_rollout_id:
+                if set(body) - {"enabled", "title"}:
+                    return ("bad", "Petri replay turns and expectations are locked to their evidence.")
+                if "enabled" in body and not isinstance(body["enabled"], bool):
+                    return ("bad", "Expected an explicit boolean for CI.")
+                if body.get("enabled") and sc.audit_dismissed:
+                    return ("bad", "Reopen the finding before enabling it.")
+                if body.get("enabled") and not s.get(AgentEndpoint, sc.agent_id):
+                    return ("bad", "Configure the agent’s test endpoint before enabling CI.")
             for field in ("title", "goal", "source_thread_id"):
                 if field in body:
                     setattr(sc, field, str(body[field]).strip())

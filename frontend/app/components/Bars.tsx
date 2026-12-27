@@ -20,7 +20,7 @@ export function Bars({
   const max = Math.max(1, ...data.map((d) => d.value));
   return (
     <div>
-      <div className="flex h-32 items-end gap-2">
+      <div className="flex h-32 items-end gap-1 sm:gap-2">
         {data.map((d, i) => {
           const h = d.value ? Math.max(4, (d.value / max) * 100) : 1;
           const subH = d.value ? (d.sub / d.value) * 100 : 0;
@@ -36,10 +36,10 @@ export function Bars({
           );
         })}
       </div>
-      <div className="mt-2 flex gap-2">
+      <div className="mt-2 flex gap-1 sm:gap-2">
         {data.map((d, i) => (
-          <div key={i} className="flex-1 text-center font-mono text-[9.5px] text-fg-faint" style={{ maxWidth: 56 }}>
-            {d.label}
+          <div key={i} className="min-w-0 flex-1 whitespace-nowrap text-center font-mono text-[10px] text-fg-muted" style={{ maxWidth: 56 }}>
+            {(i % 3 === 1 || data.length < 7) && d.label}
           </div>
         ))}
       </div>

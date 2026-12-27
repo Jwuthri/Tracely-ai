@@ -194,7 +194,7 @@ function Thinking() {
 // written for a bot that could only explain the product, and quietly taught people it still can.
 const SUGGESTIONS = [
   "Why did my last conversation fail?",
-  "What's my biggest failure cluster?",
+  "What's my highest priority issue?",
   "Add a column that checks the agent stayed on topic",
 ];
 
@@ -507,7 +507,7 @@ export function Assistant() {
   return (
     <>
       {open && (
-        <div className="animate-fadeup fixed bottom-[84px] right-5 z-40 flex max-h-[min(620px,calc(100vh-130px))] w-[380px] flex-col overflow-hidden rounded-xl border border-line bg-ink-900 shadow-2xl">
+        <div className="animate-fadeup fixed bottom-[84px] right-5 z-40 flex max-h-[min(620px,calc(100vh-130px))] w-[380px] max-w-[calc(100vw-2.5rem)] flex-col overflow-hidden rounded-xl border border-line bg-ink-900 shadow-2xl">
           <div className="flex items-center justify-between border-b border-line px-3 py-3">
             <div className="flex min-w-0 items-center gap-2">
               {view === "chat" ? (
@@ -624,7 +624,7 @@ export function Assistant() {
                   <div className="py-6 text-center">
                     <p className="text-[13px] text-fg">Ask me about Tracely.</p>
                     <p className="mx-auto mt-1 max-w-[260px] text-[12px] leading-relaxed text-fg-muted">
-                      Traces, evaluators, failure clusters, regression cases, CI gates — how the
+                      Traces, evaluators, issues, regression cases, CI gates — how the
                       loop fits together and what to do next. Drop in a screenshot or a log and
                       I&apos;ll read it.
                     </p>

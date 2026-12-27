@@ -87,7 +87,8 @@ export function AccountMenu({ me }: { me: Me | null }) {
       if (r.ok) {
         setCreating(null);
         setOpen(false);
-        router.refresh();
+        // A full navigation drops any prefetched setup page for the previous workspace.
+        window.location.assign("/setup");
       } else {
         const body = await r.json().catch(() => null);
         setError(body?.detail || "Could not create that. Try again.");
@@ -124,7 +125,7 @@ export function AccountMenu({ me }: { me: Me | null }) {
       </button>
 
       {open && MODE !== "clerk" && (
-        <div className="absolute bottom-full left-0 z-30 mb-2 w-full overflow-hidden rounded-lg border border-line bg-ink-800 shadow-xl">
+        <div className="absolute bottom-full left-0 z-30 mb-2 max-h-[65dvh] w-full overflow-y-auto rounded-lg border border-line bg-ink-800 shadow-xl">
           {me?.email && (
             <div className="truncate border-b border-line/60 px-3 py-2 text-[11px] text-fg-faint">
               {me.email}
@@ -232,7 +233,7 @@ export function AccountMenu({ me }: { me: Me | null }) {
             </div>
           )}
 
-          {/* Workspace settings live in the sidebar's Configure group — this menu is the account:
+          {/* Workspace settings live in the sidebar — this menu is the account:
               who you're signed in as, which workspace, and how to leave. */}
           {MODE === "local" && me?.user_id && (
             <a

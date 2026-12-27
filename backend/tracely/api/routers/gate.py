@@ -195,6 +195,13 @@ async def gate_run_traces(
     return res
 
 
+@router.get("/gate/cases")
+def gate_cases(project_id: str = Depends(get_project_id)) -> list[dict]:
+    """Lightweight picker data, independent of the cases page's pagination."""
+    with SyncSessionLocal() as s:
+        return repo.gate_case_options(s, project_id)
+
+
 @router.get("/gate/suite")
 async def gate_suite(agent: str, project_id: str = Depends(get_project_id)) -> dict:
     """The promoted regression suite (+ recorded inputs) for an agent — what `tracely replay`

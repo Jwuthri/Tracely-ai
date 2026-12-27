@@ -13,7 +13,7 @@ export function ClusterActions({ clusterId, status }: { clusterId: string; statu
     if (
       action === "unpromote" &&
       !window.confirm(
-        "Remove from regression? The cluster reopens, and the case it created is deleted with its replay history (a case promoted earlier from its trace, or shared with another cluster, is kept). Promote again to recreate it.",
+        "Remove from regression? The issue reopens, and the case it created is deleted with its replay history (a case promoted earlier from its trace, or shared with another issue, is kept). Promote again to recreate it.",
       )
     )
       return;
@@ -65,7 +65,7 @@ export function ClusterActions({ clusterId, status }: { clusterId: string; statu
       <div className="flex items-center gap-2.5">
         <button onClick={() => act("promote")} disabled={!!busy} className="btn-primary">
           <IconPromote className="h-4 w-4" />
-          {busy === "promote" ? "Promoting…" : "Promote cluster to regression test"}
+          {busy === "promote" ? "Promoting…" : "Promote issue to regression test"}
         </button>
         <button
           onClick={() => act("ignore")}

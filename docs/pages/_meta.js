@@ -1,19 +1,29 @@
 export default {
+  "-- start": { type: "separator", title: "Get started" },
   index: "Introduction",
   quickstart: "Quickstart",
-  "-- product": { type: "separator", title: "Using the app" },
-  product: "Product guide",
-  "-- sdk": { type: "separator", title: "SDK & CLI" },
-  automatic: "Automatic instrumentation",
   concepts: "Core concepts",
+
+  "-- trace": { type: "separator", title: "Send traces" },
+  automatic: "Automatic instrumentation",
+  instrumentation: "Custom spans",
+  "claude-code": "Trace Claude Code",
+
+  "-- test": { type: "separator", title: "Evaluate and test" },
   evaluations: "Evaluations",
-  instrumentation: "Custom spans (manual)",
-  "api-reference": "API reference",
-  scenarios: "Scenarios (multi-turn)",
+  scenarios: "Scenarios",
   replay: "Hermetic replay",
-  cli: "CI gate CLI",
+  cli: "CI gate and CLI",
+
+  "-- app": { type: "separator", title: "Use the app" },
+  product: "App guide",
+  tour: { title: "Video walkthroughs", href: "/tour/index.html" },
+
+  "-- agents": { type: "separator", title: "Coding agents" },
   mcp: "MCP server",
   skill: "Agent skill",
-  "claude-code": "Trace Claude Code",
+
+  "-- reference": { type: "separator", title: "Reference" },
+  "api-reference": "Python SDK",
   "self-hosting": "Self-hosting",
 };

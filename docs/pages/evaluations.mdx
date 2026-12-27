@@ -1,118 +1,129 @@
 ---
-description: "Configure LLM-as-a-judge evaluators as columns on the trace table — conversation, run or span level, online or on-demand, basic rubric or advanced template."
+title: Evaluations
+description: "How Tracely grades agent runs: levels, LLM judges, decision models, prompt variables, chained evaluators and long inputs."
 ---
+
+import { Callout } from "nextra/components";
 
 # Evaluations
 
-Every evaluator you add is a **column** in the trace table. A column has three choices that
-decide what the judge reads and when it runs: a **level**, an **execution mode**, and a prompt
-style (**basic** rubric or **advanced** template).
+An evaluator scores your traces, and each one is a column in the Traces table. This page explains the choices you make when you write one. To create it in the app, see [Evaluators](/product/evaluators).
 
-## Levels
+## Three kinds
 
-| Level | One result per | The judge reads |
+| Kind | How it grades | Needs a model key |
 |---|---|---|
-| Conversation | thread | the whole transcript, turn by turn |
-| Message | turn | that turn's user request and agent answer |
-| Step | span (tool call, generation, …) | that step's input and output |
+| **Structural check** | Reads the spans: did the run error, did the tools work, was a requested tool ever run? | No |
+| **Decision model** | A classifier answers one question with a probability. Fast and cheap. | Yes |
+| **LLM judge** | A model grades against a rubric you write, and explains its score. | Yes |
 
-## Batch vs sequential
+Start with the structural checks, which are free. Then add a decision model for anything you can phrase as a question, and an LLM judge where you need reasoning.
 
-**Batch** (default) grades every item independently — nothing carries over between items, so two
-grades of the same item are directly comparable.
+## Pick a level
 
-**Sequential** grades items in order as one running conversation with the judge: the rubric is
-the system prompt, then item → verdict → item → verdict. A step column chains the steps within a
-message; a message column chains the turns of a thread. Each item is graded knowing what came
-before it — and the previous result of the same metric is available for continuity.
+| Level | One score per | The judge reads |
+|---|---|---|
+| **Conversation** | conversation | the whole transcript |
+| **Message** | turn | that turn's request, answer and tools |
+| **Step** | tool call, model call or other step | that step's input and output |
 
-Sequential grading is incremental: when new turns arrive, only the new turns are graded and
-appended to the judge's conversation. Re-running a column from the UI re-grades everything from
-the start. Conversation-level columns have a single item, so the mode makes no difference there.
+The level decides what you can catch. "Did the user get what they came for?" needs the conversation. "Were the tool arguments right?" needs the step.
 
-## Advanced templates and sequential mode
+## Decision models
 
-An advanced prompt (any prompt containing `@VARIABLES` like `@HISTORY` or `@CURRENT_STEP`)
-controls its own context: the resolved template is the whole prompt, and nothing is added around
-it.
+New columns start on **TypeSafe Jev 1.14**, a classifier. It answers one question about the item, and you define what each answer means.
 
-Because of that, **sequential works differently for advanced columns**: there is no running
-conversation with the judge. Chaining happens only through `@METRIC_PREVIOUS_RESULT`, which
-resolves to the previous item's result of the same metric — put it in your template where you
-want the judge to see it. If your template doesn't reference it, an advanced sequential column
-behaves exactly like batch.
+| Question | You define | Fails when |
+|---|---|---|
+| **Yes or no** | what *yes* and *no* mean | the probability is on the wrong side of your threshold |
+| **Pick one** | 2 to 255 labels | the chosen label is one you marked as failing |
+| **Pick any** | 2 to 50 labels | any label you marked as failing applies |
 
-## Output types
+Write the question literally, one judgement per column. Ask "Did the agent hallucinate?" and set *Pass when: No*, rather than rewording it so that *yes* is good. The templates in **Browse library** are written this way.
 
-`score` (0–1 with a pass/fail threshold), `number`, `boolean`, `text`, or `json` — your own
-schema, built in the Add Column form. Enum fields are enforced on the model, and a numeric
-`score` field in your schema drives the pass/fail verdict via the threshold.
+## LLM judges
 
-## Decision models (TypeSafe Jev)
+A **basic** prompt is your rubric. Tracely adds the request, the answer and the tools for you.
 
-Pick **TypeSafe Jev 1.13** as a column's model and the column stops being a rubric. Jev is a
-classifier on OpenRouter's Decisions API: it reads the graded item (the same request/answer,
-transcript or step I/O an LLM judge would get, or your `@VARIABLE` template in Advanced mode) and
-answers **one question** with calibrated probabilities. You write the question and its criteria:
+```text
+Fail the answer if it promises a refund without a successful issue_refund call.
+Score 1 when every claim is backed by a tool result, and 0 when one is not.
+```
 
-| Question type | You define | Cell shows | Verdict |
-| --- | --- | --- | --- |
-| Binary (yes / no) | what *yes* and *no* mean | P(yes), 0–1 | PASS when P(yes) ≥ threshold (or below it, with *Pass when: No*) |
-| Multi-class (pick one) | 2–255 labels, each with an optional description | the chosen label | FAIL when the label is ticked *fail*; a label only when none are |
-| Multi-label (pick any) | 2–50 labels | every label with P ≥ threshold | FAIL when any ticked *fail* label applies |
+An **advanced** prompt is any prompt that contains `@VARIABLES`. You control everything the judge sees, and nothing is added around it.
 
-Multi-label asks one yes/no question per label, all in a single request, so each label is judged
-on its own and adding labels barely changes cost or latency.
+```text
+Goal: @GOAL
+Tools the agent had: @AGENTS.tools
+What it did: @CURRENT_STEPS.tool
 
-Write the question literally, one judgment per column, and name the part of the item you mean
-(`` `Agent answer` ``). Ask "Did the agent hallucinate?" with *Pass when: No* rather than inverting
-the criteria. Jev bills input tokens only, at a fraction of an LLM judge's cost, and needs a
-workspace OpenRouter key.
+Did the agent use the right tools for this goal?
+```
 
-The built-in library (Browse Library in Add Column) is written for Jev: every template is a
-question with labels, and the old JSON sub-fields (severity, detected type) became the labels
-themselves. Each keeps its score name, so existing gates and alerts that reference it keep working.
+### Variables
 
-## Chaining columns: Depends On and Run only when
+Type `@` in the editor to see the ones available at the column's level, with a live preview on a real trace.
 
-**Depends On** runs other columns first and hands their result for the same item to this one —
-as context in a basic prompt, or through `@DEPENDENCIES` in a template. Each result carries its
-`label`, `value`, `verdict` and `reason`.
+| Variable | Level | Contains |
+|---|---|---|
+| `@HISTORY` | any | The conversation so far |
+| `@ROLLING_SUMMARY` | any | A compact running summary, for long conversations |
+| `@GOAL` | any | The first request in the conversation |
+| `@AGENTS`, `@AGENTS.tools`, `@AGENTS.called` | any | The agents, the tools they had, and the ones they called |
+| `@DEPENDENCIES` | any | Results of the columns this one depends on |
+| `@MESSAGES`, `@USER_MESSAGES`, `@ASSISTANT_MESSAGES` | conversation | All turns, or one side only |
+| `@FIRST_USER_MSG`, `@LAST_USER_MSG`, `@LAST_ASSISTANT_MSG` | conversation | A single message |
+| `@CURRENT_MESSAGE`, `.input`, `.output` | message, step | The turn being graded |
+| `@PREVIOUS_USER_MSG`, `@PREVIOUS_ASSISTANT_MSG` | message, step | The turn before it |
+| `@CURRENT_STEPS`, `.tool`, `.retriever`, `.thinking`… | message, step | The turn's steps, or one type of them |
+| `@CURRENT_STEPS_COUNT` | message, step | How many steps the turn has |
+| `@CURRENT_STEP`, `.input`, `.tool_call`, `.tool_result`, `.error`… | step | The step being graded |
+| `@PREVIOUS_STEP`, `@STEP_NUMBER` | step | The step before it, and its position |
+| `@METRIC_PREVIOUS_RESULT` | message, step | This column's previous result, in sequential mode |
 
-**Run only when** grades an item only when conditions on those results hold (all of them). A
-condition reads a column's **label** (a multi-class label, or any multi-label label), its
-**verdict** (PASS / FAIL / NONE) or its **value** (`≥`, `>`, `≤`, `<`). Items that don't match show
-**Not run**: no verdict, no model call.
+### Output types
 
-The cheap-first pattern: let a Jev column classify every turn, and run the expensive LLM only
-where it flagged something — explain the turns labelled `refund_cancellation`, or diagnose only
-the turns where Answer quality FAILED:
+`score` (0 to 1, with a pass threshold), `number`, `boolean`, `text`, or `json` with a schema you build in the form. In a JSON schema, a numeric field called `score` decides pass or fail.
+
+### Batch or sequential
+
+**Batch**, the default, grades each item on its own. **Sequential** grades them in order, so the judge knows how it scored the earlier ones. It suits questions about progress, such as "is this turn better than the last?".
+
+With a basic prompt, sequential mode keeps one running exchange with the judge. An advanced prompt only sees the previous result where you place `@METRIC_PREVIOUS_RESULT`.
+
+## Chain evaluators
+
+**Depends on** runs other columns first and hands over their results.
+
+**Run only when** grades an item only if those results match a condition: a label, a verdict or a value. Everything else shows *Not run* and costs nothing.
+
+Together they make judging affordable. Let a decision model label every turn, then call the expensive judge on the few that need it:
 
 ```json
 {
   "model": "openai/gpt-6-luna",
   "output_type": "text",
   "prompt": "Explain how the agent handled this refund request.",
-  "run_if": [{"column": "tracely.run.intent", "field": "label", "op": "in", "values": ["refund_cancellation"]}]
+  "run_if": [
+    { "column": "tracely.run.intent", "field": "label", "op": "in", "values": ["refund_cancellation"] }
+  ]
 }
 ```
 
-A condition's column joins Depends On automatically. If it has no result for an item, the
-condition is false and the column doesn't run. The in-app assistant knows this pattern — ask it
-for "an LLM explanation only when the intent is refund".
+## Control what gets graded
 
-## Long items and model context
+- **Target** one agent or environment.
+- **Sample** a share of traces. The choice is fixed per trace, so a trace is always in or always out.
+- **Advisory** keeps the score visible without letting it [fail the run](/concepts#verdicts).
 
-Every column is checked against its model's context window before a call is made (Jev reads at
-most 32k tokens; an LLM's limit comes from OpenRouter's catalog). Nothing is truncated. An item
-that doesn't fit is either graded by the column's **fallback model** — an LLM with a larger
-context, set under *If an item exceeds the context* — or recorded as **Skipped — input too long**,
-which carries no verdict and never fails a gate. A Jev column's fallback answers the same question
-with the same options, so the column keeps one score shape.
+## Long inputs
 
-## Further reading
+Tracely never cuts an input to fit. If an item is longer than the model's context, it goes to the column's **fallback model** if you set one. Otherwise it's marked *Skipped: input too long*, which has no verdict and can't fail a gate.
 
-New to this? [LLM evaluation: metrics, methods and tools](https://tracely-ai.com/llm-evaluation)
-covers the concepts behind this page — offline versus online evaluation, when a deterministic check
-beats a judge, why the evaluation *level* decides what you can catch, and how to calibrate a judge
-before you let it gate a release.
+## When grading happens
+
+New traces are graded a few seconds after they arrive. Editing a column affects new traces only. To grade older ones, run the column from its header in the Traces table.
+
+<Callout type="info">
+  Before a judge blocks a merge, check that it agrees with you. [Judge calibration](/product/calibration) shows how often it does and which mistakes it makes.
+</Callout>

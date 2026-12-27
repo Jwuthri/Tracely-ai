@@ -63,19 +63,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       suppressHydrationWarning
     >
       <head>
-        {/* Paint the stored theme onto <html> BEFORE the first paint. A React effect runs after
-            hydration, which on a light-theme reload means a full dark page flashes first. Dark is
-            the default, so no stored preference = no work. Keep the key in sync with
-            components/ThemeToggle.tsx. */}
-        <script
-          dangerouslySetInnerHTML={{
-            __html:
-              `try{if(localStorage.getItem("tracely-theme")==="light")document.documentElement.dataset.theme="light"}catch(e){}` +
-              // Same reason, other preference: which trace view a browser defaults to has to be
-              // settled before the app writes anything to storage (see lib/traceViewMode.ts).
-              PIN_DEFAULT_SCRIPT,
-          }}
-        />
+        {/* Apply the saved palette and trace view preference before hydration. */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT + ";" + PIN_DEFAULT_SCRIPT }} />
       </head>
       <body className="min-h-screen bg-ink font-sans text-fg antialiased">
         {/* The dashboard shell (sidebar/topbar) lives in the (app) route group; (auth) pages render bare. */}

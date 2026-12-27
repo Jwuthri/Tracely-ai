@@ -14,6 +14,23 @@ from tracely.api.routers import (
     admin,
     analytics,
     audits,
+    readiness,
+    twins,
+    adaptive,
+    audit_investigations,
+    production_scenarios,
+    release_comparison,
+    near_misses,
+    assurance,
+    intelligent_adaptive,
+    policy_studio,
+    audit_safety,
+    audit_reviews,
+    remediation,
+    audit_findings,
+    audit_inbox,
+    audit_schedules,
+    intelligence,
     assistant,
     billing,
     cases,
@@ -23,10 +40,13 @@ from tracely.api.routers import (
     evaluators,
     gate,
     health,
+    ingestion,
+    investigations,
     meta_analysis,
     models,
     monitors,
     otlp,
+    releases,
     search,
     sessions,
     share,
@@ -149,6 +169,7 @@ async def _unhandled_error_handler(request: Request, exc: Exception) -> JSONResp
 
 
 app.include_router(health.router)
+app.include_router(ingestion.router)
 app.include_router(otlp.router)
 app.include_router(traces.router)
 app.include_router(sessions.router)
@@ -157,8 +178,27 @@ app.include_router(cases.router)
 app.include_router(gate.router)
 app.include_router(scenarios.router)
 app.include_router(audits.router)
+app.include_router(readiness.router)
+app.include_router(twins.router)
+app.include_router(adaptive.router)
+app.include_router(audit_investigations.router)
+app.include_router(production_scenarios.router)
+app.include_router(release_comparison.router)
+app.include_router(near_misses.router)
+app.include_router(assurance.router)
+app.include_router(intelligent_adaptive.router)
+app.include_router(policy_studio.router)
+app.include_router(audit_safety.router)
+app.include_router(audit_reviews.router)
+app.include_router(remediation.router)
+app.include_router(audit_findings.router)
+app.include_router(audit_inbox.router)
+app.include_router(audit_schedules.router)
+app.include_router(intelligence.router)
 app.include_router(clusters.router)
 app.include_router(analytics.router)
+app.include_router(releases.router)
+app.include_router(investigations.router)
 app.include_router(assistant.router)
 app.include_router(evaluators.router)
 app.include_router(evaluations.router)

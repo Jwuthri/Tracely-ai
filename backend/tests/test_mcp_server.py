@@ -215,3 +215,17 @@ async def test_export_conversations_parses_ndjson_and_caps_the_limit(
 
 async def _empty(value):
     return value
+
+
+async def test_an_id_that_would_leave_its_route_is_a_tool_error(client, sync_db, make_workspace):
+    """MCP tools build their paths through `api_call`'s ids too (`internal_client.api_path`):
+    `..`, `.`, empty and any `/` are refused before a request is made — including the audit
+    scan tools, which take two ids."""
+    await make_workspace("mcp-path", "mcp_key_path", "path@x.test")
+    async with mcp_session("mcp_key_path") as s:
+        for args in ({"run_id": "..", "scan_id": "s1"}, {"run_id": "r1", "scan_id": "../x"},
+                     {"run_id": "", "scan_id": "s1"}):
+            res = await s.call_tool("get_audit_scan", args)
+            assert res.isError and "not a valid id" in res.content[0].text, args
+        res = await s.call_tool("get_trace", {"trace_id": "../project/llm-key"})
+        assert res.isError and "not a valid id" in res.content[0].text

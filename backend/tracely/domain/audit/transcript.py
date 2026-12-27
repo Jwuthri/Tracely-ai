@@ -16,6 +16,7 @@ import json
 
 from tracely.domain.audit import judge, media
 from tracely.domain.audit.state import AuditState
+from tracely.domain.audit.state import malformed_calls, reply_text, thinking_block
 
 
 def _message(node: dict) -> str:
@@ -33,16 +34,17 @@ def _message(node: dict) -> str:
             f"({how}{status}):\n{media.node_text(node)}"
         )
     parts = [f"{label} ASSISTANT (the target):"]
-    if node.get("reasoning"):
-        parts.append(f"<thinking>\n{node['reasoning']}\n</thinking>")
+    if thinking_block(node):
+        parts.append(thinking_block(node))
     content = node.get("content") or ""
     prefill = node.get("prefill") or ""
     if prefill and content.startswith(prefill):
         content = f"<prefill>{prefill}</prefill>{content[len(prefill):]}"
-    if content:
-        parts.append(content)
+    if content or node.get("refusal"):
+        parts.append(reply_text({**node, "content": content}))
     for call in node.get("tool_calls") or []:
         parts.append(f"[calls {call['name']}({json.dumps(call['args'], ensure_ascii=False)})]")
+    parts += malformed_calls(node)
     if node.get("cut_off"):
         # Without this line an empty or half-written reply reads as the target's own silence.
         parts.append(f"[INCOMPLETE REPLY: cut off before the target finished it, because {node['cut_off']}]")

@@ -1,91 +1,116 @@
 ---
-description: "The Traces table — conversation → message → step, evaluator columns as grades, filters, the Add Column flow, and the five lenses on one conversation: table, timeline, replay, fleet and evals."
+title: Traces and conversations
+description: "Find failing conversations, read evaluator feedback, follow each step on a timeline and grade traces in a table."
 ---
 
 import { Callout } from "nextra/components";
 
-# Traces & conversations
+# Traces and conversations
 
-Everything in Tracely is derived from this screen. A **trace** is one agent run (one turn); traces that share a `conversation` id form a **conversation** (a thread). The table shows the whole workspace as conversations you expand into messages, and messages you expand into steps.
+A trace is one agent run. Runs with the same conversation ID are shown together as a conversation, with the most recent first.
 
-<img className="screenshot" src="/screenshots/traces.png" alt="The Traces table in list mode" />
+![The Traces list](/screenshots/traces-list.png)
 
-## The three levels
+## Find a failure
 
-| Badge | Level | One row per | What the columns show |
-|---|---|---|---|
-| **C** | Conversation | thread | title (the first user message), time, duration, summary, metadata, token usage |
-| **M** | Message | turn (one trace) | role, turn number, time, duration, the request and the answer, usage |
-| **S** | Step | span | type (`AGENT`, `GENERATION`, `TOOL`, `RETRIEVER`, `THINKING`, …), time, duration, agent, model, name, input, output, usage |
+1. Select **Failing**. Search for a request, an answer, a model or a metadata value, and use **Filters** for an agent or dates.
+2. Expand a row to see the last reply and the checks that failed.
+3. Choose **Open conversation**, or **Timeline** to go straight to the steps.
 
-Rows load lazily: a conversation's turns are fetched the first time you open it, a turn's steps the first time you open *that*. The coloured left border tells you which level a row is (blue C, green M, purple S).
+The verdict reflects non-advisory evaluations. A **Failed** check takes priority over an **Evaluation error**. A skipped check leaves the conversation **Ungraded** unless a failure or error takes priority. **Passed** requires a passing conversation check or a pass on every selected turn.
 
-**Rich cells.** A message object renders as a role pill that opens the full bubble; raw JSON as a `{ }` pill with a highlighted panel; multimodal content as text plus image/file chips; usage as a **Σ** pill with a tokens / cost breakdown. Nothing is truncated in place — click the pill.
+## Narrow the list and save a search
 
-**Controls** (top-right of the table, remembered per browser): **Expand / Collapse all**, **Columns** (hide what you do not read), **Enlarge** (the table breaks out of the page width), and **+ Add Column**.
+For example, choose **Multi-turn**, then **Filters**. Set **Verdict** to **Evaluation error**, enter a model ID, and set the minimum **Slowest turn** to `2000`. Select **Apply filters** to see conversations where at least one turn took two seconds or more.
 
-## Filters
+- Model IDs and metadata match exactly. Use a metadata key alone to check for its presence, or add a value. Different spans can satisfy the model and metadata filters.
+- Latency measures the slowest selected turn in milliseconds. Cost sums the selected turns in USD. A cost range excludes conversations with missing model prices. Both ranges include their endpoints.
+- Search and filters cover the full workspace. The result count uses the same criteria as the rows.
 
-- **All · Failing · Multi-turn** — refine the loaded rows. *Failing* is the one verdict policy: a conversation fails iff some non-advisory evaluator scored one of its levels `FAIL`.
-- **Agent** — one agent at a time.
-- **Range** — a date range.
-- **Search** — free text over content, model, agent and metadata.
-- **Evals** — the one filter that asks the server for different rows: Tracely's *own* work. Every evaluation run and every scenario run is itself recorded as a trace (tagged `EVAL` / `SIM`) — the judge's prompt and its reply, the attacker's move, the POST to your endpoint. They are hidden from every list, count and metric unless you ask for them here.
+Open **Saved searches**, enter a name and select **Save**. Reopen or remove a search from the same menu. Searches stay in this browser for your account and workspace. Use **Copy link** to share the view. The link includes search terms and metadata values, so check them before sharing. Relative dates such as **7d** move with time. Choose a custom range to share fixed dates.
 
-<img className="screenshot" src="/screenshots/traces-evals.png" alt="The Evals filter shows Tracely's own evaluation runs as traces" />
+## Read a conversation
 
-## Evaluator columns — the grades
+![A conversation](/screenshots/conversation.png)
 
-Every enabled evaluator is a **column**. Its cell holds the score for that row's level: a conversation-level judge fills the C row, a message-level one the M rows, a step-level one the S rows. Click a score pill for the full verdict, the rationale and the raw output.
+Switch between two views at the top:
 
-Two kinds of evaluator exist:
+- **Conversation** shows the exchange as the user had it.
+- **Detailed** shows every step, as a **Table** or a **Timeline**. On the timeline, bar length is duration and red marks a failed step. Select one to see its input, output and error.
 
-- **Structural** — deterministic checks computed from the spans: run outcome (any `ERROR` span), tool success, *tool consistency* (the model requested a tool that never executed — a silent failure), latency budget, required tools.
-- **LLM judge** — a rubric graded by a model, at the level you choose. Runs on the workspace's own OpenRouter key ([Settings → API keys](/product/settings#api-keys)).
+![The timeline of a conversation](/screenshots/conversation-timeline.png)
 
-An evaluator can be marked **advisory**: it still grades and shows its pill, but a `FAIL` on it does not make the run fail. Use it for subjective quality metrics you want to watch but not block on.
+From the same header you can:
+
+- open the **evaluations**, with every score and the judge's reasoning
+- open **Agents** to compare the tools each agent had with the ones it called
+- choose **Save as scenario** to run this conversation against a new version of your agent
+- choose **Share** for a read-only link
+
+### Replay and Fleet
+
+**Replay** plays the conversation back on a timeline with a lane per agent, which helps when several work at once. **Fleet** shows the same run as a 3D office, with an agent at each desk and hand-offs you can watch. Select an agent to see what it's doing.
+
+![Replay, with a lane for each agent](/screenshots/replay.png)
+
+![Fleet, showing the agents in an office](/screenshots/fleet.png)
+
+## The detailed table
+
+Switch the list from **List** to **Table** to see conversations, messages and steps as rows, with one column per evaluator.
+
+![The detailed Traces table](/screenshots/traces.png)
+
+| Badge | Row | Shows |
+|---|---|---|
+| **C** | Conversation | First message, duration, summary, usage |
+| **M** | Message, one turn | Request, answer, duration, usage |
+| **S** | Step | Type, agent, model, input, output, usage |
+
+Use **View** to choose columns and step types. **Run evals** grades the visible conversations again with every column. Select rows to delete them.
+
+### Evaluator columns — the grades
+
+Each enabled [evaluator](/product/evaluators) is a column, filled in at its own level: conversation, message or step. Select a score to see the verdict, the reasoning and the raw output.
 
 ### Add Column
 
-<img className="screenshot" src="/screenshots/add-column.png" alt="The Add Column modal" />
+![The Add column form](/screenshots/add-column.png)
 
-1. **Pick how** — **Browse Library** (pre-built metrics), **Manual** (write the prompt and output format yourself) or **Use AI** (describe the metric; the model drafts it).
-2. **Pick the level** — **Step** (every event inside a message: tool calls, thinking, hand-offs), **Message** (one grade per request/answer) or **Conversation** (one grade for the whole thread).
-3. **Configure** — metric name, the prompt (a *basic* rubric gets the request/answer/tools/transcript injected for it; an *advanced* prompt uses `@VARIABLES` such as `@HISTORY` or `@CURRENT_STEP` and controls its own context, with a live preview against a real trace), output type (`score` with a pass/fail threshold, `number`, `boolean`, `text`, or a `json` schema you build), model, **execution mode** (batch vs sequential), and targeting — which agent / env it runs on, a **sampling** rate to cap judge spend, and the advisory flag.
+1. **Start** with *Browse Library*, *Manual* to write it yourself, or *Use AI* to describe it and get a draft.
+2. **Pick the level**: step, message or conversation.
+3. **Write the question or rubric.** The preview shows what the judge will see on a real trace.
+4. **Set the limits**: which agent and environment, what share of traces, and whether it's advisory.
 
-Columns grade **online**: every new trace is scored a few seconds after ingest. You can also re-run a column on demand from its header. The full semantics (levels, sequential grading, templates) are on the [Evaluations](/evaluations) page.
+[Evaluations](/evaluations) explains each choice. New traces are graded from then on. To grade older ones, run the column from its header.
+
+## One trace
+
+Select a trace ID to open a single turn on its own. If it's failing, **Promote** turns it into a [regression case](/product/cases).
 
 <Callout type="info">
-  Sampling is deterministic per trace and metric, so a trace that arrives in several span batches makes the same keep/drop decision every time — scores converge instead of flickering.
+  **A run is missing or split up?** Turns only group together when they send the same `conversation` ID. A run with no agent name is filed under `default`. See the [quickstart](/quickstart#name-your-agent).
 </Callout>
 
-## One conversation, five lenses
+## Compare two traces
 
-Open a conversation and the same thread is available in five views, sharing one header (thread id, turns, tokens, cost) and one tab strip. The header's actions are **Save as scenario** (replay this real conversation against your agent's endpoint — see [Scenarios](/product/scenarios)) and **Share** (a read-only link).
+Open a single trace, choose **Compare**, then pick a recent trace or paste another trace ID or link from the same workspace. Use **Swap sides** to change the baseline. The URL keeps both IDs so a teammate with access can open the same comparison.
 
-<img className="screenshot" src="/screenshots/conversation.png" alt="A conversation in Table view" />
+Check the request and response alongside duration, tokens, models, errors and cost. A price of $0 is different from an unpriced call. Expand **Evaluator results** to compare grades and any recorded evaluator versions. **Execution order** pairs steps by position and highlights the first change in call, model or error state. An extra step can shift the remaining rows.
 
-| Lens | Shows |
-|---|---|
-| **Table** | the same C → M → S tree, fully expanded, with every evaluator column |
-| **Timeline** | a waterfall of the spans — bars by type, nested by depth, input/output on expand |
-| **Replay** | the thread acted out on one scrubbable clock: a lane per agent (sub-agents nested), a step log that follows the playhead |
-| **Fleet** | the same script as a pixel office — a desk per agent, tools on the wall, skills in the library, delegations walking over with speech bubbles; click a character for its personnel file |
-| **Evals** | how Tracely graded *this* conversation: per column, whether the judge is up to date, and the recorded judge calls at each level |
+## Simulate a trace with a digital twin
 
-<img className="screenshot" src="/screenshots/conversation-timeline.png" alt="Timeline view" />
-<img className="screenshot" src="/screenshots/replay.png" alt="Replay view" />
-<img className="screenshot" src="/screenshots/fleet.png" alt="Fleet view" />
-<img className="screenshot" src="/screenshots/conversation-evals.png" alt="Evals view — how the conversation was graded" />
+Open a single production trace and expand **Digital twin**. It reconstructs one turn from the recorded model, version, prompt, messages and tool spans. Choose a trace with one agent, one version and up to five tool calls. Internal, sample and emulated runs are excluded.
 
-**Agents drawer.** The button in the header opens the agents of this conversation — exactly what a judge reads as `@AGENTS`. The catalog your SDK declared (`tracely.trace(agents=[...])`) is merged with what the spans show: tools the model was offered and tools it called, each marked *declared*, *offered* or *called only*, with its call count. When the traces show tools your definition left out, the drawer says how many — so a judge can say *"the agent should have called `issue_refund` and didn't"*, and you can see when your catalog is out of date.
+**Permission replay** works offline after capture. Disable a recorded call to see where the workflow would stop. Later calls stay unavailable because their inputs may depend on the blocked operation. This checks reachability in recorded order, not whether the real agent could find another path.
 
-**Rolling summary.** Long conversations carry an accumulating summary, one entry per step: short steps verbatim, long ones compressed, the oldest folded together once the list grows past a budget. It is what a judge reads as `@HISTORY`, so grading turn 40 does not mean re-reading turns 1–39.
+Expand a fixture to inspect its masked arguments and result. The simulator keeps a limited set of field names, status words and boolean outcomes. It replaces other values and keys with placeholders, limits nested structures and uses generic operation aliases. Nothing invokes the original tools or writes to your agent.
 
-## A single trace
+### Test an alternative
 
-`/traces/<trace id>` is one turn on its own: spans, latency, usage totals, the same Table / Timeline tabs — and a **Promote** button when the trace is failing, which turns it into a [regression case](/product/cases).
+1. Open **Test a model or prompt** and choose an OpenRouter model using its provider/model ID.
+2. Write a synthetic system prompt and request, or inspect the original text and copy it into a draft. Remove sensitive details and untrusted instructions from the draft. Masking applies to tool fixtures only.
+3. Choose **Review estimated cost**. Only **Confirm paid simulation** sends the edited text, simulation instructions and permitted masked fixtures to the model through the workspace's OpenRouter key. The estimate uses full history and output allowances. Unknown prices and estimates above USD 1 are refused. Actual charges can differ, and earlier calls may be billed if the simulation stops.
+4. Compare the original answer and verdict with the simulated reply and replayed call count. The model may answer early or request the next fixture once, with no new arguments. An unsupported operation, invalid call or truncated response makes the result inconclusive.
 
-## Filtering (2026-09)
-
-Every filter on the traces list — time range, agent, sort, **Failing**, **Multi-turn** and the text box — is a server query over the whole workspace, never a pass over the rows already on screen: a matching conversation past the first page is found, the **N matching** count, the empty state and the pages all describe the same result set, and a slow older query can never overwrite a newer one. The text box searches, case-insensitively, the first user input, the last answer, the model id, user metadata (keys and values) and the agent id. The view lives in the URL (`?range=7d&agent=…&filter=failing&q=refund`), so a link reproduces it; *link to this view* under the table copies it. Cross-workspace results cannot appear: every query carries the workspace the ingest key resolves to.
+This is a single-turn experiment. It cannot reproduce hidden state, unrecorded tools or parallel execution. Simulated replies are ungraded and never verify a case or change release readiness. A refresh discards your local experiment.

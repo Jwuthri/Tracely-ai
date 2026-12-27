@@ -27,6 +27,7 @@ class SpanOut(BaseModel):
     model_id: str = ""
     tokens: int = 0
     cost: float = 0.0
+    priced: bool | None = None
     metadata: dict[str, str] = {}
     input: str | None = None
     output: str | None = None
@@ -40,3 +41,4 @@ class TraceDetail(BaseModel):
     spans: list[SpanOut]
     scores: list[dict] = []
     eval_verdict: str | None = None
+    grade: str = "UNGRADED"

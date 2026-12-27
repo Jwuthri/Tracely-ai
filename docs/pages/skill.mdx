@@ -1,45 +1,36 @@
 ---
-description: "Install the Tracely agent skill so Claude Code, Cursor or Copilot can instrument your agents, design evaluators and wire the CI gate without you pasting snippets."
+title: Agent skill
+description: "Teach Claude Code, Cursor or Copilot to instrument your agents, write evaluators and set up the CI gate with one command."
 ---
-
-import { Callout } from "nextra/components";
 
 # Agent skill
 
-Everything on this site, packaged so your **coding agent** can act on it. One command:
+These docs, packaged for your coding agent. Install the skill, then ask it to add tracing or set up the gate.
 
 ```bash
 npx skills add https://github.com/Jwuthri/Tracely-ai --skill tracely
 ```
 
-Installed via the open-source [`skills`](https://github.com/vercel-labs/skills) CLI — Claude Code,
-Cursor, Copilot, Antigravity and anything else it targets. `-g` installs it for every project on the
-machine; `--agent '*'` installs it into every agent you have. It is plain Markdown with YAML
-frontmatter, so copying [`skills/tracely/`](https://github.com/Jwuthri/Tracely-ai/tree/master/skills/tracely)
-into your project by hand works too.
+It works with every agent the open-source [`skills`](https://github.com/vercel-labs/skills) CLI supports, including Claude Code, Cursor and Copilot. Add `-g` to install it for all your projects.
 
-## What it carries
+It's plain Markdown, so you can also copy [`skills/tracely/`](https://github.com/Jwuthri/Tracely-ai/tree/master/skills/tracely) into your project.
 
-A short entry point plus five references the agent loads only when the task calls for them:
+## What it knows
+
+Your agent loads a short overview first, then opens a reference only when the task needs it.
 
 | Reference | Covers |
 |---|---|
-| `automatic.md` | [`instrument="auto"`](/automatic), provider + framework extras, `trace()`, `@observe`, drop-ins, LangGraph, LiteLLM, agent SDKs, redaction, threads, and the [OTLP conventions](/automatic) for non-Python services. |
-| `manual.md` | The full [manual span API](/instrumentation) — every observation type, handoffs, RAG, state deltas, multimodal I/O, and the [record-replay seam](/replay). |
-| `evaluators.md` | [Evaluation columns](/evaluations): structural vs judge, levels, `@VARIABLE` templates, advisory verdicts, sequential grading, targeting and sampling. |
-| `ci-gate.md` | [Scenarios](/scenarios), adversarial suites, [hermetic replay](/replay) and the [CLI](/cli) + GitHub Action. |
-| `troubleshooting.md` | Symptom → cause → fix, ordered by how often it's the answer. |
+| `automatic.md` | [Automatic instrumentation](/automatic) for each provider and framework, redaction, threads and other languages |
+| `manual.md` | [Custom spans](/instrumentation), hand-offs, state and [replay](/replay) |
+| `evaluators.md` | [Evaluations](/evaluations): levels, prompt variables, targeting and sampling |
+| `ci-gate.md` | [Scenarios](/scenarios), [replay](/replay) and the [GitHub Action](/cli#github-actions) |
+| `troubleshooting.md` | Symptoms, causes and fixes |
 
-The entry point leads with the handful of conventions that fail **silently** when you get them
-wrong — a missing conversation id, a swallowed tool error, no `flush()`, a dropped `traceparent`, the
-inverted polarity of an adversarial scenario. Each one produces a green-looking workspace that can't
-answer the question it was set up for.
+The overview covers the mistakes that fail silently: a missing conversation ID, a caught tool error nobody reported, no `flush()` in a short script.
 
-<Callout type="info">
-  **Skill vs [MCP server](/mcp).** The skill gives your agent the know-how; the MCP server gives it
-  your data. They compose — running both is the intended setup, and it's what turns *"add tracing
-  here"* into *"look at the last 20 traces, work out what's failing, and add a column that catches
-  it."*
-</Callout>
+## Try it
 
-More on the [Tracely site](https://tracely-ai.com/agent-skill).
+> Add Tracely to this project. Trace the support agent and its tools, and keep each customer chat in one conversation.
+
+Connect the [MCP server](/mcp) as well and it can check its own work by reading the traces that arrive.

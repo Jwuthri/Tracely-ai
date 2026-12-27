@@ -167,6 +167,10 @@ everyone else arriving by invite; set it to `true` for hosted cloud, where each 
 own personal organization. Caps are only enforced when `BILLING_ENABLED=true`, so a self-hosted
 deployment is never limited.
 
+**Operators.** Views that count across every tenant (`GET /api/admin/milestones/funnel`) answer
+only the user ids listed in `OPERATOR_USER_IDS` (comma-separated, as `GET /auth/me` returns
+them). Empty, the default, means nobody outside dev mode.
+
 **What counts as a trace:** externally-POSTed OTLP traces, once per (project, month) however
 many batches carry their spans. Tracely's own recordings (evaluations, scenario drives) never
 count. Over the cap, `/v1/traces` answers **429 + Retry-After** until the month rolls over or
@@ -308,13 +312,35 @@ not make your orchestrator kill the API:
 ```json
 {"degraded": true,
  "problems": ["1,204 tasks queued and nothing has finished in 22m — the worker looks stuck"],
- "queue_depth": 1200, "unacked": 4, "last_task_age_s": 1337, "last_trace_age_s": 4210, "beat_age_s": 12}
+ "queue_depth": 1200, "unacked": 4, "last_task_age_s": 1337, "beat_age_s": 12,
+ "ingestion_status": "quiet", "last_accept_age_s": 4211, "last_trace_age_s": 4210}
 ```
 
 `unacked` matters as much as `queue_depth`: prefetched tasks leave the Redis list, so a buried
 worker shows `queue_depth: 0` — the depth is the **sum**.
 
-The same check runs on beat every 5 minutes. It logs a structured `selfcheck` line every tick (a
+Read `ingestion_status` alongside the queue. It measures deployment-wide activity.
+
+| Status | Meaning |
+|---|---|
+| `quiet` | No live submissions or writes observed in the past hour. |
+| `pending` | The API accepted live spans and is waiting for the next successful write. |
+| `flowing` | The worker stored live spans within the past hour. |
+| `stalled` | At least 15 minutes elapsed after accepting live spans without a subsequent live write. |
+| `unknown` | Redis or the span store could not be read. |
+
+`last_accept_age_s` and `last_trace_age_s` measure seconds since the server accepted
+and persisted live spans respectively. These Redis timestamps start empty on upgrade
+or Redis reset. Samples, simulations and internal checks leave both unchanged.
+Any successful live write clears the pending timer, so use the workspace view to
+investigate an individual exporter.
+
+To verify a quiet deployment, sign in and open **Settings → Ingestion** at
+`/settings/ingestion`. Select **Check connection**. A verified result means Tracely
+sent a private check span through the authenticated OTLP handler, stored it through
+the worker and read it back. Check the external SDK and network separately.
+
+The queue check runs on beat every 5 minutes. It logs a structured `selfcheck` line every tick (a
 heartbeat for log-based alerting) and, when `OPS_ALERT_WEBHOOK` is set, pushes to Slack or any
 webhook — at most **once an hour** while degraded, because an alert that fires every 5 minutes gets
 muted and then it may as well not exist.
@@ -330,7 +356,7 @@ generous — a page nobody trusts is worse than no page):
 |---|---|
 | deep queue **and** no task finished in 15m | worker stuck — the classic |
 | deep queue, worker still finishing | draining but deep; capacity warning, not an outage |
-| spans accepted but nothing stored in 1h | ingest path broken behind a green API |
+| `stalled` or `unknown` ingestion | inspect the worker, Redis and span store |
 | `beat_age_s` > 3h | scheduler dead — monitors and this check itself stopped |
 
 **Sentry** (optional, `SENTRY_DSN`) now initializes in the worker as well as the API — set it on

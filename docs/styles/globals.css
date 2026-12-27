@@ -1,444 +1,380 @@
 /* Tracely docs skin.
  *
- * Nextra ships its own Tailwind build; this file re-skins it with the dashboard app's tokens so the
- * docs and the product look like one thing. The token values below are copied from
- * frontend/tailwind.config.ts + frontend/app/globals.css — keep them in sync when the app's palette
- * moves. Selectors lean on Nextra's stable `.nextra-*` structural classes; the few places that have
- * to fight a Tailwind utility use [class*=…] substring matches on Nextra's prefixed classes.
+ * Nextra ships its own Tailwind build; this re-skins it with the app's tokens, light and dark. The
+ * values are copied from frontend/app/globals.css ([data-theme="dark"] and [data-theme="light"]), so
+ * change them there first. Every colour below goes through a token: a rule that needs a different
+ * value per theme gets a new token, not a `.dark` override.
  */
 
-@import url("https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Hanken+Grotesk:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap");
+@font-face {
+  font-family: "Bricolage Grotesque";
+  src: url("/fonts/bricolage-grotesque-latin-wght-normal.woff2") format("woff2");
+  font-weight: 200 800;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Hanken Grotesk";
+  src: url("/fonts/hanken-grotesk-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 800;
+  font-display: swap;
+}
 
 :root {
-  /* app palette */
-  --ink: #090b10;
-  --ink-900: #0b0e14;
-  --ink-800: #0f131b;
-  --ink-700: #141925;
-  --ink-600: #1a2030;
-  --line: #1b2230;
-  --line-soft: #141a26;
-  --line-bright: #28324a;
-  --fg: #e8ebf2;
-  --fg-muted: #9aa3b6;
-  --fg-faint: #5c6679;
-  --signal: #22d3ee;
-  --signal-soft: #7df0ff;
-  --signal-dim: #0e7490;
-  --ok: #34d399;
-  --fail: #fb7185;
-  --warn: #fbbf24;
-  --info: #60a5fa;
+  --canvas: #f9fbfd;
+  --surface: #ffffff;
+  --surface-2: #f0f4fa;
+  --line: #dbe2ed;
+  --line-strong: #c5d0e0;
+  --fg: #101828;
+  --fg-body: #3b475c;
+  --fg-muted: #546076;
+  --fg-faint: #616b7b;
+  --signal: #037089;
+  --signal-strong: #02586c;
+  --signal-wash: rgba(3, 112, 137, 0.08);
+  --signal-line: rgba(3, 112, 137, 0.3);
+  --on-signal: #ffffff;
+  --info: #1d5adb;
+  --warn: #a15207;
+  --fail: #cd1c42;
+  --shadow: 0 18px 40px -28px rgba(16, 24, 40, 0.4);
+  color-scheme: light;
 
   --font-sans: "Hanken Grotesk", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
   --font-display: "Bricolage Grotesque", var(--font-sans);
 
-  /* Nextra's own knobs: cyan #22d3ee === hsl(187 85% 53%) */
-  --nextra-primary-hue: 187deg;
-  --nextra-primary-saturation: 85%;
-  --nextra-primary-lightness: 53%;
-  --nextra-bg: 9 11 16;
-  /* px only — Nextra feeds this straight into an IntersectionObserver rootMargin, which rejects rem. */
-  --nextra-navbar-height: 64px;
+  /* px only: Nextra feeds this straight into an IntersectionObserver rootMargin, which rejects rem. */
+  --nextra-navbar-height: 60px;
 }
 
-/* ─── page shell ─────────────────────────────────────────────────────────── */
+.dark {
+  --canvas: #090b10;
+  --surface: #0f131b;
+  --surface-2: #141925;
+  --line: #1b2230;
+  --line-strong: #28324a;
+  --fg: #e8ebf2;
+  --fg-body: #b9c1d1;
+  --fg-muted: #9aa3b6;
+  --fg-faint: #7d879b; /* one step brighter than the app's: here it carries real text */
+  --signal: #22d3ee;
+  --signal-strong: #7df0ff;
+  --signal-wash: rgba(34, 211, 238, 0.09);
+  --signal-line: rgba(34, 211, 238, 0.32);
+  --on-signal: #06222a;
+  --info: #60a5fa;
+  --warn: #fbbf24;
+  --fail: #fb7185;
+  --shadow: 0 24px 48px -28px rgba(0, 0, 0, 0.9);
+  color-scheme: dark;
+}
 
 html,
 body {
-  background-color: var(--ink);
-  color: var(--fg);
+  background: var(--canvas);
+  color: var(--fg-body);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
 }
-
-/* the app's two corner auroras + hairline grid, as one fixed backdrop */
-body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background-image:
-    radial-gradient(1000px 560px at 8% -10%, rgba(34, 211, 238, 0.07), transparent 60%),
-    radial-gradient(820px 520px at 102% -6%, rgba(122, 162, 255, 0.05), transparent 55%),
-    linear-gradient(to right, rgba(255, 255, 255, 0.022) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.022) 1px, transparent 1px);
-  background-size: auto, auto, 46px 46px, 46px 46px;
-  background-position:
-    0 0,
-    0 0,
-    -1px -1px,
-    -1px -1px;
-}
-
 ::selection {
-  background: rgba(34, 211, 238, 0.25);
-  color: #d6fbff;
+  background: var(--signal-line);
 }
-
-::-webkit-scrollbar {
-  width: 11px;
-  height: 11px;
-}
-::-webkit-scrollbar-thumb {
-  background: #1d2434;
-  border-radius: 9px;
-  border: 3px solid transparent;
-  background-clip: content-box;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: #2b3448;
-  background-clip: content-box;
-}
-::-webkit-scrollbar-corner,
-::-webkit-scrollbar-track {
-  background: transparent;
+:is(a, button, input, summary):focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+  border-radius: 6px;
 }
 
 /* ─── navbar ─────────────────────────────────────────────────────────────── */
 
 .nextra-nav-container {
+  background: color-mix(in srgb, var(--canvas) 85%, transparent);
   border-bottom: 1px solid var(--line);
-  background: rgba(11, 14, 20, 0.8);
   backdrop-filter: blur(12px);
 }
-.nextra-nav-container .nextra-nav-container-blur {
-  background: transparent !important;
-  box-shadow: none !important;
-  backdrop-filter: none !important;
+.nextra-nav-container-blur {
+  display: none;
 }
 .nextra-nav-container nav a {
   color: var(--fg-muted);
-  transition: color 0.15s;
 }
 .nextra-nav-container nav a:hover {
   color: var(--fg);
 }
-
-/* "Product ↗" — the way back to tracely-ai.com from any docs page */
-.nextra-nav-container nav a.tracely-site-link {
-  font-size: 13px;
+.nextra-nav-container nav a.site-link {
+  font-size: 14px;
+  font-weight: 500;
   white-space: nowrap;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 5px 10px;
 }
-.nextra-nav-container nav a.tracely-site-link:hover {
-  border-color: rgba(34, 211, 238, 0.4);
-  color: #22d3ee;
+.nextra-nav-container input {
+  background: var(--surface) !important;
+  border: 1px solid var(--line) !important;
+  border-radius: 8px !important;
+  color: var(--fg) !important;
+  font-size: 14px;
+}
+.nextra-nav-container input::placeholder {
+  color: var(--fg-faint) !important;
+}
+.nextra-nav-container kbd {
+  background: var(--surface-2) !important;
+  border-color: var(--line) !important;
+  color: var(--fg-faint) !important;
+  font-family: var(--font-mono);
+}
+.nextra-search-results {
+  background: var(--surface) !important;
+  border: 1px solid var(--line) !important;
+  border-radius: 12px !important;
+  box-shadow: var(--shadow) !important;
 }
 
-/* the wordmark block, mirroring the app sidebar's Mark + lockup */
-.tracely-logo {
+.logo {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
+  color: var(--signal);
 }
-.tracely-logo .mark {
-  display: grid;
-  place-items: center;
-  height: 30px;
-  width: 30px;
-  border-radius: 9px;
-  border: 1px solid rgba(34, 211, 238, 0.3);
-  background: rgba(34, 211, 238, 0.1);
-  box-shadow: 0 0 22px -6px rgba(34, 211, 238, 0.7);
-}
-.tracely-logo .name {
+.logo b {
   font-family: var(--font-display);
-  font-size: 17px;
+  font-size: 18px;
   font-weight: 800;
   letter-spacing: -0.02em;
   color: var(--fg);
-  line-height: 1;
 }
-.tracely-logo .kicker {
-  margin-top: 4px;
-  font-family: var(--font-mono);
-  font-size: 8.5px;
-  text-transform: uppercase;
-  letter-spacing: 0.22em;
+.logo i {
+  font-style: normal;
+  font-size: 14px;
   color: var(--fg-faint);
-  line-height: 1;
+  padding-left: 9px;
+  border-left: 1px solid var(--line-strong);
 }
 
 /* ─── sidebar ────────────────────────────────────────────────────────────── */
 
-.nextra-sidebar-container {
-  border-right: 1px solid var(--line);
-  background: rgba(11, 14, 20, 0.55);
-  backdrop-filter: blur(8px);
-}
-.nextra-sidebar-container .nextra-scrollbar {
-  padding-top: 0.75rem;
-}
-
-/* nav links: quiet by default, cyan wash when active — same as the app's Sidebar.tsx */
-.nextra-sidebar-container a[class*="_flex"] {
-  border-radius: 8px !important;
-  font-size: 13.5px;
-  transition:
-    background-color 0.15s,
-    color 0.15s;
-}
-.nextra-sidebar-container li:not(.active) > a {
+.nextra-sidebar-container :is(li > a, li > button) {
+  border-radius: 7px !important;
+  font-size: 14px;
   color: var(--fg-muted) !important;
   background: transparent !important;
 }
-.nextra-sidebar-container li:not(.active) > a:hover {
+.nextra-sidebar-container :is(li > a, li > button):hover {
   color: var(--fg) !important;
-  background: rgba(255, 255, 255, 0.03) !important;
+  background: var(--surface-2) !important;
 }
 .nextra-sidebar-container li.active > a {
-  color: var(--fg) !important;
-  background: rgba(34, 211, 238, 0.1) !important;
-  box-shadow: inset 2px 0 0 0 var(--signal);
+  color: var(--signal) !important;
+  background: var(--signal-wash) !important;
   font-weight: 600;
 }
-
-/* Section labels get the app's mono/uppercase/tracked treatment. These are `_meta.js` separators,
- * which Nextra renders as a childless <li> — matching on the <li> itself (rather than on any
- * descendant) is what keeps the treatment off real nav items. A folder's collapse <button> used to
- * be caught here too, which stacked a second heading-looking row right under the separator. */
-.nextra-sidebar-container .nextra-menu-desktop li:not(:has(a, button)) {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.2em;
-  color: var(--fg-faint) !important;
-  margin-bottom: 0.35rem !important;
-}
-
-/* Folders read as ordinary nav rows; only the state differs from a page link. */
-.nextra-sidebar-container li > button {
-  color: var(--fg-muted) !important;
-  font-size: 13.5px;
-  border-radius: 8px !important;
-}
-.nextra-sidebar-container li > button:hover {
+/* `_meta.js` separators render as an <li> with no link or button in it. */
+.nextra-sidebar-container li:not(:has(a, button)) {
+  margin: 1.5rem 0 0.4rem !important;
+  font-size: 13px;
+  font-weight: 650;
   color: var(--fg) !important;
-  background: rgba(255, 255, 255, 0.03) !important;
 }
-
 .nextra-sidebar-footer {
-  border-top: 1px solid var(--line);
-  background: rgba(11, 14, 20, 0.6);
+  background: var(--canvas) !important;
+  border-color: var(--line) !important;
+  box-shadow: none !important;
 }
 
-/* ─── content typography ─────────────────────────────────────────────────── */
+/* ─── content ────────────────────────────────────────────────────────────── */
 
-.nextra-content {
-  color: var(--fg-muted);
+.nextra-content main {
+  padding-bottom: 3rem;
+}
+.nextra-content :is(p, li) {
+  color: var(--fg-body);
+  line-height: 1.7;
+}
+.nextra-content :is(h1, h2, h3, h4) {
+  font-family: var(--font-display);
+  color: var(--fg);
+  letter-spacing: -0.02em;
+  text-wrap: balance;
 }
 .nextra-content h1 {
-  font-family: var(--font-display);
-  font-weight: 800;
-  letter-spacing: -0.03em;
-  color: var(--fg);
-  font-size: 2.4rem;
+  font-size: clamp(2rem, 1.6rem + 1.4vw, 2.6rem);
+  font-weight: 750;
+  line-height: 1.12;
 }
-.nextra-content h2,
-.nextra-content h3,
-.nextra-content h4 {
-  font-family: var(--font-display);
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  color: var(--fg);
+/* The first paragraph under the title is the page's summary. */
+.nextra-content h1 + p {
+  margin-top: 0.9rem !important;
+  font-size: 1.13rem;
+  line-height: 1.6;
+  color: var(--fg-muted);
 }
 .nextra-content h2 {
-  border-top: 1px solid var(--line);
-  padding-top: 1.6rem;
-  border-bottom: none !important;
+  margin-top: 3rem;
+  padding-bottom: 0;
+  border: 0 !important;
+  font-size: 1.6rem;
+  font-weight: 700;
 }
-.nextra-content p,
-.nextra-content li {
-  color: var(--fg-muted);
+.nextra-content h3 {
+  margin-top: 2.2rem;
+  font-size: 1.22rem;
+  font-weight: 650;
+}
+.nextra-content h4 {
+  font-size: 1.02rem;
+  font-weight: 650;
 }
 .nextra-content strong {
   color: var(--fg);
-  font-weight: 600;
+  font-weight: 650;
 }
-.nextra-content a {
+.nextra-content :is(p, li, td) > a,
+.nextra-content :is(p, li, td) strong > a {
   color: var(--signal);
-  text-decoration-color: rgba(34, 211, 238, 0.35);
+  text-decoration: underline;
+  text-decoration-color: var(--signal-line);
   text-underline-offset: 3px;
 }
-.nextra-content a:hover {
-  color: var(--signal-soft);
-  text-decoration-color: var(--signal-soft);
+.nextra-content :is(p, li, td) a:hover {
+  color: var(--signal-strong);
+  text-decoration-color: currentColor;
 }
 .nextra-content hr {
   border-color: var(--line);
 }
-.nextra-content blockquote {
-  border-left-color: var(--signal-dim);
-  color: var(--fg-muted);
+.nextra-content .subheading-anchor::after {
+  color: var(--fg-faint);
+}
+.nextra-breadcrumb {
+  color: var(--fg-faint) !important;
+}
+/* A lone crumb only repeats the page title. */
+.nextra-breadcrumb:not(:has(> :nth-child(2))) {
+  display: none;
 }
 
 /* ─── code ───────────────────────────────────────────────────────────────── */
 
-.nextra-content code,
-.nextra-code code {
+.nextra-content code {
   font-family: var(--font-mono) !important;
-  font-size: 0.86em;
 }
-
-/* inline code reads as a cyan-tinted chip, like the app's mono badges */
 .nextra-content :not(pre) > code {
-  background: rgba(34, 211, 238, 0.07) !important;
-  border: 1px solid rgba(34, 211, 238, 0.16) !important;
-  border-radius: 6px !important;
-  color: var(--signal-soft) !important;
-  padding: 0.15em 0.4em !important;
+  padding: 0.12em 0.36em !important;
+  border: 1px solid var(--line) !important;
+  border-radius: 5px !important;
+  background: var(--surface-2) !important;
+  color: var(--fg) !important;
+  font-size: 0.86em;
+  overflow-wrap: anywhere;
 }
 .nextra-content a > code {
-  color: var(--signal) !important;
-}
-
-/* …but a heading that IS a code span (`## init(...)`) would become a giant button, and the TOC
- * mirrors those headings — so there, code is just the mono face in the heading's own colour. */
-.nextra-content :is(h1, h2, h3, h4, h5, h6) code,
-.nextra-toc code {
-  background: transparent !important;
-  border: none !important;
-  padding: 0 !important;
   color: inherit !important;
-  font-size: 0.94em;
 }
+/* A heading that is a code span (`init(...)`) should read as a heading, and so should its TOC entry. */
+.nextra-content :is(h1, h2, h3, h4) code,
 .nextra-toc code {
+  padding: 0 !important;
+  border: 0 !important;
+  background: none !important;
+  color: inherit !important;
   font-size: 0.92em;
 }
-
-/* block code sits on the app's card surface */
-.nextra-content pre,
-.nextra-code pre {
-  background: rgba(15, 19, 27, 0.85) !important;
+.nextra-content pre {
+  background: var(--surface) !important;
   border: 1px solid var(--line) !important;
-  border-radius: 12px !important;
-  backdrop-filter: blur(2px);
+  border-radius: 10px !important;
+  font-size: 13.5px;
+  line-height: 1.65;
 }
-.nextra-content pre code {
-  background: transparent !important;
-  border: none !important;
-  padding: 0 !important;
-  color: inherit !important;
-}
-.nextra-code > div:first-child,
-div[class*="nextra-code"] .\_bg-primary-700\/5 {
-  background: transparent !important;
-}
-/* copy / language chrome */
-.nextra-content pre + div button,
-.nextra-code button {
-  background: var(--ink-700) !important;
-  border: 1px solid var(--line-bright) !important;
+.nextra-content .nextra-code > div:first-child:not(:only-child) {
+  background: var(--surface-2) !important;
   color: var(--fg-muted) !important;
-}
-.nextra-code button:hover {
-  color: var(--fg) !important;
-  border-color: var(--signal-dim) !important;
 }
 
 /* ─── tables ─────────────────────────────────────────────────────────────── */
 
 .nextra-content table {
-  border-collapse: separate;
-  border-spacing: 0;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  overflow: hidden;
-  font-size: 0.92em;
+  font-size: 14.5px;
+  line-height: 1.55;
+}
+.nextra-content tr {
+  background: none !important;
+  border: 0 !important;
+}
+.nextra-content :is(th, td) {
+  padding: 0.65rem 1rem 0.65rem 0 !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--line) !important;
+  text-align: left;
+  vertical-align: top;
 }
 .nextra-content th {
-  background: rgba(20, 25, 37, 0.7) !important;
-  border-color: var(--line) !important;
-  color: var(--fg-faint) !important;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 500;
-  text-transform: uppercase;
-  letter-spacing: 0.14em;
-  text-align: left;
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
 }
 .nextra-content td {
-  background: rgba(15, 19, 27, 0.4) !important;
-  border-color: var(--line-soft) !important;
-  color: var(--fg-muted);
+  color: var(--fg-body);
 }
-.nextra-content tr:last-child td {
-  border-bottom: none !important;
+.nextra-content td:first-child code {
+  overflow-wrap: normal;
 }
 
-/* ─── callouts ───────────────────────────────────────────────────────────── */
+/* ─── callouts, steps, tabs ──────────────────────────────────────────────── */
 
+/* Nextra encodes the callout type only in its colour utilities, so match on those. */
 .nextra-callout {
-  border-radius: 12px !important;
-  border-width: 1px !important;
-  padding-top: 0.7rem !important;
-  padding-bottom: 0.7rem !important;
-  backdrop-filter: blur(4px);
+  --tone: var(--signal);
+  padding: 0.85rem 1.1rem !important;
+  border: 1px solid color-mix(in srgb, var(--tone) 28%, transparent) !important;
+  border-radius: 10px !important;
+  background: color-mix(in srgb, var(--tone) 7%, transparent) !important;
+  color: var(--fg-body) !important;
 }
-.nextra-callout a {
-  color: inherit !important;
-  text-decoration: underline;
-  text-underline-offset: 3px;
+.nextra-callout[class*="_bg-yellow"] {
+  --tone: var(--warn);
 }
-/* Nextra encodes the callout type only in its color utilities — match on those. */
-.nextra-callout[class*="_bg-blue-900"] {
-  background: rgba(34, 211, 238, 0.07) !important;
-  border-color: rgba(34, 211, 238, 0.25) !important;
-  color: #bfefff !important;
+.nextra-callout[class*="_bg-red"] {
+  --tone: var(--fail);
 }
-.nextra-callout[class*="_bg-orange-400"] {
-  background: rgba(122, 162, 255, 0.07) !important;
-  border-color: rgba(122, 162, 255, 0.25) !important;
-  color: #cddcff !important;
+.nextra-callout > div:first-child {
+  display: none;
 }
-.nextra-callout[class*="_bg-yellow-700"] {
-  background: rgba(251, 191, 36, 0.07) !important;
-  border-color: rgba(251, 191, 36, 0.25) !important;
-  color: #fde7ad !important;
+.nextra-callout strong:first-child {
+  color: var(--tone);
 }
-.nextra-callout[class*="_bg-red-900"] {
-  background: rgba(251, 113, 133, 0.07) !important;
-  border-color: rgba(251, 113, 133, 0.25) !important;
-  color: #ffd0d8 !important;
+.nextra-callout p:first-child {
+  margin-top: 0 !important;
 }
-
-/* ─── steps ──────────────────────────────────────────────────────────────── */
-
-.nextra-content .nextra-steps {
-  border-left-color: var(--line) !important;
+.nextra-steps {
+  border-color: var(--line) !important;
 }
-.nextra-content .nextra-steps h3::before {
-  background: var(--ink-700) !important;
-  border: 1px solid var(--line-bright);
+.nextra-steps h3::before {
+  background: var(--surface-2) !important;
+  border-color: var(--canvas) !important;
   color: var(--fg-muted) !important;
-  font-family: var(--font-mono);
-  font-size: 0.78em;
+}
+.nextra-content [role="tablist"] {
+  border-color: var(--line);
 }
 
-/* ─── TOC / breadcrumb / pagination ──────────────────────────────────────── */
+/* ─── toc, prev/next ─────────────────────────────────────────────────────── */
 
-.nextra-toc {
+.nextra-toc p {
+  color: var(--fg) !important;
   font-size: 13px;
-}
-/* Only the "On this page" label — direct <p> child. The heading links live in a <ul> and share the
- * same _font-semibold utility, so a class-based selector would catch them too. */
-.nextra-toc > p {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.2em;
-  color: var(--fg-faint) !important;
 }
 .nextra-toc a {
   color: var(--fg-faint) !important;
+  font-size: 13px;
   font-weight: 400 !important;
-  transition: color 0.15s;
 }
 .nextra-toc a:hover {
   color: var(--fg) !important;
@@ -447,108 +383,160 @@ div[class*="nextra-code"] .\_bg-primary-700\/5 {
   color: var(--signal) !important;
 }
 .nextra-toc-footer {
-  border-top: 1px solid var(--line) !important;
-}
-
-.nextra-breadcrumb {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  letter-spacing: 0.06em;
-  color: var(--fg-faint);
-}
-
-/* prev / next — Nextra ships these as two bare links on a hairline, which at the end of a long page
- * reads as leftover text. Give them the app's card surface so the next step is an obvious target. */
-.nextra-content main > div[class*="_border-t"][class*="_pt-8"] {
   border-color: var(--line) !important;
+  box-shadow: none !important;
+}
+.nextra-content main > div[class*="_border-t"][class*="_pt-8"] {
   gap: 0.75rem;
+  border: 0;
 }
 .nextra-content main > div[class*="_border-t"][class*="_pt-8"] > a {
   flex: 1;
-  padding: 0.85rem 1rem;
+  max-width: none;
+  padding: 1rem 1.1rem;
   border: 1px solid var(--line);
-  border-radius: 12px;
-  background: rgba(15, 19, 27, 0.5);
-  color: var(--fg-muted) !important;
-  font-size: 14px;
+  border-radius: 10px;
+  color: var(--fg) !important;
+  font-size: 15px;
   text-decoration: none;
-  transition:
-    border-color 0.15s,
-    color 0.15s,
-    background-color 0.15s;
 }
 .nextra-content main > div[class*="_border-t"][class*="_pt-8"] > a:hover {
-  border-color: rgba(34, 211, 238, 0.35);
-  background: rgba(34, 211, 238, 0.05);
-  color: var(--fg) !important;
+  border-color: var(--signal-line);
+  background: var(--signal-wash);
 }
 
-/* The `#` permalink is invisible until you're on the heading — same restraint as the app. */
-.nextra-content .subheading-anchor::after {
-  color: var(--fg-faint);
-}
-.nextra-content :is(h2, h3, h4):hover .subheading-anchor::after {
-  color: var(--signal) !important;
-}
+/* ─── screenshots ────────────────────────────────────────────────────────── */
 
-/* The footer used to be the page's bottom margin. Without it, give the last block its own room. */
-.nextra-content main {
-  padding-bottom: 2rem;
-}
-
-/* ─── search ─────────────────────────────────────────────────────────────── */
-
-.nextra-nav-container input {
-  background: rgba(15, 19, 27, 0.8) !important;
-  border: 1px solid var(--line) !important;
-  border-radius: 9px !important;
-  color: var(--fg) !important;
-  font-size: 13px;
-}
-.nextra-nav-container input::placeholder {
-  color: var(--fg-faint) !important;
-}
-.nextra-nav-container input:focus {
-  border-color: var(--signal-dim) !important;
-  box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.25);
-  outline: none;
-}
-.nextra-nav-container kbd {
-  background: var(--ink-700) !important;
-  border-color: var(--line-bright) !important;
-  color: var(--fg-faint) !important;
-  font-family: var(--font-mono);
-}
-.nextra-search-results {
-  background: rgba(15, 19, 27, 0.97) !important;
-  border: 1px solid var(--line) !important;
-  border-radius: 12px !important;
-  backdrop-filter: blur(12px);
-}
-.nextra-search-results a[class*="_bg-primary"],
-.nextra-search-results li.active > a {
-  background: rgba(34, 211, 238, 0.1) !important;
-  color: var(--fg) !important;
-}
-
-/* focus ring, app-style */
-.nextra-focusable:focus-visible,
-a:focus-visible,
-button:focus-visible {
-  outline: none;
-  box-shadow:
-    0 0 0 1px rgba(34, 211, 238, 0.5),
-    0 0 18px -4px rgba(34, 211, 238, 0.6);
-  border-radius: 8px;
-}
-
-/* ─── product screenshots ─────────────────────────────────────────────────── */
-
-img.screenshot {
+.nextra-content main img {
   display: block;
   width: 100%;
-  margin: 1.25rem 0;
-  border: 1px solid var(--line-bright);
+  height: auto;
+  border: 1px solid var(--line-strong);
   border-radius: 10px;
-  box-shadow: 0 18px 40px -24px rgba(0, 0, 0, 0.8);
+  box-shadow: var(--shadow);
+}
+
+/* ─── landing page ───────────────────────────────────────────────────────── */
+
+.hero {
+  padding: 1.5rem 0 0.5rem;
+}
+.hero h1 {
+  max-width: 17ch;
+  font-size: clamp(2.3rem, 1.6rem + 2.9vw, 3.6rem);
+  font-weight: 780;
+  line-height: 1.04;
+  letter-spacing: -0.035em;
+}
+.hero p {
+  max-width: 58ch;
+  margin-top: 1.1rem;
+  font-size: 1.17rem;
+  color: var(--fg-muted);
+}
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.7rem;
+  margin-top: 1.6rem;
+}
+.hero-actions a {
+  padding: 0.6rem 1.1rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: var(--fg);
+  font-weight: 600;
+  font-size: 15px;
+}
+.hero-actions a:hover {
+  border-color: var(--signal-line);
+  background: var(--signal-wash);
+}
+.hero-actions a:first-child {
+  background: var(--signal);
+  border-color: var(--signal);
+  color: var(--on-signal);
+}
+.hero-actions a:first-child:hover {
+  background: var(--signal-strong);
+  border-color: var(--signal-strong);
+}
+
+/* The loop is a sequence, so it is drawn as one line with a stop per stage. */
+.loop {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  margin: 1.8rem 0 0 !important;
+  padding: 0;
+  list-style: none !important;
+}
+.loop li {
+  position: relative;
+  margin: 0 !important;
+  padding: 1.4rem 1.2rem 0 0;
+  border-top: 2px solid var(--line-strong);
+  font-size: 15px;
+  line-height: 1.55;
+}
+.loop li::before {
+  content: "";
+  position: absolute;
+  top: -7px;
+  left: 0;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--tone);
+  box-shadow: 0 0 0 4px var(--canvas);
+}
+.loop li a {
+  display: block;
+  margin-bottom: 0.2rem;
+  font-weight: 650;
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 0.75rem;
+  margin-top: 1.25rem;
+}
+.cards a {
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  transition: border-color 0.15s;
+}
+.cards a:hover {
+  border-color: var(--signal);
+}
+.cards b {
+  display: block;
+  font-weight: 650;
+  color: var(--fg);
+}
+.cards span {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 14.5px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+}
+
+@media (max-width: 720px) {
+  .loop {
+    grid-template-columns: 1fr;
+  }
+  .loop li {
+    padding: 0 0 1.4rem 1.6rem;
+    border-top: 0;
+    border-left: 2px solid var(--line-strong);
+  }
+  .loop li::before {
+    top: 5px;
+    left: -7px;
+  }
 }

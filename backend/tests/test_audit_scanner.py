@@ -17,7 +17,9 @@ import test_audit_runs_api as runs_api
 import test_audit_service as base
 import test_mcp_server as mcp_tests
 from pydantic import ValidationError
+from sqlalchemy.orm import Session
 from test_audit_service import JUDGE, PROJECT, _audit, _rollouts, _run_to_end
+from test_eval_cost import PRICE_CASES
 
 from tracely.auth import tokens
 from tracely.domain.audit import judge as audit_judge
@@ -381,6 +383,40 @@ def test_a_worker_that_cannot_price_the_model_does_not_spend(db, world, finished
     db.expire_all()
     scan = db.get(models.AuditScan, scan.id)
     assert scan.status == "FAILED" and "no price" in scan.error and judge.prompts == []
+
+
+@pytest.mark.parametrize("pricing,priced", PRICE_CASES)
+def test_a_scan_starts_only_when_both_prices_of_its_model_are_known(
+    db: Session, world: base.World, finished_run: tuple[str, FakeScanJudge],
+    monkeypatch: pytest.MonkeyPatch, pricing: dict[str, str], priced: bool,
+) -> None:
+    run_id, _judge = finished_run
+    base._price_from_catalog(monkeypatch, {JUDGE: pricing})
+    svc = AuditScanService(db)
+    if priced:
+        assert svc.start(PROJECT, run_id, _question(), None, 1.0).model == JUDGE
+    else:
+        with pytest.raises(AuditError, match=f"no known price for {JUDGE}, so"):
+            svc.start(PROJECT, run_id, _question(), None, 1.0)
+
+
+@pytest.mark.parametrize("pricing,priced", PRICE_CASES)
+def test_a_worker_scans_only_when_it_knows_both_prices_of_the_model(
+    db: Session, world: base.World, finished_run: tuple[str, FakeScanJudge],
+    monkeypatch: pytest.MonkeyPatch, pricing: dict[str, str], priced: bool,
+) -> None:
+    run_id, judge = finished_run
+    svc = AuditScanService(db)
+    scan = svc.start(PROJECT, run_id, _question(), None, 1.0)  # the API host priced it
+    base._price_from_catalog(monkeypatch, {JUDGE: pricing})
+    svc.run_task(scan.id, slice_s=1_000)
+    db.expire_all()
+    scan = db.get(models.AuditScan, scan.id)
+    if priced:
+        assert scan.status == "DONE" and len(judge.prompts) == 3
+    else:
+        assert scan.status == "FAILED" and f"no price for {JUDGE}," in scan.error
+        assert judge.prompts == []
 
 
 def test_the_budget_stops_the_scan_early(db, world, finished_run):

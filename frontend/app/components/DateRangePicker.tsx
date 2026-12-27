@@ -1,5 +1,6 @@
 "use client";
 
+import { PRESETS } from "../lib/tracesView";
 import clsx from "clsx";
 import { useEffect, useRef, useState } from "react";
 
@@ -7,6 +8,8 @@ import { useEffect, useRef, useState } from "react";
 // range applies it as [start-of-day .. end-of-day] in the user's local zone; onApply receives ISO-8601
 // (UTC) strings, or (null, null) when cleared. Replaces the native datetime-local inputs.
 type Props = {
+  preset: string;
+  onPreset: (preset: (typeof PRESETS)[number]) => void;
   from: string | null; // ISO-8601 (UTC) or null
   to: string | null; // ISO-8601 (UTC) or null
   disabled?: boolean;
@@ -47,7 +50,7 @@ const fmtShort = (iso: string) =>
 const fmtLong = (iso: string) =>
   new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 
-export function DateRangePicker({ from, to, disabled, onApply }: Props) {
+export function DateRangePicker({ from, to, preset, onPreset, disabled, onApply }: Props) {
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<{ year: number; month: number }>({ year: 2000, month: 0 });
   const [start, setStart] = useState<Date | null>(null);
@@ -55,8 +58,8 @@ export function DateRangePicker({ from, to, disabled, onApply }: Props) {
   const [hover, setHover] = useState<Date | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  const active = Boolean(from && to);
-  const label = active ? `${fmtShort(from!)} – ${fmtLong(to!)}` : "Custom range";
+  const label = PRESETS.find((p) => p.key === preset)?.label ??
+    (from && to ? `${fmtShort(from)} – ${fmtLong(to)}` : from ? `From ${fmtShort(from)}` : to ? `Until ${fmtShort(to)}` : "Custom range");
 
   function openPicker() {
     if (disabled) return;
@@ -77,7 +80,10 @@ export function DateRangePicker({ from, to, disabled, onApply }: Props) {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        setOpen(false);
+        rootRef.current?.querySelector("button")?.focus();
+      }
     };
     document.addEventListener("mousedown", onDoc);
     document.addEventListener("keydown", onKey);
@@ -156,6 +162,7 @@ export function DateRangePicker({ from, to, disabled, onApply }: Props) {
               >
                 <button
                   type="button"
+                  aria-label={fmtLong(day.toISOString())}
                   onClick={() => pick(day)}
                   onMouseEnter={() => setHover(day)}
                   className={clsx(
@@ -181,24 +188,35 @@ export function DateRangePicker({ from, to, disabled, onApply }: Props) {
   const next = new Date(anchor.year, anchor.month + 1, 1);
 
   return (
-    <div ref={rootRef} className="relative">
+    <div ref={rootRef} className="relative ml-auto sm:ml-0">
       <button
         type="button"
-        onClick={openPicker}
+        aria-expanded={open}
+        aria-label={`Date range: ${label}`}
+        onClick={() => open ? setOpen(false) : openPicker()}
         disabled={disabled}
         className={clsx(
-          "flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition-colors disabled:opacity-50",
-          active
+          "flex h-9 max-w-[calc(100vw-10rem)] items-center gap-2 rounded-lg border px-3 text-[13px] font-medium transition-colors disabled:opacity-50",
+          preset !== "all"
             ? "border-signal/50 bg-signal/15 text-signal"
-            : "border-line bg-ink-800 text-fg-muted hover:text-fg",
+            : "border-line-bright bg-ink-800 text-fg-muted hover:text-fg",
         )}
       >
         <CalendarIcon />
-        <span>{label}</span>
+        <span className="truncate" suppressHydrationWarning>{label}</span>
       </button>
 
       {open && (
-        <div className="absolute left-0 top-full z-50 mt-2 rounded-xl border border-line bg-ink-800 p-3 shadow-panel">
+        <div className="absolute right-0 top-full z-10 mt-2 max-h-[65dvh] overflow-y-auto rounded-xl border border-line-bright bg-ink-800 p-3 shadow-panel">
+          <div role="group" aria-label="Quick ranges" className="mb-3 flex gap-1 border-b border-line pb-3">
+            {PRESETS.map((p) => (
+              <button key={p.key} type="button" aria-pressed={preset === p.key}
+                onClick={() => { setOpen(false); onPreset(p); }}
+                className="flex-1 whitespace-nowrap rounded-md px-2 py-1.5 text-xs text-fg-muted transition-colors hover:bg-ink-700 aria-pressed:bg-signal/10 aria-pressed:text-signal">
+                {p.label}
+              </button>
+            ))}
+          </div>
           <div className="flex items-start gap-4">
             <div>
               <div className="mb-1.5 flex items-center justify-between">
@@ -213,11 +231,14 @@ export function DateRangePicker({ from, to, disabled, onApply }: Props) {
                 <span className="font-display text-[13px] text-fg">
                   {MONTHS[anchor.month]} {anchor.year}
                 </span>
-                <span className="h-6 w-6" />
+                <button type="button" onClick={() => shift(1)} aria-label="Next month"
+                  className="flex h-6 w-6 items-center justify-center rounded-lg text-fg-muted hover:bg-ink-700 lg:invisible">
+                  <Chevron dir="right" />
+                </button>
               </div>
               {renderMonth(anchor.year, anchor.month)}
             </div>
-            <div>
+            <div className="hidden lg:block">
               <div className="mb-1.5 flex items-center justify-between">
                 <span className="h-6 w-6" />
                 <span className="font-display text-[13px] text-fg">
@@ -240,7 +261,7 @@ export function DateRangePicker({ from, to, disabled, onApply }: Props) {
             <span className="text-[11px] text-fg-faint">
               {start
                 ? `${fmtShort(start.toISOString())} ${end ? `– ${fmtShort(end.toISOString())}` : "– …"}`
-                : "Pick a start and end day"}
+                : "Custom range · pick two days"}
             </span>
             <button
               type="button"

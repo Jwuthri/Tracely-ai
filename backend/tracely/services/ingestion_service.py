@@ -9,6 +9,7 @@ with a long-lived service object — it's one fire-and-forget action).
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from collections import defaultdict
 
@@ -28,7 +29,7 @@ from tracely.otel import decode_request, events_from_request
 log = structlog.get_logger()
 
 
-def ingest_otlp(project_id: str, content_type: str, raw: bytes) -> str:
+def ingest_otlp(project_id: str, content_type: str, raw: bytes, live: bool) -> str:
     """Blob-first ingestion entry: upload the raw OTLP body to S3, then enqueue the worker.
 
     Mirrors Langfuse `processEventBatch`: nothing is queued unless the blob is durable.
@@ -41,11 +42,20 @@ def ingest_otlp(project_id: str, content_type: str, raw: bytes) -> str:
     batch_id = uuid.uuid4().hex
     key = blobstore.event_blob_key(project_id, batch_id, content_type)
     blobstore.put_blob(key, raw, content_type or "application/x-protobuf")
+    enqueued_at = time.time()
     ingest_otlp_blob.delay(project_id, key, content_type or "")
-    # "Spans were accepted" is half of the deployment's most important signal: accepted spans +
-    # a stale ClickHouse = the worker is dead while every client still sees 202s.
-    stamp(LAST_ACCEPT_KEY)
+    if live:
+        stamp(LAST_ACCEPT_KEY, enqueued_at)
     return batch_id
+
+
+def _sample_ids(events: list[dict]) -> set[str]:
+    from tracely.services import milestones
+
+    return {
+        e["trace_id"] for e in events
+        if e.get("scope_name") == "tracely.simulation" or milestones.is_sample([e])
+    }
 
 
 class IngestionService:
@@ -60,13 +70,13 @@ class IngestionService:
 
         # agent-less traces -> fallback agent (inherits within a trace)
         self._attribute_default_agent(events)
-        self._attach_costs(events)
-        self._resolve_registry_ids(project_id, events)
+        rates = self._resolve_registry_ids(project_id, events)
+        self._attach_costs(events, rates)
         # user-declared agent catalog (SDK `tracely.agents`) -> Postgres, stripped from ClickHouse
         self._extract_agent_definitions(project_id, events)
         self._fill_agents_workflow_root(project_id, events)
 
-        spans.insert_events(events)
+        written = spans.insert_events(events)
 
         trace_ids = sorted({ev.get("trace_id") for ev in events if ev.get("trace_id")})
         # Recordings of Tracely's own work (an evaluation, a scenario run) are reported separately
@@ -78,8 +88,15 @@ class IngestionService:
         })
         log.info("ingested", project_id=project_id, key=key, events=len(events))
         real = [ev for ev in events if ev.get("trace_id") and not ev.get("internal_kind")]
-        if real:
-            self._milestone_first_trace(project_id, real)
+        if real and written:
+            from tracely.services.selfcheck_service import LAST_WRITE_KEY, stamp
+
+            # Record the server time only after a successful insert. Exporters
+            # can be clock-skewed or backfill days of spans in one request.
+            samples = _sample_ids(real)
+            if any(e.get("span_id") and e["trace_id"] not in samples for e in real):
+                stamp(LAST_WRITE_KEY)
+            self._milestone_first_trace(project_id, real, samples)
         return {
             "events": len(events),
             "trace_ids": list(trace_ids),
@@ -133,32 +150,39 @@ class IngestionService:
                 root.setdefault("metadata", {})["tracely.io_source"] = "derived:openai-agents"
 
     @staticmethod
-    def _milestone_first_trace(project_id: str, events: list[dict]) -> None:
+    def _milestone_first_trace(
+        project_id: str, events: list[dict], samples: set[str] | None = None
+    ) -> None:
         """`first_trace_received` — from a confirmed span-store insert, not from a request."""
         try:
             from tracely.infrastructure.db.engine import SyncSessionLocal
             from tracely.services import milestones
 
+            # One OTLP batch can carry several traces. A sample tag on any span marks
+            # its whole trace, but must not hide a separate live trace in the same batch.
+            if samples is None:
+                samples = _sample_ids(events)
+            first = next((e for e in events if e["trace_id"] not in samples), events[0])
             with SyncSessionLocal() as s:
                 milestones.record(
                     s, project_id, "first_trace_received",
-                    sample=milestones.is_sample(events), integration=milestones.integration_of(events),
+                    sample=first["trace_id"] in samples, integration=milestones.integration_of([first]),
+                    meta={"trace_id": first["trace_id"]},
                 )
         except Exception as exc:  # noqa: BLE001
             log.warning("milestone_first_trace_failed", error=str(exc))
 
     @staticmethod
-    def _attach_costs(events: list[dict]) -> None:
+    def _attach_costs(events: list[dict], rates: dict | None = None) -> None:
         """Derive each span's `cost_details` from its model + token counts.
 
-        Providers don't put a price on the wire, so this is the only way the money column exists.
+        Keep explicit per-call prices, including zero. Estimate only missing amounts.
         Doing it at ingest (rather than in the reader) is what lets ClickHouse aggregate spend per
         day, per agent and per gate — those all read `arraySum(mapValues(cost_details))`, which
         was summing an always-empty map to a hard zero.
 
-        Rates come from OpenRouter's published catalog (refreshed hourly, warmed at startup) —
-        we don't maintain a price list. Unknown models get no cost rather than 0.0, so "not
-        priced" stays distinguishable from "free".
+        Fall back to the workspace's per-model rate when the catalog lacks pricing.
+        A missing rate leaves the call unpriced. Previously ingested calls stay unchanged.
 
         Lives here rather than in `otel/span_mapper` on purpose: the mapper is a serialization
         rule over the wire format, and pricing is a policy that changes on its own schedule.
@@ -173,8 +197,17 @@ class IngestionService:
                     "read": int(md.get(CACHE_READ_KEY) or 0),
                     "write": int(md.get(CACHE_WRITE_KEY) or 0),
                 }
+                rate = resolve_rate(model)
+                fallback = (rates or {}).get(model)
+                if fallback and not (rate and any(rate)):
+                    # Never override a reported amount or known catalog price. No cache
+                    # discount is assumed for a private model. Keep Decimal(18,12) safe.
+                    custom = cost_details((fallback["input"], fallback["output"]), ev["usage_details"])
+                    if custom and all(0 <= v < 1_000_000 for v in custom.values()):
+                        ev["cost_details"] = custom
+                    continue
                 ev["cost_details"] = cost_details(
-                    resolve_rate(model),
+                    rate,
                     ev.get("usage_details"),
                     cache,
                     resolve_cache_rate(model) if any(cache.values()) else None,
@@ -262,10 +295,15 @@ class IngestionService:
             log.warning("conversation_agents_upsert_failed", project_id=project_id, error=str(exc))
 
     @staticmethod
-    def _resolve_registry_ids(project_id: str, events: list[dict]) -> None:
+    def _resolve_registry_ids(project_id: str, events: list[dict]) -> dict:
         """Resolve `agent_slug` → registry UUID (and `agent_version_ref` → UUID), then strip
         helper keys so they don't get written to ClickHouse."""
         with SyncSessionLocal() as session:
+            rates = {}
+            if any(e.get("usage_details") and not e.get("cost_details") for e in events):
+                project = repositories.project_get(session, project_id)
+                if project:
+                    rates = project.model_rates or {}
             slug_to_id: dict[str, str] = {}
             for ev in events:
                 slug = ev.pop("agent_slug", "")
@@ -279,6 +317,7 @@ class IngestionService:
                         ev["agent_version_id"] = registry.upsert_agent_version(
                             session, slug_to_id[slug], ver
                         )
+            return rates
 
 
 def _stored_generations(project_id: str, trace_id: str) -> list[tuple]:

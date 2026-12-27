@@ -76,6 +76,7 @@ export function fmtContext(tokens: number | null | undefined): string {
 }
 
 export type EvaluatorDef = {
+  revision?: number;
   id: string;
   name: string;
   description: string;
@@ -214,7 +215,8 @@ export async function createEvaluator(draft: EvaluatorDraft & { enabled?: boolea
 
 export async function updateEvaluator(
   id: string,
-  patch: Partial<Pick<EvaluatorDef, "name" | "description" | "level" | "enabled" | "config">>,
+  patch: Partial<Pick<EvaluatorDef, "name" | "description" | "level" | "enabled" | "config">>
+    & { expected_revision?: number; restore_revision?: number },
 ): Promise<EvaluatorDef> {
   return jsonOrThrow(await fetch(`/api/evaluators/${encodeURIComponent(id)}`, {
     method: "PATCH",

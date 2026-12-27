@@ -22,7 +22,7 @@ export default function RegisterPage() {
       body: JSON.stringify({ email, password, workspace_name: workspace || "Tracely" }),
     });
     if (r.ok) {
-      router.push("/dashboard");
+      router.push("/setup");
       router.refresh();
     } else {
       const d = await r.json().catch(() => ({}));

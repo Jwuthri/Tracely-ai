@@ -1,65 +1,95 @@
 ---
-description: "Tracely evaluators: the structural checks and LLM-judge rubrics that grade every new run. Create, edit, switch off and delete them in one list, and turn any of them into an alert in one click."
+title: Evaluators
+description: "Create, edit and switch off the checks and LLM judges that decide what counts as a failure."
 ---
 
 import { Callout } from "nextra/components";
 
 # Evaluators
 
-**Failures → Evaluators.** Every check that grades your agent, in one list.
+Every check that grades your agent, in one list. New traces are scored by each enabled evaluator a few seconds after they arrive.
 
-<img className="screenshot" src="/screenshots/evaluators.png" alt="The Evaluators list: each evaluator with its kind, level, on/off toggle, Alert on fail, Edit and delete" />
+![The Evaluators page](/screenshots/evaluators.png)
 
-An evaluator is a **column** on the [Traces table](/product/traces#evaluator-columns--the-grades): every
-new trace is scored by every enabled evaluator a few seconds after ingest. This page is the same set
-of columns, managed without opening a grid first.
+## What a failure does
 
-## What a verdict does
+A run fails when any evaluator that isn't **advisory** scores it `FAIL`. Failing runs count toward the [failure rate](/product/trends), are grouped into [issues](/product/clusters), can become [regression cases](/product/cases) and can trigger [alerts](/product/alerts).
 
-A run **fails** iff some **non-advisory** evaluator scored it `FAIL`. That one rule drives everything
-downstream:
+Mark an evaluator advisory while you're still tuning it. You'll see its scores without failing anything.
 
-- the red/green badge on the Traces table and the dashboard,
-- [failure clustering](/product/clusters) — only failed runs are clustered into issues,
-- [regression cases](/product/cases), which are promoted from those failures and replayed by the
-  [CI gate](/product/gates),
-- the *Conversation failed* and *FAIL rate* triggers in [Alerts](/product/alerts).
+## Manage evaluators
 
-Mark an evaluator **advisory** to keep its score visible without letting it fail a run.
+- **New evaluator** opens the [editor](/product/traces#add-column). Start from the library, write your own, or describe what you want to catch.
+- Select a name to edit it. Changes apply to new traces. To grade older ones, run the column from the Traces table.
+- The toggle stops an evaluator without losing its past scores.
+- Deleting one removes its column, and needs a signed-in user rather than an ingest key.
 
-## Kinds and levels
+[Evaluations](/evaluations) covers how to choose a level, a model and a prompt.
 
-| Kind | How it grades | Cost |
-|---|---|---|
-| **Check** (structural) | Deterministic, computed from the spans: run outcome, tool success, tool consistency, latency budget, required tools. | Free |
-| **LLM judge** | A rubric graded by a model on the workspace's own OpenRouter key ([Settings → API keys](/product/settings#api-keys)). | Your tokens; capped by **sampling** |
+## Compare and restore versions
 
-The level says what one score is about: **Conversation** (the whole thread), **Message** (one
-request/answer) or **Step** (each tool call, generation or hand-off inside a message).
+Open a saved evaluator and expand **Version history**. Each saved change creates a version, including toggling the evaluator on or off. Existing evaluators start at v1. To see which version produced a new grade, open the score details in **Traces**. Older grades may have no version.
 
-## Managing evaluators
+1. Choose two versions to see the settings that changed, including the prompt, model and threshold.
+2. Choose **Preview & estimate** for a shared sample of recent traces or conversations. Check the combined estimate, then select **Run both versions** to grade that sample twice. The comparison uses saved settings and leaves recorded scores alone. Both versions must use batch mode at the same level and select the same steps. AI comparisons require known model prices.
+3. To return to earlier settings, select the version under **From**, click **Restore**, then confirm. This creates a new version and discards unsaved edits. If someone else changed the evaluator, reload and review their edits first.
 
-- **+ New evaluator** opens the editor: start from the template library, write the rubric yourself, or
-  describe the metric and let the model draft it. Every field is documented under
-  [Add Column](/product/traces#add-column) — it is the same editor.
-- **Edit** (or click the name) reopens it with the current configuration.
-- The **toggle** stops an evaluator from grading new runs without deleting it or its past scores.
-- **✕** deletes it; its column disappears from the Traces table. Deleting needs a signed-in account —
-  an ingest key can send and read traces but never remove what people built.
-
-<Callout type="info">
-  Changing an evaluator grades **new** runs only. To re-score history, re-run the column from its
-  header on the Traces table.
+<Callout type="warning">
+  Restoring a different evaluation level removes the column’s existing scores. Run the column again to grade older traces at the restored level. Deleting an evaluator also removes its version history.
 </Callout>
+
+## Test a draft in the playground
+
+Open an evaluator or start a new one, then expand **Playground** near the save button. For JSON, define the output fields first.
+
+1. Choose one, three or five recent traces. **Preview & estimate** shows the sample and any recorded scores. This step makes no grading calls.
+2. Review the sample links, model and estimated cost. **Run draft** grades only this sample. AI grades use your workspace’s OpenRouter key. Structural checks are free.
+3. Compare **Recorded** and **Draft** and expand **Reasons**. A **New failure** means the old verdict was PASS and the draft says FAIL. A false positive requires a conflicting PASS from [your calibration labels](/product/calibration). A dash means no matching grade.
+4. Revise the draft and estimate again. Save separately when ready. Playground results never replace scores, trigger alerts or affect gates.
+
+The sample spans the workspace, regardless of automatic targeting or sampling. Conversation judges see distinct threads, and step judges use the first eligible step per trace. Prerequisites use recorded scores. Sequential judges require a full ordered run and are unavailable in the playground.
+
+The estimate assumes four bytes per input token and 256 output tokens for a text model. A decision model has no generated text. Unknown pricing is shown explicitly. The playground rejects estimates over $1 and individual inputs estimated above 32,000 tokens. Actual charges can vary with tokenization, retries, output length and fallback models. Preview spend is separate from recorded online grades.
+
+## Shared Jev requests
+
+Tracely automatically sends compatible TypeSafe Jev questions together. For example, three
+message columns that read the same request and answer can share one call. Each column
+keeps its own labels, threshold, score and verdict.
+
+Columns must use the same model and level, grade the same item, and send identical text.
+This also works for advanced templates that resolve to the same text. Sequential columns
+run separately. A dependent column waits for its prerequisites and only runs if its
+conditions pass.
+
+Open a score cell to inspect its prompt. The evaluation recording lists the columns on
+one shared call. The provider reports usage for that call as a whole. Per-column token
+counts are estimates that divide the shared input equally and weight each column's
+questions by their size. Their totals add up to the reported tokens.
+
+Tracely splits large requests. If Jev rejects a combined request for size, each column
+gets its usual fallback or skip handling on an individual attempt. If the response is
+incomplete, only the affected columns retry. An outage or rate limit won't trigger a
+separate retry for every column.
+
+Self-hosted teams can check the `jev_batch` log event for elapsed milliseconds, grades per
+second, individual retries and requests saved. Savings compare logical requests with one
+per column, excluding HTTP retries. The shared call's cost appears when the provider
+reports it alongside token usage.
 
 ## Alert on fail
 
-**Alert on fail** opens a new [alert](/product/alerts) already wired up: trigger *Conversation failed*,
-scoped to this evaluator, with a Slack step. Paste a Slack webhook URL (or swap the step for email or a
-webhook) and save. Use it for the evaluators you would want to hear about at 3 a.m. — a PII or policy
-judge, a tool-choice check — and leave the rest to the dashboard.
+**Alert on fail** opens a new [alert](/product/alerts) that fires when this evaluator fails a conversation. Add a Slack URL, an email address or a webhook, then save. Keep it for the evaluators you'd want to be interrupted for.
 
-## Trusting a judge
+## Good first evaluators
 
-Before an LLM judge blocks merges, check it against yourself on [Judge calibration](/product/calibration):
-grade a sample blind and see how often the judge agrees, and whether it misses failures or over-flags.
+| You want to catch | Use |
+|---|---|
+| Errors, failed tools, tools that were requested and never ran | The structural checks. They're on by default and free. |
+| Answers that ignore the request | A message-level question from the library |
+| Conversations that never reach the goal | A conversation-level question |
+| Wrong tool arguments | A step-level judge that reads `@CURRENT_STEP.tool_call` |
+
+<Callout type="info">
+  Before a judge can block a merge, compare it with your own judgement in [Judge calibration](/product/calibration).
+</Callout>

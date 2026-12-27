@@ -1,7 +1,8 @@
+import { ReleaseReadiness } from "@/app/components/ReleaseReadiness";
 import { DocLink } from "@/app/components/DocLink";
 import {
   getAgents,
-  getCases,
+  getGateCases,
   getGates,
   getScenarios,
   PAGE_SIZE,
@@ -14,13 +15,10 @@ import { RunGateButton } from "@/app/components/RunGateButton";
 import { TimeAgo } from "@/app/components/TimeAgo";
 import { IconChevron } from "@/app/components/icons";
 
-/** How many cases the launcher's picker lists per project before it starts saying "+N more". */
-const PICKER_CASES = 200;
-
 function gateVariant(s: string): "ok" | "fail" | "warn" | "info" | "neutral" {
   if (s === "PASS") return "ok";
   if (s === "FAIL") return "fail";
-  if (s === "NO_COVERAGE" || s === "INCOMPLETE") return "warn"; // blocking non-pass, not green
+  if (s === "NO_COVERAGE" || s === "INCOMPLETE" || s === "INCONCLUSIVE") return "warn"; // blocking non-pass, not green
   if (s === "RUNNING") return "info";
   return "neutral";
 }
@@ -44,20 +42,11 @@ export default async function GatesPage({
   const [{ items: gates, total }, agents, cases, scenarios] = await Promise.all([
     getGates(PAGE_SIZE, (page - 1) * PAGE_SIZE),
     getAgents(),
-    // Enough to fill the launcher's picker without shipping a case table that only grows. Past
-    // this the picker says so, and "everything ticked" still runs the whole suite server-side.
-    getCases(PICKER_CASES),
+    getGateCases(),
     getScenarios(),
   ]);
-  // Default the launcher to an agent that can actually gate something — an agent with no promoted
-  // cases only ever returns NO_COVERAGE. (The picker itself lists agents A–Z.) Counts come from the server's GROUP BY, not from tallying the
-  // case list, which is now one page.
-  const caseCounts = cases.by_agent;
-  // Only what the picker renders — an EvaluationCase carries assertions and a reference
-  // trajectory, none of which belong in a client component's props.
-  const pickable = cases.items
-    .filter((c) => c.status === "PROMOTED")
-    .map((c) => ({ id: c.id, agent_id: c.agent_id, title: c.title }));
+  const caseCounts: Record<string, number> = {};
+  for (const c of cases) caseCounts[c.agent_id] = (caseCounts[c.agent_id] ?? 0) + 1;
   const runnableScenarios = scenarios
     .filter((s) => s.enabled)
     .map((s) => ({ id: s.id, agent_id: s.agent_id, title: s.title, kind: s.kind }));
@@ -76,13 +65,19 @@ export default async function GatesPage({
         <RunGateButton
           agents={ranked}
           caseCounts={caseCounts}
-          cases={pickable}
+          cases={cases}
           scenarios={runnableScenarios}
         />
       </header>
 
+      <ReleaseReadiness
+        key={JSON.stringify([agents.map(a => a.id), gates[0]?.id, gates[0]?.status])}
+        agents={agents.map(({id, slug}) => ({id, slug}))}
+        gates={gates.map(({agent, git_ref}) => ({agent, git_ref}))}
+      />
+
       <div className="reveal card overflow-hidden" style={{ animationDelay: "80ms" }}>
-        <div className="grid grid-cols-[92px_1fr_150px_120px_28px] items-center gap-3 border-b border-line bg-ink-900/50 px-4 py-2.5 font-mono text-[10.5px] uppercase tracking-wider text-fg-faint">
+        <div className="grid grid-cols-[122px_1fr_150px_120px_28px] items-center gap-3 border-b border-line bg-ink-900/50 px-4 py-2.5 font-mono text-[10.5px] uppercase tracking-wider text-fg-faint">
           <span>Result</span>
           <span>Agent / ref</span>
           <span>Cases</span>
@@ -99,7 +94,7 @@ export default async function GatesPage({
             <RowLink
               key={g.id}
               href={`/gates/${g.id}`}
-              className="group grid grid-cols-[92px_1fr_150px_120px_28px] items-center gap-3 border-b border-line/50 px-4 py-3 transition-colors last:border-0 hover:bg-hilite/[0.025]"
+              className="group grid grid-cols-[122px_1fr_150px_120px_28px] items-center gap-3 border-b border-line/50 px-4 py-3 transition-colors last:border-0 hover:bg-hilite/[0.025]"
             >
               <Badge variant={gateVariant(g.status)} dot>
                 {g.status}

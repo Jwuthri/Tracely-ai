@@ -2,21 +2,27 @@ import { getCaseForTrace, getTrace, type ConvNode, type FullTurn } from "@/app/l
 import { convUsage, fmtUsd } from "@/app/lib/usage";
 import { PromoteButton } from "@/app/components/PromoteButton";
 import { DeleteCaseButton } from "@/app/components/DeleteCaseButton";
+import { DigitalTwin } from "@/app/components/DigitalTwin";
 import { SingleTraceView } from "@/app/components/SingleTraceView";
+import { gradeLabels } from "@/app/lib/tracesView";
+import { CompareTraces, compareUrl } from "./CompareTraces";
 import { CopyId } from "@/app/components/CopyId";
 import { Badge } from "@/app/components/ui";
 import { IconArrowLeft } from "@/app/components/icons";
 
 export default async function TracePage({ params, searchParams }: {
   params: Promise<{ traceId: string }>;
-  searchParams: Promise<{ view?: string }>;
+  searchParams: Promise<{ view?: string; compare?: string }>;
 }) {
   const { traceId } = await params;
-  const { view } = await searchParams;
-  const [{ spans, scores, eval_verdict, thread_id }, promotedCase] = await Promise.all([
+  const { view, compare } = await searchParams;
+  const [data, promotedCase] = await Promise.all([
     getTrace(traceId),
-    getCaseForTrace(traceId),
+    compare === undefined ? getCaseForTrace(traceId) : null,
   ]);
+  const { spans, scores, eval_verdict, thread_id, grade = "UNGRADED" } = data;
+  if (!spans.length) return <p role="status">This trace isn’t available in this workspace.</p>;
+  if (typeof compare === "string") return <CompareTraces left={data} target={compare} />;
   const hasError = spans.some((s) => s.level === "ERROR");
   const failing = hasError || eval_verdict === "FAIL";
   const root = spans.find((s) => s.parent_span_id === "") ?? spans[0];
@@ -84,13 +90,12 @@ export default async function TracePage({ params, searchParams }: {
         </a>
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <div className="flex items-center gap-3">
-              <h1 className="font-display text-[24px] font-extrabold tracking-tight">{root?.name ?? "trace"}</h1>
-              {failing ? (
-                <Badge variant="fail" dot>{hasError ? "error" : "failing"}</Badge>
-              ) : (
-                <Badge variant="ok" dot>ok</Badge>
-              )}
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="font-display [overflow-wrap:anywhere] text-[24px] font-extrabold tracking-tight">{root?.name ?? "trace"}</h1>
+              {hasError && <Badge variant="fail" dot>Execution error</Badge>}
+              <Badge variant={grade === "PASS" ? "ok" : grade === "FAIL" ? "fail" : grade === "ERROR" ? "warn" : "neutral"} dot>
+                {gradeLabels[grade]}
+              </Badge>
             </div>
             <div className="mt-2.5 flex flex-wrap items-center gap-3 font-mono text-[11.5px] text-fg-faint">
               <CopyId value={traceId} label="trace id" />
@@ -103,7 +108,7 @@ export default async function TracePage({ params, searchParams }: {
               {usage.cost ? <span className="text-warn/90">{fmtUsd(usage.cost)}</span> : null}
             </div>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             {/* Watch this run act itself out. `thread_spans_full` accepts a TRACE id as well as a
                 conversation id, so a one-turn run replays fine — but prefer the thread when the
                 run belongs to a conversation, so the replay covers every turn. */}
@@ -119,6 +124,7 @@ export default async function TracePage({ params, searchParams }: {
             <a href={`/sessions/${encodeURIComponent(thread_id || traceId)}/fleet`} className="btn-ghost">
               ⌂ Fleet
             </a>
+            <a href={compareUrl(traceId, "")} className="btn-ghost">Compare</a>
             {promotedCase ? (
               <>
                 <a href={`/cases/${promotedCase.id}`} className="btn-ghost">
@@ -138,7 +144,8 @@ export default async function TracePage({ params, searchParams }: {
         </div>
       </header>
 
-      <SingleTraceView conv={conv} spans={spans} verdict={eval_verdict} urlView={view} />
+      <DigitalTwin key={traceId} traceId={traceId} grade={gradeLabels[grade]} />
+      <SingleTraceView conv={conv} spans={spans} verdict={grade === "UNGRADED" ? null : grade} urlView={view} />
     </div>
   );
 }

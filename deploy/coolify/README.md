@@ -46,6 +46,7 @@ The script wires everything together:
 - **Secrets:** it generates the database passwords, `SESSION_SECRET` and `SECRETS_ENCRYPTION_KEY`.
 - **Settings:** it sets every environment variable, including the `NEXT_PUBLIC_*` values the frontend needs at build time.
 - **Watch paths:** each app only redeploys when its own files change.
+- **Commit:** it makes the source commit available during the backend and worker builds (Advanced → Build → Source commit availability), so every audit run records the commit it ran on.
 - **Deploy:** it starts the first deploy.
 
 Re-running it is safe: existing resources are reused by name and their secrets are kept.
@@ -74,6 +75,7 @@ Project → **+ New** → *Git Repository (with GitHub App)* → this repo, then
 - Build pack: **Docker Compose**
 - Docker Compose file: `/docker-compose.coolify.yml`. Type the path, because the picker only lists `docker-compose.yml`.
 - Skip the `.env.example` import. It holds local dev values.
+- Advanced → Build → Source commit availability: **Available during build**, so every audit run records the commit it ran on.
 
 Coolify generates every secret on first save (the `SERVICE_PASSWORD_*` and `SERVICE_USER_*` variables).
 

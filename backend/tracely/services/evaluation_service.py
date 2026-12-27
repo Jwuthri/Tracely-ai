@@ -22,13 +22,15 @@ clustering, NOT the embedding rebuild (that's on-demand via `FailureIntelService
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from typing import Callable
 
 import structlog
 
 from tracely.config import settings
 from tracely.domain import introspection
-from tracely.domain.evaluation.evaluators import EvalResult, RunContext, default_registry
+from tracely.domain.evaluation import decision
+from tracely.domain.evaluation.evaluators import EvalResult, RunContext, decision_batch, default_registry
 from tracely.domain.evaluation.evaluators.base import (
     CFG_CHAIN_PASS,
     CFG_DEPENDENCIES,
@@ -76,7 +78,7 @@ def level_name(level: str) -> str:
     return _LEVEL_NAME.get(str(level).upper(), str(level or "?").lower())
 
 
-def _spec_json(spec: dict) -> str:
+def _spec_json(spec: dict, previews: list[dict] | None = None) -> str:
     """What an evaluator column IS, as an object — the recording's input for that column.
 
     An object rather than the old `llm_judge · msg · basic` line for the sake of the checks that
@@ -91,6 +93,9 @@ def _spec_json(spec: dict) -> str:
         "level": level_name(spec.get("level", "")),
         "mode": _execution_mode(spec),
     }
+    if spec.get("revision"):
+        out["evaluator_id"] = spec["id"]
+        out["evaluator_revision"] = spec["revision"]
     if spec.get("kind") == "llm_judge":
         out["prompt"] = "advanced" if cfg.get("is_advanced") else "basic"
         out["output_type"] = str(cfg.get("output_type") or "score")
@@ -104,6 +109,8 @@ def _spec_json(spec: dict) -> str:
         out["advisory"] = True
     if cfg.get("depends_on"):
         out["depends_on"] = cfg["depends_on"]
+    if previews:
+        out["shared_decisions"] = previews
     return json.dumps(out, indent=2, ensure_ascii=False)
 
 
@@ -191,6 +198,23 @@ def _topo_sort(specs: list[dict]) -> list[dict]:
         log.warning("eval_dependency_cycle", evaluators=[s["score_name"] for s in specs])
         return specs
     return ordered
+
+
+def _waves(specs: list[dict]) -> Iterator[list[dict]]:
+    """The topological order is breadth-first. Finish a wave before consuming any of
+    its answers, preserving the original order even on the legacy cycle fallback."""
+    pending: list[dict] = []
+    names: set[str] = set()
+    for spec in specs:
+        deps = (spec.get("config") or {}).get("depends_on") or []
+        if names.intersection(deps):
+            yield pending
+            pending = []
+            names.clear()
+        pending.append(spec)
+        names.add(spec["score_name"])
+    if pending:
+        yield pending
 
 
 def _inject_dependencies(spec: dict, completed: dict[str, list[dict]]) -> dict:
@@ -806,7 +830,48 @@ class EvaluationService:
             # step runs and the newest verdict was whichever row you happened to open.
             stable=True,
         ) as rec:
-            for spec in specs:
+            for spec, new_results in self._dispatch_waves(specs, ctx, rec, completed):
+                # It ran unless it produced nothing BECAUSE it couldn't (an LLM judge with no
+                # OpenRouter key in this workspace).
+                if ran is not None and (
+                    new_results
+                    or not (spec.get("kind") == "llm_judge" and not provider.llm_enabled())
+                ):
+                    ran.append(spec["score_name"])
+                if rec:
+                    rec.label = spec["score_name"]
+                    # The verdict lands ON the evaluator's own span rather than in a child
+                    # "verdict" event — one row per evaluator, not two.
+                    rec.describe(output=_results_json(new_results) or _no_result_reason(spec))
+                # Capture the definition loaded for this run, even when a concurrent
+                # edit completed between dispatch and the score write.
+                if spec.get("revision"):
+                    for grade in new_results:
+                        grade.evaluator_id = spec["id"]
+                        grade.evaluator_revision = spec["revision"]
+                results.extend(new_results)
+                graded = [r for r in new_results if r.graded]  # "Not run"/"Skipped" isn't evidence
+                if graded:
+                    completed[spec["score_name"]] = [
+                        {
+                            "span_id": r.target_span_id,
+                            "payload": chain_payload(
+                                value=r.value, verdict=r.verdict,
+                                comment=r.comment, string_value=r.string_value,
+                            ),
+                        }
+                        for r in graded
+                    ]
+        return results
+
+    def _dispatch_waves(
+        self, specs: list[dict], ctx: RunContext, rec: introspection.Recording | None,
+        completed: dict[str, list[dict]],
+    ) -> Iterator[tuple[dict, list[EvalResult]]]:
+        """Each yield lets the caller publish grades into completed before the next wave."""
+        for pending in _waves(specs):
+            ready = []
+            for spec in pending:
                 spec = _inject_dependencies(spec, completed)
                 if rec:
                     # One span per evaluator, named for the column, describing WHICH kind at
@@ -820,33 +885,17 @@ class EvaluationService:
                         "kind": spec.get("kind", ""),
                     })
                 try:
-                    new_results = self.registry.dispatch(
-                        spec["kind"], spec["config"], spec["score_name"], spec["level"], ctx
-                    )
-                    # It ran unless it produced nothing BECAUSE it couldn't (an LLM judge with no
-                    # OpenRouter key in this workspace).
-                    if ran is not None and (
-                        new_results
-                        or not (spec.get("kind") == "llm_judge" and not provider.llm_enabled())
+                    config = spec["config"]
+                    if (
+                        self.registry is default_registry and len(pending) > 1
+                        and spec["kind"] == "llm_judge" and _execution_mode(spec) == "batch"
+                        and decision.is_decision_output((config or {}).get("output_type"))
                     ):
-                        ran.append(spec["score_name"])
-                    if rec:
-                        # The verdict lands ON the evaluator's own span rather than in a child
-                        # "verdict" event — one row per evaluator, not two.
-                        rec.describe(output=_results_json(new_results) or _no_result_reason(spec))
-                    results.extend(new_results)
-                    graded = [r for r in new_results if r.graded]  # "Not run"/"Skipped" isn't evidence
-                    if graded:
-                        completed[spec["score_name"]] = [
-                            {
-                                "span_id": r.target_span_id,
-                                "payload": chain_payload(
-                                    value=r.value, verdict=r.verdict,
-                                    comment=r.comment, string_value=r.string_value,
-                                ),
-                            }
-                            for r in graded
-                        ]
+                        config = {**config, decision_batch.DEFER: True}
+                    new_results = self.registry.dispatch(
+                        spec["kind"], config, spec["score_name"], spec["level"], ctx
+                    )
+                    ready.append((spec, new_results))
                 except Exception as exc:  # one bad evaluator must not sink the rest
                     if rec:
                         # As the output too, not only the span's error status: the status colours
@@ -858,7 +907,12 @@ class EvaluationService:
                     log.warning(
                         "evaluator_failed", evaluator=spec.get("score_name", "?"), error=str(exc)
                     )
-        return results
+            previews = decision_batch.resolve([results for _, results in ready])
+            for spec, results in ready:
+                if rec and (shared := previews.get(spec["score_name"])):
+                    rec.label = spec["score_name"]
+                    rec.describe(input=_spec_json(spec, shared))
+                yield spec, results
 
     @staticmethod
     def _emit(
@@ -871,6 +925,8 @@ class EvaluationService:
                 on_result({
                     "name": r.name,
                     "evaluation_level": r.level,
+                    "evaluator_revision": r.evaluator_revision,
+                    "evaluator_id": r.evaluator_id,
                     "observation_id": r.target_span_id or None,
                     "value": r.value,
                     "string_value": r.string_value,

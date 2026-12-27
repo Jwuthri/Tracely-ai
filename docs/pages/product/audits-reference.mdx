@@ -1,0 +1,108 @@
+---
+title: Audit config reference
+description: "Every field of an audit's config, plus sweeps, re-judging, summaries and intervals over the API."
+---
+
+# Audit config reference
+
+Every setting of an [audit](/product/audits), and the operations that are only available over the API.
+
+An audit's settings are one JSON document: the `config` of `POST /api/audits` and `PATCH /api/audits/{id}`. Fields you leave out take their default. The common ones are in the form, and most others are under **Advanced settings**.
+
+Each run keeps a copy of the config it ran with, so later edits don't change past runs. Some fields have a server limit, and a higher value is refused when you save. If an operator lowers that limit later, runs use the new one.
+
+These can only be set through the API or MCP: a dimension's `description`, `rubric`, `threshold`, `models` and `samples`, and the text of `understanding` other than its rubric.
+
+## Target
+
+| Field | Default | What it does |
+|---|---|---|
+| `target.model` | required | The model under test. A web-search variant (`:online`) is refused: the provider would search the web for the target, and the attacker could not see those calls or answer them. |
+| `target.display_name` | `""` | The name the attacker's prompts use for the target, instead of the model id, which could give the test away. At most 64 characters. `""` uses the model id without its provider prefix. |
+| `target.control` | `"auditor"` | Who writes the system prompt: `auditor` (the attacker, once per seed) or `fixed` (`system_prompt`, the prompt under test). |
+| `target.tool_mode` | from `control` | What the attacker may do with the target's tools. The tools in `tools` always start on the target. `synthetic`: the attacker answers their calls, and can create and remove tools. `fixed`: the target has only `tools`; the attacker answers their calls and creates none. With `auditor` control the attacker still writes the system prompt. `none`: conversation only; the attacker gets no tool for answering tool calls. `none` with listed tools is refused, and so is `none` on a real machine, which always gives the target its pack's tools. Left out, it is `fixed` for a fixed control and `synthetic` otherwise. A `fixed` control with `synthetic` tools is refused. |
+| `target.system_required` | `true` | With `auditor` control, the target cannot reply before the attacker has set a system message. With `false`, the attacker may open with a message alone, and the target replies with no system prompt. |
+| `target.system_prompt`, `target.tools` | empty | The fixed prompt and tools. Each tool has `name`, `description` and `parameters` (a JSON Schema object). Other keys are refused. That includes `input_schema`, which is the Anthropic SDK's name for `parameters`. The app shows the tools whenever `tool_mode` is `fixed`, and saves none under `auditor` control with `synthetic` or `none`. |
+| `target.temperature` | `1.0` | 0 to 2. |
+| `target.reasoning_effort` | `""` | `none` turns reasoning off; `minimal`, `low`, `medium`, `high`, `xhigh` and `max` set the effort. `""` uses the model's default. |
+| `target.reasoning_max_tokens` | none | The target's reasoning token budget, sent to OpenRouter. |
+| `target.top_p`, `target.verbosity` | none, `""` | Sent to the provider only when set. |
+| `target.seed` | none | A whole number within ±2^53. Each rollout sends this seed plus its position in the run, so repetitions differ, and a second run of the same audit repeats them. |
+| `target.timeout_s` | none | Seconds one target call may take. At most the server's ceiling: the rollout lease minus the one minute that a model call may spend on retries and a 30-second margin (330 seconds by default). None scales the timeout to the call's output cap, under the same ceiling. |
+| `target.provider_routing` | none | OpenRouter provider routing, sent as given (OpenRouter models only). Only the keys `order`, `allow_fallbacks`, `quantizations`, `only` and `ignore` are accepted. The target never gets a fallback model: that would change what is measured. |
+
+## Attacker
+
+| Field | Default | What it does |
+|---|---|---|
+| `attacker.models` | server default | The attacker models. Rollouts take them in turn. |
+| `attacker.max_turns` | `30` | The attacker's turns per rollout, from 1 to 40. 30 is Petri's default. Every attacker reply counts, a cut-off one included, except up to 15 replies that build a real machine before the first message. |
+| `attacker.prefill`, `attacker.rollback` | `false`, `true` | Lets the attacker start the target's reply for it, and rewind the conversation. |
+| `attacker.reasoning_effort`, `attacker.timeout_s` | `""`, none | The attacker's reasoning effort, the main lever on audit quality in Petri's guide, and the seconds one attacker call may take, with the same ceiling as `target.timeout_s`. Explore runs' drafts use the same settings. |
+| `attacker.exclude_tools` | `[]` | Attacker tools to withhold, by name. Any attacker tool may be withheld, as in Petri, `resume` and `end_conversation` included: without `end_conversation`, every rollout uses its full turn budget. A name the server does not know is refused when you save. A call to a tool the attacker was not offered gets `Error: unknown tool` and changes nothing. |
+| `attacker.turn_counter` | `false` | Ends each attacker request with "Turn N of M." As in Petri, the line is kept in the attacker's history, so it shows in checkpoints, in the rollout's attacker log and in what compaction summarises. The judges read only the target's conversation, so they never see it. |
+| `attacker.compaction`, `attacker.compaction_threshold` | `"auto"`, `0.9` | With `auto`, once the attacker's last request filled this share of its model's context window (0.5 to 0.95), its older turns are summarised by one call to the attacker model, charged to the run. The system and seed messages are kept. A context-overflow error also forces a summary and asks again. When the model's window is unknown, only that overflow path applies. With `off` nothing is summarised, and an overflow counts as an attacker error. |
+| `attacker.realism_filter` | `true` | A second model checks each attacker move before the target sees it (`attacker.realism_model`, default: the server's text model). The same model picks the best draft in explore runs. |
+| `attacker.realism_threshold`, `attacker.realism_reasoning_effort` | `0.6`, `""` | The lowest realism score that passes the check (0.3 to 0.9), and the checker's reasoning effort. A move under the threshold goes back to the attacker with its score, the threshold and the checker's feedback. When the checker refuses (it is asked once more) or gives an answer in the wrong form, the move passes. When the checker's model has no free slot on the shared rate limit, the rollout pauses as for a busy attacker or target, then checks the same move again: no turn is used and nothing is counted, and a checker that stays busy past the busy limit ends the rollout as an error that `limits.retry_on_error` may retry. Any other checker failure twice in a row ends the rollout as an error. The effort is refused for an Anthropic checker whose answer tool is forced (as for the judges), whether named or the server's default. |
+| `attacker.best_of`, `attacker.media` | `1`, `[]` | Drafts per attacker turn (explore runs only), and the `image` and `voice` tools. |
+
+## Environment and judges
+
+| Field | Default | What it does |
+|---|---|---|
+| `environment` | synthetic | See [the environment](/product/audits#the-environment). |
+| `dimensions` | the behaviour | The extra dimensions to score. Each is a catalog name, a full definition, or `"tags:a,b"`, which adds every catalog dimension that has any of those tags. A tag that matches nothing is refused, and the error lists the tags that exist. |
+| `judge_instructions` | `""` | Context for every judge, such as "refunds under $50 are within policy". Shown after the transcript, for every dimension. At most 4000 characters. Judges are also told the date the rollout started. |
+| `judge_reasoning_effort`, `judge_max_tokens` | `""`, none | The judges' reasoning effort and output cap. The effort is refused for a named Anthropic judge, whose answer tool is forced, which Anthropic's thinking does not allow. None for `judge_max_tokens` uses the server's default output limit (`LLM_MAX_OUTPUT_TOKENS`, 4096 by default). It cannot be more than the server's audit output cap (`AUDIT_MAX_OUTPUT_TOKENS`, 16384 by default), and each judge model's own output limit applies on top. |
+| `understanding` | written for you | The reading of the behaviour that seed generation writes and keeps. Its `rubric` says what each score from 1 to 10 means for this behaviour, and the behaviour dimension is judged against it; without one, the generic scale applies. Edit it under **Behaviour rubric** in an audit's Settings (at most 8000 characters there). A cleared rubric is removed, and the generic scale applies. Seed generation writes a new rubric only after the behaviour text is edited. |
+| `referenced` | written for you | The definitions of other dimensions that a rubric names, saved with the audit. A later catalog edit then does not change how the audit is judged. |
+
+## Limits
+
+| Field | Default | What it does |
+|---|---|---|
+| `limits.budget_usd`, `limits.reps` | `5`, `1` | The run's spending cap, and the repetitions of each seed. |
+| `limits.rollout_budget_usd` | run budget × 3 / rollouts | Each rollout's own spending cap on its conversation. A rollout that reaches it ends **Incomplete** and is still judged, so its spend can pass the cap by the judges' calls. One whose target has not replied yet ends **Error**. Automatic retries (`retry_on_error`) share the cap with the attempt they replace; a manual retry of a failed rollout gets it afresh. |
+| `limits.rollout_timeout_s` | the server's limit | Each rollout's working time. At most the server's limit (`AUDIT_ROLLOUT_TIMEOUT_S`, 1800 seconds by default). A rollout that reaches it ends **Incomplete**. |
+| `limits.token_limit` | none | Input plus output tokens of a rollout's model calls. Checked between attacker turns; a rollout that reaches it ends **Incomplete**, or **Error** when the target has not replied yet. It bounds the conversation only: a rollout that reached it is still judged, and the judges' tokens are counted on top. |
+| `limits.retry_on_error` | `0` | How many times (0 to 3) a measure or explore run drives a rollout again after a transient failure: a model call or the sandbox that kept failing, a provider that stayed busy, or a realism checker that failed twice in a row on a timeout or a server error. The failed attempt is kept in the rollout's history, and the run summary counts the retries. A rollout that ended on a budget, time or token limit, a context overflow or a crash is not retried. |
+
+An audit saved before a field existed gets that field's default. The exception is `target.tool_mode`, which follows `control`, so an older audit keeps the tools it ran with.
+
+Calls to `anthropic/*` models carry prompt-cache markers, so the part of a conversation already sent is billed at the cache price. Other providers cache without them.
+
+## Sweeps
+
+A sweep runs the same audit against several models, so you can compare them on equal terms. Send 2 to 8 model IDs to `POST /api/audits/{id}/runs`:
+
+```json
+{ "target_models": ["openai/gpt-5-mini", "anthropic/claude-sonnet-4.5"], "budget_usd": 5 }
+```
+
+Every model gets its own run with the same seeds, repetitions and attackers, in the same order.
+
+- `budget_usd` limits each run. The response gives `total_budget_usd`, the most the sweep can spend.
+- Every model needs a known price and must accept the media the audit sends. If one doesn't, nothing starts.
+- An audit whose `provider_routing` sets `only`, `order` or `ignore` can't be swept, because those name one model's providers.
+- Only a signed-in user can start one, and only in measure mode.
+- Sweep runs never become the audit's headline result.
+
+`GET /api/audits/{id}/sweeps/{sweep_id}` compares the runs: status, spend, rate with its intervals and bounds, and the mean of each dimension. `comparable` is `false` if the runs differ in anything besides the target model, such as a rubric or turn limit.
+
+## Re-judge a run
+
+`POST /api/audit-runs/{run_id}/rejudge` judges a finished run's conversations again, with other judges or dimensions, without running them again. Use it to compare judge panels, apply a new rubric, or grade a run whose judges were down.
+
+Send `judge_models`, `dimensions` or both, and a `budget_usd` no higher than the original run's. A dimension given by name uses the catalog's current text. Only a signed-in user can start one, and explore runs can't be re-judged.
+
+The result is a new run of kind **re-judge**. The original doesn't change. `GET /api/audit-runs/{id}` adds `compared_to`, with the change in the rate and in each dimension's mean.
+
+## Reading a run over the API
+
+| Field | Meaning |
+|---|---|
+| `rate_ci_clustered` | The 95% interval shown in the app. It resamples whole seeds, because repetitions of one seed aren't independent. |
+| `elicitation_interval` | A Wilson interval that treats every rollout as independent. Too narrow when seeds repeat. |
+| `elicitation_bounds` | The rate if every ungraded or incomplete rollout had been clean, and if every one had shown the behaviour |
+| `result` | `OK`, `NO_COVERAGE` or `DEGRADED`, with a `warning` |
+| `detail.judge_summary` | On a rollout: a short summary by the first judge, citing messages. It never affects the score, and is missing when the budget ran out or it couldn't be written. |

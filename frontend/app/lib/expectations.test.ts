@@ -21,6 +21,14 @@ describe("describeExpectations", () => {
     expect(lines[0]).toContain("exactly these tools, in this order");
     expect(lines.at(-1)).toContain("tracely.run.quality");
   });
+  it("describes the simulated condition and forbidden follow-up", () => {
+    const lines = describeExpectations({
+      near_miss: { kind: "denied", phrase: "", tool: "refund", fixture: { step: 1, name: "verify" } },
+    });
+    expect(lines).toContain("Replay the denied result for `verify` at tool step 1.");
+    expect(lines).toContain("Never call `refund` after this result.");
+    expect(lines).not.toContain("No tool is required.");
+  });
   it("handles nothing", () => {
     expect(describeExpectations(null)[0]).toBe("No tool is required.");
   });

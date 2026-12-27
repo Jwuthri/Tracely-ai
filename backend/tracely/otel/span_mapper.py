@@ -7,6 +7,7 @@ extraction. Keep this file small — it's a serialization rule, not business log
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from tracely.otel.attributes import _attrs, _first, _ns_to_dt, _to_str, _truthy
@@ -67,6 +68,24 @@ def _level_and_message(span: Any, a: dict[str, Any]) -> tuple[str, str]:
     return "DEFAULT", ""
 
 
+def _reported_cost(span_attrs: dict, kind: str) -> dict[str, float]:
+    """Only a per-call USD total is additive. Never copy a resource or parent total."""
+    if kind not in (GENERATION, EMBEDDING):
+        return {}
+    for key in ("tracely.cost_usd", "llm.cost.total"):
+        raw = span_attrs.get(key)
+        if isinstance(raw, bool) or not isinstance(raw, (float, int, str)):
+            continue
+        try:
+            amount = float(raw)
+        except (ValueError, OverflowError):
+            continue
+        # Both stores must accept it. ClickHouse uses Decimal(18, 12).
+        if math.isfinite(amount) and 0 <= amount < 1_000_000:
+            return {"reported": amount}
+    return {}
+
+
 def _map_span(
     resource_attrs: dict[str, Any],
     scope_name: str,
@@ -75,7 +94,8 @@ def _map_span(
     project_id: str,
     schema_url: str = "",
 ) -> dict[str, Any]:
-    a = {**resource_attrs, **_attrs(list(span.attributes))}
+    span_attrs = _attrs(list(span.attributes))
+    a = {**resource_attrs, **span_attrs}
     trace_id = span.trace_id.hex()
     span_id = span.span_id.hex()
     parent_span_id = span.parent_span_id.hex() if span.parent_span_id else ""
@@ -200,6 +220,7 @@ def _map_span(
         ),
         "model_parameters": _model_parameters(a),
         "usage_details": _usage(a),
+        "cost_details": _reported_cost(span_attrs, otype),
         "tool_call_names": _tool_call_names(a, otype, span_output),
         "input": span_input,
         "output": span_output,

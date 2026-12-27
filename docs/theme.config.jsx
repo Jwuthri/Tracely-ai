@@ -5,21 +5,15 @@ const REPO = "https://github.com/Jwuthri/Tracely-ai";
 const SITE = "https://tracely-ai.com";
 const DOCS = "https://doc.tracely-ai.com";
 
-// The app's sidebar mark (frontend/app/components/Sidebar.tsx), reused so docs and product share a face.
+// The app's sidebar mark (frontend/app/components/Sidebar.tsx), so docs and product share a face.
 const Logo = () => (
-  <span className="tracely-logo">
-    <span className="mark">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden>
-        <path d="M12 2 22 12 12 22 2 12Z" stroke="#22d3ee" strokeWidth="1.8" strokeLinejoin="round" />
-        <circle cx="12" cy="12" r="2.7" fill="#22d3ee" />
-      </svg>
-    </span>
-    <span>
-      <span className="name">Tracely</span>
-      <span className="kicker" style={{ display: "block" }}>
-        sdk &amp; cli
-      </span>
-    </span>
+  <span className="logo">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden>
+      <path d="M12 2 22 12 12 22 2 12Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+      <circle cx="12" cy="12" r="2.8" fill="currentColor" />
+    </svg>
+    <b>Tracely</b>
+    <i>Docs</i>
   </span>
 );
 
@@ -28,18 +22,18 @@ const config = {
   logoLink: "/",
   project: { link: REPO },
   docsRepositoryBase: `${REPO}/tree/master/docs`,
-  color: { hue: 187, saturation: 85, lightness: 53 }, // #22d3ee — the app's `signal`
-  backgroundColor: { dark: "9,11,16" }, // ink #090b10
-  // The product is dark-only; a light docs theme would be the odd one out.
-  darkMode: false,
-  nextThemes: { defaultTheme: "dark", forcedTheme: "dark" },
+  // The app's `signal` in each theme. Comma-separated: Nextra puts these inside rgb(…, alpha).
+  color: { hue: { light: 191, dark: 187 }, saturation: { light: 96, dark: 85 }, lightness: { light: 27, dark: 53 } },
+  backgroundColor: { light: "249,251,253", dark: "9,11,16" },
+  darkMode: true,
+  nextThemes: { defaultTheme: "dark" },
   navigation: { prev: true, next: true },
   // Docs sit on their own subdomain, so "back to the product" has to be a link — there is no
   // shared shell to climb out through. With the footer gone this is the only one, on every page.
   navbar: {
     extraContent: (
-      <a href={SITE} className="tracely-site-link">
-        Product ↗
+      <a href={SITE} className="site-link">
+        tracely-ai.com ↗
       </a>
     ),
   },
@@ -55,19 +49,19 @@ const config = {
     // Docs live on their own subdomain, so each page needs its own self-canonical — otherwise
     // /cli, /cli/ and /cli?x= all compete with each other as separate results.
     const url = `${DOCS}${asPath === "/" ? "" : asPath.split("?")[0].split("#")[0]}`;
-    // The landing page's own H1 is already "Tracely SDK", so suffixing it would read
-    // "Tracely SDK — Tracely SDK docs". Give the root a search-facing title instead.
+    // The landing page gets a search-facing title of its own instead of the "… — Tracely docs" suffix.
     const title =
-      !pageTitle || pageTitle.includes("Tracely")
-        ? "Tracely SDK docs — OpenTelemetry tracing for AI agents"
-        : `${pageTitle} — Tracely SDK docs`;
+      asPath.split(/[?#]/)[0] === "/"
+        ? "Tracely docs — tracing, evaluation and CI gates for AI agents"
+        : `${pageTitle} — Tracely docs`;
     const description =
       frontMatter.description ||
-      "Instrument your AI agents and ship their traces to Tracely over OTLP.";
+      "Trace your AI agents, grade every run, and turn production failures into tests that gate a pull request.";
     return (
       <>
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <meta name="theme-color" content="#090b10" />
+        <meta name="theme-color" content="#090b10" media="(prefers-color-scheme: dark)" />
+        <meta name="theme-color" content="#f9fbfd" media="(prefers-color-scheme: light)" />
         <title>{title}</title>
         <meta name="description" content={description} />
         <link rel="canonical" href={url} />

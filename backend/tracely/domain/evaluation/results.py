@@ -24,7 +24,7 @@ from typing import Any
 class EvalResult:
     name: str
     level: str
-    verdict: str  # PASS | FAIL | "" (neutral — informational scores carry no verdict)
+    verdict: str  # PASS | FAIL | ERROR | SKIP | NOT_RUN | "" (neutral — informational scores carry no verdict)
     data_type: str = "BOOLEAN"
     value: float | None = None
     string_value: str = ""  # CATEGORICAL / TEXT / JSON payloads
@@ -41,6 +41,8 @@ class EvalResult:
     # True when the grade was attempted and FAILED (provider error, 429, bad reply). Distinct
     # from a legitimate "Not run"/"Skipped": a sequential chain must not advance past it.
     error: bool = False
+    evaluator_id: str = ""
+    evaluator_revision: int | None = None
 
 
 def chain_payload(

@@ -1,0 +1,27 @@
+import Link from "next/link";
+import { IconPlay } from "@/app/components/icons";
+import { getMe } from "@/app/lib/auth";
+import { Setup } from "./Setup";
+
+export const metadata = { title: "Setup" };
+
+export default async function SetupPage() {
+  const me = await getMe();
+  return (
+    <div className="mx-auto max-w-4xl space-y-5">
+      <header className="flex flex-wrap items-center justify-between gap-4">
+        <div className="min-w-0">
+          <h1 className="font-display text-2xl font-bold tracking-tight sm:text-[28px]">Set up tracing</h1>
+          <p className="mt-1 text-sm text-fg-muted [overflow-wrap:anywhere]">
+            Follow a request from your agent to {me?.project_name || "this workspace"}.
+          </p>
+        </div>
+        <div>
+          <Link href="/demo" className="btn-primary"><IconPlay aria-hidden className="h-4 w-4" /> Explore demo</Link>
+          <p className="mt-1.5 text-xs text-fg-muted">Separate, read-only sample workspace</p>
+        </div>
+      </header>
+      <Setup key={me?.project_id} projectId={me?.project_id} ingestKey={me?.ingest_keys?.[0]} />
+    </div>
+  );
+}

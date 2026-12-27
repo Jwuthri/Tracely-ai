@@ -1,49 +1,57 @@
 ---
-description: "Failure clusters: how failing runs are grouped into issues — structural signatures at ingest, then embedding + HDBSCAN + an LLM analyst on demand — and what to do with an issue: promote it to a regression case, or ignore it."
+title: Issues
+description: "Prioritize recurring failures, compare runs, and turn representative traces into regression cases."
 ---
 
-import { Callout } from "nextra/components";
+# Issues
 
-# Failure clusters
+Open **Issues** to see which failures keep happening for each agent. Start with **Regressed** to find a problem that returned after a fix, or **Trending** to find a sudden increase.
 
-Triage works on **kinds** of failure, not on traces. A cluster (an *issue*) is a group of failing runs that broke the same way, with a count, a history, a written analysis and a proposed fix.
+![The Issues inbox shows activity, affected users and production reach for a support agent.](/screenshots/clusters.png)
 
-<img className="screenshot" src="/screenshots/clusters.png" alt="The failure clusters list" />
+## Decide what to investigate
 
-## How runs end up in a cluster
+Search for a tool, error message, evaluator, owner or issue title. Use **Filters** to narrow the results to an agent, environment, model, version or minimum number of occurrences. Select **Apply**.
 
-Two stages, cheap first:
+**Priority** weighs severity, recurrence, production reach, growth, users and volume. Choose another sort to focus on one signal. The activity bars divide the selected time range into 14 equal intervals.
 
-1. **At ingest — structural.** The moment a trace fails an evaluator, Tracely builds a signature from *which* evaluators failed plus the error text with ids, numbers and quoted strings masked out, hashes it, and files the run into the cluster with that signature. No model, no delay — two runs that raised the same exception land together within seconds.
-2. **On demand — semantic.** **Analyze failures** re-clusters everything: each failing run is described by its *mechanism* (what was asked, which tool broke, how the answer went wrong), embedded, and grouped with HDBSCAN (UMAP first only when there are many). A model then writes each cluster up as an issue — title, analysis, proposed fix, a **suggested evaluator** — and a second pass merges issues that are really one and splits ones that are really two. Promotion and ignore state carry over from the previous clustering.
+| Signal | How to read it |
+| --- | --- |
+| Events | Matching traces in this issue. The share below is the proportion of the agent’s qualifying issue occurrences across statuses. |
+| 24h Δ | Occurrences in the last 24 hours minus the previous 24. Trending requires at least three recent events, an increase of at least two and at least 50% growth when the previous count was positive. |
+| Users | Distinct recorded user IDs. A dash means no IDs were available. |
+| Reach | Affected production conversations divided by all production conversations for that agent, time range, model and release. Each conversation counts once. Without a conversation ID, each trace counts separately. |
 
-Stage 2 needs the workspace's OpenRouter key; without one the button is disabled and you keep the structural clusters.
+For example, 42 failed turns out of 117 failure occurrences account for 35.9% of failures. If they happened in 42 different conversations out of 217 in production, the issue reached 19.4% of conversations.
 
-**Min occurrences** hides the long tail: set it to 3 and you only see issues that happened at least three times.
+## Find the first difference
 
-## An issue
+![A refund tool returns HTTP 401 on step three. The same tool succeeds in the comparison run.](/screenshots/cluster-detail.png)
 
-<img className="screenshot" src="/screenshots/cluster-detail.png" alt="An issue: occurrences over time, analysis, proposed fix, suggested evaluator, signature, member traces" />
+**Execution comparison** pairs a representative failure with a recent, graded pass from the same agent and environment. Tracely compares input words to choose a baseline and highlights the first difference in recorded calls, models or error state. Follow either trace link for the full run. Choose **Compare** on another example to change the failing side.
 
-- **Occurrences** — when it happened, per day. A spike says *a deploy did this*; a flat line says *it has always done this*.
-- **By agent version** — production runs per version and how many of them fail this way. When earlier versions served at least 20 runs without a single one landing here, the first version that does is named: *introduced in v3*. A failure present since the first version Tracely saw is never pinned on one. Needs `version=` on `tracely.agent(…)` — a git sha is fine.
-- **Analysis / Proposed fix** — the written-up mechanism and what to change.
-- **Suggested evaluator** — a draft column that would catch this class of failure going forward. *Add it* opens the [Add Column](/product/traces#add-column) form pre-filled so you can review, edit, and save it.
-- **Signature** — the masked structural key.
-- **Member traces** — every run in the cluster, with links.
+In this example, both runs found the order. Only the refund call failed. An HTTP 401 is a reason to check credentials. Record a **confirmed cause** once you verify what happened. A model suggestion remains a hypothesis until someone confirms it.
 
-## Actions
+**Release impact** compares affected runs with all runs for each [agent version](/instrumentation#agent-run). Tracely identifies a possible introduction point only after at least 20 clean runs on earlier versions.
 
-- **Promote cluster to regression test** — freezes a representative failing run into a [regression case](/product/cases). The case remembers which issue it came from.
-- **Ignore** — hides the issue from the open count (a known limitation, noise, a third-party outage) without deleting the traces.
+## Correct a grouping
 
-<Callout type="info">
-  A cluster is a *view* over the scores. Change an evaluator — make a check advisory, tighten a threshold — and the next clustering reflects it; there is no separate list of issues to keep in sync.
-</Callout>
+- **Rename** an issue or assign it to a workspace member.
+- In **Linked traces**, select a subset, then **Move or split selection**. Move those traces to an issue for the same agent or give them a new title.
+- **Merge** sends all traces and future matches to another issue for that agent. The old link forwards to the destination.
+- **Ignore** keeps the history while taking the issue out of the open list.
+- **Draft GitHub issue** opens a prefilled form for the repository you enter. Review the title, trace links and any confirmed cause before publishing.
 
-## Told, not found
+## Verify a fix
 
-A cluster being *new* is the signal worth interrupting someone for: it means a failure mode nobody
-has triaged just appeared in production. Set that up once under
-[Alerts](/product/alerts) — trigger **New failure mode**, one Slack channel — and this page becomes
-somewhere you arrive already knowing why.
+Choose up to five varied inputs from the current page or select examples yourself. **Add to regression suite** captures [regression cases](/product/cases) for those traces. Identical inputs reuse a case. Review the expectations, run a [CI gate](/product/gates), then check the most recent verdict beside each case.
+
+Mark the issue **Resolved** after verification. A new matching production trace after resolution reopens it as **Regressed**. Reprocessing a known trace leaves its status alone. The detail page counts retained production occurrences since the last resolution.
+
+## How grouping works
+
+Tracely masks variable IDs and values while preserving error classes, HTTP status codes, failed or missing tools and call order. Within an agent it looks for an exact signature first, then ranks compatible matches. This works without a model key.
+
+With an [OpenRouter key](/product/settings#openrouter-key), **Analyze failures** compares embeddings and samples central and varied examples for a diagnosis, severity and proposed fix. Conflicting mechanisms stay separate. Small samples and outliers retain structural grouping. Analysis preserves manual corrections and the history of existing issues.
+
+To hear about newly detected issues, create a **New failure mode** [alert](/product/alerts).

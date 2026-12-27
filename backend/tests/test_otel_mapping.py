@@ -180,6 +180,139 @@ def test_genai_structured_messages() -> None:
     assert json.loads(e["output"]) == [{"role": "assistant", "content": "hello!"}]
 
 
+def test_genai_tool_call_parts_are_the_turns_output() -> None:
+    """A turn that only calls tools has no text part. Its output was dropped as empty, and the
+    requested tools with it."""
+    e = _event(
+        {
+            "gen_ai.request.model": "gpt-4o",
+            "gen_ai.output.messages": json.dumps(
+                [
+                    {
+                        "role": "assistant",
+                        "parts": [
+                            {"type": "tool_call", "id": "c1", "name": "get_weather",
+                             "arguments": {"city": "Zürich"}},
+                            {"type": "tool_call", "id": "c2", "name": "get_time"},
+                        ],
+                        "finish_reason": "tool_call",
+                    }
+                ]
+            ),
+        }
+    )
+    [msg] = json.loads(e["output"])
+    assert (msg["role"], msg["content"], msg["finish_reason"]) == ("assistant", "", "tool_call")
+    assert [(c["id"], c["function"]["name"]) for c in msg["tool_calls"]] == [
+        ("c1", "get_weather"),
+        ("c2", "get_time"),
+    ]
+    assert json.loads(msg["tool_calls"][0]["function"]["arguments"]) == {"city": "Zürich"}
+    assert json.loads(msg["tool_calls"][1]["function"]["arguments"]) == {}
+    assert e["tool_call_names"] == ["get_weather", "get_time"]
+
+
+def test_genai_text_beside_a_tool_call_part_is_kept() -> None:
+    e = _event(
+        {
+            "gen_ai.request.model": "gpt-4o",
+            "gen_ai.output.messages": json.dumps(
+                [
+                    {
+                        "role": "assistant",
+                        "parts": [
+                            {"type": "text", "content": "Checking."},
+                            {"type": "tool_call", "id": "c1", "name": "search",
+                             "arguments": '{"q": "x"}'},
+                        ],
+                    }
+                ]
+            ),
+        }
+    )
+    [msg] = json.loads(e["output"])
+    assert msg["content"] == [{"type": "text", "text": "Checking."}]
+    assert msg["tool_calls"][0]["function"]["arguments"] == '{"q": "x"}'
+
+
+def test_genai_tool_response_parts_become_tool_messages() -> None:
+    """One message per result, whatever message carried the parts, so each keeps its call id."""
+    e = _event(
+        {
+            "gen_ai.request.model": "gpt-4o",
+            "gen_ai.input.messages": json.dumps(
+                [
+                    {
+                        "role": "user",
+                        "parts": [
+                            {"type": "tool_call_response", "id": "c1", "response": {"temp": 21}},
+                            {"type": "tool_call_response", "id": "c2", "result": "noon"},
+                            {"type": "text", "content": "Go on."},
+                        ],
+                    }
+                ]
+            ),
+        }
+    )
+    assert json.loads(e["input"]) == [
+        {"role": "tool", "content": {"temp": 21}, "tool_call_id": "c1"},
+        {"role": "tool", "content": "noon", "tool_call_id": "c2"},
+        {"role": "user", "content": [{"type": "text", "text": "Go on."}]},
+    ]
+
+
+def test_genai_tool_parts_fill_the_tool_spans_io() -> None:
+    """A TOOL span without I/O of its own takes it from the generations around it."""
+    def span(sid: int, name: str, start: int, attrs: dict) -> Span:
+        s = Span(name=name, trace_id=b"\x01" * 16, span_id=bytes([sid]) * 8,
+                 start_time_unix_nano=start, end_time_unix_nano=start + 1)
+        s.attributes.extend(_kv(k, v) for k, v in attrs.items())
+        return s
+
+    asked = [{"role": "assistant", "parts": [
+        {"type": "tool_call", "id": "c1", "name": "get_weather", "arguments": {"city": "Paris"}}]}]
+    answered = [*asked, {"role": "tool", "parts": [
+        {"type": "tool_call_response", "id": "c1", "response": "rainy"}]}]
+    llm = {"gen_ai.operation.name": "chat", "gen_ai.request.model": "gpt-4o"}
+    spans = [
+        span(2, "chat", 1_000, {**llm, "gen_ai.output.messages": json.dumps(asked)}),
+        span(3, "execute_tool get_weather", 2_000,
+             {"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "get_weather",
+              "gen_ai.tool.call.id": "c1"}),
+        span(4, "chat", 3_000, {**llm, "gen_ai.input.messages": json.dumps(answered)}),
+    ]
+    req = ExportTraceServiceRequest(
+        resource_spans=[ResourceSpans(scope_spans=[ScopeSpans(spans=spans)])]
+    )
+    tool = next(e for e in events_from_request(req, "p") if e["type"] == "TOOL")
+    assert json.loads(tool["input"]) == {"city": "Paris"}
+    assert tool["output"] == "rainy"
+
+
+def test_genai_system_instructions_lead_the_input() -> None:
+    """The semconv sends the system prompt beside the messages, not in them."""
+    prompt = {"role": "system", "content": [{"type": "text", "text": "You handle refunds."}]}
+    question = {"role": "user", "content": [{"type": "text", "text": "Hi"}]}
+
+    def read(instructions: str | None, *messages: dict) -> list[dict]:
+        attrs = {
+            "gen_ai.request.model": "gpt-5.4-mini",
+            "gen_ai.input.messages": json.dumps(messages),
+        }
+        if instructions is not None:
+            attrs["gen_ai.system_instructions"] = instructions
+        return json.loads(_event(attrs)["input"])
+
+    user = {"role": "user", "parts": [{"type": "text", "content": "Hi"}]}
+    parts = json.dumps([{"type": "text", "content": "You handle refunds."}])
+    assert read(parts, user) == [prompt, question]
+    assert read(None, user) == [question]
+    assert read("[]", user) == [question]
+    # Already in the list: not repeated.
+    system = {"role": "system", "parts": [{"type": "text", "content": "You handle refunds."}]}
+    assert read(parts, system, user) == [prompt, question]
+
+
 def test_openllmetry_legacy_flattened_messages() -> None:
     """OpenLLMetry legacy flattened gen_ai.prompt.<i>.* / gen_ai.completion.<i>.* + tool calls."""
     e = _event(
@@ -724,6 +857,69 @@ def test_an_array_shaped_tool_input_is_not_overwritten():
     assert json.loads(tool["input"]) == ["already", "recorded"]
 
 
+def _generation(span_id: str, start: str, calls: list[tuple[str, str, dict]], results=()) -> dict:
+    """A model turn under the agent span `run`: it asks for `calls` (id, name, args) after reading
+    `results` (call id, content)."""
+    return {
+        "span_id": span_id, "trace_id": "T", "type": "GENERATION", "start_time": start,
+        "parent_span_id": "run",
+        "input": json.dumps([
+            {"role": "tool", "tool_call_id": cid, "content": content} for cid, content in results
+        ]),
+        "output": json.dumps([{"role": "assistant", "tool_calls": [
+            {"id": cid, "function": {"name": name, "arguments": json.dumps(args)}}
+            for cid, name, args in calls
+        ]}]),
+    }
+
+
+def _bare_tool(span_id: str, start: str, name: str) -> dict:
+    """A TOOL span whose instrumentor recorded neither I/O nor the call id."""
+    return {"span_id": span_id, "trace_id": "T", "type": "TOOL", "name": name,
+            "start_time": start, "parent_span_id": "run", "input": "", "output": ""}
+
+
+def _tool_io(events: list[dict]) -> dict[str, tuple]:
+    from tracely.otel.tool_enrichment import _enrich_tool_io
+
+    _enrich_tool_io(events)
+    return {e["span_id"]: (json.loads(e["input"]), e["output"]) for e in events if e["type"] == "TOOL"}
+
+
+def test_parallel_calls_in_a_later_turn_keep_their_own_arguments():
+    """An agent span holds every turn's tools. The first turn's tool shifted the position of the
+    second turn's, so Paris showed Rome's arguments and result, and Rome showed Paris's."""
+    assert _tool_io([
+        _generation("g1", "1", [("c1", "get_profile", {"user": "me"})]),
+        _bare_tool("profile", "2", "get_profile"),
+        _generation("g2", "3", [("c2", "get_weather", {"city": "Paris"}),
+                                ("c3", "get_weather", {"city": "Rome"})], [("c1", "hiker")]),
+        _bare_tool("paris", "4", "get_weather"),
+        _bare_tool("rome", "5", "get_weather"),
+        _generation("g3", "6", [], [("c1", "hiker"), ("c2", "rain"), ("c3", "sun")]),
+    ]) == {
+        "profile": ({"user": "me"}, "hiker"),
+        "paris": ({"city": "Paris"}, "rain"),
+        "rome": ({"city": "Rome"}, "sun"),
+    }
+
+
+def test_another_tool_in_the_same_turn_does_not_shift_the_arguments():
+    assert _tool_io([
+        _generation("g1", "1", [("c1", "get_profile", {"user": "me"}),
+                                ("c2", "get_weather", {"city": "Paris"}),
+                                ("c3", "get_weather", {"city": "Rome"})]),
+        _bare_tool("profile", "2", "get_profile"),
+        _bare_tool("paris", "3", "get_weather"),
+        _bare_tool("rome", "4", "get_weather"),
+        _generation("g2", "5", [], [("c1", "hiker"), ("c2", "rain"), ("c3", "sun")]),
+    ]) == {
+        "profile": ({"user": "me"}, "hiker"),
+        "paris": ({"city": "Paris"}, "rain"),
+        "rome": ({"city": "Rome"}, "sun"),
+    }
+
+
 def test_tool_calls_indexed_from_a_bare_output_dict() -> None:
     """`tracely.output` bypasses `_io_messages` entirely — a single (unlisted) message dict must
     still index its tool calls, or `missing_tools` can never fire."""
@@ -742,6 +938,59 @@ def test_tool_calls_indexed_from_a_bare_output_dict() -> None:
         }
     )
     assert e["tool_call_names"] == ["search"]
+
+
+def test_a_tool_only_generation_keeps_its_anthropic_request() -> None:
+    call = {"type": "tool_use", "id": "a", "name": "weather", "input": {"city": "Lima"}}
+    event = _event(
+        {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.output.messages": json.dumps([{"role": "assistant", "content": [call]}]),
+        }
+    )
+    assert event["tool_call_names"] == ["weather"]
+    assert json.loads(event["output"])[0]["content"] == [call]
+
+
+def test_anthropic_tool_results_match_parallel_calls_by_id() -> None:
+    first = _generation("g1", "1", [])
+    first["output"] = json.dumps(
+        [
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": "a", "name": "weather", "input": {"city": "Lima"}},
+                    {"type": "tool_use", "id": "b", "name": "weather", "input": {"city": "Tokyo"}},
+                ],
+            }
+        ]
+    )
+    second = _generation("g2", "4", [])
+    blocks = [{"type": "text", "text": "sunny"}]
+    second["input"] = json.dumps(
+        [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "b", "content": blocks},
+                    {"type": "tool_result", "tool_use_id": "a", "content": "rain"},
+                    {"type": "text", "text": "Summarize the forecast."},
+                ],
+            }
+        ]
+    )
+
+    assert _tool_io(
+        [
+            first,
+            _bare_tool("lima", "2", "weather"),
+            _bare_tool("tokyo", "3", "weather"),
+            second,
+        ]
+    ) == {
+        "lima": ({"city": "Lima"}, "rain"),
+        "tokyo": ({"city": "Tokyo"}, json.dumps(blocks)),
+    }
 
 
 def test_tool_calls_indexed_from_anthropic_tool_use_blocks() -> None:

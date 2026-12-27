@@ -12,6 +12,7 @@ import contextlib
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from test_eval_cost import PRICE_CASES, serve_catalog
 
 from tracely.infrastructure.db import models
 from tracely.infrastructure.llm import provider
@@ -157,7 +158,7 @@ def test_the_prompt_names_the_surfaces_the_assistant_can_send_people_to():
         "draft_alert",         # how it draws a multi-step flow onto that page's canvas
         "create_alert",        # what it can do itself, without sending them anywhere
         "Run test",            # how they check an alert reaches them
-        "/clusters/",
+        "/issues/",
         "/scenarios",
     ):
         assert phrase in svc.SYSTEM, f"the system prompt never mentions {phrase!r}"
@@ -614,6 +615,21 @@ async def test_an_unpriced_model_on_our_key_is_refused_before_the_model(db, monk
     out = await turn("p1", "u1", chat_id=None, message="hi")
     assert out["type"] == "error"
     assert "openrouter/auto has no known price" in out["detail"]
+
+
+@pytest.mark.parametrize("pricing,priced", PRICE_CASES)
+def test_a_model_answers_on_our_credit_only_when_both_its_prices_are_known(
+    monkeypatch: pytest.MonkeyPatch, pricing: dict[str, str], priced: bool
+) -> None:
+    """`estimate_cost_usd` bills an unknown side at $0, so a model with one side unknown would
+    spend that side outside the per-conversation budget."""
+    monkeypatch.setattr(svc.settings, "assistant_budget_usd", 1.0)
+    serve_catalog(monkeypatch, {"vendor/model": pricing})
+    refused = svc.unpriced_on_our_credit("vendor/model")
+    if priced:
+        assert refused == ""
+    else:
+        assert refused.startswith("vendor/model has no known price")
 
 
 async def test_an_unpriced_model_on_the_workspaces_own_key_answers(db, monkeypatch):

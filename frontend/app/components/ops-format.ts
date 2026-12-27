@@ -1,5 +1,4 @@
-// Display + costing helpers for the ops roll-up. Split out of OpsPanel.tsx purely so tests can
-// import them — OpsPanel pulls in `api.ts` → `server-only`, which vitest can't load.
+// Display and costing helpers shared by the Trends charts and breakdowns.
 import type { Ops } from "@/app/lib/api";
 import { rateFor } from "@/app/lib/usage";
 

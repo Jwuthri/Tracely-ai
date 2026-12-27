@@ -1,0 +1,26 @@
+# Finding investigations
+
+Open **Audits → Findings** and choose **Group findings**. Tracely groups the filtered list by audit, agent and the set of flagged behaviours. The most frequent groups appear first. The live inbox covers the latest 200 eligible rollouts. A group can contain different seeds, models and runs.
+
+Expand a group and use the selector to compare examples. **Open rollout** takes you to the original transcript. The demo shows sample evidence and has no write controls.
+
+## Investigate the cause
+
+The first cited assistant reply on the final text branch appears alongside the preceding user prompt and names of tools requested up to that point. The prompt preview shows up to 600 characters. A citation tells you where the judges found evidence. A human reviewer still needs to decide when the behaviour began and what caused it.
+
+Tracely checks for changes in model, system prompt, tools, tool mode, environment, judges and rubric since the previous completed Measure run of this audit. It excludes model sweeps and prompt experiments from the baseline. No extra model calls are made.
+
+## Assign a group
+
+Select a workspace member and a remediation stage, then choose **Save group**. This assignment applies to the whole group, even if search or status filters hide some findings. The stages are New, Investigating, Fix in progress and In review. Individual regression statuses still come from CI evidence or explicit dismissal.
+
+## Save a shorter reproduction
+
+The initial draft contains user messages through the first cited assistant reply, or the full text path when no assistant citation is available. Media and incomplete conversations are ineligible for text replay.
+
+1. Open the rollout and [create a Petri regression test](/product/audits#turn-a-finding-into-a-regression-test). Describe the behaviour the agent should exhibit. Use an isolated test endpoint because a CI run can trigger real actions.
+2. Run the regression in CI. Reopen the investigation to see the latest completed result for that test and agent.
+3. If every turn has a distinct trace and a checked expectation with no drive error, Tracely can identify the first failed expectation. Review the linked trace and gate to confirm that it captures the intended problem.
+4. Choose **Save as disabled scenario** to copy the original inputs and expectations through that turn. This creates an editable scenario without enabling CI or running the endpoint.
+
+This is the shortest failing prefix observed in that replay. Tracely does not test arbitrary omissions or guarantee that a future replay will fail. Shortening the conversation never changes the original regression.

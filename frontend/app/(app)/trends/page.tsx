@@ -1,85 +1,163 @@
-import { DocLink } from "@/app/components/DocLink";
-import { getTrends } from "@/app/lib/api";
-import { StatCard } from "@/app/components/ui";
-import { Bars, Legend } from "@/app/components/Bars";
-import { MetaAnalysisPanel } from "@/app/components/MetaAnalysisPanel";
+import Link from "next/link";
+import { PageHeader } from "@/app/components/PageHeader";
 import { EvalCostPanel } from "@/app/components/EvalCostPanel";
-import { OpsPanel } from "@/app/components/OpsPanel";
+import { MetaAnalysisPanel } from "@/app/components/MetaAnalysisPanel";
+import { getOps, getTrends } from "@/app/lib/api";
+import { DOCS_URL } from "@/app/lib/site";
+import { getAgentMetrics, getVersionHistory, getVersionMetrics } from "@/app/lib/trends";
+import { Compare, CompareRangeLink } from "./Compare";
+import { Explorer } from "./Explorer";
+import { getCosts } from "@/app/lib/costs";
+import { ModelPrices } from "./ModelPrices";
+import { MonthlyBudget } from "./MonthlyBudget";
+import { Breakdown } from "./Breakdown";
+import { GateSummary, Workspace } from "./Overview";
+import { DateRange } from "./DateRange";
+import { range, ranges } from "./range";
+import type { Selection } from "./selection";
+import { SavedViews } from "./SavedViews";
+import { ReleaseHealth } from "./ReleaseHealth";
+import { getReleases } from "@/app/lib/releases";
 
-const pct = (x: number) => `${Math.round(x * 100)}%`;
-const mmdd = (d: string) => d.slice(5); // YYYY-MM-DD -> MM-DD
+export const metadata = { title: "Trends" };
+const views = ["Overview", "Performance", "Costs", "Compare", "Analysis"];
 
-export default async function TrendsPage() {
-  const t = await getTrends(14);
-  const s = t.summary;
 
+type Query = Selection & { view?: string; days?: string; mode?: string; agent?: string; a?: string; b?: string };
+
+export default async function TrendsPage({ searchParams }: {
+  searchParams: Promise<Query>;
+}) {
+  const raw = await searchParams;
+  const query: Query = Object.fromEntries(Object.entries(raw).filter(([,v]) => typeof v === "string"));
+  const view = views.find(v => v.toLowerCase() === query.view) ?? views[0];
+  const chart = view !== "Compare" && view !== "Analysis";
+  const clock = Date.now();
+  const selected = range(chart ? query : { days: query.days }, clock);
+  if (!selected) return <section role="alert" className="card p-6 text-sm">
+    Choose a valid UTC range of up to 90 days. <Link href={`/trends?view=${view.toLowerCase()}`} className="text-signal">Reset dates</Link>
+  </section>;
+  const { days, dates, fixed, now } = selected;
+  const RangeLink = view === "Compare" ? CompareRangeLink : Link;
+  const link = (v: string, d: number) => `/trends?view=${v.toLowerCase()}&days=${d}`;
+
+  const tab = (v: string) => v === "Compare" || v === "Analysis" ? link(v, ranges.includes(days) ? days : 14)
+    : `/trends?view=${v.toLowerCase()}&${selected.params}`;
   return (
-    <div className="space-y-6">
-      <header className="reveal flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-3"><h1 className="font-display text-[26px] font-extrabold tracking-tight">Trends</h1><DocLink path="/product/trends" /></div>
-          <p className="mt-1.5 max-w-2xl text-[14px] text-fg-muted">
-            How your agents are doing over time — how often they fail, whether the gate is holding the line,
-            and how quickly failures turn into regression tests.
-          </p>
-        </div>
-        <span className="font-mono text-[11px] text-fg-faint">last {t.days} days</span>
-      </header>
-
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-        <StatCard label="Failure rate" value={pct(s.failure_rate)} accent="text-fail"
-          sub={`${s.total_failures} of ${s.total_traces} traces`} delay={40} />
-        <StatCard label="Gate pass-rate" value={pct(s.gate_pass_rate)} accent="text-ok"
-          sub={`${s.gate_runs} gate runs`} delay={70} />
-        <StatCard label="Open issues" value={s.open_clusters} accent={s.open_clusters ? "text-warn" : "text-fg"}
-          sub={`${s.resolved_clusters} resolved`} delay={100} />
-        <StatCard label="Regression tests" value={s.cases} accent="text-signal"
-          sub={s.mttr_hours != null ? `~${s.mttr_hours}h failure → test` : "forever-running"} delay={130} />
-      </div>
-
-      <OpsPanel days={t.days} />
-
-      <div className="grid gap-6 lg:grid-cols-2">
-        <section className="reveal card p-5" style={{ animationDelay: "150ms" }}>
-          <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-[13px] font-semibold text-fg">Traces &amp; failures</h2>
-            <span className="font-mono text-[10px] uppercase tracking-wider text-fg-faint">per day</span>
-          </div>
-          <Bars
-            color="bg-signal/20"
-            subColor="bg-fail/70"
-            data={t.daily.map((d) => ({
-              label: mmdd(d.date),
-              value: d.traces,
-              sub: d.failures,
-              title: `${d.date}: ${d.failures} failing of ${d.traces} traces`,
-            }))}
-          />
-          <Legend items={[["bg-signal/20", "traces"], ["bg-fail/70", "failing"]]} />
-        </section>
-
-        <section className="reveal card p-5" style={{ animationDelay: "170ms" }}>
-          <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-[13px] font-semibold text-fg">Gate runs</h2>
-            <span className="font-mono text-[10px] uppercase tracking-wider text-fg-faint">per day</span>
-          </div>
-          <Bars
-            color="bg-ok/30"
-            subColor="bg-fail/70"
-            data={t.gates_daily.map((g) => ({
-              label: mmdd(g.date),
-              value: g.passed + g.failed,
-              sub: g.failed,
-              title: `${g.date}: ${g.passed} passed, ${g.failed} failed`,
-            }))}
-          />
-          <Legend items={[["bg-ok/30", "passed"], ["bg-fail/70", "failed"]]} />
-        </section>
-      </div>
-
-      <EvalCostPanel days={30} />
-
-      <MetaAnalysisPanel />
+    <div className="space-y-5">
+      <PageHeader title="Trends" docs="/product/trends" description={fixed
+        ? `${dates[0]} – ${dates.at(-1)} UTC${query.asof ? " · Fixed window ending " + now.slice(0, 16).replace("T", " ") + " UTC" : ""}`
+        : undefined}>
+        {view !== "Analysis" && (
+          <nav aria-label="Time range" className="flex flex-wrap rounded-lg border border-line bg-ink-900 p-1 text-[13px] font-medium tabular-nums">
+            {ranges.map(d => (
+              <RangeLink key={d} prefetch={false} scroll={false} href={link(view, d)} aria-label={`Last ${d} days`}
+                aria-current={!fixed && days === d ? "true" : undefined}
+                className={`rounded-md px-3 py-1.5 transition-colors ${!fixed && days === d ? "bg-ink-600 text-fg shadow-sm" : "text-fg-muted hover:text-fg"}`}>
+                {d}d
+              </RangeLink>
+            ))}
+            {chart && <DateRange key={selected.params} view={view} today={new Date(clock).toISOString().slice(0,10)}
+              start={selected.custom ? dates[0] : dates[1]} end={dates[dates.length - 1]} fixed={fixed} />}
+          </nav>
+        )}
+      </PageHeader>
+      <nav className="flex flex-wrap gap-x-4 gap-y-1 border-b border-line text-[13px] sm:justify-start sm:gap-7 sm:text-sm" aria-label="Trends views">
+        {views.map(v => (
+          <Link key={v} prefetch={false} scroll={false} href={tab(v)} aria-current={view === v ? "page" : undefined}
+            className={`-mb-px border-b-2 pb-3 pt-1 font-medium transition-colors ${v === view ? "border-signal text-fg" : "border-transparent text-fg-muted hover:text-fg"}`}>
+            {v}
+          </Link>
+        ))}
+      </nav>
+      {view === "Analysis" ? <MetaAnalysisPanel /> : (
+        <Dashboard query={query} key={view === "Compare" ? view : view + days} view={view} selected={selected} wider={link(view, 90)} />
+      )}
     </div>
+  );
+}
+
+async function Dashboard({ query, view, selected, wider }: {
+  query: Query; view: string; selected: NonNullable<ReturnType<typeof range>>; wider: string;
+}) {
+  const { days, dates, now, bounds, fixed } = selected;
+  const overview = view === "Overview";
+  const costs = view === "Costs";
+  if (view === "Compare") {
+    const agents = await getAgentMetrics(days);
+    const agentId = query.mode === "versions" ? query.agent || agents[0]?.agent_id || "" : undefined;
+    const versions = agents.some(a => a.agent_id === agentId) && agentId
+      ? await getVersionMetrics(agentId, days) : [];
+    return <Compare key={JSON.stringify([days, agentId, query.a, query.b])}
+      agents={agents} now={now} days={days} agentId={agentId} versions={versions}
+      initialA={query.a} initialB={query.b} />;
+  }
+  const [trends, ops, history, report, releases] = await Promise.all([
+    overview ? getTrends(days, bounds) : null,
+    getOps(days, bounds).catch(() => null),
+    getVersionHistory(days, bounds).catch(() => null),
+    costs ? getCosts(days, bounds).catch(() => null) : null,
+    overview ? getReleases(bounds).catch(() => null) : null,
+  ]);
+  if (query.project && history?.project_id !== query.project) return (
+    <p role="alert" className="card p-5 text-sm">This view needs its original workspace. Switch back or{" "}
+      <Link className="text-signal hover:underline" href={`/trends?view=${view.toLowerCase()}`}>open Trends for the current workspace</Link>.
+    </p>
+  );
+  const hasData = trends ? trends.summary.total_traces > 0 : !!ops?.summary.traces;
+  return (
+    <>
+      {costs && (report ? (
+        <MonthlyBudget key={report.project_id} project_id={report.project_id} can_edit={report.can_edit} month={report.month} />
+      ) : <p role="status" className="text-sm text-warn">Spend breakdown and budget couldn’t load. Refresh to try again.</p>)}
+      {!ops && <p role="status" className="text-sm text-warn">Performance and usage data couldn’t load. Refresh to try again.</p>}
+      {hasData ? (
+        <Explorer query={query} key={JSON.stringify([history?.project_id, query])} history={history} dates={dates} now={now} days={days} trends={trends} ops={ops} costs={costs} />
+      ) : (trends || ops) && <><SavedViews history={history} /><NoTraces days={days} fixed={fixed} wider={wider} /></>}
+      {overview && hasData && <ReleaseHealth report={
+        history && releases?.project_id !== history.project_id ? null : releases
+      } />}
+      {trends && (
+        <div className="grid gap-5 lg:grid-cols-[1.25fr_1fr]">
+          <GateSummary trends={trends} dates={dates} />
+          <Workspace summary={trends.summary} />
+        </div>
+      )}
+      {!overview && !costs && ops && hasData && <Breakdown ops={ops} />}
+      {report && report.can_edit && !report.application.calls && (
+        <section className="card pt-4"><ModelPrices key={report.project_id} costs={report} /></section>
+      )}
+      {report && report.application.calls > 0 && <Breakdown ops={ops} costs={report} />}
+      {costs && <EvalCostPanel days={days} period={bounds} evaluation={report?.evaluation} />}
+    </>
+  );
+}
+
+function NoTraces({ days, wider, fixed }: { days: number; wider: string; fixed: boolean }) {
+  return (
+    <section className="card relative isolate overflow-hidden px-6 py-9 sm:px-10 sm:py-16">
+      <svg aria-hidden="true" viewBox="0 0 600 300" preserveAspectRatio="xMaxYMid slice"
+        className="absolute inset-y-0 right-0 -z-10 h-full w-full text-signal opacity-20 sm:w-[55%] sm:opacity-100">
+        <defs>
+          <linearGradient id="wave" x1="0" x2="1" y1="0" y2="0">
+            <stop stopColor="currentColor" stopOpacity="0" />
+            <stop offset=".65" stopColor="currentColor" />
+            <stop offset="1" stopColor="rgb(var(--c-t-agent))" />
+          </linearGradient>
+        </defs>
+        {Array.from({ length: 35 }, (_, i) => (
+          <path key={i} stroke="url(#wave)" fill="none" strokeOpacity={0.72 - i * .018}
+            d={`M0 150 C160 150 190 ${268 - i * 4} 290 ${150 + i * 2} S410 ${-70 + i * 10} 505 ${105 + i * 4} Q555 ${185 + i * 2} 620 150`} />
+        ))}
+      </svg>
+      <h2 className="font-display text-xl font-semibold tracking-tight sm:text-2xl">No traces in {fixed ? "this date range" : `the last ${days} days`}</h2>
+      <p className="mt-2 max-w-sm text-sm leading-6 text-fg-muted">
+        {days < 90 ? "Try a longer range or connect your agent to see volume, failure rates and latency." : "Connect your agent or check the workspace receiving your traces."}
+      </p>
+      <div className="mt-6 flex flex-wrap items-center gap-5">
+        <Link prefetch={false} className="btn-primary" href={days < 90 ? wider : "/traces"}>{days < 90 ? "Show 90 days" : "All traces"}</Link>
+        <a className="text-sm font-medium text-fg transition-colors hover:text-signal" href={DOCS_URL + "/quickstart"} target="_blank" rel="noreferrer">Connect an agent ↗</a>
+      </div>
+    </section>
   );
 }

@@ -18,11 +18,16 @@ from __future__ import annotations
 
 from typing import Any
 
+from tracely.domain.monitoring.agent_health import AGENT_TRIGGERS, SPIKES
+
 # Every trigger type, for rows that are always populated.
 ALL_TRIGGERS = (
+    *AGENT_TRIGGERS,
     "gate_failed",
     "trace_failed",
     "cluster_new",
+    "budget_warning",
+    "audit_attention",
     "fail_rate_over",
     "score_below",
     "trace_failure_rate",
@@ -30,7 +35,7 @@ ALL_TRIGGERS = (
 _TRACE = ("trace_failed",)
 _GATE = ("gate_failed",)
 _CLUSTER = ("cluster_new",)
-_METRIC = ("fail_rate_over", "score_below", "trace_failure_rate")
+_METRIC = ("fail_rate_over", "score_below", "trace_failure_rate", *AGENT_TRIGGERS)
 
 BASE_INPUTS: tuple[dict[str, Any], ...] = (
     # ── alert ────────────────────────────────────────────────────────────────
@@ -188,7 +193,7 @@ BASE_INPUTS: tuple[dict[str, Any], ...] = (
     {
         "path": "gate.status",
         "type": "string",
-        "description": "FAIL or NO_COVERAGE (the suite that could not run)",
+        "description": "FAIL, NO_COVERAGE, INCOMPLETE or INCONCLUSIVE",
         "example": "FAIL",
         "triggers": _GATE,
     },
@@ -245,7 +250,7 @@ BASE_INPUTS: tuple[dict[str, Any], ...] = (
     {
         "path": "cluster.id",
         "type": "string",
-        "description": "Failure cluster id",
+        "description": "Issue id",
         "example": "51bf5c90-3f9d",
         "triggers": _CLUSTER,
     },
@@ -253,7 +258,7 @@ BASE_INPUTS: tuple[dict[str, Any], ...] = (
         "path": "cluster.url",
         "type": "string",
         "description": "Link to the cluster",
-        "example": "https://app.tracely.dev/clusters/51bf5c90",
+        "example": "https://app.tracely.dev/issues/51bf5c90",
         "triggers": _CLUSTER,
     },
     {
@@ -269,6 +274,20 @@ BASE_INPUTS: tuple[dict[str, Any], ...] = (
         "description": "Failure taxonomy bucket",
         "example": "execution: error",
         "triggers": _CLUSTER,
+    },
+    {
+        "path": "alert.state",
+        "type": "string",
+        "description": "Agent incident transition (firing, recovered or test)",
+        "example": "recovered",
+        "triggers": AGENT_TRIGGERS,
+    },
+    {
+        "path": "metric.baseline",
+        "type": "number",
+        "description": "Pre-incident value used for comparison and recovery",
+        "example": 1700,
+        "triggers": SPIKES,
     },
     # ── the threshold that tripped ───────────────────────────────────────────
     {

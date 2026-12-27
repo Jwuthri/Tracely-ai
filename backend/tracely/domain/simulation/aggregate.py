@@ -117,19 +117,9 @@ class ScenarioOutcome:
 def conversation_verdict(scores: Sequence[dict], advisory: Sequence[str]) -> str:
     """PASS / FAIL / UNGRADED for one emulated conversation, from every turn's scores pooled.
 
-    Delegates the PASS/FAIL call to the single roll-up policy, with two additions:
-
-    - "nothing graded this" is its own state rather than a silent pass.
-    - `SKIP` scores are dropped *before* the roll-up. `rollup_verdict` reads any score at all as
-      evidence the run was graded, so a conversation whose only scores were skipped expectations
-      (no LLM key, or tool checks blind because the agent's spans never arrived) would come back
-      PASS having checked nothing. Dropping them first makes that case UNGRADED, which counts
-      against the pass rate instead of quietly clearing the gate.
-    - `ERROR` scores (a judge call that failed) are dropped by `rollup_verdict` itself, so a
-      conversation whose only grader errored is UNGRADED too.
+    A skipped or errored judge is not evidence. Use the same policy as the trace badge.
     """
-    graded = [s for s in scores if s.get("verdict") != "SKIP"]
-    return rollup_verdict(graded, advisory) or "UNGRADED"
+    return rollup_verdict(scores, advisory) or "UNGRADED"
 
 
 def gate_verdict(

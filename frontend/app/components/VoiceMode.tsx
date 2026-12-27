@@ -4,6 +4,7 @@ import clsx from "clsx";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { IconMic } from "./icons";
 import { fetchVoiceProviders, type VoiceProviderInfo, type VoiceStatus } from "@/app/lib/voice";
+import { saveUiPref } from "@/app/lib/uiPrefs";
 import {
   endCall,
   getVoiceCall,
@@ -41,7 +42,6 @@ export function VoiceMode({ askTracely }: { askTracely: (q: string) => Promise<s
   const [voice, setVoice] = useState<string>("");
   const call = useSyncExternalStore(subscribeVoiceCall, getVoiceCall, getVoiceCallServerSnapshot);
   const scroller = useRef<HTMLDivElement>(null);
-  const prefsRef = useRef<Record<string, unknown>>({});
 
   // Providers + the workspace's saved choice, together: the pref only means something once we
   // know which providers exist. A call already running keeps its own — reopening the panel
@@ -57,7 +57,6 @@ export function VoiceMode({ askTracely }: { askTracely: (q: string) => Promise<s
           .catch(() => ({}) as Record<string, unknown>),
       ]);
       if (!alive) return;
-      prefsRef.current = prefs;
       const live = getVoiceCall();
       const saved = (prefs.voice ?? {}) as VoicePref;
       const wanted = isCallActive(live) ? live.provider : saved.provider;
@@ -79,14 +78,9 @@ export function VoiceMode({ askTracely }: { askTracely: (q: string) => Promise<s
   }, [call.lines, call.status]);
 
   const savePref = useCallback((provider: string, v: string) => {
-    // Merge into whatever else lives in ui_prefs — a plain PUT would clobber hiddenTypes.
-    const prefs = { ...prefsRef.current, voice: { provider, voice: v } };
-    prefsRef.current = prefs;
-    void fetch("/api/project/ui-prefs", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prefs }),
-    }).catch(() => {});
+    // Read-merge-write against the server's prefs as they are NOW: a snapshot from mount (or an
+    // empty one, when that read failed) would wipe hiddenTypes, or a teammate's newer save.
+    void saveUiPref("voice", { provider, voice: v });
   }, []);
 
   const provider = providers?.find((p) => p.id === providerId);

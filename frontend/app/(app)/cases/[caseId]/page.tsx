@@ -41,6 +41,7 @@ export default async function CasePage({
   const replays = c.replays ?? [];
   const validation = replays.find((r) => (r.detail as { validation?: boolean })?.validation);
   const receipt = candidate ? replays.find((r) => r.candidate_trace_id === candidate) : replays.find((r) => !(r.detail as { validation?: boolean })?.validation);
+  const simulated = c.origin === "NEAR_MISS";
   const inSuite = c.status === "PROMOTED";
   const verified = Boolean(c.verified_candidate_trace_id) && c.verified_case_version === version;
   const command = `tracely replay ${c.agent ?? "<agent>"} --entrypoint your_module:run --case ${c.id.slice(0, 8)}`;
@@ -83,13 +84,15 @@ export default async function CasePage({
       <Section n={1} title="What went wrong">
         <div className="grid grid-cols-2 gap-x-6 gap-y-3 text-[12.5px] sm:grid-cols-4">
           <Fact k="Agent" v={c.agent ? <a href="/gates" className="text-signal">{c.agent}</a> : "—"} />
-          <Fact k="Source trace" v={<a href={`/sessions/${c.source_trace_id}`} className="font-mono text-signal">{c.source_trace_id.slice(0, 14)}…</a>} />
+          <Fact k="Source" v={simulated ? <a href="/near-misses" className="text-signal">Simulation</a> : <a href={`/sessions/${c.source_trace_id}`} className="font-mono text-signal">{c.source_trace_id.slice(0, 14)}…</a>} />
           <Fact k="Origin" v={c.origin} />
           <Fact k="Test exists" v={inSuite ? <span className="text-ok">yes — in the regression suite</span> : <span className="text-warn">no — draft, not gated</span>} />
         </div>
         <div className="mt-3">
           <div className="mb-1 font-mono text-[10px] uppercase tracking-wider text-fg-faint">How the original fails the contract</div>
-          {validation ? (
+          {simulated ? (
+            <p className="text-sm text-fg-muted">The reviewed simulation violated the selected rule. The original production trace passed.</p>
+          ) : validation ? (
             <>
               <Badge variant={verdictVariant(validation.verdict)}>{validation.verdict}</Badge>
               <CaseChecks detail={validation.detail} />
@@ -125,21 +128,22 @@ export default async function CasePage({
       {/* 3 · execution setup */}
       <Section n={3} title="Reproduce it">
         <div className="grid grid-cols-2 gap-x-6 gap-y-3 text-[12.5px] sm:grid-cols-4">
-          <Fact k="Mode" v={<span title="Your agent code runs for real; its tool and model calls are served from the recording. A call the recording lacks fails the case rather than going live.">recorded tools + recorded model</span>} />
-          <Fact k="Input" v={<span className="text-fg-muted">the original user input (in the artifact)</span>} />
+          <Fact k="Mode" v={simulated ? "Masked tools" : <span title="Your agent code runs for real; its tool and model calls are served from the recording. A call the recording lacks fails the case rather than going live.">recorded tools + recorded model</span>} />
+          <Fact k="Input" v={<span className="text-fg-muted">{simulated ? "Simulation request" : "the original user input (in the artifact)"}</span>} />
           <Fact
             k="Fixtures"
             v={c.artifact_digest ? <span className="text-ok">ready · artifact v{version} · {c.artifact_digest.slice(0, 10)}</span> : <span className="text-warn">not snapshotted — depends on the source trace still existing</span>}
           />
-          <Fact k="Needs" v={<span className="text-fg-muted">a Python entrypoint; no model key</span>} />
+          <Fact k="Needs" v={<span className="text-fg-muted">{simulated ? "Python entrypoint with test doubles" : "a Python entrypoint; no model key"}</span>} />
         </div>
         <div className="mt-3 flex items-center gap-2">
           <pre className="flex-1 overflow-x-auto rounded-lg border border-line bg-ink-900 px-3 py-2 font-mono text-[12px] text-fg">{command}</pre>
           <CopyId value={command} label="command" text="copy" />
         </div>
         <p className="mt-2 text-[12px] text-fg-faint">
+          {simulated ? <>Use a stub model. This simulation has no recorded model calls. Strict replay requires matching the masked tool inputs. <a className="text-signal" href="https://doc.tracely-ai.com/product/near-misses">Replay instructions →</a></> : <>
           Recorded model outputs test your orchestration under the recorded conditions. They do not show that a changed prompt or model answers
-          better — for that, run with <code className="font-mono">--live</code> and read the result as a live run. <code className="font-mono">--cmd</code> runs are always live.
+          better — for that, run with <code className="font-mono">--live</code> and read the result as a live run. <code className="font-mono">--cmd</code> runs are always live.</>}
         </p>
       </Section>
 

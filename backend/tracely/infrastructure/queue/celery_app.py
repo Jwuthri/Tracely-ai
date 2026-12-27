@@ -7,6 +7,7 @@ from __future__ import annotations
 from celery import Celery
 from celery.schedules import crontab
 from celery.signals import task_postrun
+from kombu import Exchange, Queue
 
 from tracely.config import settings
 
@@ -19,6 +20,17 @@ celery_app = Celery(
 
 celery_app.conf.update(
     task_default_queue=settings.celery_queue,
+    # Audit work can have a worker of its own (`AUDIT_QUEUE`); left blank it stays on the default
+    # queue, so a deployment that never set it changes nothing. The route names a `Queue` object,
+    # not a name: routing to a name adds that queue to this process's queue table, which a worker
+    # started without `-Q` consumes in full the next time its consumer restarts — the ingestion
+    # worker would quietly start running audit ticks again.
+    task_routes={
+        name: {"queue": Queue(q, Exchange(q), routing_key=q)}
+        for q in [settings.audit_queue]
+        if q
+        for name in ("tracely.audit_start", "tracely.audit_tick", "tracely.audit_scan")
+    },
     task_acks_late=True,
     worker_prefetch_multiplier=4,
     task_serializer="json",
@@ -36,6 +48,10 @@ celery_app.conf.update(
     # process. Monitors stay quiet by default — they only fire when a condition crosses its
     # threshold and the dedup interval has elapsed.
     beat_schedule={
+        "tracely.check_budgets-hourly": {
+            "task": "tracely.check_budgets",
+            "schedule": crontab(minute=7),
+        },
         "tracely.evaluate_monitors-every-5-min": {
             "task": "tracely.evaluate_monitors",
             "schedule": crontab(minute="*/5"),
@@ -50,6 +66,10 @@ celery_app.conf.update(
         # picks up any run that has stopped checkpointing.
         "tracely.audit_watchdog-every-5-min": {
             "task": "tracely.audit_watchdog",
+            "schedule": crontab(minute="*/5"),
+        },
+        "tracely.audit_schedules-every-5-min": {
+            "task": "tracely.audit_schedules",
             "schedule": crontab(minute="*/5"),
         },
         # Audit sandboxes left behind by a rollout that ended without cleaning up. A no-op on a

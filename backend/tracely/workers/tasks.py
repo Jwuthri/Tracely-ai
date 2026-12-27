@@ -15,6 +15,7 @@ from tracely.infrastructure.queue.celery_app import celery_app
 from tracely.services import quota_service
 from tracely.services.evaluation_service import EvaluationService
 from tracely.services.failure_intel_service import FailureIntelService
+from tracely.services.ingestion_diagnostics import record_worker_error
 from tracely.services.ingestion_service import IngestionService
 
 log = structlog.get_logger()
@@ -69,6 +70,7 @@ def ingest_otlp_blob(self, project_id: str, key: str, content_type: str) -> dict
         for thread_id in result.get("thread_ids", []):
             eval_debounce.bump(project_id, _CONV_KEY.format(thread=thread_id))
     except Exception as exc:  # transient failures -> retry with backoff
+        record_worker_error(project_id)
         log.warning("ingest_failed", key=key, error=str(exc))
         raise self.retry(exc=exc)
 
@@ -210,7 +212,7 @@ def run_scenario_gate_task(
 
     try:
         grade_scenario_gate_task.apply_async(
-            (project_id, gate_run_id, min_pass_rate, scenario_ids, max_score_drop),
+            (project_id, gate_run_id, min_pass_rate, scenario_ids, max_score_drop, case_ids),
             countdown=settings.gate_scenario_span_grace_s,
         )
     except Exception:
@@ -230,6 +232,7 @@ def grade_scenario_gate_task(
     min_pass_rate: float | None = None,
     scenario_ids: list[str] | None = None,
     max_score_drop: float | None = None,
+    case_ids: list[str] | None = None,
 ) -> dict:
     """Phase 2: grade the driven conversations and finalize the run.
 
@@ -243,7 +246,7 @@ def grade_scenario_gate_task(
         try:
             gate = GateService(s).grade_scenarios(
                 gate_run_id, min_pass_rate, project_id=project_id, scenario_ids=scenario_ids,
-                max_score_drop=max_score_drop,
+                max_score_drop=max_score_drop, case_ids=case_ids,
             )
         except Exception:
             s.rollback()
@@ -283,6 +286,13 @@ def _run_async(coro):
             await async_engine.dispose()
 
     return asyncio.run(main())
+
+
+@celery_app.task(name="tracely.check_budgets", max_retries=0)
+def check_budgets_task() -> dict:
+    from tracely.services.budget_alerts import check_budgets
+
+    return _run_async(check_budgets())
 
 
 @celery_app.task(name="tracely.evaluate_monitors", bind=True, max_retries=0)
@@ -592,6 +602,35 @@ def audit_tick_task(self, run_id: str) -> dict:
     return {"run_id": run_id, **result}
 
 
+@celery_app.task(name="tracely.audit_start", bind=True, max_retries=0)
+def audit_start_task(self, run_id: str, rollouts: int) -> dict:
+    """Start a run's tick chains: one per rollout that can run at once, at most `audit_chains`.
+
+    A task, not the API's own loop, because `audit_chains` reads the pool settings of the process
+    that calls it, and those are the worker's: a deployment may set `CELERY_POOL` and
+    `CELERY_CONCURRENCY` on the worker alone (Railway's template does), and the API would then
+    start one chain per run. A redelivered start adds chains that find nothing to claim, as a
+    watchdog restart of a live run does.
+    """
+    chains = max(1, min(audit_chains(), rollouts))
+    for _ in range(chains):
+        audit_tick_task.apply_async((run_id,))
+    return {"run_id": run_id, "chains": chains}
+
+
+def audit_chains() -> int:
+    """How many tick chains one run gets: `AUDIT_MAX_PARALLEL`, but no more than can run at once.
+
+    On the shared queue that is the worker's own concurrency (one on the solo pool), because a
+    chain that cannot run still finds a rollout to claim each turn (every slice releases its lease)
+    and so waits in the queue in front of ingestion for the whole run. On an audit queue of its
+    own the extra chains only wait behind other audit ticks, so the run gets its full ceiling."""
+    if settings.audit_queue:
+        return max(1, settings.audit_max_parallel)
+    slots = 1 if settings.celery_pool == "solo" else settings.celery_concurrency
+    return max(1, min(settings.audit_max_parallel, slots))
+
+
 @celery_app.task(name="tracely.audit_watchdog", bind=True, max_retries=0)
 def audit_watchdog_task(self) -> dict:
     """Restart audit runs whose tick chain died (beat, every 5 minutes).
@@ -610,7 +649,7 @@ def audit_watchdog_task(self) -> dict:
     with SyncSessionLocal() as s:
         stale = repositories.audit_runs_stale(s, now=time.time(), stale_s=settings.audit_stale_s)
     for run_id in stale:
-        for _ in range(max(1, settings.audit_max_parallel)):
+        for _ in range(audit_chains()):
             audit_tick_task.apply_async((run_id,))
     if stale:
         log.info("audit_runs_restarted", runs=stale)
@@ -667,3 +706,36 @@ def reap_sandboxes_task(self) -> dict:
     if reaped:
         log.info("sandboxes_reaped", count=reaped)
     return {"reaped": reaped}
+
+
+@celery_app.task(name="tracely.audit_schedules", max_retries=0)
+def audit_schedules_task() -> dict:
+    """A locked row serializes each approval. Don't hold it during broker or alert delivery."""
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+
+    from tracely.infrastructure.db.engine import SyncSessionLocal
+    from tracely.infrastructure.db.models import AuditSchedule
+    from tracely.services.audit_schedules import check
+    from tracely.services.monitoring_service import notify_event
+
+    now = datetime.now(UTC)
+    with SyncSessionLocal() as s:
+        ids = s.scalars(select(AuditSchedule.audit_id).where(
+            AuditSchedule.enabled.is_(True), AuditSchedule.check_at <= now.timestamp()
+        ).order_by(AuditSchedule.check_at, AuditSchedule.audit_id).limit(100)).all()
+    launched = 0
+    for audit_id in ids:
+        try:
+            with SyncSessionLocal() as s:
+                run_id, event = check(s, audit_id, now)
+                s.commit()
+            if run_id:
+                launched += 1
+                audit_tick_task.apply_async((run_id,))
+            if event:
+                notify_event(*event)
+        except Exception:
+            log.exception("audit_schedule_failed", audit_id=audit_id)
+    return {"checked": len(ids), "launched": launched}

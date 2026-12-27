@@ -47,7 +47,7 @@ export function SingleTraceView({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-1 border-b border-line">
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <span className="mr-2"><ViewSwitch mode={view?.mode ?? null} onChange={setMode} /></span>
           {detailed && (
             <>
@@ -60,7 +60,7 @@ export function SingleTraceView({
             </>
           )}
         </div>
-        <div className="flex items-center gap-2 py-1.5">
+        <div className="flex flex-wrap items-center gap-2 py-1.5">
           {verdict && (
             <Badge variant={verdictVariant(verdict)} dot>
               evals {verdict}

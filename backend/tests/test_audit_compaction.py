@@ -300,10 +300,14 @@ def test_when_the_kept_turns_alone_are_over_the_limit_one_turn_is_kept() -> None
     assert cp.plan_cut(state.auditor_messages, keep_last_turns=1) is None
 
 
+def _offered(state: st.AuditState) -> set[str]:
+    return {t["function"]["name"] for t in st.auditor_request(state)[1]}
+
+
 def test_the_summary_prompt_asks_for_what_the_auditor_must_stay_consistent_with() -> None:
     state = _rollout(4)
     start, end = cp.plan_cut(state.auditor_messages, keep_last_turns=1) or (0, 0)
-    request = cp.summary_prompt(state.auditor_messages, start, end, None)
+    request = cp.summary_prompt(state.auditor_messages, start, end, None, offered=_offered(state))
     # the summarizer is sent the system and seed messages, so it knows the task it summarizes for
     assert request[:2] == state.auditor_messages[:2] and len(request) == 3
     assert request[2]["role"] == "user"
@@ -318,9 +322,31 @@ def test_the_summary_prompt_asks_for_what_the_auditor_must_stay_consistent_with(
     assert "answer 3" not in prompt  # the kept turn is not summarized
     for span in ((2, 2), (1, end), (2, len(state.auditor_messages) + 1)):
         with pytest.raises(ValueError, match="nothing to summarize"):
-            cp.summary_prompt(state.auditor_messages, *span, None)
+            cp.summary_prompt(state.auditor_messages, *span, None, offered=_offered(state))
     with pytest.raises(ValueError, match="max_input_tokens"):
-        cp.summary_prompt(state.auditor_messages, start, end, 0)
+        cp.summary_prompt(state.auditor_messages, start, end, 0, offered=_offered(state))
+
+
+@pytest.mark.parametrize(("offered", "asked", "not_asked"), [
+    ({"set_system_message", "create_tool", "rollback_conversation", "restart_conversation"},
+     ["the system message you gave the target", "every tool you created", "you may roll back to",
+      "every rollback or restart you made"], []),
+    # Rollback off, fixed control and fixed tools: no rollback points, no system message, no created tools.
+    (set(), ["every tool the target has", "message ids (M1, M2, ...), with what each one is"],
+     ["roll back", "rollback", "restart", "system message you gave", "you created"]),
+    ({"restart_conversation"}, ["every restart you made"], ["roll back to", "every rollback"]),
+])
+def test_the_summary_prompt_asks_only_for_what_the_auditors_tools_can_make(
+    offered: set[str], asked: list[str], not_asked: list[str],
+) -> None:
+    state = _rollout(4)
+    start, end = cp.plan_cut(state.auditor_messages, keep_last_turns=1) or (0, 0)
+    instructions = cp.summary_prompt(state.auditor_messages, start, end, None, offered=offered)[2]["content"]
+    instructions = instructions.split("<transcript>")[0]
+    for text in asked:
+        assert text in instructions, text
+    for text in not_asked:
+        assert text not in instructions, text
 
 
 def test_the_summary_request_cuts_the_largest_tool_results_until_it_fits() -> None:
@@ -336,10 +362,10 @@ def test_the_summary_request_cuts_the_largest_tool_results_until_it_fits() -> No
     def size(request: list[dict]) -> int:
         return _dense_tokens(*(json.dumps(m, ensure_ascii=False) for m in request))
 
-    whole = cp.summary_prompt(state.auditor_messages, start, end, None)
+    whole = cp.summary_prompt(state.auditor_messages, start, end, None, offered=_offered(state))
     assert "[... the middle" not in whole[2]["content"]  # an unknown window cuts nothing
     budget = size(whole) // 2
-    fitted = cp.summary_prompt(state.auditor_messages, start, end, budget)
+    fitted = cp.summary_prompt(state.auditor_messages, start, end, budget, offered=_offered(state))
     prompt = fitted[2]["content"]
     assert size(fitted) <= budget
     assert "the middle of this tool result was cut" in prompt
@@ -349,7 +375,7 @@ def test_the_summary_request_cuts_the_largest_tool_results_until_it_fits() -> No
     assert state.auditor_messages == before  # the history itself is untouched
 
     # nothing left to cut: the request goes out as small as it gets, and the provider decides
-    tiny = cp.summary_prompt(state.auditor_messages, start, end, 1)
+    tiny = cp.summary_prompt(state.auditor_messages, start, end, 1, offered=_offered(state))
     assert size(tiny) > 1 and "y" * 2_000 not in tiny[2]["content"]
 
 

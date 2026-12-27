@@ -1,82 +1,178 @@
 ---
-description: "The Trends page: failure rate, gate pass-rate, MTTR, operations (latency, cost, throughput), judge column cost — and the cross-metric analysis: Spearman correlations, z-score outliers and LLM recommendations across an agent's evaluations."
+title: Trends
+description: "Follow failures, latency, tokens and cost over time, investigate unusual days, compare agents and see how evaluation scores move together."
 ---
 
 import { Callout } from "nextra/components";
 
-# Trends & cross-metric analysis
+# Trends
 
-Trends is the *over time* view of the workspace, for the last 14 days (30 for cost). Everything on it is derived from traces and scores — nothing is entered by hand.
+Trends shows whether your agents are getting better, and which day to look at when they aren't.
 
-<img className="screenshot" src="/screenshots/trends.png" alt="Trends: stat cards, operations, traces and failures per day, gate runs per day" />
+![Trends overview](/screenshots/trends.png)
 
-## Stat cards
+Choose 7, 14, 30 or 90 days for a rolling range. In **Overview**, **Performance** and **Costs**, choose **Custom** to select 1 to 90 UTC dates, including both the start and end dates. Today's data runs up to the time the chart loaded.
 
-| Card | Meaning |
-|---|---|
-| **Failure rate** | failing traces ÷ all traces in the window (one verdict policy: a `FAIL` on a non-advisory evaluator) |
-| **Gate pass-rate** | passed gate runs ÷ all gate runs |
-| **Open issues** | failure clusters not yet resolved or ignored; the sub-line counts resolved ones |
-| **Regression tests** | promoted cases; the sub-line is the mean time from a failure landing to it becoming a test |
+## Save or share a view
 
-## Operations
+- Select **Copy link** on a chart to send a teammate the exact time window, metric, selected day, comparison date and breakdown. The recipient needs access to the same workspace. Opening the link queries the data again, so late traces can change the numbers.
+- Open **Saved views**, give the view a name and select **Save**. A rolling range keeps moving until you select a day. Investigations, custom dates and views opened from a fixed link retain their original UTC window.
+- Anyone in the workspace can open or add a saved view. The author, workspace owners and admins can remove it. Removing a view leaves the underlying traces intact.
 
-Latency **p50 / p95 / p99**, **time to first token**, **throughput**, **error rate**, **tokens** and **cost**, then **latency over time** per day, **by model** (latency of the generation spans themselves) and the **slowest operations** by p95 across every span. Cost is derived from model name × token counts through a price table; you never trace a price.
+## Overview
 
-<img className="screenshot" src="/screenshots/trends-ops.png" alt="The operations panel" />
+Select **Traces**, **Failure rate**, **p95 latency** or **Tokens** to change the chart.
 
-## Traces & failures · gate runs
+- Hover over a day to see its value and the change from the same weekday a week earlier. With the keyboard, use the arrow keys, Home and End.
+- Select a day, then **View traces** to see what ran.
+- **Show table** lists the daily values, and **CSV** downloads them.
 
-Two bar charts: traces per day with the failing ones highlighted, and gate runs per day split passed / failed.
+A gap in a line means there was nothing to measure. The chart marks partial UTC dates at the edges of a rolling range.
 
-## Judge column cost
+**CI gates** shows how many runs passed. **Workspace** counts open issues and tests, and the average time from a failure to its regression test.
 
-What each LLM-judge column has cost to run over the last 30 days — the calls are priced from OpenRouter when reachable, otherwise from a static table. This is where you notice a step-level judge quietly grading thousands of spans; the fix is a **sampling** rate or a narrower **target** on that column ([Add Column](/product/traces#add-column)).
+### Release health
 
-<img className="screenshot" src="/screenshots/trends-cost.png" alt="Judge column cost" />
+Open **Release health** in Overview to see the latest version of each agent first observed in production during the selected range. Tracely looks back seven extra days. A returning version can appear new if it was quiet throughout that lookback. Simultaneous first observations are ambiguous and omitted. Registering a version alone does not create a release.
+
+Expand an agent to compare equal UTC periods around its first trace, up to seven days per side. **Before** uses the busiest other version in the preceding period. **After** uses only the new version, even if older versions still serve traffic. **Compare example traces** opens one run from each version, prioritizing failures, runtime errors and slow runs.
+
+- Failure rate uses traces with a decisive grade. Advisory grades are excluded. A failure takes priority. Errors and skipped checks prevent a pass.
+- Runtime error rate and p95 latency use all included traces. Mean cost uses only fully priced traces.
+- Each metric needs at least 20 relevant traces and 60% coverage on each side. **Review** flags increases of at least 5 percentage points in either rate, or 20% for p95 latency and mean cost. Latency must also rise by at least 100 ms and cost by at least USD 0.0001 per trace. Decreases use the same thresholds.
+- Confidence is **Limited** when any metric lacks enough data. Otherwise it is **Moderate**, rising to **High** when both periods include at least 50 traces with at least 80% graded and 80% priced. This describes data coverage. Differences in traffic can also cause shifts, so check the examples before attributing a change to the release.
+
+## Investigate a change
+
+Select a day on the chart, open a flagged anomaly or choose **Investigate** in the daily table. **What changed** compares the selected UTC hours with the same hours one day earlier by default. Use **Compare with** to choose any of the preceding 90 dates, even outside the chart. For example, at noon UTC, today's comparison covers midnight through noon on each day. This comparison is separate from the weekly tooltip and the longer anomaly baseline.
+
+Switch between **Agent**, **Model** and **Version** to see which groups moved with the overall metric. Each view counts every trace once. The agent is the root agent. A trace with multiple recorded models goes into **Multiple models**, and a trace without exactly one version for its root agent goes into **No unique version**.
+
+- **Traces**, **Tokens** and **Application cost** show each group's change in total usage. Spend excludes unpriced calls.
+- **Failure rate** and **Error rate** show the rate within each group. **Contribution** measures the change in that group's affected traces divided by all traces in each period, in percentage points. A change in traffic mix can move the overall rate.
+- **Latency** compares each group's own percentile. These changes cannot be added together. A dash means there was no observation for that group in a window.
+
+Open an example trace on the right to inspect a failure, slow run or high-usage trace. **Nearby deployments** includes first registrations and manual notes from the two dates. Check the supporting traces before attributing a change to a rollout.
+
+## Automatic anomalies
+
+Amber dots mark unusual days. Open **Anomalies** for the list, and select one to see it on the chart and open its traces.
+
+A day is compared with the 14 days before it, inside the range you chose. It's flagged when the change is far outside normal variation, and big enough to matter. A similar value on the same weekday a week earlier is treated as a pattern, not an anomaly.
+
+<details>
+<summary>Exactly when a day is flagged</summary>
+
+- The day and each baseline day need at least 30 traces, or 100 for p99 latency. At least five baseline days are needed.
+- The change must exceed four times the scaled median absolute deviation (MAD × 1.4826).
+- Rates must also move by more than five percentage points and pass a threshold based on sample size. Other metrics must change by more than 40%, with extra minimums for small values.
+- Partial days and missing values are skipped. Cost and token checks skip zeroes, because some SDKs don't report them.
+
+</details>
+
+Quiet days may not be checked at all, and a 7-day range has little history to compare with. Choose a longer range to check more days.
+
+## Deployment markers
+
+Diamonds mark the days a version first appeared or someone added a note. Open **Deployments** to go through them.
+
+- **First registered** is added when Tracely first sees a version, which you send with `tracely.agent("planner", version="v3")`. If traces arrive late, so does the marker.
+- **Manual** notes are yours. Select a day, type a label and choose **Add note**. New notes appear for everyone in the workspace. The author, owners and admins can remove them. Older notes marked **This browser** stay private on this device. If workspace storage is unavailable, check the message above the form before adding a note.
+
+A marker near an anomaly is a lead, not proof. Check the traces.
+
+## Compare agents
+
+**Compare** puts two agents side by side over the same range. The last column is B minus A: 4% for A and 6% for B shows as **+2 pp**.
+
+A trace counts toward its root agent and includes the work of its sub-agents. Check the sample sizes and which evaluators cover each agent before you conclude anything.
+
+![Comparing two agents](/screenshots/trends-compare.png)
+
+## Compare versions
+
+In **Compare**, switch to versions and choose one agent. Select two versions that handled traffic in the same time range. Set a version on the root agent with `tracely.agent("planner", version="v3")`. A registration alone won't put a version on the list.
+
+Check trace counts and evaluation coverage first. A trace can have an execution error even if no evaluator graded it. Open the example traces to inspect individual failures. A gate link appears only when the run used a matching candidate trace.
+
+## Performance
+
+Median, p95 and p99 latency for whole traces, and the error rate. An error counts here even if no evaluator failed the run. The table below lists the slowest operations. Select a column to sort it.
+
+## Costs
+
+The chart shows application spend and tokens for the selected range. Switch the table between **Agent** and **Model** to find where costs come from. Agent totals include the child calls of each trace. The model view also shows latency and time to first token for the most active models.
+
+- **Reported** uses a USD amount supplied on the model span through `tracely.cost_usd` or `llm.cost.total`.
+- **Estimated** uses token usage and the available model prices at ingestion when the call has no reported cost.
+- **Unpriced calls** have no recorded cost. They are excluded from spend. A dash in the cost column means the entire group is unpriced.
+
+**Pricing coverage** is the percentage of calls with a reported or estimated cost. For a private model, owners and admins can open **Custom model prices** and enter its exact model ID and both rates in USD per million tokens. The picker suggests unpriced models from the current date range. New calls use these rates only when the catalog has no price and the span has token usage. A total without an input/output split uses the input rate. Editing or removing a price leaves past spend unchanged.
+
+### Monthly budget
+
+The monthly summary always uses the current calendar month in UTC. It combines application spend, excluding sample and simulated traces, with estimates for online judges. The selected date range applies to the chart and tables below. After a day has elapsed and pricing is available, Tracely projects month-end spend at the average rate so far. Missing prices can make the projection too low.
+
+Workspace owners and admins can select **Set budget** to enter a monthly amount in USD. Everyone in the workspace sees a warning here at 80% of the budget, when the projection exceeds it, or when spending reaches the limit. Use **Edit budget** to change or remove the amount. Spending continues even after the budget is reached.
+
+To receive notifications, select **Create budget alert** and connect a Slack or email step in the [alert editor](/product/alerts). The worker checks the budget hourly. It sends each warning at most once per workspace budget each UTC month and combines thresholds crossed together into one message. Changing the budget amount resets these warnings. A test uses a sample budget and leaves the live thresholds alone.
+
+### Recover missing costs
+
+Workspace owners and admins can open **Recover missing costs** under **Costs** and choose **Preview estimates** for the selected period. Tracely uses today’s catalog, then an exact custom model price when the catalog has no price. These estimates can differ from historical invoices. Calls need a model ID and usable token counts. Existing costs, including a reported zero, stay unchanged.
+
+Check the rates, change in pricing coverage and current-month spend before choosing **Apply estimates**. This permanently updates the selected application calls and their trace totals. Current-month spend can trigger budget alerts. If the calls or rates change, preview again.
+
+Each confirmation covers up to 250 calls. Repeat the preview to review another batch. Choose a shorter period if it contains more than 5,000 unpriced candidates. **Recovery history** shows the most recent 20 batches across the workspace with the reviewer, period, rates and amounts. Applying estimates requires the Postgres span store. ClickHouse supports previews only.
+
+### Cost opportunities
+
+Expand **Cost opportunities** to find unpriced calls and see what to fix. Each excluded call counts once, under missing model ID, missing token usage or missing stored price. A missing price describes the data recorded at ingestion. A model may have a known price today.
+
+Enter alternative input and output rates in USD per million tokens to estimate a model switch. Only priced calls with a token breakdown qualify. The estimate holds usage constant and does not change prices, billing or stored data.
+
+The ranked scenarios show the effect of trimming tokens by 20%, halving spend on possible retries, or using the alternative rates. Token estimates assume proportional pricing. With at least 24 hours of data in the selected window, projections assume the same daily traffic for 30 days. Scenarios can overlap, so compare them individually. Check output quality and inspect repeated calls before making a change.
+
+### Cost per successful conversation
+
+Expand **Cost per successful conversation** to see the five agents with the highest application spend per success. The numerator includes the cost of failed conversations. For example, $12 across ten eligible conversations with six successes costs $2 per success.
+
+- Only fully priced conversations with model calls and a decisive online grade count. A non-advisory failure on any selected turn or the conversation counts as a failure. A success needs a conversation pass or a pass on every selected turn, with no conflicting failures, errors or skipped grades. With no successes the ratio is unavailable.
+- The range selects turns by trace start. We group them by conversation and attribute each group to the agent on its latest turn. An isolated trace counts as a conversation. Check sample sizes before comparing agents.
+- **Possible retries** shows the five agents with the most spend on repeated model calls across all grades. A candidate repeats the same named operation and model under the same parent after an error finished in that trace. Select an agent to inspect an example. A repeat could be intentional. The spend is already included in application totals and excludes unpriced calls.
+
+### Judge column cost
+
+Each judge’s estimate uses the price of each model it ran, including fallback models. Runs with missing prices are flagged. If one is expensive, lower its sampling rate or [limit it to one agent](/evaluations#control-what-gets-graded).
 
 ## Cross-metric analysis
 
-Every other panel looks at one metric at a time. This one asks what the metrics say **together**: do they move with each other, which conversations are statistical outliers on them, and what should you do about it.
+**Analysis** looks at your metrics together. Do slow conversations score worse? Which conversations are far from normal? It uses the latest conversations of the agent you pick, whatever range is selected.
 
-<img className="screenshot" src="/screenshots/cross-metric.png" alt="Cross-metric analysis: metrics, conversations, confidence, correlations table, outlier conversations" />
+![Cross-metric analysis](/screenshots/cross-metric.png)
 
-### What to do
+Pick an agent and choose **Run analysis**. The result is saved, and **Export Markdown** copies it into an issue.
 
-1. Pick an agent (or **All agents**).
-2. Click **Run analysis**. The latest stored analysis for that agent is shown on load; **Re-run** recomputes over the current scores.
-3. Read it top to bottom: the headline counts, the summary, then patterns → correlations → outliers → recommendations.
-4. **Export Markdown** to paste it into an issue or a PR.
-
-### How it works, exactly
-
-The analysis runs in four steps. The first three are deterministic Python; only the last one uses a model — and it is not allowed to touch the numbers.
-
-**1. Gather the scores.** Tracely takes the agent's most recent traces (up to 2,000), and collects every online-evaluation score attached to them at every level — step, message and conversation (conversation-level scores carry no trace id, so they are fetched through the thread). Each score becomes a row: `conversation_id · metric_name · value`. Text-only results (a `text` column, or a `json` column without a numeric score) have no value and are skipped.
-
-Alongside the scores, four **operational metrics** are read straight off the same traces and join the matrix as first-class metrics: `ops.latency_ms` (per-turn wall clock), `ops.tokens` (per-turn tokens), `ops.tool_errors` (errored tool calls per turn) and `ops.turns` (turns per conversation). That is what lets the analysis connect quality to cost and speed — *"the low-groundedness conversations are the slow, tool-error-heavy ones"* is only findable with both halves in one table.
-
-**2. Build the matrix.** Rows collapse into one table — **one number per metric per conversation**. Where a metric produced several values for the same conversation (a step metric over many tool calls, a message metric over many turns) they are **averaged**, so a 10-turn conversation and a 1-turn conversation each count once. Only conversations are compared, never individual turns — that is why the panel counts *conversations analysed*.
-
-**3. Statistics.** Two computations over that matrix:
-
-- **Spearman correlation for every pair of metrics.** Spearman is a rank correlation: it asks *"when conversations rank high on A, do they rank high (or low) on B?"*, which is robust to a metric's scale — a 0–1 score and a latency in milliseconds compare fine. Ties get averaged ranks. A pair is only reported when at least **3 conversations** carry both metrics, and it is dropped when one side is constant (every conversation scored `PASS`) because a correlation with no spread is undefined, not zero. Pairs are sorted by the strength of the coefficient. The **n** column is the number of shared conversations; Tracely reports that instead of a p-value on purpose — a real p-value needs more than it would be honest to fake, and *n* tells you how much to trust the number.
-- **z-score outliers per metric.** For each metric, a conversation's value is compared to that metric's mean and standard deviation across all conversations: `z = (value − mean) / std`. Anything beyond **|z| > 2** is flagged; the worst z a conversation hits grades its severity — **high** at 3 or more, **medium** at 2.5, **low** below. Flags are grouped per conversation, so one row says *"this conversation is 13 standard deviations above average on latency"* with a link straight to it. A metric needs at least 2 conversations and a non-zero spread to produce outliers.
-
-**4. Synthesis.** The matrix summary (mean / min / max / std per metric), the correlations and the outliers are handed to the model on the workspace's OpenRouter key with one instruction: *interpret, don't invent*. It returns **patterns** (cross-metric observations with the evidence they rest on), a plain-language **interpretation** per correlation, a **reason** per outlier, **recommendations**, a **summary** and a **confidence** (0–1, lower with few conversations or few metrics). The reply is then **merged back onto the computed statistics**: the coefficients, *n*, z-scores and severities you see are always the Python numbers, and the model's text is attached where its metric pair or conversation id matches. A coefficient cannot be hallucinated into the table.
-
-**No key, no credits, or a failed call?** The analysis still succeeds: the same correlations and outliers, a templated summary, rule-based recommendations (investigate pairs with |ρ| ≥ 0.4, review the flagged conversations) and a confidence of `min(1, conversations/40) × min(1, metrics/4)`. The footer then reads **stats only** instead of a model name, and the *Patterns* section is absent. Add an OpenRouter key (or credits) under [Settings → API keys](/product/settings#api-keys) and re-run to get the synthesis.
-
-### Reading the result
-
-- **Metrics / Conversations** — the size of the matrix. Four metrics over 300 conversations is a solid analysis; two metrics over eight is a hint.
-- **Confidence** — green at 66 %+, amber at 33 %+, red below.
-- **Correlations** — the coefficient is coloured by strength: |ρ| ≥ 0.7 strong, ≥ 0.4 moderate, below that faint. Positive means the metrics rise together, negative means one rises as the other falls. A strong negative between `tracely.run.latency_ms` and `tracely.tool.success`, for instance, says *slow runs are the ones whose tools failed* — retries and timeouts, most likely.
-- **Outlier conversations** — the severity badge, the conversation id (click it), the reason and a chip per affected metric with its z-score.
-- **Recommendations** — concrete next steps. The usual ones: add a structural evaluator for a mechanism two metrics keep pointing at, open the outliers, or promote one into a [regression case](/product/cases).
+| Section | What to look for |
+|---|---|
+| **Since last run** | How each metric's average moved since the previous analysis |
+| **Correlations** | Pairs that move together. From 0.7 is strong and from 0.4 is moderate. **n** is how many conversations share both metrics. |
+| **Outliers** | Conversations far from the average, with a link to each |
+| **Recommendations** | What to do next |
+| **Confidence** | Low when there are few conversations or few metrics |
 
 <Callout type="warning">
-  Correlation is not causation, and a correlation of exactly **+1.00** usually means two metrics measure the same event (a tool error makes both *tool success* and *run outcome* fail). Treat it as confirmation that the signal is coherent, not as a discovery.
+  A correlation isn't a cause. One of exactly 1.00 usually means two metrics measure the same event.
 </Callout>
 
-Analyses are stored per agent, and each one snapshots its per-metric means. When a previous analysis exists for the same agent, the panel opens with a **Since last run** table — each metric's previous mean, current mean and delta, coloured by whether the movement is an improvement (for `ops.latency_ms` and `ops.tool_errors`, down is good). The shifts are also handed to the model, so the summary says what moved, not just what is.
+<details>
+<summary>How it's calculated</summary>
+
+1. Tracely takes the agent's latest traces, up to 2,000, with all their numeric scores. It adds latency, tokens, tool errors and turn count.
+2. Values are averaged so that each conversation counts once per metric.
+3. Every pair with at least three shared conversations gets a Spearman rank correlation. A conversation more than two standard deviations from a metric's average is an outlier.
+4. A model writes the patterns, reasons and recommendations. It can't change the numbers.
+
+Without an [OpenRouter key](/product/settings#openrouter-key), or if the call fails, you get the same numbers with standard text, marked **stats only**.
+
+</details>

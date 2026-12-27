@@ -7,8 +7,8 @@
 from __future__ import annotations
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import get_principal, require_role
@@ -40,7 +40,7 @@ from tracely.infrastructure import mailer
 from tracely.infrastructure.spans import deletes
 from tracely.infrastructure.db import repositories
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.session import get_session
+from tracely.infrastructure.db.session import get_session, get_sessionmaker
 from tracely.services import purge_service
 
 log = structlog.get_logger()
@@ -354,20 +354,35 @@ async def change_password(
 
 @local_router.post("/auth/forgot-password", dependencies=[Depends(limit("forgot", 5))])
 async def forgot_password(
-    body: ForgotPasswordIn, session: AsyncSession = Depends(get_session)
+    body: ForgotPasswordIn,
+    background: BackgroundTasks,
+    sessions: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> dict:
     """Request a reset link. **Always** reports the same thing, whether or not the email has an
     account — an unauthenticated caller does not get to enumerate users. The raw token is only
     ever delivered by email; it is never in this response.
 
+    The same thing in the same time, too: the lookup, the grant and the mail all run after the
+    response. Done inline, a known address waited for the insert and the mail call while an
+    unknown one returned at once — an account-existence oracle by stopwatch.
+
     With Resend unconfigured (the self-host default) nothing is sent. Recover such an account with
     `python -m tracely.auth.reset_link <email>` on the server, which prints the link directly.
     """
-    grant = await password_reset.create_reset(session, body.email)
-    if grant and mailer.email_enabled():
-        raw, user = grant
-        await mailer.send_password_reset_email(to=user.email, raw_token=raw)
+    background.add_task(_send_reset, sessions, body.email)
     return {"ok": True, "message": "If that email has an account, a reset link is on its way."}
+
+
+async def _send_reset(sessions: async_sessionmaker[AsyncSession], email: str) -> None:
+    try:
+        async with sessions() as session:
+            grant = await password_reset.create_reset(session, email)
+        if grant and mailer.email_enabled():
+            raw, user = grant
+            await mailer.send_password_reset_email(to=user.email, raw_token=raw)
+    except Exception:
+        # After the response: nobody is left to tell but the log.
+        log.exception("password_reset_send_failed")
 
 
 @local_router.post("/auth/reset-password", response_model=SessionOut, dependencies=[Depends(limit("reset", 10))])

@@ -23,3 +23,19 @@ describe("traces view ⇄ URL", () => {
     expect(q.failing).toBeUndefined();
   });
 });
+
+it("restores combined search criteria exactly, including zero and special characters", () => {
+  const v = viewFromParams({
+    range: "7d", filter: "multi", grade: "ERROR", model: "alpha/x",
+    meta_key: "user.id", meta_value: "009+foo & bar", min_cost_usd: "0", max_latency_ms: "500",
+  });
+  const restored = viewFromParams(Object.fromEntries(new URLSearchParams(paramsFromView(v))));
+  expect(queryFromView(restored)).toMatchObject({
+    multi: true, grade: "ERROR", model: "alpha/x", meta_key: "user.id", meta_value: "009+foo & bar",
+    min_cost_usd: "0", max_latency_ms: "500",
+  });
+  expect(paramsFromView(viewFromParams({
+    grade: "fake", min_latency_ms: "-5", max_latency_ms: "Infinity", meta_value: "orphan",
+    min_cost_usd: "200", max_cost_usd: "20",
+  }))).toBe("");
+});

@@ -36,7 +36,7 @@ export function shape(live?: PipelineCounts): { stages: Stage[]; outs: Out[]; st
       ],
       outs: [
         { label: "Trace verdict", tone: "fill-ok", lit: true },
-        { label: "Failure cluster", tone: "fill-warn", lit: true },
+        { label: "Issue", tone: "fill-warn", lit: true },
         { label: "PR gate · blocked", tone: "fill-fail", lit: true },
       ],
       status: "4 evaluators · 1 fail",

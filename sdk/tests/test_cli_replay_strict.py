@@ -191,3 +191,14 @@ def test_case_flag_replays_one_case_and_scopes_the_gate(monkeypatch, capsys):
         "cmd": None, "live": False, "lenient": False, "env": "ci", "sha": "", "pr": None, "github": False,
         "no_github": True, "case": "nope", "status_context": cli.STATUS_CONTEXT,
     })) == 2
+
+
+def test_replay_preserves_root_name_and_pins_executed_cases(monkeypatch, exporter):
+    case = dict(_case({"version": 2, "tools": []}), root_name="agent.run",
+                case_version=3, artifact_digest="recording-3")
+    _, request = _run(monkeypatch, [case])
+    root = next(s for s in exporter.get_finished_spans() if s.name == "agent.run")
+    assert root.attributes["tracely.agent.id"] == "planner"
+    assert root.attributes["tracely.replay.case_version"] == 3
+    assert root.attributes["tracely.replay.artifact_digest"] == "recording-3"
+    assert request["case_ids"] == ["c1"]

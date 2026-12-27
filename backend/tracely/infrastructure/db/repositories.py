@@ -10,15 +10,16 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from sqlalchemy import delete, desc, func, or_, select, update
+from sqlalchemy import case, delete, desc, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from tracely.domain.billing import PLAN_FREE
 
+from tracely.infrastructure.db import incidents
 from tracely.infrastructure.db.models import (
     Agent,
     AssistantChat,
@@ -27,21 +28,27 @@ from tracely.infrastructure.db.models import (
     Audit,
     AuditRollout,
     AuditRun,
+    AuditReview,
+    NearMiss,
     AuditScan,
     AuditScanResult,
+    AuditSchedule,
     AuditSeed,
     CaseReplay,
     ClusterMember,
     ConversationAgent,
+    CostRecovery,
     EvalChainProgress,
     EvaluationCase,
     EvaluationSuite,
     EvaluationSuiteCase,
     Evaluator,
+    EvaluatorRevision,
     FailureCluster,
     FailureEmbedding,
     GateCase,
     GateRun,
+    Incident,
     IngestKey,
     Invitation,
     Membership,
@@ -284,6 +291,14 @@ def project_models_remove(s: Session, project_id: str, model_id: str) -> bool:
     return True
 
 
+def set_ingestion_warning(s: Session, project_id: str, minutes: int | None) -> None:
+    project = project_get(s, project_id)
+    if project is None:
+        raise LookupError("project unavailable")
+    project.ingestion_warning_minutes = minutes
+    s.commit()
+
+
 def project_ui_prefs_get(s: Session, project_id: str) -> dict:
     """This workspace's UI defaults (`{}` when unset or the project is gone)."""
     proj = s.get(Project, project_id)
@@ -434,6 +449,7 @@ def evaluator_create(
             n += 1
         resolved = f"{base}_{n}"[:80]
     e = Evaluator(
+        revised_at=datetime.now(UTC),
         id=str(uuid4()),
         project_id=project_id,
         name=name.strip(),
@@ -450,16 +466,58 @@ def evaluator_create(
     return e
 
 
+_EDITABLE = ("name", "description", "level", "enabled", "target_agent", "target_env", "sampling", "config")
+
+
+def evaluator_for_update(s: Session, project_id: str, evaluator_id: str) -> Evaluator | None:
+    return s.scalar(select(Evaluator).where(
+        Evaluator.id == evaluator_id, Evaluator.project_id == project_id
+    ).with_for_update().execution_options(populate_existing=True))
+
+
+def evaluator_revision(s: Session, e: Evaluator, revision: int) -> dict | None:
+    if revision == e.revision:
+        return {k: getattr(e, k) for k in _EDITABLE}
+    prior = s.get(EvaluatorRevision, (e.id, revision))
+    return prior.snapshot if prior else None
+
+
+def evaluator_history(s: Session, e: Evaluator, before: int | None) -> list[dict]:
+    # The first version of a pre-existing evaluator starts at migration. Its actual
+    # last edit time before that is unknown, so only date changes we observed.
+    items = []
+    if before is None:
+        items.append({**evaluator_revision(s, e, e.revision), "revision": e.revision,
+                      "saved_at": e.revised_at, "restored_from": e.restored_from})
+    versions = s.scalars(select(EvaluatorRevision).where(
+        EvaluatorRevision.evaluator_id == e.id,
+        EvaluatorRevision.revision < min(before or e.revision, e.revision),
+    ).order_by(EvaluatorRevision.revision.desc()).limit(30))
+    return items + [{**v.snapshot, "revision": v.revision, "saved_at": v.saved_at,
+                     "restored_from": v.restored_from} for v in versions]
+
+
 def evaluator_update(
-    s: Session, project_id: str, evaluator_id: str, patch: dict
-) -> Evaluator | None:
-    e = evaluator_get(s, project_id, evaluator_id)
-    if e is None:
-        return None
+    s: Session, e: Evaluator, patch: dict, *, restored_from: int | None = None,
+) -> Evaluator:
+    """Archive the locked row and advance it in the same transaction."""
+    old = evaluator_revision(s, e, e.revision)
+    if restored_from is None and all(old[k] == value for k, value in patch.items()):
+        return e
+    s.add(EvaluatorRevision(
+        evaluator_id=e.id, revision=e.revision, snapshot=old,
+        saved_at=e.revised_at, restored_from=e.restored_from,
+    ))
     for field_name, value in patch.items():
         setattr(e, field_name, value)
+    e.revision += 1
+    e.revised_at = datetime.now(UTC)
+    e.restored_from = restored_from
+    # Return exactly the change we made. Refreshing after releasing the lock
+    # could surface another editor's next revision in this response.
+    s.flush()
+    s.expunge(e)
     s.commit()
-    s.refresh(e)
     return e
 
 
@@ -559,6 +617,7 @@ def evaluator_enabled_specs(
     all_specs = [
         {
             "id": r.id,
+            "revision": r.revision,
             "kind": r.kind,
             "config": _flat_config(r.config),
             "score_name": r.score_name,
@@ -661,17 +720,36 @@ def case_for_trace(s: Session, project_id: str, trace_id: str) -> EvaluationCase
     )
 
 
-def case_last_replay(s: Session, case_id: str) -> CaseReplay | None:
-    return (
-        s.execute(
-            select(CaseReplay)
-            .where(CaseReplay.case_id == case_id)
-            .order_by(desc(CaseReplay.created_at))
-            .limit(1)
+def case_last_verdicts(s: Session, project_id: str, case_ids: list[str]) -> dict[str, str]:
+    """Latest verdict for each case on the current page, without loading replay details."""
+    if not case_ids:
+        return {}
+    ranked = (
+        select(
+            CaseReplay.case_id,
+            CaseReplay.verdict,
+            func.row_number().over(
+                partition_by=CaseReplay.case_id,
+                order_by=(CaseReplay.created_at.desc(), CaseReplay.id.desc()),
+            ).label("position"),
         )
-        .scalars()
-        .first()
+        .join(EvaluationCase, EvaluationCase.id == CaseReplay.case_id)
+        .where(EvaluationCase.project_id == project_id, CaseReplay.case_id.in_(case_ids))
+        .subquery()
     )
+    return dict(s.execute(
+        select(ranked.c.case_id, ranked.c.verdict).where(ranked.c.position == 1)
+    ).all())
+
+
+def gate_case_options(s: Session, project_id: str) -> list[dict]:
+    """All promoted options, without trajectories, assertions or replay history."""
+    rows = s.execute(
+        select(EvaluationCase.id, EvaluationCase.agent_id, EvaluationCase.title)
+        .where(EvaluationCase.project_id == project_id, EvaluationCase.status == "PROMOTED")
+        .order_by(EvaluationCase.created_at.desc(), EvaluationCase.id)
+    )
+    return [dict(row) for row in rows.mappings()]
 
 
 def case_replays(s: Session, case_id: str, limit: int = 50) -> list[CaseReplay]:
@@ -749,22 +827,38 @@ def cases_without_artifact(s: Session, project_id: str | None = None) -> list[Ev
 
 def clusters_list_with_agent(
     s: Session, project_id: str, min_size: int = 1,
-    limit: int | None = None, offset: int = 0,
-) -> list[tuple[FailureCluster, str]]:
-    """`min_size` hides clusters with fewer members — a failure seen once is noise, not an issue."""
+    limit: int | None = None, offset: int = 0, *,
+    sort: str = "frequency", ascending: bool = False, open_only: bool = False,
+) -> list[tuple[FailureCluster, str, int]]:
+    """Rank across all matches before paging. The per-agent denominator includes closed
+    clusters even in the open-only view, so toggling that filter cannot change impact."""
+    cl = FailureCluster
+    eligible = (cl.project_id == project_id, cl.count >= min_size)
+    totals = (
+        select(cl.agent_id, func.sum(cl.count).label("occurrences"))
+        .where(*eligible).group_by(cl.agent_id).subquery()
+    )
     q = (
-        select(FailureCluster, Agent.slug)
-        .join(Agent, FailureCluster.agent_id == Agent.id)
-        .where(
-            FailureCluster.project_id == project_id,
-            FailureCluster.count >= min_size,
-        )
-        # `id` breaks ties so LIMIT/OFFSET paging can't repeat or skip a cluster between pages.
-        .order_by(desc(FailureCluster.count), desc(FailureCluster.last_seen_at), FailureCluster.id)
+        select(cl, Agent.slug, totals.c.occurrences)
+        .join(Agent, cl.agent_id == Agent.id)
+        .join(totals, cl.agent_id == totals.c.agent_id)
+        .where(*eligible, Agent.project_id == project_id)
+    )
+    if open_only:
+        q = q.where(cl.status == "OPEN")
+    if sort == "severity":
+        key = case({"low": 1, "medium": 2, "high": 3}, value=func.lower(func.trim(cl.severity)))
+    elif sort == "impact":
+        key = cl.count / func.nullif(totals.c.occurrences, 0)
+    else:
+        key = cl.count
+    q = q.order_by(
+        (key.asc() if ascending else key.desc()).nulls_last(),
+        cl.count.desc(), cl.last_seen_at.desc(), cl.id,
     )
     if limit is not None:
         q = q.limit(limit).offset(max(offset, 0))
-    return [(cl, slug) for cl, slug in s.execute(q).all()]
+    return [(cluster, slug, total) for cluster, slug, total in s.execute(q)]
 
 
 def clusters_count(
@@ -776,12 +870,64 @@ def clusters_count(
         .join(Agent, FailureCluster.agent_id == Agent.id)
         .where(
             FailureCluster.project_id == project_id,
+            Agent.project_id == project_id,
             FailureCluster.count >= min_size,
         )
     )
     if status:
         q = q.where(FailureCluster.status == status)
     return int(s.execute(q).scalar_one())
+
+
+def recent_agent_versions(s: Session, project_id: str, days: int, window: tuple[datetime, datetime] | None = None) -> list[dict]:
+    now = datetime.now(UTC)
+    since, until = window or (now - timedelta(days=days), now)
+    rows = s.execute(
+        select(Agent.slug, AgentVersion)
+        .join(AgentVersion, AgentVersion.agent_id == Agent.id)
+        .where(
+            Agent.project_id == project_id,
+            AgentVersion.created_at >= since,
+            AgentVersion.created_at < until,
+        )
+        .order_by(AgentVersion.created_at.desc(), AgentVersion.id)
+    )
+    return [
+        {
+            "agent": slug,
+            "version": version.label or version.config_hash,
+            "registered_at": version.created_at,
+        }
+        for slug, version in rows
+        if version.label or version.config_hash
+    ]
+
+
+def recent_gate_candidates(
+    s: Session, project_id: str, agent_id: str, days: int
+) -> dict[str, dict]:
+    """Recent candidate trace -> latest CI run, newest first. Bound the cross-store
+    trace ID parameter. Scenario candidates are thread IDs and cannot be matched this way."""
+    now = datetime.now(UTC)
+    rows = s.execute(
+        select(GateCase.candidate_trace_id, GateRun.id, GateRun.status, GateRun.created_at)
+        .join(GateRun, GateCase.gate_run_id == GateRun.id)
+        .where(
+            GateRun.project_id == project_id,
+            GateRun.agent_id == agent_id,
+            GateRun.env == "ci",
+            GateRun.created_at.between(now - timedelta(days=days), now),
+            GateCase.scenario_id.is_(None),
+            GateCase.candidate_trace_id != "",
+        )
+        .distinct()
+        .order_by(GateRun.created_at.desc(), GateRun.id, GateCase.candidate_trace_id)
+        .limit(200)
+    )
+    candidates: dict[str, dict] = {}
+    for trace_id, gate_id, status, _ in rows:
+        candidates.setdefault(trace_id, {"id": gate_id, "status": status})
+    return candidates
 
 
 def agent_version_labels(s: Session, agent_id: str) -> dict[str, str]:
@@ -800,13 +946,13 @@ def case_linked_by_other_cluster(
     s: Session, project_id: str, case_id: str, cluster_id: str
 ) -> bool:
     """Whether a cluster other than `cluster_id` names `case_id` as its promoted case."""
-    return s.execute(
-        select(FailureCluster.id).where(
-            FailureCluster.project_id == project_id,
-            FailureCluster.candidate_case_id == case_id,
-            FailureCluster.id != cluster_id,
-        ).limit(1)
-    ).first() is not None
+    return any(
+        (cid != cluster_id and primary == case_id) or case_id in (triage or {}).get("cases", {}).values()
+        for cid, primary, triage in s.execute(
+            select(FailureCluster.id, FailureCluster.candidate_case_id, FailureCluster.triage)
+            .where(FailureCluster.project_id == project_id)
+        )
+    )
 
 
 def cluster_members(
@@ -841,8 +987,18 @@ def clusters_delete(s: Session, project_id: str, cluster_ids: list[str]) -> int:
     )
     if not owned:
         return 0
-    s.execute(delete(ClusterMember).where(ClusterMember.cluster_id.in_(owned)))
-    s.execute(delete(FailureCluster).where(FailureCluster.id.in_(owned)))
+    # Remove redirects to a deleted issue too, so a future failure can claim its key.
+    aliases = {
+        cid: (data or {}).get("redirect")
+        for cid, data in s.execute(select(FailureCluster.id, FailureCluster.triage).where(
+            FailureCluster.project_id == project_id, FailureCluster.status == "MERGED"
+        ))
+    }
+    remove = set(owned)
+    while more := {cid for cid, target in aliases.items() if target in remove} - remove:
+        remove.update(more)
+    s.execute(delete(ClusterMember).where(ClusterMember.cluster_id.in_(remove)))
+    s.execute(delete(FailureCluster).where(FailureCluster.id.in_(remove)))
     s.commit()
     return len(owned)
 
@@ -918,12 +1074,18 @@ def audit_runs_list(s: Session, audit_id: str, limit: int = 50) -> list[AuditRun
 def audit_latest_runs(s: Session, project_id: str) -> dict[str, AuditRun]:
     """`{audit_id: the run its headline comes from}` — the most recent MEASURE run, and only
     where an audit has none, its most recent explore run. An explore run's rollouts learn from
-    each other, so its elicitation rate must never replace a measured one on the list page."""
+    each other, so its elicitation rate must never replace a measured one on the list page. A
+    re-judge run (`AuditService.rejudge`) is never one: it is a second reading of an older run's
+    transcripts under another panel or rubric, not a new measurement of the target."""
     measured: dict[str, AuditRun] = {}
     any_mode: dict[str, AuditRun] = {}
     for run in s.execute(
         select(AuditRun).where(AuditRun.project_id == project_id).order_by(AuditRun.created_at.desc())
     ).scalars():
+        # A sweep's run may measure another target than the audit's: it is read beside the
+        # others on its sweep, never as the audit's headline.
+        if run.mode == "rejudge" or any((run.config or {}).get(k) for k in ("sweep_id", "remediation")):
+            continue
         any_mode.setdefault(run.audit_id, run)
         if run.mode == "measure":
             measured.setdefault(run.audit_id, run)
@@ -1030,6 +1192,17 @@ def audit_rollout_claim(
     return None
 
 
+def audit_rollouts_live(s: Session, run_id: str, now: float) -> int:
+    """How many of a run's rollouts a tick holds right now: the count `audit_rollout_claim` checks
+    its cap against. A paused rollout (released with `hold_s`) has no token, so it is not one."""
+    return int(s.execute(
+        select(func.count()).select_from(AuditRollout).where(
+            AuditRollout.run_id == run_id, AuditRollout.phase != "DONE",
+            AuditRollout.lease_token != "", AuditRollout.lease_expires_at > now,
+        )
+    ).scalar_one())
+
+
 def audit_rollout_checkpoint(
     s: Session, rollout_id: str, lease_token: str, *, lease_s: float, now: float,
     release: bool = False, hold_s: float = 0.0, **fields,
@@ -1050,6 +1223,25 @@ def audit_rollout_checkpoint(
         update(AuditRollout)
         .where(AuditRollout.id == rollout_id, AuditRollout.lease_token == lease_token)
         .values(**fields, **lease)
+        .execution_options(synchronize_session=False)
+    )
+    s.commit()
+    return res.rowcount == 1
+
+
+def audit_rollout_requeue(s: Session, rollout_id: str, lease_token: str, *, history: list[dict]) -> bool:
+    """Put a rollout the caller holds back to PENDING as if new, for an automatic retry
+    (`_Slice._retry_if_transient`): no checkpoint, judge cells, sandbox or lost-lease count, and
+    `history` as its whole detail. A compare-and-swap on the lease, like a checkpoint: False, and
+    nothing changed, when the lease was lost. The lease is released, so the next claim may take it
+    at once. `spend_usd` is left alone: that money was spent, the run's spend already holds it, and
+    the rollout's own budget counts it."""
+    res = s.execute(
+        update(AuditRollout)
+        .where(AuditRollout.id == rollout_id, AuditRollout.lease_token == lease_token)
+        .values(phase="PENDING", verdict="", state=None, state_key="", scores={}, sandbox=None,
+                attempts=0, detail={"attempts_history": history}, lease_token="", lease_expires_at=0.0,
+                finished_at=None)
         .execution_options(synchronize_session=False)
     )
     s.commit()
@@ -1217,12 +1409,16 @@ def scenario_delete(s: Session, project_id: str, scenario_id: str) -> bool:
 
 
 def search_registry(s: Session, project_id: str, q: str) -> list[dict]:
-    """Issues, cases, and gates matching the query — pre-shaped for the ⌘K palette."""
-    like = f"%{q}%"
+    """Issues, cases, and gates matching the query — pre-shaped for the ⌘K palette. A substring
+    match: the `%` and `_` a person types are literal (`50%` is not "starts with 50"), as in the
+    span-store search."""
+    like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     rows: list[dict] = []
     for cl in s.execute(
         select(FailureCluster)
-        .where(FailureCluster.project_id == project_id, FailureCluster.label.ilike(like))
+        .where(
+            FailureCluster.project_id == project_id, FailureCluster.label.ilike(like, escape="\\")
+        )
         .limit(6)
     ).scalars():
         rows.append(
@@ -1235,7 +1431,9 @@ def search_registry(s: Session, project_id: str, q: str) -> list[dict]:
         )
     for c in s.execute(
         select(EvaluationCase)
-        .where(EvaluationCase.project_id == project_id, EvaluationCase.title.ilike(like))
+        .where(
+            EvaluationCase.project_id == project_id, EvaluationCase.title.ilike(like, escape="\\")
+        )
         .limit(6)
     ).scalars():
         rows.append(
@@ -1248,7 +1446,9 @@ def search_registry(s: Session, project_id: str, q: str) -> list[dict]:
         )
     for g in s.execute(
         select(GateRun)
-        .where(GateRun.project_id == project_id, GateRun.git_ref.ilike(like))
+        .where(
+            GateRun.project_id == project_id, GateRun.git_ref.ilike(like, escape="\\")
+        )
         .order_by(desc(GateRun.created_at))
         .limit(4)
     ).scalars():
@@ -1292,12 +1492,20 @@ def registry_counts(s: Session, project_id: str) -> dict:
     return {"agents": int(agents), "cases": int(cases), "open_clusters": int(open_clusters)}
 
 
-def gate_cluster_trends(s: Session, project_id: str) -> dict:
-    """The Postgres side of /api/trends: gate pass-rate + per-day outcomes, cluster counts,
-    case count, and the MTTR proxy (cluster first-seen → promoted regression case)."""
+def gate_cluster_trends(s: Session, project_id: str, days: int, window: tuple[datetime, datetime] | None = None) -> dict:
+    """The Postgres side of /api/trends: gate pass-rate + per-day outcomes over the last `days`,
+    plus the state "now" — open/resolved cluster counts, case count, and the MTTR proxy (cluster
+    first-seen → promoted regression case), which are not windowed."""
     from collections import defaultdict
 
-    gates = list(s.execute(select(GateRun).where(GateRun.project_id == project_id)).scalars())
+    now = datetime.now(UTC)
+    since, until = window or (now - timedelta(days=days), now)
+    gates = list(
+        s.execute(
+            select(GateRun).where(GateRun.project_id == project_id, GateRun.created_at >= since,
+                                  GateRun.created_at < until)
+        ).scalars()
+    )
     gate_total = len(gates)
     gate_passed = sum(1 for g in gates if g.status == "PASS")
     by_day: dict[str, list[int]] = defaultdict(lambda: [0, 0])  # [passed, failed]
@@ -1309,22 +1517,23 @@ def gate_cluster_trends(s: Session, project_id: str) -> dict:
     clusters = list(
         s.execute(select(FailureCluster).where(FailureCluster.project_id == project_id)).scalars()
     )
-    open_c = sum(1 for cl in clusters if cl.status == "OPEN")
-    resolved_c = sum(1 for cl in clusters if cl.status == "PROMOTED")
+    open_c = sum(1 for cl in clusters if cl.status in ("OPEN", "PROMOTED"))
+    resolved_c = sum(1 for cl in clusters if cl.status == "RESOLVED")
     all_cases = list(
         s.execute(select(EvaluationCase).where(EvaluationCase.project_id == project_id)).scalars()
     )
 
-    # MTTR proxy: hours from a cluster's first-seen to the regression case it was promoted into
-    case_created = {c.id: c.created_at for c in all_cases}
+    # A linked regression case protects against recurrence. Resolution is explicit.
     spans: list[float] = []
     for cl in clusters:
-        if cl.status == "PROMOTED" and cl.candidate_case_id and cl.first_seen_at:
-            created = case_created.get(cl.candidate_case_id)
-            if created:
-                h = (created - cl.first_seen_at).total_seconds() / 3600.0
-                if h >= 0:
-                    spans.append(h)
+        resolved = (cl.triage or {}).get("resolved")
+        if cl.status == "RESOLVED" and resolved and cl.first_seen_at:
+            start = cl.first_seen_at
+            if not start.tzinfo:
+                start = start.replace(tzinfo=UTC)
+            h = (datetime.fromisoformat(resolved) - start).total_seconds() / 3600
+            if h >= 0:
+                spans.append(h)
     mttr_hours = round(sum(spans) / len(spans), 1) if spans else None
 
     return {
@@ -1685,6 +1894,11 @@ def monitors_list(s: Session, project_id: str) -> list[Monitor]:
     )
 
 
+def monitor_agent(s: Session, project_id: str, slug: str) -> Agent | None:
+    """Agent alerts bind to the project-local slug selected by the alert editor."""
+    return s.scalar(select(Agent).where(Agent.project_id == project_id, Agent.slug == slug))
+
+
 def monitor_get(s: Session, project_id: str, monitor_id: str) -> Monitor | None:
     m = s.get(Monitor, monitor_id)
     return m if m and m.project_id == project_id else None
@@ -1723,6 +1937,12 @@ def monitor_update(s: Session, project_id: str, monitor_id: str, patch: dict) ->
     m = monitor_get(s, project_id, monitor_id)
     if m is None:
         return None
+    s.refresh(m, with_for_update=True)
+    if any(field in patch and patch[field] != getattr(m, field)
+           for field in ("target_agent", "condition", "enabled")):
+        incidents.close_rule(s, m, "Rule disabled" if patch.get("enabled") is False else "Rule changed")
+        m.incident = None
+        m.last_fired_summary = ""
     for field_name, value in patch.items():
         setattr(m, field_name, value)
     s.commit()
@@ -1734,6 +1954,8 @@ def monitor_delete(s: Session, project_id: str, monitor_id: str) -> bool:
     m = monitor_get(s, project_id, monitor_id)
     if m is None:
         return False
+    s.refresh(m, with_for_update=True)
+    incidents.close_rule(s, m, "Rule deleted")
     s.delete(m)
     s.commit()
     return True
@@ -1832,6 +2054,11 @@ def project_data_delete(s: Session, project_id: str) -> dict[str, int]:
     def wipe(key: str, stmt) -> None:
         counts[key] = int(s.execute(stmt).rowcount or 0)
 
+    s.execute(update(Monitor).where(Monitor.project_id == project_id).values(
+        incident=None, last_fired_at=None, last_fired_summary="", last_evaluated_at=None,
+    ))
+    wipe("incidents", delete(Incident).where(Incident.project_id == project_id))
+    wipe("cost_recoveries", delete(CostRecovery).where(CostRecovery.project_id == project_id))
     # children first — plain FKs, no ON DELETE CASCADE in the schema
     if gate_ids:
         wipe("gate_cases", delete(GateCase).where(GateCase.gate_run_id.in_(gate_ids)))
@@ -1875,9 +2102,14 @@ def project_data_delete(s: Session, project_id: str) -> dict[str, int]:
     # Audit RUNS are derived (transcripts, verdicts, spend) and go; the audits and seeds that
     # produced them are configuration and stay. Scans first (they FK the rollouts and the run),
     # then rollouts: they FK the run.
+    wipe("audit_schedules", delete(AuditSchedule).where(
+        AuditSchedule.audit_id.in_(select(Audit.id).where(Audit.project_id == project_id))
+    ))
     wipe("audit_scan_results",
          delete(AuditScanResult).where(AuditScanResult.project_id == project_id))
     wipe("audit_scans", delete(AuditScan).where(AuditScan.project_id == project_id))
+    wipe("near_misses", delete(NearMiss).where(NearMiss.project_id == project_id))
+    wipe("audit_reviews", delete(AuditReview).where(AuditReview.project_id == project_id))
     wipe("audit_rollouts", delete(AuditRollout).where(AuditRollout.project_id == project_id))
     wipe("audit_runs", delete(AuditRun).where(AuditRun.project_id == project_id))
     # Everything that FKs to `agents` must go before it. Miss one and the whole wipe raises a

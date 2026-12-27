@@ -218,7 +218,9 @@ def wrap_method(
             set_io(span, input=inp)
         return cm, span
 
-    if inspect.iscoroutinefunction(original):
+    # unwrap: openai and anthropic decorate `create` with a plain `@required_args`, so the outer
+    # layer of an async method is not a coroutine function.
+    if inspect.iscoroutinefunction(inspect.unwrap(original)):
 
         @functools.wraps(original)
         async def traced(*args: Any, **kwargs: Any) -> Any:

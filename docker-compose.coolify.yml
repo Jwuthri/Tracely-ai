@@ -3,6 +3,11 @@
 # `next start` instead of `next dev`, no host ports (Coolify's proxy routes the two public
 # services), named volumes, and AUTH_MODE=local with secrets Coolify generates on first deploy
 # (SERVICE_PASSWORD_* / SERVICE_USER_* are Coolify magic variables).
+# Audit runs record the commit the backend image was built from (BUILD_SHA). Dockerfile.backend
+# takes it from Coolify's SOURCE_COMMIT build arg, which Coolify leaves out of builds by default:
+# set Advanced > Build > Source commit availability to "Available during build", or runs record
+# a blank (unknown) commit. Never set BUILD_SHA in the environment below: it would replace the
+# image's value.
 
 x-app-env: &app-env
   TRACELY_ENV: prod

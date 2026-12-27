@@ -16,7 +16,8 @@ class Settings(BaseSettings):
     tracely_env: str = "dev"
     # The commit this deployment was built from. Recorded on every audit run
     # (`AuditService._runtime`) so two runs can be told apart by code version. Blank = unknown.
-    # No image build or deploy manifest sets it yet: the operator must pass BUILD_SHA.
+    # Baked into the image by Dockerfile.backend: the BUILD_SHA build arg (redeploy.sh), else
+    # Railway's RAILWAY_GIT_COMMIT_SHA, else Coolify's SOURCE_COMMIT. Dev compose sets it at `up`.
     build_sha: str = ""
 
     # Postgres
@@ -96,14 +97,17 @@ class Settings(BaseSettings):
     # used to mint accounts. Hosted cloud turns it on — each signup gets its own personal
     # organization and workspace.
     allow_public_signup: bool = False
+    # Who may read deployment-wide views (the activation funnel): comma-separated user ids, as
+    # `/auth/me` returns them. Ids, not emails — an email can be registered by whoever gets there
+    # first. Empty = nobody, outside dev mode.
+    operator_user_ids: str = ""
     # Whether a workspace may point Tracely's outbound HTTP (agent endpoints, monitor webhooks) at
     # loopback/private/link-local addresses. Unset = allowed everywhere except prod, where the
     # worker shares a network with the datastores (see `infrastructure/net.py`).
     allow_private_urls: bool | None = None
-    # Populate every new workspace with the demo dataset (traces, clusters, cases, gates) so it
-    # opens on a working product instead of empty pages. Best-effort and detached — it never
-    # blocks or fails workspace creation. Turn off for deployments that want clean workspaces.
-    seed_new_workspaces: bool = True
+    # Only opt-in deployments populate new projects with synthetic traces. The interactive
+    # sample workspace is self-contained and does not need a database seed.
+    seed_new_workspaces: bool = False
     # Hosted-cloud hard gate: when true, the server-wide LLM/embedding credentials
     # (OPENROUTER_API_KEY / LLM_JUDGE_API_KEY / OPENAI_API_KEY) never apply to ANY call — scoped
     # or not. Every AI feature then runs exclusively on the workspace's own OpenRouter key
@@ -163,9 +167,11 @@ class Settings(BaseSettings):
     llm_judge_api_key: str = ""
     llm_judge_base_url: str = "https://api.openai.com/v1"
     # A bound on in-flight calls per (API key, model), shared by every worker through Redis, whose
-    # limit adapts to the provider's 429s (infrastructure/llm/limiter.py). Off until the call
-    # sites in provider.py are wired to it; nothing reads `enabled` before then.
-    llm_concurrency_enabled: bool = False
+    # limit adapts to the provider's 429s (infrastructure/llm/limiter.py). Every HTTP attempt of
+    # `run_chat` and of `get_chat_model`'s sync client holds one slot (`provider._LimitedTransport`),
+    # and an audit claims rollouts only up to the limit's headroom (`AuditService.tick`). It only
+    # ever lowers parallelism, never adds a call. Redis unreachable = calls run unbounded.
+    llm_concurrency_enabled: bool = True
     # Where a (key, model) pair starts, and the range rate-limit cuts and clean rounds move it in.
     llm_concurrency_initial: int = 20
     llm_concurrency_min: int = 10
@@ -360,8 +366,14 @@ class Settings(BaseSettings):
     # the lease before every command, so no command can be re-run by a tick that took over.
     audit_lease_s: int = 420
     # Rollouts of ONE run in flight at once — enforced when a rollout is claimed, so a redelivered
-    # task cannot add a chain. Only meaningful with real worker concurrency.
-    audit_max_parallel: int = 2
+    # task cannot add a chain. Only meaningful with real worker concurrency. The hard ceiling: with
+    # the limiter on, a tick claims fewer when the (key, model) limit has less headroom than four
+    # calls per rollout (`AuditService.tick`).
+    audit_max_parallel: int = 8
+    # The Celery queue audit ticks and scans go to. Blank = `celery_queue`, so they share the
+    # ingestion worker. Set it (e.g. `audits`) and run a worker with `-Q <it>` to give audits
+    # their own concurrency (docs/pages/self-hosting.mdx, "Audit workers").
+    audit_queue: str = ""
     # A RUNNING run with no checkpoint for this long lost its tick chain (the worker died); the
     # beat watchdog re-enqueues it.
     audit_stale_s: int = 600
@@ -436,9 +448,8 @@ class Settings(BaseSettings):
     # worker runs --pool=solo locally, and the API's on-demand run grades in a threadpool.
     eval_chat_pool_size: int = 8
 
-    # Where a worker-side task reaches this API (the Data page's "Seed demo data" runs the seeder
-    # there, and it drives the product through its own HTTP API). Container DNS in compose; the
-    # host port when the worker runs on the host.
+    # Where the optional seeder reaches this API. Container DNS in compose, or the host
+    # port when the worker runs on the host.
     internal_api_url: str = "http://backend:8000"
 
     # ── Auth & multi-tenancy ──────────────────────────────────────────────────────
@@ -541,6 +552,10 @@ class Settings(BaseSettings):
     @property
     def is_prod(self) -> bool:
         return self.tracely_env.lower() in ("prod", "production")
+
+    @property
+    def operator_ids(self) -> frozenset[str]:
+        return frozenset(i.strip() for i in self.operator_user_ids.split(",") if i.strip())
 
     @property
     def private_urls_allowed(self) -> bool:

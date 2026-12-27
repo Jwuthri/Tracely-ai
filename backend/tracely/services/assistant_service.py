@@ -65,7 +65,7 @@ traces are clustered, clusters become regression cases, and those cases gate a p
 trace is the source of truth — there are no hand-authored datasets.
 
 The pages: Dashboard · Traces (conversations → turns → spans, one column per evaluator) ·
-Failure clusters · Regression cases · CI gates · Trends · Scenarios · Audits · Alerts · Settings.
+Issues · Regression cases · CI gates · Trends · Scenarios · Audits · Alerts · Settings.
 
 Audits go looking for a behaviour instead of waiting for it: an attacker model plays out seeds
 (situations) against a target — a model, or one of the workspace's agents with its real prompt
@@ -84,7 +84,7 @@ How you work:
   workspace comes from a tool result in this conversation. "Nothing in the last 14 days shows
   that" is a real answer; a plausible-looking one is not.
 - Link what you looked at, with a relative path the user can click: /traces/{trace_id},
-  /clusters/{cluster_id}, /cases, /scenarios, /settings/alerts/{alert_id}.
+  /issues/{cluster_id}, /cases, /scenarios, /settings/alerts/{alert_id}.
 - Creating things is normal work — an evaluator, a scenario, a regression case, a backfill. Do
   it and say plainly what you did, rather than asking whether you may.
 - Starting an audit run is the other exception: `run_audit` spends real money on the
@@ -281,16 +281,17 @@ def unpriced_on_our_credit(model: str) -> str:
     """Why `model` may not answer on OUR credit, or "" when it may.
 
     The per-conversation budget is the real brake on what the assistant spends of our key, and it
-    reads `estimate_cost_usd`, which is 0.0 for a model with no known price (a variable-price
+    reads `estimate_cost_usd`, which bills a side with no known price at 0.0 (a variable-price
     router such as `openrouter/auto`, or a model the catalog does not list — a cold catalog
-    included). On such a model every turn costs "0.0" and the budget never trips."""
+    included). On such a model that side of every turn is free and the budget never sees it, so
+    a model is priced only when both of its sides are (`provider.has_known_price`)."""
     if float(settings.assistant_budget_usd or 0.0) <= 0:
         return ""  # no cap configured, so there is nothing for a missing price to defeat
-    if provider.model_pricing(model) != (None, None):
+    if provider.has_known_price(model):
         return ""
-    # OpenRouter's free variants. The catalog prices them "0", which `_per_mtok` reads as unknown
-    # (so that "not priced" stays distinct from "$0" in the cost columns), but a $0 model cannot
-    # defeat a budget. A variable price ("-1", `openrouter/auto`) has no such suffix.
+    # OpenRouter's free variants. A warm catalog prices them 0.0 (handled above); a cold one does
+    # not list them at all, but a $0 model cannot defeat a budget. A variable price ("-1",
+    # `openrouter/auto`) has no such suffix.
     if model.endswith(":free"):
         return ""
     return (

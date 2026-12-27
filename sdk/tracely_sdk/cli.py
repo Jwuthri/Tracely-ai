@@ -20,6 +20,7 @@ so it installs with the SDK and runs anywhere CI does.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -49,7 +50,7 @@ def status_context(value: str) -> str:
     return value
 ICON = {
     "PASS": "✓", "FAIL": "✗", "ERROR": "✗", "SKIP": "–",
-    "NO_COVERAGE": "⚠", "UNGRADED": "⚠", "INCOMPLETE": "⚠",
+    "NO_COVERAGE": "⚠", "UNGRADED": "⚠", "INCOMPLETE": "⚠", "INCONCLUSIVE": "⚠",
 }
 EMOJI = {
     "PASS": "✅",
@@ -59,6 +60,7 @@ EMOJI = {
     "NO_COVERAGE": "⚠️",
     "UNGRADED": "⚠️",
     "INCOMPLETE": "⚠️",
+    "INCONCLUSIVE": "⚠️",
 }
 
 
@@ -69,6 +71,24 @@ EMOJI = {
 # budget entirely (that budget is only checked *between* requests) and the CI job hangs
 # forever with no output and no exit code.
 _HTTP_TIMEOUT_S = 60
+
+# What a request can fail with besides an HTTP status (`HTTPError`, caught first where its body
+# matters): `OSError` covers `URLError`, a refused connection and a read timeout (a bare
+# `TimeoutError`); `HTTPException` a connection dropped mid-body (`IncompleteRead`); `ValueError`
+# a 200 that is not JSON (`TRACELY_API` pointed at the web UI, a proxy's error page).
+_NETWORK_ERRORS = (OSError, http.client.HTTPException, ValueError)
+
+
+def _error_body(e: urllib.error.HTTPError, limit: int) -> str:
+    """The start of an HTTP error's body, for a one-line error message.
+
+    Reading the body is network I/O too: when it stalls or is cut, the message says so instead
+    of the failure escaping the `except HTTPError` clause. Bytes that are not UTF-8 are replaced.
+    """
+    try:
+        return e.read().decode(errors="replace")[:limit]
+    except _NETWORK_ERRORS as read_error:
+        return f"(error body unreadable: {read_error!r})"
 
 
 def _get_json(url: str, key: str):
@@ -134,6 +154,15 @@ def case_reason(detail: dict) -> str:
     if d.get("error"):  # the endpoint never answered — that IS the failure
         bits.append(str(d["error"]))
     bits += [f"✗ {f}" for f in (d.get("failed_expectations") or [])]
+    bits += [f"? {f}" for f in (d.get("unchecked_expectations") or [])]
+    comparison = d.get("score_comparison") or {}
+    if comparison.get("expected"):
+        bits.append(f"{comparison['compared']}/{comparison['expected']} scores compared")
+    elif comparison:
+        bits.append("no comparable baseline")
+    for key, label in (("missing", "missing"), ("errored", "errored")):
+        if comparison.get(key):
+            bits.append(f"{label}: " + ", ".join(comparison[key]))
     bits += [f"✗ {f}" for f in (d.get("failed_scores") or [])]
     # ── replayed regression case ─────────────────────────────────────────────
     if d.get("missing_tools"):
@@ -190,6 +219,8 @@ def render_console(data: dict, sha: str) -> None:
             "Either CI emitted no trace matching a promoted case, or every conversation ran "
             "ungraded. Treated as a failure (a gate that tests nothing must not pass)."
         )
+    if data["status"] == "INCONCLUSIVE":
+        print("  ⚠ INCONCLUSIVE — required evaluation evidence is missing. Merge blocked.")
     if data["status"] == "INCOMPLETE":
         print(
             f"\n  ⚠ INCOMPLETE — {data.get('incomplete', 0)} case(s) could not be fully checked "
@@ -200,11 +231,11 @@ def render_console(data: dict, sha: str) -> None:
     print(f"\n  Result: {data['status']}\n")
 
 
-_HEAD = {"FAIL": "🔴", "ERROR": "🔴", "PASS": "🟢", "NO_COVERAGE": "🟠", "INCOMPLETE": "🟠"}
+_HEAD = {"FAIL": "🔴", "ERROR": "🔴", "PASS": "🟢", "NO_COVERAGE": "🟠", "INCOMPLETE": "🟠", "INCONCLUSIVE": "🟠"}
 
 # Worst-wins across agents. Anything that isn't PASS blocks, but the headline should name the most
 # alarming thing that happened, not the first one alphabetically.
-_RANK = ("PASS", "NO_COVERAGE", "INCOMPLETE", "FAIL", "ERROR")
+_RANK = ("PASS", "NO_COVERAGE", "INCONCLUSIVE", "INCOMPLETE", "FAIL", "ERROR")
 
 
 def worst_status(results: list[dict]) -> str:
@@ -305,7 +336,7 @@ def render_markdown(data: dict, web_url: str, sha: str, context: str = STATUS_CO
     lines.append("")
     warnings = data.get("warnings") or []
     if warnings:
-        lines.append("**⚠️ Soft warnings** (non-blocking):")
+        lines.append("**⚠️ Warnings**")
         lines += [f"- {w}" for w in warnings]
         lines.append("")
     if status == "FAIL":
@@ -313,6 +344,9 @@ def render_markdown(data: dict, web_url: str, sha: str, context: str = STATUS_CO
             "> These regression tests were promoted from **real production failures**. "
             "A FAIL means this change reintroduces — or fails to fix — a known failure."
         )
+        lines.append("")
+    if status == "INCONCLUSIVE":
+        lines.append("> **Merge blocked.** Restore missing evaluations or establish a green baseline.")
         lines.append("")
     if status == "INCOMPLETE":
         lines.append(
@@ -441,14 +475,20 @@ class GitHub:
             with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_S) as r:
                 return json.load(r) if r.length != 0 else {}
         except urllib.error.HTTPError as e:
-            print(f"github {method} {path} -> {e.code}: {e.read().decode()[:300]}")
+            print(f"github {method} {path} -> {e.code}: {_error_body(e, 300)}")
+            return None
+        except _NETWORK_ERRORS as e:
+            # Reporting to GitHub is a side channel: it must never turn the gate's own verdict
+            # into a crash (an unreachable GitHub used to make a PASS exit 1 with a traceback).
+            print(f"warning: github {method} {path} failed: {getattr(e, 'reason', e)}")
             return None
 
     def commit_status(
         self, repo: str, sha: str, state: str, description: str, target_url: str,
         context: str = STATUS_CONTEXT,
-    ):
-        self._call(
+    ) -> bool:
+        """Set the commit status; True when GitHub accepted it."""
+        return self._call(
             "POST",
             f"/repos/{repo}/statuses/{sha}",
             {
@@ -457,22 +497,41 @@ class GitHub:
                 "description": description[:140],
                 **({"target_url": target_url} if target_url else {}),
             },
-        )
+        ) is not None
 
-    def upsert_comment(self, repo: str, pr: int, body: str, marker: str = MARKER):
-        # update our previous comment in place (keyed by the hidden marker) instead of spamming
-        existing = (
-            []
-            if self.dry_run
-            else (self._call("GET", f"/repos/{repo}/issues/{pr}/comments?per_page=100") or [])
-        )
-        prior = next(
-            (c for c in existing if isinstance(c, dict) and marker in (c.get("body") or "")), None
-        )
+    def _find_comment(self, repo: str, pr: int, marker: str) -> tuple[bool, dict | None]:
+        """`(readable, comment)`: our earlier comment (keyed by the hidden marker), read page by
+        page — the first 100 alone missed it on a busy PR. `readable` is False when a page could
+        not be read: then nobody knows whether a comment exists."""
+        page = 1
+        while True:
+            batch = self._call(
+                "GET", f"/repos/{repo}/issues/{pr}/comments?per_page=100&page={page}"
+            )
+            if not isinstance(batch, list):
+                return False, None
+            for c in batch:
+                if isinstance(c, dict) and marker in (c.get("body") or ""):
+                    return True, c
+            if len(batch) < 100:
+                return True, None
+            page += 1
+
+    def upsert_comment(self, repo: str, pr: int, body: str, marker: str = MARKER) -> bool:
+        """Update our earlier PR comment in place (keyed by the hidden marker), or add one.
+
+        Returns True when GitHub accepted the comment, False when nothing was posted.
+        """
+        readable, prior = (True, None) if self.dry_run else self._find_comment(repo, pr, marker)
+        if not readable:
+            print("warning: could not read the PR's comments; not posting a gate comment "
+                  "(it could duplicate one already there)")
+            return False
         if prior:
-            self._call("PATCH", f"/repos/{repo}/issues/comments/{prior['id']}", {"body": body})
+            method, path = "PATCH", f"/repos/{repo}/issues/comments/{prior['id']}"
         else:
-            self._call("POST", f"/repos/{repo}/issues/{pr}/comments", {"body": body})
+            method, path = "POST", f"/repos/{repo}/issues/{pr}/comments"
+        return self._call(method, path, {"body": body}) is not None
 
 
 def write_step_summary(markdown: str) -> None:
@@ -520,9 +579,12 @@ def post_pr_check(
     # transient "error". Exit code is already non-zero for any non-PASS (see cmd_gate/cmd_replay).
     state = {
         "PASS": "success", "FAIL": "failure", "NO_COVERAGE": "failure", "INCOMPLETE": "failure",
+        "INCONCLUSIVE": "failure",
     }.get(worst_status(results), "error")
     totals = {k: sum(r[k] for r in results) for k in ("passed", "failed", "skipped")}
     desc = f"{totals['passed']} passed · {totals['failed']} failed · {totals['skipped']} skipped"
+    if worst_status(results) == "INCONCLUSIVE":
+        desc = "INCONCLUSIVE · missing required evidence · " + desc
     if len(results) > 1:
         desc += f" · {len(results)} agents"
     # One agent links straight to its run (publicly, when we could mint a link); several link to
@@ -531,17 +593,17 @@ def post_pr_check(
     if not target and web_url:
         target = f"{web_url.rstrip('/')}/gates"
     context = args.status_context
-    if sha:
-        gh.commit_status(repo, sha, state, desc, target, context)
-    if pr:
-        gh.upsert_comment(
-            repo, pr, render_markdown_all(results, web_url, sha, context), comment_marker(context)
-        )
-    print(
-        f"posted gate check to {repo}"
-        + (f" PR #{pr}" if pr else "")
-        + (" (dry-run)" if args.dry_run else "")
+    status_posted = bool(sha) and gh.commit_status(repo, sha, state, desc, target, context)
+    comment_posted = bool(pr) and gh.upsert_comment(
+        repo, pr, render_markdown_all(results, web_url, sha, context), comment_marker(context)
     )
+    posted = [name for name, ok in (("status", status_posted), ("comment", comment_posted)) if ok]
+    dry = " (dry-run)" if args.dry_run else ""
+    if posted:
+        where = f"{repo} PR #{pr}" if comment_posted else repo
+        print(f"posted gate {' and '.join(posted)} to {where}{dry}")
+    else:
+        print(f"warning: no gate check was posted to {repo}{dry}")
 
 
 # The seeded local key. Handy as a default against localhost; never valid anywhere else — a
@@ -584,10 +646,61 @@ def _conn(args: argparse.Namespace) -> tuple[str, str, str, str]:
 
 def exit_code(status: str) -> int:
     """0 = PASS · 1 = the gate said no (FAIL, NO_COVERAGE) · 2 = no verdict was reached
-    (INCOMPLETE, ERROR, unreachable). All non-zero block the merge; the split says whose fault."""
+    (INCOMPLETE, INCONCLUSIVE, ERROR, unreachable). All non-zero block the merge; the split says whose fault."""
     if status == "PASS":
         return 0
-    return 2 if status in ("INCOMPLETE", "ERROR") else 1
+    return 2 if status in ("INCOMPLETE", "INCONCLUSIVE", "ERROR") else 1
+
+
+def cmd_readiness(args: argparse.Namespace) -> int:
+    """Explicit advisory report with its own exit code and optional PR comment."""
+    from hashlib import sha256
+    from urllib.parse import urlencode
+
+    api, key, _, agent = _conn(args)
+    repo, head, pr = gh_context()
+    ref = args.sha or head or os.getenv("GIT_REF", "")
+    if not agent or not ref or (head and ref != head):
+        print("Supply an agent and the exact candidate SHA. In Actions it must match the head commit.")
+        return 2
+    url = api.rstrip("/") + "/api/readiness?" + urlencode({"agent": agent, "ref": ref})
+    try:
+        data = _get_json(url, key)
+    except _NETWORK_ERRORS:
+        print("Could not load release readiness. Check the agent, API and workspace key.")
+        return 2
+    if not isinstance(data, dict) or data.get("ref") != ref or data.get("agent") != agent:
+        print("No matching readiness report.")
+        return 2
+    checks = data.get("checks")
+    status = data.get("status")
+    required = {"Regression gate", "Petri safety", "Failure rate", "p95 latency", "Cost per trace"}
+    if (not isinstance(checks, list) or not all(isinstance(c, dict) for c in checks)
+            or {c.get("name") for c in checks} != required
+            or status not in ("READY", "BLOCKED", "INSUFFICIENT_EVIDENCE")
+            or (status == "READY" and any(c.get("status") != "PASS" for c in checks))):
+        print("Incomplete readiness report.")
+        return 2
+
+    marker = "<!-- tracely-readiness-" + sha256(agent.encode()).hexdigest()[:16] + " -->"
+    safe_agent = re.sub(r"[^a-zA-Z0-9_.-]", "_", agent)
+    safe_ref = re.sub(r"[^a-zA-Z0-9_.-]", "_", ref)
+    lines = [marker, f"### Tracely release readiness · {status.replace('_', ' ')}",
+             f"`{safe_agent}` · `{safe_ref}` · Petri history covers the agent across versions.", ""]
+    for check in checks:
+        action = check.get("action") or ""
+        lines.append(f"- **{check['name']}** · {check.get('status')} · {check.get('detail', '')} {action}".rstrip())
+    text = "\n".join(lines)
+    print(text)
+    write_step_summary(text)
+    if args.github:
+        token = os.getenv("GITHUB_TOKEN")
+        if not token or not repo or not pr or not head:
+            print("Cannot publish the readiness summary without a GitHub PR event and token.")
+            return 2
+        if not GitHub(token).upsert_comment(repo, pr, text, marker):
+            return 2
+    return {"READY": 0, "BLOCKED": 1}.get(status, 2)
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
@@ -605,11 +718,11 @@ def cmd_gate(args: argparse.Namespace) -> int:
     try:
         data = trigger_gate(api, key, agent, args.env, git_ref, pr, run_id=getattr(args, "run_id", None))
     except urllib.error.HTTPError as e:
-        detail = e.read().decode()[:300]
+        detail = _error_body(e, 300)
         print(f"gate error: {e.code} {detail}{_auth_hint(api, key) if e.code == 401 else ''}")
         return 2
-    except urllib.error.URLError as e:
-        print(f"gate error: cannot reach Tracely at {api}: {e.reason}")
+    except _NETWORK_ERRORS as e:
+        print(f"gate error: cannot reach Tracely at {api}: {getattr(e, 'reason', e)}")
         return 2
 
     render_console(data, sha)
@@ -630,8 +743,15 @@ def start_simulation(
     return _post_json(f"{api.rstrip('/')}/api/gate/simulate", key, body)
 
 
+class GateTimeout(TimeoutError):
+    """The gate did not finish within the polling budget.
+
+    A subclass, so a caller can tell it from a socket read timeout, which is a bare `TimeoutError`.
+    """
+
+
 def poll_gate(api: str, key: str, gate_id: str, timeout: int, quiet: bool = False) -> dict:
-    """Block until the gate finishes, or raise TimeoutError.
+    """Block until the gate finishes, or raise GateTimeout.
 
     A simulated gate drives real conversations against the customer's agent and then waits on the
     eval pipeline, so it is minutes of work — the API hands back a RUNNING row immediately and CI
@@ -643,15 +763,18 @@ def poll_gate(api: str, key: str, gate_id: str, timeout: int, quiet: bool = Fals
     url = f"{api.rstrip('/')}/api/gates/{gate_id}"
     deadline = time.time() + timeout
     waited = 0
-    while time.time() < deadline:
+    # Read the gate at least once, even with no budget left: `simulate --all` shares one deadline
+    # across agents, so a later agent can get `timeout=0` for a gate that finished long ago.
+    while True:
         data = _get_json(url, key)
         if data.get("finished_at"):
             return data
+        if time.time() >= deadline:
+            raise GateTimeout(f"gate {gate_id} did not finish within {timeout}s")
         if not quiet and waited and waited % 30 == 0:
             print(f"  … still running ({waited}s)")
         time.sleep(5)
         waited += 5
-    raise TimeoutError(f"gate {gate_id} did not finish within {timeout}s")
 
 
 def discover_agents(api: str, key: str) -> list[str]:
@@ -708,7 +831,7 @@ def cmd_simulate(args: argparse.Namespace) -> int:
             print(f"note: --all overrides {', '.join(agents)} — gating every agent with an enabled scenario")
         try:
             agents = discover_agents(api, key)
-        except (urllib.error.HTTPError, urllib.error.URLError) as e:
+        except _NETWORK_ERRORS as e:
             print(f"simulate error: cannot list scenarios at {api}: {e}")
             return 2
         if not agents:
@@ -736,12 +859,13 @@ def cmd_simulate(args: argparse.Namespace) -> int:
             print(f"driving scenarios for {agent} (gate {gate['id'][:8]}…)")
             started.append((agent, gate["id"]))
         except urllib.error.HTTPError as e:
-            detail = e.read().decode()[:200]
+            detail = _error_body(e, 200)
             results.append(
                 _errored(agent, f"{detail}{_auth_hint(api, key)}" if e.code == 401 else f"{e.code} {detail}")
             )
-        except urllib.error.URLError as e:
-            results.append(_errored(agent, f"cannot reach Tracely at {api}: {e.reason}"))
+        except _NETWORK_ERRORS as e:
+            reason = getattr(e, "reason", e)
+            results.append(_errored(agent, f"cannot reach Tracely at {api}: {reason}"))
 
     # One shared budget: `--timeout` bounds the whole command, not each agent, so N agents can't
     # multiply a 15-minute cap into an hour.
@@ -749,9 +873,9 @@ def cmd_simulate(args: argparse.Namespace) -> int:
     for agent, gate_id in started:
         try:
             results.append(poll_gate(api, key, gate_id, int(max(0, deadline - time.time()))))
-        except TimeoutError:
+        except GateTimeout:
             results.append(_errored(agent, f"gate {gate_id[:8]} did not finish in {args.timeout}s"))
-        except (urllib.error.HTTPError, urllib.error.URLError) as e:
+        except _NETWORK_ERRORS as e:
             results.append(_errored(agent, f"could not read gate {gate_id[:8]}: {e}"))
 
     for data in results:
@@ -768,7 +892,7 @@ def cmd_simulate(args: argparse.Namespace) -> int:
     if worst_status(results) == "PASS":
         return 0
     infra = any(
-        r.get("unreachable") or r.get("status") in ("ERROR", "INCOMPLETE") for r in results
+        r.get("unreachable") or r.get("status") in ("ERROR", "INCOMPLETE", "INCONCLUSIVE") for r in results
     )
     return 2 if infra else 1
 
@@ -891,8 +1015,11 @@ def cmd_replay(args: argparse.Namespace) -> int:
     try:
         suite = _get_json(f"{api.rstrip('/')}/api/gate/suite?agent={agent}", key)
     except urllib.error.HTTPError as e:
-        detail = e.read().decode()[:200]
+        detail = _error_body(e, 200)
         print(f"replay error: {e.code} {detail}{_auth_hint(api, key) if e.code == 401 else ''}")
+        return 2
+    except _NETWORK_ERRORS as e:
+        print(f"replay error: cannot reach Tracely at {api}: {getattr(e, 'reason', e)}")
         return 2
     cases = suite.get("cases", [])
     only = getattr(args, "case", None)
@@ -923,7 +1050,13 @@ def cmd_replay(args: argparse.Namespace) -> int:
             # live (or "nothing recorded") run as the recorded case.
             load_err = None if args.live else c.get("fixture_error")
             with t.fixtures(bundle, strict=not args.lenient) as rep, t.agent(agent) as span:
+                # Keep the original root name in the case identity, independently of the
+                # registry slug. An instrumented agent may have started as e.g. "agent.run".
+                if c.get("root_name") is not None:
+                    span.update_name(c["root_name"])
                 t.set_io(span, input=c["input"])
+                if c.get("artifact_digest"):
+                    span.set_attribute("tracely.replay.artifact_digest", c["artifact_digest"])
                 span.set_attribute("tracely.replay.mode", rep.mode)
                 span.set_attribute("tracely.replay.run_id", run_id)
                 span.set_attribute("tracely.replay.case_version", int(c.get("case_version") or 1))
@@ -962,6 +1095,8 @@ def cmd_replay(args: argparse.Namespace) -> int:
                 "TRACELY_KEY": key,
                 "TRACELY_ENV": args.env,
                 "TRACELY_RUN_ID": run_id,
+                "TRACELY_REPLAY_CASE_VERSION": str(c.get("case_version") or 1),
+                "TRACELY_REPLAY_ARTIFACT_DIGEST": c.get("artifact_digest") or "",
             }
             # A failed or timed-out command is recorded as such: the gate must not let an older
             # trace with the same input stand in for the run that never finished.
@@ -985,11 +1120,19 @@ def cmd_replay(args: argparse.Namespace) -> int:
     if args.pr is not None:
         pr = args.pr
     # explicit pairing for the entrypoint path; digest matching WITHIN this run for --cmd
-    data = trigger_gate(
-        api, key, agent, args.env, sha or "", pr, candidates=pairings or None,
-        run_id=run_id, failed=failed or None, execution_mode=execution_mode,
-        case_ids=[c["id"] for c in cases] if only else None,
-    )
+    try:
+        data = trigger_gate(
+            api, key, agent, args.env, sha or "", pr, candidates=pairings or None,
+            run_id=run_id, failed=failed or None, execution_mode=execution_mode,
+            case_ids=[c["id"] for c in cases],
+        )
+    except urllib.error.HTTPError as e:
+        detail = _error_body(e, 300)
+        print(f"replay error: {e.code} {detail}{_auth_hint(api, key) if e.code == 401 else ''}")
+        return 2
+    except _NETWORK_ERRORS as e:
+        print(f"replay error: cannot reach Tracely at {api}: {getattr(e, 'reason', e)}")
+        return 2
 
     render_console(data, sha)
     write_step_summary(render_markdown(data, web_url, sha, args.status_context))
@@ -1054,8 +1197,22 @@ def _add_common_gate_flags(sp: argparse.ArgumentParser) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="tracely", description="Tracely CI/CD gate")
+    p = argparse.ArgumentParser(prog="tracely", description="Tracely diagnostics, export and CI gates")
     sub = p.add_subparsers(dest="command", required=True)
+
+    doctor = sub.add_parser("doctor", help="send one internal OTLP span and verify its storage")
+    doctor.add_argument("--api", help="Tracely API base URL (TRACELY_API)")
+    doctor.add_argument("--key", help="ingest key (prefer TRACELY_KEY to keep it out of shell history)")
+    doctor.add_argument("--timeout", type=float, default=15, help="check budget in seconds (default 15)")
+    doctor.set_defaults(web_url=None, agent=None)
+
+    ready = sub.add_parser("readiness", help="check release evidence for an exact commit")
+    ready.add_argument("agent", nargs="?", help="agent slug (TRACELY_AGENT)")
+    ready.add_argument("--api", help="Tracely API base (TRACELY_API)")
+    ready.add_argument("--key", help="workspace key (TRACELY_KEY)")
+    ready.add_argument("--sha", help="Git reference (default PR head SHA or GIT_REF)")
+    ready.add_argument("--github", action="store_true", help="also post the report to this pull request")
+    ready.set_defaults(web_url=None)
 
     g = sub.add_parser("gate", help="gate a PR on pre-emitted ci traces (matched by input)")
     g.add_argument("agent", nargs="?", help="agent slug (or --agent / TRACELY_AGENT)")
@@ -1117,8 +1274,8 @@ def main(argv: list[str] | None = None) -> int:
         "--max-score-drop",
         type=float,
         help="fail when any evaluator's mean score falls at least this much (0..1, e.g. 0.1) vs "
-        "the last green gate on the same scenarios — even if every conversation passed. Without "
-        "it, a drop is reported as a soft warning only.",
+        "the last green gate on the same scenarios. Missing scores or a missing baseline "
+        "block with INCONCLUSIVE. Omit this flag to establish the first baseline.",
     )
     s.add_argument(
         "--timeout",
@@ -1141,7 +1298,14 @@ def main(argv: list[str] | None = None) -> int:
     e.set_defaults(web_url=None, agent=None)
 
     args = p.parse_args(argv)
+    if args.command == "doctor":
+        from tracely_sdk.doctor import run
+
+        api, key, _, _ = _conn(args)
+        return run(api, key, args.timeout, dev_key=DEV_KEY)
     args.agent = getattr(args, "agent_opt", None) or args.agent  # allow positional or --agent
+    if args.command == "readiness":
+        return cmd_readiness(args)
     if args.command == "gate":
         return cmd_gate(args)
     if args.command == "replay":

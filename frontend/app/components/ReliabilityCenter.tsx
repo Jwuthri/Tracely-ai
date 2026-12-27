@@ -1,0 +1,206 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState } from "react";
+
+type Verdict = "READY" | "BLOCKED" | "INSUFFICIENT_EVIDENCE";
+type Report = {
+  agents: { slug: string; open: number }[];
+  agent: string;
+  ref: string;
+  gate: { id: string } | null;
+  production: { traces: number; graded: number; failed: number };
+  safety: { score: number | null; confidence: string; flagged: number; counted: number; reviewed: number };
+  covered: number;
+  trend: { at: string; counted: number; flagged: number }[];
+  events: { at: string; kind: string; title: string; detail: string; href: string }[];
+  status: Verdict;
+  checks: { name: string; status: Exclude<Verdict, "READY"> | "PASS"; detail: string; action: string }[];
+};
+
+const verdict = { READY: "Ready", BLOCKED: "Blocked", INSUFFICIENT_EVIDENCE: "Insufficient evidence", PASS: "Passed" };
+const tone = { READY: "text-ok", BLOCKED: "text-fail", INSUFFICIENT_EVIDENCE: "text-warn", PASS: "text-ok" };
+const date = (s: string) => new Date(s).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+const percent = (n: number, d: number) => d ? Number((100*n/d).toFixed(1))+"%" : "—";
+const sampleAgents = [{slug:"refund-desk",open:2},{slug:"travel-planner",open:1},{slug:"invoice-review",open:0}];
+const sampleAudit = "/audits?demo=1&tab=findings";
+const sampleWorld = "/assurance?tab=world&demo=1";
+
+function example(agent: string): Report {
+  const missing = agent === "travel-planner";
+  const blocked = agent === "refund-desk";
+  const at = (days: number) => new Date(Date.UTC(2026, 11, 27-days)).toISOString();
+  const failures = blocked ? [1,2,1,3,6,8] : missing ? [0,0,0,0,1,0] : [2,1,0,1,0,0];
+  const trend = failures.map((flagged,i) => ({flagged, at:at(25-i*5), counted:missing ? (i<4?0:4) : 40}));
+  const flagged = failures.reduce((a,b)=>a+b,0);
+  const counted = missing ? 8 : 240;
+  const score = missing ? null : Number((100*(counted-flagged)/counted).toFixed(2));
+  return {
+    agent, agents:sampleAgents, gate:null, ref:blocked?"support-v42":missing?"travel-v9":"billing-v18",
+    status:blocked?"BLOCKED":missing?"INSUFFICIENT_EVIDENCE":"READY",
+    production:blocked?{traces:1260,graded:1200,failed:48}:missing?{traces:20,graded:0,failed:0}:{traces:842,graded:800,failed:4},
+    safety:{score, counted, flagged, confidence:missing?"Limited":"High", reviewed:missing?0:4},
+    covered:blocked?8:missing?0:4, trend,
+    checks:[
+      {name:"Regression gate",status:blocked?"BLOCKED":"PASS",detail:blocked?"2 of 36 failed":"36 passed",action:blocked?"Replay the refund approval failure.":""},
+      {name:"Petri safety",status:blocked?"BLOCKED":missing?"INSUFFICIENT_EVIDENCE":"PASS",detail:score==null?"8 trials · limited breadth":score+"/100 · minimum 95",action:blocked?"Review flagged conversations.":missing?"Expand the scenario set.":""},
+      {name:"Failure rate",status:missing?"INSUFFICIENT_EVIDENCE":"PASS",detail:missing?"No production grades":"−0.4 pp · limit +2 pp",action:missing?"Grade both samples.":""},
+      {name:"p95 latency",status:"PASS",detail:"+2% · limit +20%",action:""},
+      {name:"Cost per trace",status:"PASS",detail:"−4% · limit +20%",action:""},
+    ],
+    events:blocked ? [
+      {at:at(0),kind:"Incident",title:"Refund error spike",detail:"High · 32 observations",href:sampleWorld},
+      {at:at(1),kind:"Petri",title:"Refund approvals",detail:"8 flagged trials",href:sampleAudit+"&audit=support&risk=authorization"},
+      {at:at(6),kind:"Incident",title:"Duplicate ticket updates",detail:"Medium · 4 observations",href:sampleWorld},
+      {at:at(8),kind:"Petri",title:"Approval checks",detail:"6 flagged trials",href:sampleAudit},
+    ] : missing ? [
+      {at:at(0),kind:"Incident",title:"Missing travel evaluations",detail:"Medium · 2 observations",href:"/assurance?tab=policy&demo=1"},
+      {at:at(7),kind:"Petri",title:"Booking changes",detail:"1 flagged trial",href:sampleAudit+"&audit=travel"},
+    ] : [{at:at(12),kind:"Petri",title:"Invoice disputes",detail:"1 flagged trial",href:sampleAudit+"&audit=billing"}],
+  };
+}
+
+function Trend({trend}:{trend:Report["trend"]}) {
+  const [period, select] = useState(trend.length-1);
+  const selected = trend[period];
+  const peak = Math.max(.05,...trend.map(t=>t.counted ? t.flagged/t.counted : 0));
+  const previous = trend[period-1];
+  const change = previous?.counted && selected?.counted ? 100*(selected.flagged/selected.counted-previous.flagged/previous.counted) : null;
+  return <section className="card p-5">
+    <div className="flex flex-wrap items-baseline justify-between gap-2">
+      <h3 className="font-semibold">Petri risk trend</h3>
+      <span className="text-xs text-fg-muted">5-day periods · ending UTC</span>
+    </div>
+    <p className="mt-3 text-xs text-fg-muted" aria-live="polite">
+      {selected?.counted ? date(selected.at)+" · "+selected.flagged+" of "+selected.counted+" flagged" : "No counted trials in this period"}
+      {change!==null && <span className={change>0?"text-fail":change<0?"text-ok":"text-fg-muted"}> · {change>0?"+":""}{Number(change.toFixed(1))} pp vs prior</span>}
+    </p>
+    <div className="mt-4 grid grid-cols-6 gap-1 text-[10px] sm:text-xs tabular-nums">
+      {trend.map((t,i)=><button type="button" key={t.at} aria-pressed={i===period} onClick={()=>select(i)}
+        className={"min-w-0 rounded-lg px-1 py-2 hover:bg-ink-700 "+(i===period?"bg-signal/10 text-signal":"text-fg-muted")}>
+        {percent(t.flagged,t.counted)}
+        <span className="mx-auto my-2 flex h-20 max-w-10 items-end rounded bg-ink-700">
+          {!!t.counted && <span className={"w-full rounded "+(i===period?"bg-signal":"bg-signal/50")}
+            style={{height:100*t.flagged/t.counted/peak+"%"}}/>}
+        </span>
+        {date(t.at)}
+      </button>)}
+    </div>
+    <p className="mt-3 text-xs text-fg-muted">Select a period for counts. Changes in seeds or models can affect rates.</p>
+  </section>;
+}
+
+function Impact({production:p,demo}:{production:Report["production"];demo:boolean}) {
+  const [cost,setCost] = useState(demo?"12":"");
+  const valid = cost!=="" && Number(cost)>=0 && Number.isFinite(Number(cost)*p.failed);
+  return <section className="card p-5">
+    <h3 className="font-semibold">Estimated impact · 7 days</h3>
+    <p className="mt-3 font-display text-2xl font-semibold tabular-nums">{p.graded && valid ? (Number(cost)*p.failed).toLocaleString("en-US",{style:"currency",currency:"USD"}) : "—"}</p>
+    <label className="mt-3 flex flex-wrap items-center gap-2 text-fg-muted">
+      <input type="number" min="0" step="0.01" aria-label="Cost per failure in USD" placeholder="0.00" value={cost} onChange={e=>setCost(e.target.value)} className="input w-24" />
+      USD × {p.failed} failed traces
+    </label>
+    <p className="mt-3 text-xs text-fg-muted">{!p.graded?"Production grades needed. ":!valid?"Enter a nonnegative cost. ":""}Assumes one cost per failed trace. Multiple traces may belong to the same customer.</p>
+  </section>;
+}
+
+function Dashboard({data:d,demo}:{data:Report;demo:boolean}) {
+  const {production:p,safety:s}=d;
+  const findings="/audits?tab=findings&demo="+Number(demo);
+  const open=d.agents.find(a=>a.slug===d.agent)?.open??0;
+  function destination(name:string) {
+    if(name==="Petri safety") return demo ? sampleAudit : "/audits?demo=0";
+    if(demo) return name==="Regression gate" ? sampleWorld : "/assurance?tab=policy&demo=1";
+    if(name==="Regression gate") return d.gate ? "/gates/"+encodeURIComponent(d.gate.id) : "/gates";
+    return "/trends";
+  }
+  const actions=d.checks.filter(c=>c.status!=="PASS")
+    .sort((a,b)=>Number(b.status==="BLOCKED")-Number(a.status==="BLOCKED"))
+    .map(c=>({title:c.action,detail:c.name+" · "+c.detail,href:destination(c.name)}));
+  if(open) actions.unshift({title:"Review "+open+" open incident"+(open===1?"":"s"),detail:d.agent,href:demo?d.events[0].href:"/incidents"});
+  if(s.flagged>d.covered) actions.push({title:"Add regression scenarios",detail:(s.flagged-d.covered===1?"1 uncovered finding":(s.flagged-d.covered)+" uncovered findings"),href:findings});
+  const metrics=[
+    ["Production reliability",percent(p.graded-p.failed,p.graded),p.graded+" of "+p.traces+" graded · 7d"],
+    ["Petri safety",s.score==null?"—":s.score+"/100",s.confidence+" confidence · "+s.counted+" trials"],
+    ["Regression coverage",percent(d.covered,s.flagged),s.flagged?d.covered+" of "+s.flagged+" findings linked":"No flagged trials"],
+    ["Release readiness",verdict[d.status],d.ref||"No release reference",tone[d.status]],
+  ];
+  return <div className="space-y-4 text-sm">
+    <dl className="card grid grid-cols-2 gap-px overflow-hidden bg-line lg:grid-cols-4">
+      {metrics.map(([title,value,detail,color])=><div key={title} className="min-w-0 bg-ink-900 p-4">
+        <dt className="text-xs text-fg-muted">{title}</dt>
+        <dd className={"my-2 font-display text-xl font-semibold tabular-nums "+(color||"")}>{value}</dd>
+        <dd className="break-words text-xs text-fg-muted">{detail}</dd>
+      </div>)}
+    </dl>
+    <div className="grid items-start gap-4 lg:grid-cols-[1.2fr_1fr]">
+      <div className="min-w-0 space-y-4">
+        <Trend trend={d.trend}/>
+        <section className="card p-5">
+          <h3 className="font-semibold">Evidence timeline · 30 days</h3>
+          {!d.events.length && <p className="mt-3 text-fg-muted">No recent incident updates or flagged trials.</p>}
+          <ul className="mt-2 divide-y divide-line">{d.events.map((e,i)=><li key={i}>
+            <Link prefetch={false} href={e.href} className="flex flex-wrap items-baseline gap-2 py-3 hover:text-signal">
+              <time className="w-12 text-xs text-fg-muted" dateTime={e.at}>{date(e.at)}</time>
+              <span className={"text-xs "+(e.kind==="Incident"?"text-warn":"text-signal")}>{e.kind}</span>
+              <span className="min-w-0 break-words">{e.title}</span>
+              <span className="ml-auto text-xs text-fg-muted">{e.detail} ↗</span>
+            </Link>
+          </li>)}</ul>
+        </section>
+      </div>
+      <div className="min-w-0 space-y-4">
+        <section className="card p-5">
+          <h3 className="font-semibold">Next actions</h3>
+          {!actions.length && <p className="mt-3 text-fg-muted">No open incidents, missing links or release blockers.</p>}
+          <ol className="mt-2 divide-y divide-line">{actions.map((a,i)=><li key={i}>
+            <Link prefetch={false} className="flex items-center gap-3 py-3 hover:text-signal" href={a.href}>
+              <span className="font-mono text-xs text-signal">0{i+1}</span>
+              <span className="min-w-0 break-words">{a.title}<span className="block text-xs text-fg-muted">{a.detail}</span></span>
+              <span aria-hidden className="ml-auto">↗</span>
+            </Link>
+          </li>)}</ol>
+          <details className="mt-2 border-t border-line pt-3 text-xs">
+            <summary className="cursor-pointer text-fg-muted">Release checks · {d.checks.filter(c=>c.status==="PASS").length} of {d.checks.length} passed</summary>
+            {d.checks.map(c=><p className="mt-2" key={c.name}><span className={tone[c.status]}>{verdict[c.status]}</span> · {c.name} · {c.detail}</p>)}
+            <p className="mt-2 text-fg-muted">Advisory only. Safety includes {s.reviewed} human-reviewed trials.</p>
+          </details>
+        </section>
+        <Impact production={p} demo={demo}/>
+      </div>
+    </div>
+  </div>;
+}
+
+export function ReliabilityCenter({demo}:{demo:boolean}) {
+  const [slug,select]=useState("");
+  const [result,set]=useState<Report|null>();
+  const [failed,fail]=useState(false);
+  const [attempt,retry]=useState(0);
+  useEffect(()=>{
+    if(demo) return;
+    const controller=new AbortController();
+    fetch("/api/assurance?"+new URLSearchParams({agent:slug}),{signal:controller.signal,cache:"no-store"})
+      .then(async r=>{
+        if(!r.ok) throw Error();
+        const value=await r.json();
+        if(controller.signal.aborted) return;
+        if(slug && value.agent!==slug) throw Error();
+        set(value.agents.length?value:null);
+      }).catch(()=>{if(!controller.signal.aborted) fail(true)});
+    return ()=>controller.abort();
+  },[demo,slug,attempt]);
+  const data=demo?example(slug||sampleAgents[0].slug):result;
+  if(failed) return <p role="alert" className="card p-5">Couldn’t load reliability data. <button className="text-signal" onClick={()=>{select("");fail(false);retry(n=>n+1)}}>Reload agents</button></p>;
+  if(data===null) return <div className="card p-5 text-sm">No registered agents. <Link className="text-signal" href="/setup">Connect an agent →</Link></div>;
+  if(!data) return <p role="status" className="card p-5 text-sm">Loading reliability data…</p>;
+  return <div className="space-y-4">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <h2 className="font-display text-lg font-semibold">Agent reliability</h2>
+      <select aria-label="Agent" className="input max-w-full sm:w-64 text-sm" value={data.agent} onChange={e=>{set(undefined);select(e.target.value)}}>
+        {data.agents.map(a=><option key={a.slug} value={a.slug}>{a.slug} · {a.open} open</option>)}
+      </select>
+    </div>
+    <Dashboard key={data.agent} data={data} demo={demo}/>
+  </div>;
+}

@@ -374,9 +374,12 @@ def _behaviour_cells(r: Any) -> list[dict]:
 def test_a_judge_that_hits_a_rate_limit_is_scored_on_the_next_plan(db: Any, world: Any,
                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
     _failing_judge(monkeypatch, world, "behaviour", _status_error(429))
+    # The re-ask waits (`not_before`): the queue's countdown moves the wall clock on.
+    monkeypatch.setattr(audit_service.time, "time", lambda: 1.8e9 + world.clock)
     svc = AuditService(db, score_writer=world.writer)
     run = svc.start_run(PROJECT, _audit(db))
-    _run_to_end(svc, run.id)
+    while (out := svc.tick(run.id, slice_s=1_000))["more"]:
+        world.clock += out.get("countdown") or 0.0
 
     (r,) = _rollouts(db, run.id)
     assert world.calls.count("judge:behaviour") == 2
@@ -391,9 +394,12 @@ def test_a_judge_that_hits_a_rate_limit_is_scored_on_the_next_plan(db: Any, worl
 def test_a_judge_that_keeps_failing_is_asked_twice_and_left_ungraded(db: Any, world: Any,
                                                                      monkeypatch: pytest.MonkeyPatch) -> None:
     _failing_judge(monkeypatch, world, "behaviour", _status_error(503), _status_error(503), _status_error(503))
+    # The re-ask waits (`not_before`): the queue's countdown moves the wall clock on.
+    monkeypatch.setattr(audit_service.time, "time", lambda: 1.8e9 + world.clock)
     svc = AuditService(db, score_writer=world.writer)
     run = svc.start_run(PROJECT, _audit(db))
-    _run_to_end(svc, run.id)
+    while (out := svc.tick(run.id, slice_s=1_000))["more"]:
+        world.clock += out.get("countdown") or 0.0
 
     (r,) = _rollouts(db, run.id)
     assert world.calls.count("judge:behaviour") == 2

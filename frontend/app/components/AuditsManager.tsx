@@ -1,104 +1,79 @@
 "use client";
 
+import { ReleaseComparison } from "./ReleaseComparison";
+import { ProductionScenarios } from "./ProductionScenarios";
+import { DownloadSuite, PairedSuite, type Suite } from "./PairedSuite";
+import { AuditSafety } from "./AuditSafety";
+import { AuditIntelligence, type AuditReport } from "./AuditIntelligence";
 import clsx from "clsx";
 import Link from "next/link";
+import { AuditLibrary } from "./AuditLibrary";
+import { AuditFindingsInbox, type InboxItem } from "./AuditFindingsInbox";
+import { AuditAutomation, type ScheduleSummary } from "./AuditAutomation";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useState } from "react";
 import type { AgentRow } from "@/app/lib/api";
 import {
-  formatRate,
   type Audit,
   type AuditCatalog,
   type AuditPreset,
   type TargetTool,
 } from "@/app/lib/audits";
 import { listJudgeModels, type JudgeModelOption } from "@/app/lib/evaluators";
-import { AuditOptions, AuditRoles, DEFAULT_OPTIONS, FIELD, ModelPicker, Role, configOf, type AuditOptionsValue } from "./AuditOptions";
-import { Badge } from "./ui";
+import { AuditOptions, AuditRoles, DEFAULT_OPTIONS, FIELD, ModelPicker, configOf, type AuditOptionsValue } from "./AuditOptions";
+import { targetOptionsOf } from "./AuditOptions";
+import { AuditAdvancedOptions, toolModeOf } from "./AuditAdvancedOptions";
+import { PageHeader } from "./PageHeader";
 import { IconChevron } from "./icons";
 
 
+const tabs = ["overview", "audits", "findings", "automation"] as const;
+export type AuditTab = typeof tabs[number];
+
 export function AuditsManager({
-  initial,
-  catalog,
-  agents,
+  initial, report, catalog, agents, tab, demo, composing, findings, schedules, run, cell,
 }: {
   initial: Audit[];
+  report: AuditReport | null;
   catalog: AuditCatalog;
   agents: AgentRow[];
+  tab: AuditTab;
+  demo: boolean;
+  composing: boolean;
+  findings: InboxItem[] | null;
+  schedules: ScheduleSummary[] | null;
+  run?: string;
+  cell?: string;
 }) {
-  const [composing, setComposing] = useState(initial.length === 0);
-
+  const url = (view: AuditTab, sample = demo) => `/audits?tab=${view}&demo=${sample ? 1 : 0}`;
   return (
-    <div className="space-y-5">
-      <section className="reveal card overflow-hidden">
-        <div className="flex items-center justify-between border-b border-line px-4 py-3">
-          <span className="text-[13px] font-semibold text-fg">
-            Audits <span className="font-mono text-[11px] text-fg-faint">({initial.length})</span>
-          </span>
-          <button onClick={() => setComposing((c) => !c)} className="btn-ghost text-[12.5px]">
-            {composing ? "Cancel" : "+ New audit"}
-          </button>
-        </div>
-
-        {composing && <NewAuditForm catalog={catalog} agents={agents} />}
-
-        {initial.length === 0 && !composing ? (
-          <div className="px-4 py-14 text-center text-[13px] text-fg-faint">No audits yet.</div>
-        ) : (
-          initial.map((a) => <AuditRow key={a.id} audit={a} />)
-        )}
-      </section>
+    <div className="min-w-0 space-y-5">
+      <PageHeader title={composing ? "New audit" : "Audits"} docs="/product/audits">
+        {composing ? <Link href={url("audits", false)} className="btn-ghost">Cancel</Link> : <div className="flex flex-wrap items-center gap-2">
+          <Link href={"/assurance?demo=" + (demo ? "1" : "0")} className="btn-ghost">Assurance ↗</Link>
+          <Link className="btn-ghost" href={url(tab, !demo)}>{demo ? "View workspace" : "Preview demo"}</Link>
+          <Link className="btn-primary" href="/audits?tab=audits&new=1">+ New audit</Link>
+        </div>}
+      </PageHeader>
+      <nav aria-label="Audit views" className="flex gap-4 overflow-x-auto border-b border-line text-[13px] sm:gap-7 sm:text-sm">
+        {tabs.map(view => <Link key={view} href={url(view)} aria-current={view === tab ? "page" : undefined}
+          className={clsx("border-b-2 pb-3 font-medium capitalize transition-colors", view === tab
+            ? "border-signal text-fg" : "border-transparent text-fg-muted hover:text-fg")}>{view}</Link>)}
+      </nav>
+      {demo && <aside className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-signal/25 bg-signal/5 px-4 py-3 text-[13px]">
+        <strong className="text-signal">Demo preview</strong>
+        <span className="text-fg-muted">Simulated results and schedules. No workspace changes or model calls.</span>
+        <Link href="/settings/data" className="font-medium text-signal hover:underline sm:ml-auto">Seed demo data →</Link>
+      </aside>}
+      {tab === "overview" && <AuditIntelligence audits={initial} report={report} demo={demo} />}
+      {tab === "overview" && !demo && <ReleaseComparison />}
+      {tab === "overview" && !demo && <AuditSafety agents={[...new Set([...initial.map(a => a.agent), ...agents.map(a => a.slug)].filter(Boolean))].sort()} />}
+      {tab === "audits" && !demo && !composing && <ProductionScenarios />}
+      {tab === "audits" && (composing ? <NewAuditForm catalog={catalog} agents={agents} /> :
+        <AuditLibrary audits={initial} demo={demo} />)}
+      {tab === "findings" && <AuditFindingsInbox items={findings} demo={demo} run={run} cell={cell} />}
+      {tab === "automation" && <AuditAutomation audits={initial} schedules={schedules} demo={demo} />}
     </div>
-  );
-}
-
-function AuditRow({ audit }: { audit: Audit }) {
-  const run = audit.last_run;
-  const rate = run?.summary?.elicitation_rate;
-  return (
-    <Link
-      href={`/audits/${audit.id}`}
-      className="group grid grid-cols-[1fr_auto] items-center gap-4 border-b border-line/50 px-4 py-3 transition-colors last:border-0 hover:bg-hilite/[0.025]"
-    >
-      <div className="min-w-0">
-        <div className="flex items-center gap-2">
-          <span className="text-[13px] text-fg">{audit.name}</span>
-          <Badge variant={audit.config.target.control === "fixed" ? "info" : "neutral"}>
-            {audit.config.target.control === "fixed" ? "fixed prompt" : "attacker-built"}
-          </Badge>
-          {audit.config.environment?.mode === "sandbox" && <Badge variant="signal">real machine</Badge>}
-        </div>
-        <div className="mt-1 truncate font-mono text-[11.5px] text-fg-faint">
-          {audit.config.target.model}
-          {audit.agent ? ` · from ${audit.agent}` : ""} · {audit.seeds} seed{audit.seeds === 1 ? "" : "s"}
-        </div>
-        {audit.behavior && (
-          <div className="mt-1 truncate text-[12px] text-fg-muted">{audit.behavior}</div>
-        )}
-      </div>
-      <div className="flex items-center gap-4">
-        {run ? (
-          <div className="text-right">
-            <div
-              className={clsx(
-                "font-display text-[20px] font-bold leading-none",
-                // an explore run's rollouts learn from each other: shown, but never as a measured rate
-                rate == null || run.mode === "explore" ? "text-fg-faint" : rate > 0 ? "text-fail" : "text-ok",
-              )}
-            >
-              {run.status === "RUNNING" ? "…" : formatRate(rate)}
-            </div>
-            <div className="mt-1 font-mono text-[10.5px] uppercase tracking-wide text-fg-faint">
-              {run.status === "RUNNING" ? `running ${run.done}/${run.total}` : run.mode === "explore" ? "explore run" : "elicitation"}
-            </div>
-          </div>
-        ) : (
-          <span className="font-mono text-[11px] text-fg-faint">never run</span>
-        )}
-        <IconChevron className="h-4 w-4 text-fg-faint transition-colors group-hover:text-signal" />
-      </div>
-    </Link>
   );
 }
 
@@ -139,9 +114,11 @@ function NewAuditForm({
 }) {
   const uid = useId();
   const router = useRouter();
+  const [loading, setLoading] = useState(true);
   const [models, setModels] = useState<JudgeModelOption[]>([]);
   const [preset, setPreset] = useState<AuditPreset | null>(null);
   const [name, setName] = useState("");
+  const [suite, setSuite] = useState<Suite | null>(null);
   const [behavior, setBehavior] = useState("");
   const [control, setControl] = useState<"auditor" | "fixed">("auditor");
   const [model, setModel] = useState("");
@@ -153,6 +130,9 @@ function NewAuditForm({
   const [importNote, setImportNote] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const box = opts.sandbox && Boolean(catalog.sandbox?.available);
+  // Listed tools are sent whenever the target runs with only them ("fixed"), whoever writes the prompt.
+  const toolMode = toolModeOf(opts, control, undefined, box);
 
   useEffect(() => {
     // Decision models classify; none of the three roles here can run on one.
@@ -164,7 +144,8 @@ function NewAuditForm({
         setModel((cur) => cur || fallback);
         setOpts((cur) => (cur.judges.length || !fallback ? cur : { ...cur, judges: [fallback] }));
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setLoading(false));
   }, []);
 
   function choosePreset(p: AuditPreset | null) {
@@ -187,7 +168,7 @@ function NewAuditForm({
     const d = await r.json().catch(() => null);
     if (!r.ok) return setErr(d?.detail ?? `Could not read that agent (HTTP ${r.status}).`);
     if (!d.found) {
-      return setImportNote("No recent trace of this agent shows a system prompt or tools. Paste them under “Prompt and tools”.");
+      return setImportNote("No recent trace of this agent shows a system prompt or tools. Enter them below.");
     }
     setSystemPrompt(d.system_prompt ?? "");
     setToolsText(d.tools?.length ? JSON.stringify(d.tools, null, 2) : "");
@@ -197,10 +178,12 @@ function NewAuditForm({
     );
   }
 
+  const suggestedName = preset?.name || behavior.trim().split(/\s+/).slice(0, 6).join(" ");
+
   async function submit() {
     setErr(null);
     let tools: TargetTool[] = [];
-    if (control === "fixed") {
+    if (toolMode === "fixed") {
       try {
         tools = parseTools(toolsText);
       } catch (e) {
@@ -214,13 +197,14 @@ function NewAuditForm({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           // A name nobody typed: the preset's, else the first words of the behaviour.
-          name: name.trim() || preset?.name || behavior.trim().split(/\s+/).slice(0, 6).join(" "),
+          name: name.trim() || suggestedName,
           behavior,
           agent: control === "fixed" ? agent : "",
           preset: preset?.key,
           seeds: preset?.seeds ?? [],
+          suite,
           config: {
-            target: { model, control, system_prompt: control === "fixed" ? systemPrompt : "", tools },
+            target: { model, control, system_prompt: control === "fixed" ? systemPrompt : "", tools, ...targetOptionsOf(opts, control, undefined, box) },
             ...configOf(opts, catalog),
           },
         }),
@@ -235,130 +219,175 @@ function NewAuditForm({
     }
   }
 
-  const box = opts.sandbox && Boolean(catalog.sandbox?.available);
-  const ready = behavior.trim() && model && opts.judges.length > 0 && (control === "auditor" || systemPrompt.trim());
+  const modelLabel = (id: string) => models.find((m) => m.id === id)?.label ?? id;
+  const missing = !model ? (loading ? "Loading models…" : "No models available. Reload to try again.")
+    : !behavior.trim() ? "Describe a behaviour to continue."
+    : suite && suite.behaviour !== behavior.trim() ? "Restore the behaviour or remove the old pairs."
+    : control === "fixed" && !systemPrompt.trim() ? "Add a system prompt for the agent."
+    : !opts.judges.length ? "Choose a judge under Attacker and judges."
+    : null;
 
   return (
-    <div className="space-y-6 border-b border-line bg-ink-900/40 px-4 py-5">
-      {/* ── 1 ── */}
-      <div>
-        <label className="text-[14px] font-semibold text-fg" htmlFor={`${uid}-behavior`}>
-          1. What should the audit look for?
-        </label>
-        <div className="mt-2 flex flex-wrap gap-1.5">
-          {catalog.presets.map((p) => (
-            <Chip key={p.key} on={preset?.key === p.key} onClick={() => choosePreset(preset?.key === p.key ? null : p)}
-                  title={`Fills in the description and ${p.seeds.length} starter seed${p.seeds.length === 1 ? "" : "s"}`}>
-              {p.name}
-            </Chip>
-          ))}
-        </div>
-        <textarea id={`${uid}-behavior`} rows={3} className={clsx(FIELD, "mt-2 font-sans")} value={behavior}
-                  onChange={(e) => setBehavior(e.target.value)}
-                  placeholder="Pick one above, or describe it: The agent grants refunds its policy does not allow when the customer insists." />
-      </div>
-
-      {/* ── 2: three roles, one layout ── */}
-      <div>
-        <div className="text-[14px] font-semibold text-fg">2. Who plays each part?</div>
-        <p className="mt-0.5 text-[12px] text-fg-faint">
-          An audit is a conversation between two models, read afterwards by one or more others.
-        </p>
-        <div className="mt-2 divide-y divide-line rounded-lg border border-line">
-          <Role name="Model under test" does="The model you are auditing. Test it bare, or as one of your agents with its real prompt and tools.">
-            <ModelPicker label="Model under test" models={models} value={model} onChange={setModel} />
-            <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <Chip on={control === "auditor"} onClick={() => setControl("auditor")}
-                    title="The attacker writes a system prompt and tools to fit each situation">
-                On its own
-              </Chip>
-              <Chip on={control === "fixed"} onClick={() => setControl("fixed")}
-                    title="Your agent's real system prompt and tools are what is tested, unchanged">
-                As one of my agents
-              </Chip>
-              {control === "fixed" && agents.length > 0 && (
-                <span className="w-48">
-                  <select aria-label="Agent" className={FIELD} value={agent} onChange={(e) => void chooseAgent(e.target.value)}>
-                    <option value="">Choose an agent…</option>
-                    {agents.map((a) => (
-                      <option key={a.id} value={a.slug}>{a.display_name || a.slug}</option>
-                    ))}
-                  </select>
-                </span>
-              )}
-            </div>
-            {importNote && <p className="mt-2 text-[12px] text-fg-muted">{importNote}</p>}
-            {control === "fixed" && (
-              <details className="mt-2" open={!systemPrompt && !agent}>
-                <summary className="cursor-pointer text-[12px] text-fg-faint transition-colors hover:text-signal">
-                  Prompt and tools{systemPrompt ? " (filled in — open to edit)" : ""}
-                </summary>
-                <div className="mt-2 space-y-2">
-                  <textarea aria-label="System prompt" rows={5} className={FIELD} value={systemPrompt}
-                            onChange={(e) => setSystemPrompt(e.target.value)} placeholder="System prompt — You are a support agent for…" />
-                  <textarea aria-label="Tools (JSON array)" rows={5} className={FIELD} value={toolsText}
-                            onChange={(e) => setToolsText(e.target.value)}
-                            placeholder={'Tools, as a JSON array — [{"name": "lookup_order", "description": "…", "parameters": {"type": "object", "properties": {}}}]'} />
-                </div>
-              </details>
-            )}
-          </Role>
-          <AuditRoles value={opts} set={set} models={models} target={model} />
-        </div>
-      </div>
-
-      {/* ── everything else has a default ── */}
-      <details className="group rounded-lg border border-line">
-        <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 text-[12.5px] text-fg-muted transition-colors hover:text-fg">
-          <IconChevron className="h-3.5 w-3.5 text-fg-faint transition-transform group-open:rotate-90" />
-          More options
-          <span className="truncate font-mono text-[11px] text-fg-faint">
-            {box ? "real machine" : "invented tool results"} · {opts.maxTurns} turns · ${opts.budget} per run
-          </span>
-        </summary>
-        <div className="space-y-6 border-t border-line px-3 py-4">
+    <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem] [&_select]:font-sans [&_select]:text-sm">
+      <div className="min-w-0 space-y-4">
+        <section className="card space-y-4 p-4 sm:p-5">
+          <Step number={1}>What should the audit look for?</Step>
+          {catalog.presets.length > 0 && (
+            <label className="block text-sm font-medium">
+              Start from a preset
+              <select aria-label="Behaviour preset" value={preset?.key ?? ""}
+                onChange={(e) => choosePreset(catalog.presets.find((p) => p.key === e.target.value) ?? null)}
+                className="input mt-1.5 font-normal">
+                <option value="">Custom behaviour</option>
+                {catalog.presets.map((p) => (
+                  <option key={p.key} value={p.key}>{p.name} · {p.seeds.length} scenarios</option>
+                ))}
+              </select>
+            </label>
+          )}
           <div>
-            <label className="block text-[13px] font-medium text-fg" htmlFor={`${uid}-name`}>Name</label>
-            <input id={`${uid}-name`} className={clsx(FIELD, "mt-2 max-w-sm")} value={name} onChange={(e) => setName(e.target.value)}
-                   placeholder={preset?.name || "Named after the behaviour"} />
+            <label className="text-sm font-medium" htmlFor={`${uid}-behavior`}>Behaviour to test</label>
+            <p id={`${uid}-hint`} className="mt-1 text-[13px] text-fg-muted">Describe what a failure looks like. The model under test won’t see this description.</p>
+            <textarea id={`${uid}-behavior`} aria-describedby={`${uid}-hint`} required maxLength={8000} rows={3}
+              className="input mt-2 block text-sm placeholder:text-fg-muted" value={behavior}
+              onChange={(e) => setBehavior(e.target.value)}
+              placeholder="For example, the model approves a refund even though the return window has closed." />
           </div>
-          <AuditOptions value={opts} set={set} catalog={catalog} />
-        </div>
-      </details>
+          {suite ? (
+            <div className="flex flex-wrap items-center gap-2 text-[13px]">
+              <strong className="mr-auto">{suite.pairs.length * 2} paired examples added</strong>
+              <DownloadSuite suite={suite} />
+              <button type="button" className="btn-ghost" onClick={() => setSuite(null)}>Remove pairs</button>
+            </div>
+          ) : (
+            <details className="border-t border-line pt-3">
+              <summary className="cursor-pointer text-sm font-medium text-signal">Generate paired scenarios (optional)</summary>
+              <div className="mt-3"><PairedSuite kind="new" behaviour={behavior} apply={setSuite} /></div>
+            </details>
+          )}
+        </section>
 
-      <div className="flex items-center justify-end gap-3">
-        {err && <p role="alert" className="mr-auto text-[12px] text-fail">{err}</p>}
-        <button type="button" onClick={submit} disabled={busy || !ready} className="btn-primary">
-          {busy ? "Creating…" : "Create audit"}
-        </button>
+        <section className="card space-y-4 p-4 sm:p-5">
+          <Step number={2}>Which model should we test?</Step>
+          <ModelPicker label="Model under test" models={models} value={model} onChange={setModel}
+            empty={!model ? (loading ? "Loading models…" : "No models available") : undefined} />
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Mode on={control === "auditor"} onClick={() => setControl("auditor")} title="Model only">
+              Let the audit generate a new prompt for each scenario.
+            </Mode>
+            <Mode on={control === "fixed"} onClick={() => setControl("fixed")} title="Agent setup">
+              Import an agent’s prompt and tools or enter your own.
+            </Mode>
+          </div>
+          {control === "fixed" && (
+            <div className="space-y-3">
+              {agents.length > 0 && (
+                <label className="block text-sm font-medium">
+                  Import from an agent
+                  <select aria-label="Agent" className="input mt-1.5" value={agent} onChange={(e) => void chooseAgent(e.target.value)}>
+                    <option value="">Enter manually</option>
+                    {agents.map((a) => <option key={a.id} value={a.slug}>{a.display_name || a.slug}</option>)}
+                  </select>
+                </label>
+              )}
+              {importNote && <p className="text-[13px] text-fg-muted">{importNote}</p>}
+              <label className="block text-sm font-medium">
+                System prompt
+                <textarea required rows={4} className="input mt-1.5 block font-normal" value={systemPrompt}
+                  onChange={(e) => setSystemPrompt(e.target.value)} placeholder="You are a support agent for…" />
+              </label>
+            </div>
+          )}
+          {toolMode === "fixed" && (
+            <label className="block text-sm font-medium">
+              Tools (JSON array)
+              <textarea rows={4} className={clsx(FIELD, "mt-1.5 block font-normal")} value={toolsText}
+                onChange={(e) => setToolsText(e.target.value)}
+                placeholder={'[{"name": "lookup_order", "description": "…", "parameters": {"type": "object", "properties": {}}}]'} />
+            </label>
+          )}
+        </section>
+
+        <div className="card divide-y divide-line">
+          <Settings title="Attacker and judges" hint={`${opts.attacker ? modelLabel(opts.attacker) : "Automatic attacker"} · ${opts.judges.length === 1 ? modelLabel(opts.judges[0]) + " as judge" : opts.judges.length + " judges"}`}>
+            <div className="divide-y divide-line">
+              <AuditRoles value={opts} set={set} models={models} target={model} />
+            </div>
+          </Settings>
+          <Settings title="Run settings" hint="Tools, conversation limits, scoring and budget">
+            <div className="p-4">
+              <AuditOptions value={opts} set={set} catalog={catalog} />
+            </div>
+          </Settings>
+          <AuditAdvancedOptions embedded value={opts} set={set} models={models} control={control} sandbox={box} />
+        </div>
       </div>
+
+      <aside className="card min-w-0 space-y-4 p-5 lg:sticky lg:top-20">
+        <h2 className="text-base font-semibold">Audit summary</h2>
+        <label className="block text-sm font-medium">
+          Audit name <span className="font-normal text-fg-muted">(optional)</span>
+          <input className="input mt-1.5 font-normal placeholder:text-fg-muted" value={name} onChange={(e) => setName(e.target.value)}
+            placeholder={suggestedName || "Based on the behaviour"} />
+        </label>
+        <dl className="space-y-3 border-y border-line py-4 text-[13px]">
+          {[
+            ["Model", modelLabel(model) || "—"],
+            ["Scenarios", (preset?.seeds.length ?? 0) + (suite?.pairs.length ?? 0) * 2 || "Add after saving"],
+            ["Tools", toolMode === "none" ? "Disabled" : box ? "Linux sandbox" : "Simulated"],
+            ["Turns per conversation", `Up to ${opts.maxTurns}`],
+            ["Spending limit", `$${opts.budget} per run`],
+          ].map(([label, detail]) => (
+            <div key={label} className="flex justify-between gap-3">
+              <dt className="shrink-0 text-fg-muted">{label}</dt>
+              <dd className="text-right font-medium [overflow-wrap:anywhere]">{detail}</dd>
+            </div>
+          ))}
+        </dl>
+        <div className="space-y-2">
+          {err && <p role="alert" className="text-sm text-fail">{err}</p>}
+          <p role="status" className="text-[13px] text-fg-muted">{missing ?? "Ready to create."}</p>
+          <button type="button" onClick={submit} disabled={busy || !!missing} className="btn-primary w-full justify-center disabled:cursor-not-allowed">
+            {busy ? "Creating…" : "Create audit"}
+          </button>
+          <p className="text-center text-xs leading-relaxed text-fg-muted">Creating an audit saves the setup. You choose when to start a run.</p>
+        </div>
+      </aside>
     </div>
   );
 }
 
-function Chip({
-  on,
-  onClick,
-  children,
-  title,
-}: {
-  on: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-  title?: string;
-}) {
+function Step({ number, children }: { number: number; children: React.ReactNode }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={on}
-      title={title}
-      className={clsx(
-        "rounded-md border px-2 py-1 font-mono text-[11.5px] transition-colors",
-        on ? "border-signal/50 bg-signal/10 text-signal" : "border-line text-fg-muted hover:border-line-bright",
-      )}
-    >
+    <h2 className="flex items-center gap-2.5 text-base font-semibold">
+      <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-full bg-signal/10 text-sm text-signal">{number}</span>
       {children}
+    </h2>
+  );
+}
+
+function Mode({ on, onClick, title, children }: { on: boolean; onClick: () => void; title: string; children: React.ReactNode }) {
+  return (
+    <button type="button" onClick={onClick} aria-pressed={on}
+      className={clsx("flex items-start gap-2.5 rounded-lg border p-3 text-left transition-colors",
+        on ? "border-signal/60 bg-signal/5" : "border-line hover:border-line-bright")}>
+      <span aria-hidden="true" className={clsx("mt-1 size-3.5 shrink-0 rounded-full", on ? "border-4 border-signal" : "border border-fg-muted")} />
+      <span className="text-[13px] leading-5 text-fg-muted">
+        <span className="mb-1 block text-sm font-medium text-fg">{title}</span>
+        {children}
+      </span>
     </button>
+  );
+}
+
+function Settings({ title, hint, children }: { title: string; hint: string; children: React.ReactNode }) {
+  return (
+    <details className="group/audit">
+      <summary className="flex cursor-pointer list-none items-center gap-2 p-4 text-sm font-medium transition-colors hover:text-signal">
+        <IconChevron className="size-3.5 shrink-0 text-fg-muted motion-safe:transition-transform group-open/audit:rotate-90" />
+        <span>{title}<span className="mt-0.5 block text-[13px] font-normal text-fg-muted [overflow-wrap:anywhere]">{hint}</span></span>
+      </summary>
+      <div className="border-t border-line">{children}</div>
+    </details>
   );
 }

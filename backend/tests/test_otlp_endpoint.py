@@ -35,7 +35,7 @@ async def key(make_workspace):
 @pytest.fixture
 def captured(monkeypatch):
     got: list[tuple] = []
-    monkeypatch.setattr(otlp_router, "ingest_otlp", lambda pid, ct, raw: got.append((ct, raw)))
+    monkeypatch.setattr(otlp_router, "ingest_otlp", lambda pid, ct, raw, live: got.append((ct, raw)))
     return got
 
 
@@ -86,6 +86,7 @@ async def test_json_ignores_unknown_fields_and_content_type_case(client, key, ca
     body = b'{"resourceSpans": [], "someFutureField": 1}'
     r = await client.post("/v1/traces", content=body, headers=_h(key, "Application/JSON"))
     assert r.status_code == 200, r.text
+    assert r.headers["content-type"] == "application/json" and r.json() == {}
     assert captured == [("Application/JSON", body)]
 
 
@@ -139,3 +140,28 @@ async def test_identity_encoding_passes_through(client, key, captured):
     )
     assert r.status_code == 200
     assert captured == [("application/x-protobuf", _req())]
+
+
+def test_live_acceptance_ignores_samples_probes_and_empty_batches():
+    from tracely.otel.parser import has_live_spans
+
+    req = ExportTraceServiceRequest()
+    assert not has_live_spans(req)
+    resource = req.resource_spans.add()
+    scope = resource.scope_spans.add()
+    one = scope.spans.add(trace_id=b"a" * 16, span_id=b"1" * 8)
+    assert has_live_spans(req)
+    scope.scope.name = "tracely.simulation"
+    assert not has_live_spans(req)
+    scope.scope.name = ""
+    resource.resource.attributes.add(key="tracely.env").value.string_value = "demo"
+    assert not has_live_spans(req)
+    resource.resource.ClearField("attributes")
+    second = scope.spans.add(trace_id=one.trace_id, span_id=b"2" * 8)
+    second.attributes.add(key="tracely.sample").value.bool_value = True
+    assert not has_live_spans(req)
+    probe = scope.spans.add(trace_id=b"b" * 16, span_id=b"3" * 8)
+    probe.attributes.add(key="tracely.internal.kind").value.string_value = "ingestion_check"
+    assert not has_live_spans(req)
+    scope.spans.add(trace_id=b"c" * 16, span_id=b"4" * 8)
+    assert has_live_spans(req)

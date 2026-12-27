@@ -25,8 +25,10 @@ _TABLES = [
     models.OrgMembership.__table__,
     models.Invitation.__table__,
     models.Evaluator.__table__,
+    models.EvaluatorRevision.__table__,
     models.EvalChainProgress.__table__,
     models.ProjectModel.__table__,
+    models.ScoreAnnotation.__table__,
 ]
 
 
@@ -676,3 +678,250 @@ async def test_a_column_cannot_take_a_scenario_checks_name(client, sync_db, make
         assert r.status_code == 400 and "reserved" in r.json()["detail"]
     with evaluators_router.SyncSessionLocal() as s:
         assert repo.advisory_score_names(s, proj.id) == []
+
+
+@pytest.fixture
+def playground(monkeypatch):
+    from tracely.infrastructure.llm import provider
+    from tracely.infrastructure.spans import TraceReader, async_reader
+
+    items = [{"trace_id": "t1", "thread": "thread"}, {"trace_id": "t2", "thread": "thread"}]
+    calls = []
+    spans = [{"name": "Agent", "type": "SPAN", "span_id": "root", "input": "Question", "output": "Answer"}]
+    saved = {}
+
+    async def recent(pid, agent, limit):
+        return items
+
+    async def scores(pid, keys):
+        return {key: saved[key] for key in keys if key in saved}
+
+    def grade(body, response_format, **kwargs):
+        calls.append((body, kwargs))
+        return response_format(score=0.3, reason="Missing details")
+
+    monkeypatch.setattr(provider, "_openrouter_models", lambda: {})
+    monkeypatch.setattr(provider, "run_structured_agent", grade)
+    monkeypatch.setattr(async_reader, "agent_trace_ids", recent)
+    monkeypatch.setattr(async_reader, "scores_by_trace", scores)
+    monkeypatch.setattr(async_reader, "conversation_scores_by_thread", scores)
+    monkeypatch.setattr(TraceReader, "read_spans", lambda self, p, t: [dict(s, trace_id=t) for s in spans])
+    monkeypatch.setattr(TraceReader, "read_thread_spans",
+                        lambda self, p, th: [dict(s, trace_id="t1") for s in spans])
+    return calls, spans, saved, items
+
+
+_PLAY = "/api/evaluators/playground"
+
+
+async def test_playground_estimates_then_compares_labels_without_saving(client, sync_db, playground, monkeypatch):
+    monkeypatch.setattr("tracely.api.routers.calibration.SyncSessionLocal", sync_db)
+    _workspace_key(monkeypatch)
+    headers = _bearer(await _owner_token(client))
+    calls, _, saved, items = playground
+    original = (await client.post("/api/evaluators", headers=headers, json={
+        "name": "Original", "config": {"prompt": "Old"},
+    })).json()
+    name = original["score_name"]
+    saved["t1"] = [
+        {"name": name, "evaluation_level": "SPAN", "observation_id": "a", "verdict": "FAIL"},
+        {"name": name, "evaluation_level": "AGENT_RUN", "verdict": "PASS", "value": 0.8},
+    ]
+    label = await client.post("/api/annotations", headers=headers, json={
+        "score_name": name, "evaluation_level": "AGENT_RUN", "trace_id": "t1",
+        "session_id": "thread", "human_verdict": "PASS",
+    })
+    assert label.status_code == 200
+    draft = {"evaluator_id": original["id"], "config": {"model": "openai/gpt-6-luna", "prompt": "New"}}
+    estimate = await client.post(_PLAY, json=draft, headers=headers)
+    assert estimate.status_code == 200, estimate.text
+    data = estimate.json()
+    assert data["grades"] == 2 and data["estimated_usd"] > 0
+    assert data["rows"][0]["human"] == "PASS"
+    assert data["rows"][0]["before"]["verdict"] == "PASS"
+    assert data["rows"][1]["before"] is None and calls == []
+    run = {**draft, "sample": data["sample"], "trace_ids": ["t1", "t2"]}
+    changed = {**run, "config": {**draft["config"], "prompt": "Different"}}
+    assert (await client.post(_PLAY, json=changed, headers=headers)).status_code == 409
+    assert not calls
+    items.insert(0, {"trace_id": "new", "thread": "new"})
+    result = await client.post(_PLAY, json=run, headers=headers)
+    assert result.status_code == 200, result.text
+    rows = result.json()["rows"]
+    assert [r["trace_id"] for r in rows] == ["t1", "t2"]
+    assert rows[0]["after"]["verdict"] == "FAIL"
+    assert rows[0]["after"]["comment"] == "Missing details"
+    assert len(calls) == 2 and calls[0][1]["system_prompt"] == "New"
+    assert original in (await client.get("/api/evaluators", headers=headers)).json()
+
+
+async def test_playground_requires_user_and_matching_workspace(client, sync_db, playground, make_workspace):
+    headers = _bearer(await _owner_token(client))
+    await make_workspace("other", "tk_other_key", "other@x.test")
+    other = _bearer("tk_other_key")
+    created = await client.post("/api/evaluators", headers=other, json={"name": "Secret"})
+    draft = {"config": {"prompt": "old"}, "evaluator_id": created.json()["id"]}
+    assert (await client.post(_PLAY, headers=other, json=draft)).status_code == 403
+    assert (await client.post(_PLAY, headers=headers, json=draft)).status_code == 404
+    assert (await client.post(_PLAY, headers=headers, json={**draft, "limit": 6})).status_code == 422
+    sequential = {"config": {"prompt": "ok", "execution_mode": "sequential"}}
+    assert (await client.post(_PLAY, headers=headers, json=sequential)).status_code == 400
+
+
+async def test_playground_internal_exclusion_and_structural_check(client, sync_db, playground):
+    headers = _bearer(await _owner_token(client))
+    calls, spans, _, _ = playground
+    draft = {"kind": "structural", "config": {"check": "run_outcome"}}
+    spans[0]["internal_kind"] = "eval"
+    assert (await client.post(_PLAY, headers=headers, json=draft)).json()["rows"] == []
+    spans[0].update(internal_kind="", level="ERROR")
+    estimate = (await client.post(_PLAY, headers=headers, json=draft)).json()
+    assert estimate["estimated_usd"] == 0
+    run = {**draft, "sample": estimate["sample"], "trace_ids": ["t1", "t2"]}
+    result = (await client.post(_PLAY, headers=headers, json=run)).json()
+    assert result["rows"][0]["after"]["verdict"] == "FAIL"
+    assert not calls
+
+
+@pytest.mark.parametrize(("level", "grades"), [("SPAN", 2), ("CONVERSATION", 1)])
+async def test_playground_limits_steps_and_deduplicates_threads(client, sync_db, playground, monkeypatch, level, grades):
+    _workspace_key(monkeypatch)
+    headers = _bearer(await _owner_token(client))
+    calls, spans, _, _ = playground
+    for i in range(4):
+        spans.append(dict(spans[0], span_id=str(i), type="TOOL", parent_span_id="root"))
+    draft = {"level": level, "config": {"model": "unknown/unpriced", "prompt": "Preview"}}
+    estimate = (await client.post(_PLAY, headers=headers, json=draft)).json()
+    assert not calls and estimate["grades"] == grades
+    assert estimate["estimated_usd"] is None
+    run = {**draft, "sample": estimate["sample"], "trace_ids": [r["trace_id"] for r in estimate["rows"]]}
+    result = (await client.post(_PLAY, headers=headers, json=run)).json()
+    assert len(calls) == grades
+    assert result["rows"][0]["span_id"] == ("0" if level == "SPAN" else "")
+
+
+async def test_playground_blocks_oversized_estimates_before_spending(client, sync_db, playground, monkeypatch):
+    _workspace_key(monkeypatch)
+    headers = _bearer(await _owner_token(client))
+    calls, _, _, _ = playground
+    draft = {"config": {"prompt": "x" * 130000, "model": "test/model"}}
+    res = await client.post(_PLAY, headers=headers, json=draft)
+    assert res.status_code == 400 and "32k" in res.json()["detail"]
+    draft["config"]["prompt"] = "Question"
+    monkeypatch.setattr("tracely.infrastructure.llm.provider.model_pricing", lambda model: (1000000, 1))
+    res = await client.post(_PLAY, headers=headers, json=draft)
+    assert res.status_code == 400 and "$1" in res.json()["detail"]
+    assert not calls
+
+
+async def test_playground_estimates_jev_locally_and_keeps_provider_errors_neutral(
+    client, sync_db, playground, monkeypatch,
+):
+    _workspace_key(monkeypatch)
+    calls, _, _, _ = playground
+    headers = _bearer(await _owner_token(client))
+
+    def decide(state, questions, **kwargs):
+        calls.append(state)
+        raise RuntimeError("provider diagnostic")
+
+    monkeypatch.setattr("tracely.infrastructure.llm.provider.run_decision", decide)
+    draft = {"limit": 1, "config": {
+        "model": "typesafe/jev-1.14", "question": "Is this helpful?",
+        "output_type": "decision_binary", "criteria": {"true": "Yes", "false": "No"},
+    }}
+    estimate = (await client.post(_PLAY, headers=headers, json=draft)).json()
+    assert estimate["models"] == ["typesafe/jev-1.14"] and not calls
+    run = {**draft, "sample": estimate["sample"], "trace_ids": ["t1"]}
+    result = (await client.post(_PLAY, headers=headers, json=run)).json()
+    assert len(calls) == 1
+    assert result["rows"][0]["after"]["verdict"] == "ERROR"
+    assert "provider diagnostic" not in str(result)
+
+
+async def test_version_history_restore_is_append_only_scoped_and_guarded(client, sync_db, make_workspace):
+    headers = _bearer(await _owner_token(client))
+    first = (await client.post("/api/evaluators", headers=headers, json={
+        "name": "History", "config": {"prompt": "Original", "threshold": 0.25},
+    })).json()
+    url = "/api/evaluators/" + first["id"]
+    assert first["revision"] == 1
+    edit = {"expected_revision": 1, "name": "Edited", "config": {"prompt": "Updated"}}
+    second = (await client.patch(url, headers=headers, json=edit)).json()
+    assert second["revision"] == 2
+    noop = await client.patch(url, headers=headers, json={"name": "Edited"})
+    assert noop.json()["revision"] == 2
+    assert (await client.patch(url, headers=headers, json=edit)).status_code == 409
+    restore = {"expected_revision": 2, "restore_revision": 1}
+    assert (await client.patch(url, headers=headers, json={"restore_revision": 1})).status_code == 422
+    assert (await client.patch(url, headers=headers, json={**restore, "name": "X"})).status_code == 422
+    third = (await client.patch(url, headers=headers, json=restore)).json()
+    assert third["revision"] == 3
+    assert third["config"] == first["config"] and third["name"] == first["name"]
+    assert (await client.patch(url, headers=headers, json=restore)).status_code == 409
+    data = (await client.get(url + "/versions", headers=headers)).json()
+    assert data["current"] == 3
+    assert [v["revision"] for v in data["versions"]] == [3, 2, 1]
+    assert data["versions"][0]["restored_from"] == 1
+    assert data["versions"][1]["config"] == second["config"]
+    assert data["versions"][2]["config"] == first["config"]
+    older = (await client.get(url + "/versions?before=2", headers=headers)).json()
+    assert older["versions"] == data["versions"][2:]
+    await make_workspace("other", "tk_other_key", "other@x.test")
+    other = _bearer("tk_other_key")
+    created = await client.post("/api/evaluators", headers=other, json={"name": "Secret"})
+    foreign = "/api/evaluators/" + created.json()["id"]
+    assert (await client.get(foreign + "/versions", headers=other)).status_code == 403
+    assert (await client.patch(foreign, headers=other, json={"name": "Changed"})).status_code == 200
+    assert (await client.patch(foreign, headers=other, json=restore)).status_code == 403
+    assert (await client.get(foreign + "/versions", headers=headers)).status_code == 404
+    assert (await client.patch(foreign, headers=headers, json=restore)).status_code == 404
+
+
+async def test_two_saved_versions_share_estimate_and_sample(client, sync_db, playground, monkeypatch):
+    _workspace_key(monkeypatch)
+    headers = _bearer(await _owner_token(client))
+    calls, _, _, _ = playground
+    model = "openai/gpt-6-luna"
+    first = (await client.post("/api/evaluators", headers=headers, json={
+        "name": "Compare", "config": {"prompt": "Original", "threshold": 0.2, "model": model},
+    })).json()
+    url = "/api/evaluators/" + first["id"]
+    updated = await client.patch(url, headers=headers, json={
+        "config": {"prompt": "Changed", "threshold": 0.5, "model": model},
+    })
+    assert updated.status_code == 200
+    pair = {"versions": [1, 2], "evaluator_id": first["id"], "config": {"prompt": "Ignore me"}}
+    with monkeypatch.context() as unpriced:
+        unpriced.setattr("tracely.infrastructure.llm.provider.has_known_price", lambda model: False)
+        blocked = await client.post(_PLAY, headers=headers, json=pair)
+        assert blocked.status_code == 400 and "Pricing" in blocked.json()["detail"]
+    estimate = (await client.post(_PLAY, headers=headers, json=pair)).json()
+    assert estimate["grades"] == 4 and estimate["estimated_usd"] > 0
+    run = {**pair, "sample": estimate["sample"], "trace_ids": ["t1", "t2"]}
+    for versions, status in [([1, 3], 404), ([2, 1], 409), ([2, 2], 400)]:
+        assert (await client.post(_PLAY, headers=headers, json={**run, "versions": versions})).status_code == status
+    assert not calls
+    results = (await client.post(_PLAY, headers=headers, json=run)).json()
+    assert [c[1]["system_prompt"] for c in calls] == ["Original", "Changed"] * 2
+    assert [r["trace_id"] for r in results["rows"]] == ["t1", "t2"]
+    for row in results["rows"]:
+        assert row["before"]["verdict"] == "PASS"
+        assert row["after"]["verdict"] == "FAIL"
+
+
+def test_structural_scores_reference_the_dispatched_revision(monkeypatch):
+    from tracely.domain.evaluation.results import RunContext
+    from tracely.infrastructure.clickhouse.score_writer import _score_metadata
+    from tracely.services.evaluation_service import EvaluationService
+
+    _workspace_key(monkeypatch, key="")
+    root = {"name": "Agent", "type": "SPAN", "span_id": "root", "level": "ERROR"}
+    ctx = RunContext("workspace", "trace", "run", [root], root)
+    spec = {"id": "eval", "revision": 3, "kind": "structural", "score_name": "outcome",
+            "level": "AGENT_RUN", "config": {"check": "run_outcome"}}
+    result, = EvaluationService()._dispatch_specs([spec], ctx)
+    assert _score_metadata(result) == {"eval.evaluator_id": "eval", "eval.revision": "3"}
+    events = []
+    EvaluationService._emit(events.append, [result], trace_id="trace", thread_id="thread")
+    assert events[0]["evaluator_revision"] == 3 and events[0]["evaluator_id"] == "eval"

@@ -189,12 +189,12 @@ def cluster_event(session: Session, cluster: FailureCluster) -> dict[str, Any]:
         "subject_id": cluster.id,
         "summary": f"New failure mode on {slug or cluster.agent_id}: {cluster.label}",
         "text": f"{cluster.label} {cluster.taxonomy} {cluster.signature or ''}",
-        "path": f"/clusters/{cluster.id}",
-        "url": _url(f"/clusters/{cluster.id}"),
+        "path": f"/issues/{cluster.id}",
+        "url": _url(f"/issues/{cluster.id}"),
         "ref": {"cluster_id": cluster.id, "taxonomy": cluster.taxonomy},
         "cluster": {
             "id": cluster.id,
-            "url": _url(f"/clusters/{cluster.id}"),
+            "url": _url(f"/issues/{cluster.id}"),
             "label": cluster.label or "",
             "taxonomy": cluster.taxonomy or "",
         },
@@ -202,6 +202,14 @@ def cluster_event(session: Session, cluster: FailureCluster) -> dict[str, Any]:
 
 
 # ── threshold triggers ────────────────────────────────────────────────────────
+
+
+def budget_event(summary: str, subject_id: str) -> dict:
+    path = "/trends?view=costs"
+    return {
+        "type": "budget_warning", "subject_id": subject_id, "state": "firing",
+        "summary": summary, "text": summary, "path": path, "url": _url(path),
+    }
 
 
 def metric_event(monitor: Any, verdict: Any) -> dict[str, Any]:
@@ -221,7 +229,10 @@ def metric_event(monitor: Any, verdict: Any) -> dict[str, Any]:
         "metric": {
             "name": str(cond.get("score_name") or cond.get("type") or ""),
             "value": verdict.score if verdict.score is not None else 0,
-            "threshold": float(cond.get("threshold") or 0),
+            "threshold": (
+                cond["window_minutes"] if cond.get("type") == "agent_inactive"
+                else float(cond.get("threshold") or 0)
+            ),
             "window_minutes": int(cond.get("window_minutes") or 0),
             "sample_size": verdict.sample_size,
         },
@@ -234,6 +245,10 @@ def metric_event(monitor: Any, verdict: Any) -> dict[str, Any]:
 def subjects_for_trigger(session: Session, project_id: str, trigger: str, limit: int = 20) -> list[dict]:
     """Real things in this workspace a rule can be tested against — the "run it on this one"
     dropdown. Empty for threshold triggers: those are tested against the live window instead."""
+    if trigger == "audit_attention":
+        return [{"id": "audit-preview", "label": "Sample audit finding", "detail": "1 elicited"}]
+    if trigger == "budget_warning":
+        return [{"id": "budget-preview", "label": "Sample monthly warning", "detail": "80% spent"}]
     if trigger == "gate_failed":
         rows = session.execute(
             select(GateRun)
@@ -282,6 +297,12 @@ def event_for_subject(
     session: Session, project_id: str, trigger: str, subject_id: str
 ) -> dict[str, Any] | None:
     """The event a `/test` run should use. `None` when the subject no longer exists."""
+    if trigger == "audit_attention" and subject_id == "audit-preview":
+        return {"type": trigger, "state": "test", "summary": "Scheduled audit found 1 elicited behaviour.",
+                "text": "Scheduled audit found 1 elicited behaviour.", "path": "/audits", "url": _url("/audits")}
+    if trigger == "budget_warning" and subject_id == "budget-preview":
+        preview = budget_event("Test · $80.00 of $100.00 spent this month (80%).", subject_id)
+        return {**preview, "state": "test"}
     if trigger == "trace_failed":
         return trace_event(session, project_id, subject_id)
     if trigger == "gate_failed":

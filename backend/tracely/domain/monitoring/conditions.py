@@ -30,12 +30,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
+from tracely.domain.evaluation.verdict import UNGRADED
+
 
 @dataclass(frozen=True)
 class Sample:
     """One observation in the window. `verdict` ∈ {PASS, FAIL, ""} (empty for informational
-    scores with no threshold); `value` is the numeric reading when the score is numeric, None
-    otherwise."""
+    scores with no threshold), or one of `UNGRADED`, which `evaluate_condition` leaves out;
+    `value` is the numeric reading when the score is numeric, None otherwise."""
     verdict: str
     value: float | None = None
 
@@ -55,7 +57,7 @@ class Verdict:
 # Windowed thresholds — the beat evaluates these (`evaluate_condition`).
 POLLED_TYPES = frozenset({"fail_rate_over", "score_below", "trace_failure_rate"})
 # Discrete events — the pipeline fires these (`event_matches`).
-EVENT_TYPES = frozenset({"gate_failed", "trace_failed", "cluster_new"})
+EVENT_TYPES = frozenset({"gate_failed", "trace_failed", "cluster_new", "budget_warning", "audit_attention"})
 _TYPES = POLLED_TYPES
 
 
@@ -63,7 +65,9 @@ def evaluate_condition(spec: dict, samples: Iterable[Sample]) -> Verdict:
     """Evaluate `spec` (a `Monitor.condition` JSON dict) against `samples`. Pure. The orchestrator
     is responsible for filtering samples to the window + agent BEFORE calling this — so this
     layer can be tested without ClickHouse."""
-    items = list(samples)
+    # A judge call that failed or never ran is not evidence: counted, an outage at the model
+    # provider dilutes the FAIL rate and fills `min_samples`.
+    items = [s for s in samples if s.verdict not in UNGRADED]
     cond_type = str(spec.get("type") or "").strip()
     if cond_type not in _TYPES:
         return Verdict(False, f"unknown condition type {cond_type!r}", None, 0, "unknown_condition")

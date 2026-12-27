@@ -10,35 +10,60 @@ Runs on the same Celery beat that drives monitors. Two consumers:
 from __future__ import annotations
 
 import time
-from datetime import datetime, timezone
 
 import structlog
 
 from tracely.config import settings
-from tracely.domain.ops.selfcheck import Snapshot, Verdict, evaluate, summarize
+from tracely.domain.ops.selfcheck import INGEST_STALE_S, Snapshot, Verdict, evaluate, summarize
 from tracely.infrastructure.notifications.dispatch import dispatch_alert
 
 log = structlog.get_logger()
 
 # Redis keys the worker stamps as it goes — cheap heartbeats, no extra store.
 LAST_TASK_KEY = "tracely:ops:last_task"
-LAST_ACCEPT_KEY = "tracely:ops:last_accept"
+# The old last_accept key included internal checks and samples. Start fresh on upgrade.
+LAST_ACCEPT_KEY = "tracely:ops:live_accept"
+LAST_WRITE_KEY = "tracely:ops:live_write"
+FIRST_PENDING_KEY = "tracely:ops:live_pending"
 BEAT_KEY = "tracely:ops:last_beat"
 ALERT_KEY = "tracely:ops:last_alert"
 ALERT_EVERY_S = 60 * 60
 
 
 def _redis():
-    import redis
+    from tracely.infrastructure.redis_client import sync_redis
 
-    return redis.Redis.from_url(settings.redis_url)
+    return sync_redis()
 
 
-def stamp(key: str) -> None:
-    """Record 'this just happened'. Best-effort: a Redis blip must never break the thing being
-    stamped — the check degrades to 'could not be measured', which the verdict reports."""
+# Only start the grace period if the worker hasn't already written since enqueue
+# began. Keep the first pending time through a burst, expire it after a quiet hour.
+# Doing the compare + set atomically also covers an extremely fast worker.
+_ACCEPT = """
+if tonumber(redis.call('get', KEYS[1]) or '0') >= tonumber(ARGV[1]) then return 0 end
+redis.call('set', KEYS[1], ARGV[1])
+if tonumber(redis.call('get', KEYS[2]) or '0') < tonumber(ARGV[1]) then
+    redis.call('set', KEYS[3], ARGV[1], 'NX')
+    redis.call('expire', KEYS[3], ARGV[2])
+end
+return 1
+"""
+
+
+def stamp(key: str, at: float | None = None) -> None:
+    """These heartbeats must never interrupt ingestion or trigger a duplicate write."""
     try:
-        _redis().set(key, str(time.time()))
+        client = _redis()
+        now = str(time.time() if at is None else at)
+        if key == LAST_ACCEPT_KEY:
+            client.eval(_ACCEPT, 3, key, LAST_WRITE_KEY, FIRST_PENDING_KEY, now, INGEST_STALE_S)
+        elif key == LAST_WRITE_KEY:
+            with client.pipeline() as pipe:
+                pipe.set(LAST_WRITE_KEY, now)
+                pipe.delete(FIRST_PENDING_KEY)
+                pipe.execute()
+        else:
+            client.set(key, now)
     except Exception as exc:  # noqa: BLE001
         log.debug("selfcheck_stamp_failed", key=key, error=str(exc))
 
@@ -54,31 +79,34 @@ def _age(client, key: str) -> float | None:
 async def snapshot() -> Snapshot:
     """Measure the deployment. Every field is best-effort; None means unmeasurable."""
     queue_depth = unacked = 0
-    last_task = last_accept = beat = None
+    last_task = last_accept = last_trace_age = pending_age = beat = None
+    measurable = False
     try:
         client = _redis()
         queue_depth = int(client.llen(settings.celery_queue or "ingestion") or 0)
         # Prefetched tasks leave the list, so LLEN alone reads 0 while the worker is buried —
         # Celery parks those in the `unacked` hash (verified: a backlog is invisible without it).
         unacked = int(client.hlen("unacked") or 0)
-        last_task, last_accept, beat = (
-            _age(client, LAST_TASK_KEY),
-            _age(client, LAST_ACCEPT_KEY),
-            _age(client, BEAT_KEY),
+        # Read both sides together. A missing key is normal on a quiet deployment,
+        # whereas a failed Redis read cannot establish that traffic is quiet.
+        raw = client.mget(
+            [LAST_TASK_KEY, LAST_ACCEPT_KEY, LAST_WRITE_KEY, FIRST_PENDING_KEY, BEAT_KEY]
         )
+        now = time.time()
+        last_task, last_accept, last_trace_age, pending_age, beat = (
+            max(0.0, now - float(value)) if value is not None else None for value in raw
+        )
+        measurable = True
     except Exception as exc:  # noqa: BLE001 — Redis down IS the finding, not a crash
         log.warning("selfcheck_redis_unreachable", error=str(exc))
 
-    last_trace_age = disk_free_pct = None
+    disk_free_pct = None
     try:
         from tracely.infrastructure.spans import async_reader
 
-        # The store's newest span + its own disk (ClickHouse; Postgres reports no disk figure).
-        newest, disk_free_pct = await async_reader.store_health()
-        if isinstance(newest, datetime):
-            newest = newest if newest.tzinfo else newest.replace(tzinfo=timezone.utc)
-            last_trace_age = (datetime.now(timezone.utc) - newest).total_seconds()
+        disk_free_pct = await async_reader.store_health()
     except Exception as exc:  # noqa: BLE001
+        measurable = False
         log.warning("selfcheck_span_store_unreachable", error=str(exc))
 
     return Snapshot(
@@ -88,7 +116,10 @@ async def snapshot() -> Snapshot:
         last_trace_age_s=last_trace_age,
         # "Accepted recently" is what makes a stale store damning rather than just quiet: no
         # traffic and no new traces is a weekend, traffic and no new traces is an outage.
-        accepted_recently=last_accept is not None and last_accept < 60 * 60,
+        accepted_recently=last_accept is not None and last_accept < INGEST_STALE_S,
+        last_accept_age_s=last_accept,
+        pending_age_s=pending_age,
+        ingestion_measurable=measurable,
         beat_age_s=beat,
         disk_free_pct=disk_free_pct,
     )
@@ -124,6 +155,8 @@ async def run() -> dict:
         "unacked": snap.unacked,
         "last_task_age_s": snap.last_task_age_s,
         "last_trace_age_s": snap.last_trace_age_s,
+        "last_accept_age_s": snap.last_accept_age_s,
+        "ingestion_status": snap.ingestion_status,
         "beat_age_s": snap.beat_age_s,
         "disk_free_pct": snap.disk_free_pct,
         "degraded": verdict.degraded,

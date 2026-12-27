@@ -10,6 +10,8 @@ Locks down the threshold semantics that decide whether a Slack page goes out:
 
 from __future__ import annotations
 
+import pytest
+
 from tracely.domain.monitoring.conditions import Sample, evaluate_condition
 
 
@@ -67,6 +69,27 @@ def test_fail_rate_ignores_empty_verdicts():
     assert v.score == 0.2
 
 
+@pytest.mark.parametrize("ungraded", ["ERROR", "SKIP", "NOT_RUN"])
+@pytest.mark.parametrize(
+    "n_ungraded, graded, fires, score, sample_size",
+    [
+        (5, ["FAIL"] * 2 + ["PASS"] * 3, True, 0.4, 5),  # 2 of 5, not 2 of 10
+        (5, ["FAIL"] + ["PASS"] * 4, False, 0.2, 5),  # 1 of 5: still under 30%
+        (4, ["FAIL"], False, None, 1),  # one grade is not five samples
+        (10, [], False, None, 0),
+    ],
+)
+def test_fail_rate_leaves_out_ungraded(ungraded, n_ungraded, graded, fires, score, sample_size):
+    v = evaluate_condition(_fro(threshold=0.30), _samples([ungraded] * n_ungraded + graded))
+    assert (v.fires, v.score, v.sample_size) == (fires, score, sample_size)
+    assert v.skipped_reason == ("min_samples_unmet" if score is None else "")
+
+
+def test_only_ungraded_samples_without_a_minimum_is_quiet():
+    v = evaluate_condition({"type": "fail_rate_over", "threshold": 0.0}, _samples(["ERROR"] * 3))
+    assert (v.fires, v.score, v.skipped_reason) == (False, None, "min_samples_unmet")
+
+
 # ── score_below ──────────────────────────────────────────────────────────────
 def _sb(threshold: float = 0.6, min_samples: int = 5) -> dict:
     return {
@@ -106,6 +129,12 @@ def test_score_below_no_numeric_values_is_quiet():
     v = evaluate_condition(_sb(), _samples(["PASS"] * 5, [None] * 5))
     assert v.fires is False
     assert v.skipped_reason == "no_numeric_values"
+
+
+def test_score_below_min_samples_counts_grades_only():
+    # Four judge calls failed: one low score must not page as if there were five.
+    v = evaluate_condition(_sb(), _samples(["ERROR"] * 4 + ["FAIL"], [None] * 4 + [0.1]))
+    assert (v.fires, v.sample_size, v.skipped_reason) == (False, 1, "min_samples_unmet")
 
 
 # ── trace_failure_rate ───────────────────────────────────────────────────────

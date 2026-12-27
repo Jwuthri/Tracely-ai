@@ -40,12 +40,25 @@ def _usage_metadata(usage: dict | None) -> dict[str, str]:
     is attributable per evaluator). Empty for structural checks (no LLM call)."""
     if not usage:
         return {}
-    return {
+    metadata = {
         "eval.input_tokens": str(int(usage.get("input_tokens") or 0)),
         "eval.output_tokens": str(int(usage.get("output_tokens") or 0)),
         "eval.total_tokens": str(int(usage.get("total_tokens") or 0)),
         "eval.model": str(usage.get("model") or ""),
     }
+    if usage.get("allocation") == "estimated":
+        metadata["eval.allocation"] = "estimated"
+        metadata["eval.batch_columns"] = str(usage["batch_columns"])
+    return metadata
+
+
+def _score_metadata(result) -> dict[str, str]:
+    # Structural checks have provenance, but must not count as paid judge calls.
+    metadata = _usage_metadata(getattr(result, "usage", None))
+    if getattr(result, "evaluator_revision", None):
+        metadata["eval.evaluator_id"] = result.evaluator_id
+        metadata["eval.revision"] = str(result.evaluator_revision)
+    return metadata
 
 _REGRESSION_VERDICT_COLS = [
     "project_id", "id", "trace_id", "name", "source", "data_type", "value",
@@ -108,7 +121,7 @@ class ScoreWriter:
             rows.append([
                 project_id, sid, row_trace, r.target_span_id or None, row_session, agent_run_id,
                 r.name, "EVAL", r.data_type, r.value, r.string_value or "", r.verdict, r.level,
-                r.comment, _usage_metadata(getattr(r, "usage", None)), now, now,
+                r.comment, _score_metadata(r), now, now,
             ])
         if rows:
             insert_rows(self.client, "scores", _ONLINE_EVAL_COLS, rows)

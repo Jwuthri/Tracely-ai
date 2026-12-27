@@ -1,289 +1,244 @@
-# `tracely-ai` — instrument agents + the CI gate CLI
-
-Two things in one small package:
-
-1. an **instrumentation SDK** — `tracely.init()` activates the OpenAI/Anthropic/LangChain/LiteLLM auto-instrumentors so your existing code is traced with **zero span code** (the default path); a custom `SpanProcessor` stamps the active `tracely.trace()` run context onto every span — including the zero-touch provider spans. Manual context managers remain the escape hatch. Everything emits standard `gen_ai.*` / OpenInference attributes **plus** Tracely's first-class `tracely.*` hints, so the backend can populate its agent-semantic columns; and
-2. the **`tracely` CLI** — `tracely simulate`, `tracely gate` and `tracely replay`, which turn an agent's behaviour into a pull-request check (exit 0/1 + GitHub status/comment).
-
-The core depends only on `opentelemetry-sdk` + the OTLP HTTP exporter (Python ≥ 3.10); a provider extra adds that provider's auto-instrumentor.
-
-```bash
-pip install "tracely-ai[openai]"   # provider extras: [openai] [anthropic] [langchain] [litellm] [all]
-# or: pip install tracely-ai       # core only (manual API + CLI)
-# import name is `tracely_sdk`; the CLI is `tracely` (entry point tracely_sdk.cli:main)
-```
-
-> Already using OpenTelemetry / OpenInference / LangGraph instrumentation? You don't need the instrumentation half — point your existing OTLP exporter at `POST {endpoint}/v1/traces` with `Authorization: Bearer <ingest-key>` and set the `tracely.*` attributes below. This SDK is just the ergonomic path. The **CLI**, however, is how you wire Tracely into CI.
-
+---
+title: Python SDK
+description: "Reference for the tracely_sdk Python package: init, trace, observe, span helpers, annotators, replay, export and every attribute Tracely reads."
 ---
 
-## 1. Instrument an agent
+import { Callout } from "nextra/components";
 
-### Automatic (the default — zero span code)
+# Python SDK reference
 
-`init()` activates the auto-instrumentors; `trace()` attaches the run context; `@observe` adds
-function-level spans. No manual span code.
+Everything in `import tracely_sdk as tracely`, from the `tracely-ai` package. For a guided start, read [Automatic instrumentation](/automatic).
 
-```python
-import tracely_sdk as tracely
-from openai import OpenAI
+## Setup
 
-tracely.init(endpoint="http://localhost:8000", api_key="tracely_dev_key",
-             service_name="support-agent", env="prod", instrument="auto")
-
-with tracely.trace(agent="support-agent", conversation="conv-1", user="u_42"):
-    OpenAI().chat.completions.create(model="gpt-4o", messages=[...])   # GENERATION span, captured
-
-@tracely.observe(as_type="agent")            # args→input, return→output, auto-nested
-def plan(goal): ...
-```
-
-Your agent's **name is what you declare** — `service_name` names it by default, `agent=` on `init()` overrides that for the app, `agent=` on `trace()` for one run. It is never guessed from framework attributes: a harness stamps its own `gen_ai.agent.name` on every sub-agent it spins up, which would fill your workspace with agents you never chose. Name neither and every trace lands under one `default` agent. **One codebase, many customers?** Add `trace(tenant=customer_id)`: each tenant becomes its own Agent — endpoint, scenarios, CI gate, failure clusters and regression cases are per-tenant, the traces list shows and filters by it — while `agent=` stays the per-span label ("supervisor", "billing") in the trace's Agent column.
-
-`instrument` is `"auto"` (probes for **openai / anthropic / google / mistral / langchain** and
-activates what's installed — everything else, e.g. `crewai`, `llama-index`, `litellm`, `bedrock`,
-is opt-in), an explicit list (`["openai", "anthropic"]`, honored as-is), or `False`. The
-`tracely.trace()` hints flow onto **every** span inside it — including
-the provider spans the instrumentor creates — via a custom `SpanProcessor`. Streaming token usage
-needs `stream_options={"include_usage": True}`.
-
-### Serving an agent Tracely drives (`traceparent`)
-
-If Tracely calls your agent — `tracely simulate`, a scenario gate, the Emulate tab — it **mints the
-trace id**, sends it as a W3C `traceparent` header, and POSTs its conversation id in the body under
-the endpoint's `session_key`. Honour both and your real trajectory lands inside the turn:
+### `init`
 
 ```python
-@app.post("/api/chat")
-def chat(body: dict, request: Request):
-    with tracely.trace(
-        agent="support-agent",
-        conversation=body.get("conversation_id"),          # the endpoint's session_key
-        traceparent=request.headers.get("traceparent"),    # joins Tracely's turn span
-    ):
-        return run_agent(body["message"])
+tracely.init(
+    endpoint="http://localhost:8000",
+    api_key="tracely_dev_key",
+    service_name="agent",
+    agent="",
+    tenant="",
+    env="prod",
+    instrument="auto",
+    redact=None,
+    tracer_provider=None,
+    export_scopes=None,
+) -> Tracer
 ```
 
-Skip it and the turn is Tracely's own span alone — request in, reply out. Your tool calls still get
-traced, but onto a **separate** trace with a conversation id of your own, so nothing correlates and
-every step/tool-level evaluator has nothing to grade. A header that carries no usable span is logged
-and ignored, never fatal. Already running OTel server instrumentation (FastAPI/Starlette/Flask)? The
-incoming context is ambient — pass `conversation` and leave `traceparent` unset.
+Starts exporting to Tracely and turns on instrumentation. Call it once at startup.
 
-**Also covered:** LangChain/LangGraph (`[langchain]` — graphs nest, node names become steps), LiteLLM
-(`instrument=["litellm"]` — 100+ providers via one callback), and a non-patching drop-in
-(`from tracely_sdk.openai import OpenAI` / `wrap_openai`). Under `"auto"`, when the LangChain
-instrumentor is present it owns LLM spans and the provider instrumentors are skipped to avoid
-duplicate spans (override with an explicit list). Full guide: the docs [Automatic instrumentation](https://github.com/Jwuthri/Tracely-ai/blob/master/docs/pages/automatic.mdx) page.
+| Argument | Meaning |
+|---|---|
+| `endpoint` | Your API URL. Spans go to `{endpoint}/v1/traces`. |
+| `api_key` | An ingest key |
+| `service_name` | The OpenTelemetry service name. Also the agent name if `agent` is empty. |
+| `agent` | The [agent name](/quickstart#name-your-agent) for every trace |
+| `tenant` | For a process that serves one customer. See [`trace`](#trace). |
+| `env` | `prod`, `staging`, `ci` or `dev` |
+| `instrument` | `"auto"`, a list of [libraries](/automatic#supported-libraries), or `False` |
+| `redact` | `True`, a list of patterns, or a function `(key, value) -> value`. See [Redaction](/automatic#redact-sensitive-data). A failed span's message arrives under the key `otel.status_description`. |
+| `tracer_provider` | Use an OpenTelemetry provider your app already has |
+| `export_scopes` | With `tracer_provider`, export only spans from these instrumentation scopes |
 
-### Manual / custom spans (the escape hatch)
-
-For anything the auto path doesn't cover. Each `with` block is a span; nesting builds the tree.
+If your app already sets up OpenTelemetry, a second provider would be ignored and nothing would be exported. Pass yours, and choose what to send:
 
 ```python
-import tracely_sdk as tracely
-
-tracely.init(endpoint="http://localhost:8000", api_key="tracely_dev_key",
-             service_name="support-agent", env="prod")
-
-with tracely.agent("support-agent", version="v3", conversation="conv-1", turn=0) as a:  # AGENT span = run root
-    tracely.set_io(a, input=user_msg, output=answer)                 # what the agent received / returned
-    with tracely.thinking(agent="support-agent") as th:             # THINKING span (reasoning)
-        tracely.set_io(th, output=reasoning); tracely.set_usage(th, thinking_tokens=120)
-    with tracely.llm("gpt-4o", agent="support-agent") as g:          # GENERATION span
-        tracely.set_io(g, input=messages, output=completion)
-        tracely.set_usage(g, input_tokens=812, output_tokens=96)
-    with tracely.tool("get_order", agent="support-agent") as t:      # TOOL span
-        try:
-            result = get_order(order_id)
-            tracely.set_io(t, input={"order_id": order_id}, output=result)
-        except Exception as e:
-            tracely.error(t, str(e))                                 # level=ERROR → the failure signal
-
-tracely.flush()   # force-flush the exporter (call before the process exits)
+tracely.init(
+    tracer_provider=provider,
+    export_scopes=["my_app.agents", "openinference.instrumentation.langchain"],
+)
 ```
 
-### Span context managers — one per observation type
-| Call | Span type | Sets |
+### `flush`
+
+`flush()` sends everything still queued. Call it before a short-lived process exits.
+
+## Context
+
+### `trace`
+
+```python
+tracely.trace(
+    agent=None, *, tenant=None, conversation=None, turn=None, turn_id=None, user=None,
+    trace_name=None, env=None, agents=None, traceparent=None, **metadata,
+)
+```
+
+Stamps context onto every span inside it. Use it with `with` or as a decorator on sync or async functions. It doesn't open a span, and nested calls merge.
+
+| Argument | Meaning |
+|---|---|
+| `agent` | Agent name for this run |
+| `tenant` | Makes each customer its own agent, with separate scenarios, clusters, cases and gates |
+| `conversation` | Groups turns into a conversation |
+| `turn`, `turn_id` | The turn's position from 0, and your own ID for it |
+| `user` | The end user |
+| `trace_name` | A readable title for the run |
+| `agents` | The [agent catalog](#set_agents) |
+| `traceparent` | Joins the caller's trace. Pass the request header when [scenarios](/scenarios#connect-your-agents-spans) call your agent. |
+| `**metadata` | Any other keyword becomes searchable metadata |
+
+### `observe`
+
+```python
+@tracely.observe(name=None, as_type="span", capture_input=True, capture_output=True)
+```
+
+Turns a function into a span, capturing arguments, return value, latency and exceptions. `as_type` takes any [span type](/concepts#span-types) in lower case.
+
+### `run_in_thread`
+
+`run_in_thread(fn, *args, **kwargs)` runs `fn` on a new thread that keeps the current context. It returns the started thread. After `join()`, read `.result` or `.exc`.
+
+## Span helpers
+
+Each opens a span and yields it. All except `agent`, `turn` and `step` accept `agent=` to say which agent the step belongs to.
+
+| Helper | Type | Other arguments |
 |---|---|---|
-| `agent(slug, *, version, run_id, role, conversation, turn, user, trace_name, handoff_from, edge="delegate")` | `AGENT` (run root) | `tracely.agent.id`/`.version`/`.run_id`/`.role`, `tracely.conversation.id` + `session.id`, `tracely.turn.index`, `tracely.env`; `user`→`tracely.user.id`, `trace_name`→`tracely.trace.name`; `handoff_from`→ a handoff edge (`caller`→this agent, `edge.type`). |
-| `delegate(to, *, agent, task, edge="delegate")` | `DELEGATE` | the handover itself — `tracely.handoff.caller_agent_id`/`.callee_agent_id`, `tracely.edge.type`; `task`→`tracely.metadata.task`. Open the callee's `agent(...)` inside it. |
-| `llm(model, *, agent, temperature, top_p, max_tokens, frequency_penalty, presence_penalty, seed, tool_calls, metadata)` | `GENERATION` | `gen_ai.request.model` + the sampling params as `gen_ai.request.*`; `tool_calls`→`tracely.tool_calls` (tools the model **requested**); `metadata`→`tracely.metadata.*`. |
-| `tool(name, *, agent)` | `TOOL` | `gen_ai.operation.name=execute_tool`, `gen_ai.tool.name`. |
-| `skill(name, *, agent, version)` | `SKILL` | a named capability/playbook the agent ran — `tracely.step.name`; `version`→`tracely.metadata.skill_version`. |
-| `thinking(name="thinking", *, agent, model)` | `THINKING` | reasoning emitted as its own span; optional `model`. |
-| `retriever(name="retrieve", *, agent)` | `RETRIEVER` | a retrieval step — query in `set_io(input=)`, hits in `set_io(output=)`. |
-| `embedding(model, *, agent)` | `EMBEDDING` | `gen_ai.request.model`; record tokens with `set_usage(input_tokens=)`. |
-| `guardrail(name="guardrail", *, agent)` | `GUARDRAIL` | a safety/policy check — verdict in `set_io(output={"action": "allow"\|"block"})`. |
-| `chain(name, *, agent)` | `CHAIN` | a grouping span (e.g. a RAG pipeline) — nest other spans inside it. |
-| `turn(turn_id, *, index)` / `step(name, *, step_id)` | marker / generic | `tracely.turn.*` / `tracely.step.*`. |
+| `agent(slug)` | `AGENT` | `version`, `run_id`, `role`, `conversation`, `turn`, `user`, `trace_name`, `handoff_from`, `edge` |
+| `llm(model)` | `GENERATION` | `temperature`, `top_p`, `max_tokens`, `frequency_penalty`, `presence_penalty`, `seed`, `tool_calls`, `metadata` |
+| `tool(name)` | `TOOL` | |
+| `delegate(to)` | `DELEGATE` | `task`, `edge` |
+| `skill(name)` | `SKILL` | `version` |
+| `thinking(name="thinking")` | `THINKING` | `model` |
+| `retriever(name="retrieve")` | `RETRIEVER` | |
+| `embedding(model)` | `EMBEDDING` | |
+| `guardrail(name="guardrail")` | `GUARDRAIL` | |
+| `chain(name)` | `CHAIN` | |
+| `step(name)` | `SPAN` | `step_id` |
+| `turn(turn_id)` | `SPAN` | `index` |
 
-### Annotating spans
-- `set_io(span, *, input=None, output=None)` → `tracely.input` / `tracely.output` (objects are JSON-encoded; message content is a `{role, content:[blocks]}` object or a content-block list).
-- `set_usage(span, *, input_tokens=None, output_tokens=None, thinking_tokens=None, cached_tokens=None, cache_write_tokens=None)` → `gen_ai.usage.input_tokens` / `output_tokens` / `reasoning_tokens` / `cache_read_input_tokens` / `cache_creation_input_tokens`. `input_tokens` and `output_tokens` are totals (cached input and reasoning included); `thinking_tokens`, `cached_tokens` and `cache_write_tokens` are their breakdowns. On a `thinking()` span, `thinking_tokens` are that step's own output, and the only count read from it: priced at the span's `model`, or counted but not priced when it names none. To avoid being billed twice, put reasoning tokens on the THINKING span **or** inside a GENERATION's `output_tokens`, never both.
-- `set_metadata(span, **kv)` → `tracely.metadata.<key>` — arbitrary tags (e.g. prompt version, tenant), surfaced in the span's Metadata and searchable.
-- `set_state(delta, span=None, *, max_bytes=4096)` → `tracely.state.<channel>` — see [Shared state](#shared-state-langgraph-state-scratchpads-stores) below.
-- `error(span, message="")` → marks the span `StatusCode.ERROR` (→ `level=ERROR` in Tracely) — this is *the* failure-detection signal.
-- `flush()` → force-flush the OTLP exporter.
+[Custom spans](/instrumentation) has an example of each.
 
-### What Tracely reads
-Standard `gen_ai.*` / OpenInference attributes, plus first-class hints that become **indexed columns** on the span row: `tracely.agent.id`/`.version`/`.run_id`/`.role`, `tracely.user.id`, `tracely.trace.name`, `tracely.conversation.id` (also read from `session.id`), `tracely.turn.id`/`.index`, `tracely.step.id`/`.name`, `tracely.observation.type`, `tracely.tool_calls`, `tracely.handoff.*` + `tracely.edge.type`, the `gen_ai.request.*` sampling params, `gen_ai.usage.*`, `gen_ai.tool.name`/`gen_ai.operation.name`, and `tracely.env` (`prod|staging|ci|dev` — the gating axis). Carried as metadata for specific features: `tracely.agents` (agent catalog), `tracely.state.<channel>` (state panel), `tracely.metadata.<key>` (tags). Agent slug + version are auto-registered into the Postgres registry on ingest.
+## Annotators
 
-### Declaring a conversation's agent catalog
+### `set_io`
 
-Declare the agents and tools a conversation *has* — not just the ones that fired — and the
-**Conversation Agents** panel renders your actual setup: names, descriptions, system prompts,
-models, tool schemas, each tool annotated with how often it really executed. The LLM judge can read
-the same catalog as `@AGENTS`.
+`set_io(span, *, input=None, output=None)` sets what went in and came out. Objects are stored as JSON, and message lists are shown as a conversation.
+
+### `set_usage`
 
 ```python
-AGENTS = [
-    {
-        "name": "support",
-        "description": "front-line agent; routes billing questions",
-        "system_prompt": "You are the support agent for Acme…",   # free-form keys kept verbatim
-        "model": "gpt-5.2",
-        "tools": {
-            "lookup_order": {"name": "lookup_order", "description": "order by id",
-                             "parameters": {"type": "object", "properties": {"order_id": {"type": "string"}}}},
+tracely.set_usage(
+    span, *, input_tokens=None, output_tokens=None,
+    thinking_tokens=None, cached_tokens=None, cache_write_tokens=None,
+)
+```
+
+`input_tokens` and `output_tokens` are totals. The others are breakdowns of them, so they don't add to the cost. The exception is a `thinking` span, where `thinking_tokens` is that step's own output and is charged at the span's `model`.
+
+### `set_metadata`
+
+`set_metadata(span, **values)` adds searchable tags.
+
+### `error`
+
+`error(span, message="")` marks a span as failed.
+
+### `set_agents`
+
+`set_agents(span, agents)` declares which agents and tools exist. `trace(agents=…)` does the same for a whole run and is usually simpler.
+
+```python
+agents = [{
+    "name": "billing",
+    "description": "Refunds and charges",
+    "system_prompt": "You are the billing specialist…",
+    "model": "gpt-5.4-mini",
+    "tools": {
+        "get_charges": {
+            "name": "get_charges",
+            "description": "List a user's charges",
+            "parameters": {"type": "object", "properties": {"user_id": {"type": "string"}}},
         },
     },
-    {"name": "billing", "description": "refunds and charges", "tools": {...}},
-]
-
-with tracely.trace(agent="support", conversation="conv-1", agents=AGENTS):   # stamped on every span
-    ...
-# or pin it to one span: tracely.set_agents(root_span, AGENTS)
+}]
 ```
 
-Only `name` / `description` / `tools` are interpreted (`tools` is a dict keyed by tool name, or a
-plain list) — a tool's own `description` is what the Fleet office shows when you click it on the
-tool wall; **any other key** — `system_prompt`, `model`, `guardrails`, `config` — is stored and
-rendered verbatim. Non-Python services can push the same catalog with
-`POST /api/sessions/{conversation_id}/config` (`{"agents": [...]}`). Without a declaration, Tracely
-still derives an observed agent view from the spans; a declared catalog wins when present.
+`name`, `description` and `tools` are understood by Tracely. Every other key is kept and shown as you wrote it. `tools` can also be a list.
 
-### Shared state (LangGraph `State`, scratchpads, stores)
-
-Harnesses thread one mutable object through the graph. Tracely records the **delta** — the channels a step wrote — never a snapshot: what you debug is *"`plan` was emptied at step 4, in `replan`"*, and re-stamping the whole state on every span bloats the trace for no gain. The **State** drawer on a conversation folds the deltas back into the full object and shows the per-step diff.
-
-**LangGraph needs no code.** A node's return value *is* its channel update, and the LangChain instrumentor already captures it as the span's output; ingest marks those spans `tracely.state_source=output` so the UI reads them as deltas. Just `init(instrument=["langchain"])`.
-
-For state your harness manages itself, call `set_state`. **Scope is the span you attach it to** — the level is already on the span, so there's nothing extra to declare:
-
-```python
-with tracely.step("planner") as s:
-    tracely.set_state({"plan": plan, "retries": 0})   # this step
-```
-
-Each channel becomes its own `tracely.state.<channel>` attribute (not one blob), so a query can read a single channel; values over `max_bytes` are truncated per key so one fat channel can't crowd out the small ones. Within a conversation a "store" is just state that outlives a turn — attach it to the trace's root span instead of a step span.
-
-> The implicit span is the OTel *current* span, which exists inside `step()`/`tool()`/`llm()` but **not** inside an auto-instrumented framework callback — `tracely.trace()` is a context marker rather than an active span, and LangGraph runs node functions with no span in context. A bare `set_state()` inside a LangGraph node warns rather than dropping the write; pass `span=` explicitly there, or just rely on the automatic capture.
-
----
-
-## 2. Hermetic replay (`call_tool` / `call_llm` / `fixtures`)
-
-These let the **same agent code** run live in production and deterministically offline in CI. Wrap each external call:
-
-```python
-def run(user_input: str):
-    with tracely.agent("support-agent"):
-        # In prod: calls the real fn and records the output. In replay: serves the recorded output.
-        order = tracely.call_tool("get_order", lambda: get_order(order_id), args={"order_id": order_id})
-        answer = tracely.call_llm("gpt-4o", lambda: chat(messages), input=messages, usage=(812, 96))
-        return answer
-```
-
-- **Production (`--live` or no fixtures active):** `call_tool`/`call_llm` invoke your `fn`, record the output (and any error) on the span, and return it.
-- **CI replay:** `tracely replay` activates the case's recorded **fixture bundle** via `with tracely.fixtures(bundle): ...`; `call_tool`/`call_llm` then **serve the recorded outputs in order** (or by `args` match) and never call your `fn`. A call that errored in production is reproduced on the span **and raised as `tracely.ToolError`**, so the agent's own `try/except` runs exactly as it would live — and the gate sees the same failure condition.
-
-**Auto-instrument / drop-in code replays too** (no manual seam required): inside a `fixtures()` block Tracely class-patches the provider's create-method, so code that calls the SDK directly — `client.chat.completions.create(...)` under `instrument="auto"` or the `tracely_sdk.openai` drop-in — is served the recorded completion (reconstructed into a provider-shaped response) and never hits the network. Covered today: **OpenAI `chat.completions`** and **Anthropic `messages`**; other providers fall back to live in replay until added. The manual `call_llm` seam remains the way to get provider-agnostic hermetic replay everywhere.
-
-This is what makes replay deterministic, offline, and free (no API keys, no cost). See [regression-testing design](https://github.com/Jwuthri/Tracely-ai/blob/master/design/part2-tracely/05-regression-testing.md).
-
----
-
-## 3. The CI gate CLI
+From another language, send the catalog over HTTP:
 
 ```bash
-tracely simulate [<agent> | --agent a,b | --all] [--min-pass-rate 0.9] [--max-score-drop 0.1] [--timeout 900] [--github]
-tracely gate     <agent> [--env ci] [--api …] [--key …] [--pr N] [--sha …] [--github]
-tracely replay   <agent> (--entrypoint module:func | --cmd "…") [--live] [--github]
+curl -X POST "$TRACELY_API/api/sessions/<conversation-id>/config" \
+  -H "Authorization: Bearer $TRACELY_KEY" -H "content-type: application/json" \
+  -d '{"agents": [{"name": "billing", "description": "Refunds and charges"}]}'
 ```
 
-- **`tracely simulate`** — drive each agent's enabled **scenarios** (multi-turn conversations, or adversarial goals an attacker model improvises against) at the HTTP endpoint you registered for it, then gate on the result. **No agent code in CI** — Tracely makes the calls, so a TypeScript or Go service gates the same way a Python one does.
-- **`tracely gate <agent>`** — gate a PR against **pre-emitted** `env=ci` traces (your CI already ran the agent and emitted traces); cases are matched to candidates by `input_digest`.
-- **`tracely replay <agent>`** — re-run the agent **on each promoted case's recorded input** (fetched from `GET /api/gate/suite`), then gate. `--entrypoint module:func` calls a Python function per case; `--cmd "…"` runs a shell command per case (gets `TRACELY_INPUT`) that emits its own trace. Strict recorded replay by default (a call the recording lacks fails the case rather than running live); `--live` makes real tool/LLM calls, `--lenient` restores the legacy fall-through (reported as such). `GET /api/gate/suite` returns each case's `fixtures` bundle, or `fixtures: null` plus a `fixture_error` when the recording is missing or unreadable.
+### `set_state`
 
-Scenarios belong to an agent, so `simulate` gates one agent, a comma-separated subset, or — with `--all` — every agent that has at least one **enabled** scenario (an agent whose suite is switched off is skipped, not reported untested). Each agent gets its own gate run but they share one commit status and one PR comment, and the job fails if any agent does. `--timeout` budgets the whole command.
+`set_state(delta, span=None, *, max_bytes=4096)` records what changed in shared state. Pass only the keys this step changed. It attaches to the current span unless you give one, and each value is cut at `max_bytes`. Called with no span open, it warns and does nothing.
 
-All three **exit 0 (PASS) / 1 (FAIL) / 2 (no answer — timeout, unreachable API, or a server-side ERROR run)** and, inside GitHub Actions (or with `--github`), post a **commit status + PR comment** with per-case results and soft warnings (latency/token deltas vs the last green gate). `--dry-run` prints the GitHub calls instead of sending; `--no-github` never touches GitHub; `--status-context` names the commit status (default `tracely/regression-gate`; give each job of a CI matrix its own, or the last job to finish replaces the others' result). Config via flags or env (`TRACELY_API`, `TRACELY_KEY`, `TRACELY_AGENT`, `TRACELY_GATE_ENV`, `TRACELY_WEB_URL`, `TRACELY_STATUS_CONTEXT`, `GITHUB_TOKEN`; the git ref falls back to `GIT_REF` outside Actions). A `--cmd` subprocess inherits `TRACELY_INPUT` plus `TRACELY_API`/`TRACELY_KEY`/`TRACELY_ENV`, so it can emit traces without hardcoding the endpoint. A reusable composite action lives at `.github/actions/tracely-gate/`.
+## Provider drop-ins
 
----
+Clients that are traced without patching the SDK globally.
 
-## 4. Export a workspace
+| Module | Constructors | Wrap your own | Install |
+|---|---|---|---|
+| `tracely_sdk.openai` | `OpenAI`, `AsyncOpenAI` | `wrap_openai` | `openai` |
+| `tracely_sdk.anthropic` | `Anthropic`, `AsyncAnthropic` | `wrap_anthropic` | `anthropic` |
+| `tracely_sdk.google` | `Client` | `wrap_google` | `google-genai` |
+| `tracely_sdk.mistral` | `Mistral` | `wrap_mistral` | `mistralai` |
+| `tracely_sdk.openrouter` | `OpenRouter`, `AsyncOpenRouter` | `wrap_openai` | `openai` |
+| `tracely_sdk.xai` | `Grok`, `AsyncGrok` | `wrap_openai` | `openai` |
 
-```bash
-tracely export [--out dump.ndjson] [--limit N] [--from-ts …] [--to-ts …] [--evals]
-```
+They capture complete, non-streaming calls. The OpenRouter and xAI clients come with the right base URL.
 
-NDJSON — one line per conversation, each line the full object (turns, per-turn steps, scores,
-tokens, cost) that `GET /api/sessions/{thread}/export` returns for a single thread. Streamed and
-paged server-side (`GET /api/export`), so a workspace bigger than memory still exports. Without
-`--out` it goes to stdout and pipes into `jq`; the "wrote …" line goes to stderr so stdout stays
-pure NDJSON.
+## Replay
 
-In Python, the same dump as a generator — nothing is materialised twice, so `break` when you have
-enough:
+[Hermetic replay](/replay) explains when to use these.
 
-```python
-import tracely_sdk as tracely
-
-tracely.init(endpoint="https://api.example.com", api_key="tk_…")   # reused by the export below
-
-for conv in tracely.export_conversations(limit=100):
-    print(conv["thread_id"], conv["turns"], conv["cost_usd"])
-
-tracely.download_export("dump.ndjson", from_ts="2026-08-01T00:00:00")   # raw bytes, no re-encode
-```
-
-Content-less 1-turn threads (no input, no output, not failing) are not emitted; `--evals` /
-`evals=True` adds Tracely's own internal runs.
-
----
-
-## Examples (`sdk/examples/` + `sdk/example.py`)
-
-[`examples/README.md`](examples/README.md) is the full index — **one runnable file per way of
-tracing**, all the same fake-DB **two-agent conversation** (a Support Agent that hands the pricing
-turn off to a Billing Agent, declaring its catalog via `tracely.trace(agents=...)`): each frontier
-provider (OpenAI, Anthropic, Gemini, Mistral, Bedrock) + OpenRouter, each harness (LangChain
-`create_agent`, LangGraph, LiteLLM, LlamaIndex, CrewAI), each first-party agent SDK (OpenAI Agents,
-Claude Agent SDK, Google ADK), and each approach (`@observe`+`trace`, the `wrap_openai`/`wrap_anthropic`
-drop-ins, manual spans). Highlights:
-
-| File | Shows |
+| Function | Does |
 |---|---|
-| `../example.py` | the minimal demo trace (agent → llm → failing tool). `make sdk-example`. |
-| `examples/auto_openai.py` · `auto_anthropic.py` · `auto_gemini.py` · … | **automatic** provider tracing — zero span code (one file per frontier provider + OpenRouter). |
-| `examples/auto_langchain.py` (`create_agent`) · `auto_langgraph.py` · `auto_litellm.py` · … | **automatic** harness tracing (one file per framework, current APIs). |
-| `examples/auto_openai_agents.py` · `auto_claude_agent.py` · `auto_google_adk.py` | **automatic** first-party agent-SDK tracing (OpenAI Agents / Claude Agent SDK / Google ADK). |
-| `examples/auto_agent.py` | **automatic** `@observe` + `trace()` agent → thinking/gen/tool tree. `make auto-agent`. |
-| `examples/dropin_openai.py` · `dropin_anthropic.py` | non-patching `wrap_openai` / `wrap_anthropic` drop-ins. |
-| `examples/manual_spans.py` | the manual escape-hatch API as a full agent (no provider/key needed). |
-| `examples/weather_agent.py` / `weather_agent_cli.py` | a real agent wired with `call_tool`/`call_llm` for `tracely replay --entrypoint` / `--cmd`. |
-| `examples/seed_conversations.py` | rich demo data using **every** SDK helper — single/multi-turn, multi-agent fan-out (1 question → 5 specialists, named skills, sub-agents, declared agent catalogs, shared state), RAG (guardrail→embed→retrieve→chain), thinking, multimodal, structured output, multi-model. `make seed-demo`. |
-| `examples/seed_multiturn.py` | one multi-turn conversation (manual API, no key) — the showcase for the **rolling summary** + **declared agents** (`@AGENTS`). |
-| `examples/seed_regression.py` | promote a failing trace → run red→green CI gates (fills Cases + Gates). `make seed-regression`. |
-| `examples/seed_multicall.py` / `seed_handler.py` | repeated-call + handler examples for fixture replay. |
+| `call_tool(name, fn, *, args=None, agent=None)` | Runs `fn` in a tool span, or serves the recording |
+| `call_llm(model, fn, *, input=None, usage=None, agent=None)` | The same for a model call. `usage` is `(input_tokens, output_tokens)`. |
+| `fixtures(bundle, *, strict=True)` | Serves a recording inside the block and yields a `ReplayReport`. With `None`, everything runs live. |
+| `fixture(kind, name)` | Looks at the next recorded output without using it |
 
----
+`ToolError` is raised when the recorded call had failed. `ReplayError` is raised when the recording has no answer, with a `reason` of `missing`, `exhausted`, `mismatch` or `load`.
 
-## Key decisions (and why)
+## Export
 
-1. **Thin wrapper, not a framework.** It only sets attributes on OTel spans — anyone already on OpenTelemetry/OpenInference can skip it and just emit the `tracely.*` hints. No lock-in.
-2. **First-class `tracely.*` hints.** Agent/conversation/turn/step/env are emitted as semantic attributes so they become indexed columns server-side — the basis for agent-level evals and PR gating.
-3. **`THINKING` is a span type, not a field.** Reasoning is its own observation, so it renders distinctly and carries its own token usage.
-4. **Record-replay in the SDK.** `call_tool`/`call_llm` are the seam that makes "the recorded run is the test" real: the same code path records in prod and replays in CI, reproducing recorded errors via `ToolError` so error-handling behaviour is gated faithfully.
-5. **The CLI is the CI contract.** `gate`/`replay` exit 0/1 and speak GitHub — so wiring Tracely into a pipeline is one step, with the hard gate being fail-to-pass and everything else advisory.
+```python
+for conversation in tracely.export_conversations(limit=100):
+    print(conversation["thread_id"], conversation["cost_usd"])
+
+tracely.download_export("conversations.ndjson", from_ts="2026-12-01T00:00:00")
+```
+
+`export_conversations` yields one conversation at a time, with its turns, steps, scores, tokens and cost. `download_export` writes the raw NDJSON to a path or an open binary file and returns the bytes written.
+
+Both take `api`, `key`, `limit`, `from_ts`, `to_ts`, `evals` and `meta`. A limit of 0 means everything. `meta="business_id=42"` keeps conversations with that metadata, and `evals=True` includes Tracely's own internal runs. The connection comes from the arguments, then `init()`, then `TRACELY_API` and `TRACELY_KEY`.
+
+## What Tracely reads
+
+Set these attributes if you send OpenTelemetry without the SDK.
+
+| Attribute | Meaning |
+|---|---|
+| `tracely.agent.id` | Agent name. Also `.version`, `.run_id` and `.role`. |
+| `tracely.conversation.id` | Conversation. `session.id` and `gen_ai.conversation.id` also work. |
+| `tracely.turn.index`, `tracely.turn.id` | Turn position and ID |
+| `tracely.user.id` | End user |
+| `tracely.trace.name` | Run title |
+| `tracely.env` | Environment |
+| `tracely.observation.type` | [Span type](/concepts#span-types) |
+| `tracely.step.id`, `tracely.step.name` | Step |
+| `tracely.input`, `tracely.output` | Input and output |
+| `tracely.tool_calls` | Tools the model asked for |
+| `tracely.handoff.caller_agent_id`, `.callee_agent_id` | Hand-off |
+| `tracely.edge.type` | Kind of hand-off |
+| `tracely.agents` | Agent catalog |
+| `tracely.state.<key>` | State change |
+| `tracely.metadata.<key>` | Your metadata |
+| `gen_ai.request.*`, `gen_ai.usage.*`, `gen_ai.tool.name` | Model, parameters, tokens and tool |
+
+[Other conventions](/automatic#any-language-any-framework) such as OpenInference, OpenLLMetry and the Vercel AI SDK are read as they are. A span counts as failed if it has an error status, a recorded exception or an `error.type` attribute.
+
+<Callout type="info">
+  **Writing OTLP by hand?** Trace IDs are 32 hex characters and span IDs are 16, or their base64 form. An ID of any other length is accepted but won't match anything. OpenTelemetry exporters get this right for you.
+</Callout>

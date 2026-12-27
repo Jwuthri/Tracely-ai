@@ -76,10 +76,8 @@ def record(
     """Record the first occurrence of `name` for the workspace. Returns True when this call was
     the first. Commits its own row; never raises (activation must not fail the operation).
 
-    A real occurrence replaces a SAMPLE one. Every new workspace is seeded with demo data, so
-    its first trace and first check are usually sample; if those rows won for good, the
-    customer's own first trace would never be recorded and the onboarding quest, which counts
-    only real milestones, would never tick. A real row is final."""
+    A real occurrence replaces a SAMPLE one. This keeps setup accurate even in workspaces
+    seeded with demo data before their first real trace. A real row is final."""
     if name not in MILESTONES:
         raise ValueError(f"unknown milestone {name}")
     try:
@@ -161,6 +159,9 @@ def for_project(session: Session, project_id: str) -> list[dict]:
             "sample": by_name[n].sample if n in by_name else None,
             "integration": by_name[n].integration if n in by_name else "",
             "elapsed_ms": by_name[n].elapsed_ms if n in by_name else None,
+            # Only expose the live trace link, never arbitrary milestone metadata.
+            "trace_id": (by_name[n].meta or {}).get("trace_id")
+            if n == "first_trace_received" and n in by_name and not by_name[n].sample else None,
         }
         for n in MILESTONES
     ]

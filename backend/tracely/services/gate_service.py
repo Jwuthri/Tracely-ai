@@ -15,12 +15,11 @@ from datetime import datetime, timezone
 
 import structlog
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from tracely.config import settings
-from tracely.domain.evaluation.verdict import ERROR
-from tracely.domain.gate.score_drop import ScoreDrop, score_drops
+from tracely.domain.gate.score_drop import Comparison, compare_scores
 from tracely.domain.gate.warnings import delta_warnings
 from tracely.domain.regression.outcome import gate_status, worst_gate_status
 from tracely.domain.regression.fixtures import FixtureBundle
@@ -60,7 +59,9 @@ from tracely.infrastructure.db.models import (
 )
 from tracely.infrastructure.llm.provider import llm_enabled, run_structured_agent, use_project_key
 from tracely.domain.regression.outcome import Execution
-from tracely.services.case_grading import grade_case, mark_verified, record_case_milestones
+from tracely.services.case_grading import (
+    candidate_problem, case_root_name, grade_case, mark_verified, record_case_milestones,
+)
 from tracely.services.evaluation_service import EvaluationService
 from tracely.services.introspection_service import record
 from tracely.services.simulation_service import SimulationService
@@ -96,6 +97,19 @@ class _ExpectVerdict(BaseModel):
 
 # Blocking beats "tested nothing" beats green, so a gate is only as good as its worst half.
 _worst = worst_gate_status
+
+
+def _unmatched(selected: Sequence[str] | None, found: set[str]) -> list[str]:
+    """The ids of an explicit selection that did not resolve. `None` = no selection (the whole
+    suite); `[]` = deliberately none of that half — neither can miss anything."""
+    return sorted(set(selected or ()) - found)
+
+
+def _unmatched_warning(kind: str, ids: list[str]) -> str:
+    return (
+        f"selected {kind}(s) not run by this gate (unknown, another agent's, deleted, or not "
+        "promoted): " + ", ".join(ids)
+    )
 
 
 @dataclass
@@ -202,6 +216,10 @@ class GateService:
             art, err = reg.load_artifact(c)
             if art is not None:
                 text, bundle, digest = art.input_text, art.fixtures, c.artifact_digest
+            elif c.artifact_s3_key:
+                # A pinned recording must not silently fall back to unversioned fixtures.
+                text = self._recover_input(project_id, c.source_trace_id)
+                bundle, digest = None, c.artifact_digest
             else:
                 # Legacy case with no artifact: the source spans + fixture bundle, while they
                 # still exist. Once the source is gone there is nothing to invent an input from.
@@ -220,6 +238,7 @@ class GateService:
                     "title": c.title,
                     "input": text,
                     "input_digest": c.input_digest,
+                    "root_name": case_root_name(c),
                     "case_version": c.version or 1,
                     "artifact_digest": digest,
                     # `fixtures` is None exactly when `fixture_error` says why — the CLI must
@@ -269,6 +288,7 @@ class GateService:
         existing caller means; `[]` = deliberately none of that half.
         """
         cases = self._promoted_cases(project_id, agent_id, case_ids)
+        missing_cases = _unmatched(case_ids, {c.id for c in cases})
         pairings = self._pair_candidates(
             project_id, agent_id, env, cases, candidates, run_id=run_id, failed=failed or {}
         )
@@ -328,6 +348,8 @@ class GateService:
                 f"agent must export TRACELY_RUN_ID={run_id} (the gate action uses "
                 "<github.run_id>-<github.run_attempt>), or its traces carry no run id"
             )
+        if missing_cases:
+            warnings.append(_unmatched_warning("case", missing_cases))
         if cases and not run_id:
             warnings.append(
                 "candidates paired without a run id — an older trace with the same input could "
@@ -338,7 +360,9 @@ class GateService:
         baseline = self._baseline_gate(project_id, agent_id, gate.id)
         warnings += delta_warnings(total_lat, total_tok, baseline)
         warnings = list(dict.fromkeys(warnings))  # a redelivered run must not stack duplicates
-        if misconfigured:
+        if misconfigured or missing_cases:
+            # An explicit selection that names a case this agent's suite does not hold (a typo,
+            # another agent's case, one deleted since) did not test what the caller asked for.
             case_status = _worst(case_status, "NO_COVERAGE")
 
         gate.total = len(cases) + driven
@@ -363,13 +387,18 @@ class GateService:
         project_id: str | None = None,
         scenario_ids: Sequence[str] | None = None,
         max_score_drop: float | None = None,
+        case_ids: Sequence[str] | None = None,
     ) -> GateRun | None:
         """Phase 2: grade the conversations phase 1 drove, then finalize the run.
 
         `max_score_drop` (0..1, from `tracely simulate --max-score-drop`): an evaluator whose mean
         fell at least that much vs the last green gate FAILs the run, even when every conversation
         passed. Without it a drop past `gate_score_drop_warn` is only a warning. An evaluator that
-        errored, so its drop could not be checked, makes a run with `max_score_drop` INCOMPLETE.
+        errored, so its drop could not be checked, makes a run with `max_score_drop` INCONCLUSIVE.
+
+        `case_ids` / `scenario_ids` are the caller's explicit selection, as phase 1 got it: an id
+        that did not end up graded in this run (unknown, another agent's, deleted before or while
+        the gate ran) makes its half NO_COVERAGE — a selection that matched nothing is never green.
 
         Separate task on purpose. The agent's own spans reach Tracely as ordinary OTLP, so their
         ingest is a Celery task — and under the default `--pool=solo --concurrency=1` those tasks
@@ -432,6 +461,27 @@ class GateService:
 
         rate = settings.gate_scenario_min_pass_rate if min_pass_rate is None else min_pass_rate
         scenario_status, summary = gate_verdict(outcomes, rate)
+        unchecked = sum(len(o.detail.get("unchecked_expectations", [])) for o in outcomes)
+        if unchecked:
+            # A successful unrelated judge cannot satisfy an authored assertion. Keep any
+            # actual failure and block even if the pass-rate policy tolerates missed turns.
+            if not summary["failed"] or scenario_status != "FAIL":
+                scenario_status = "INCONCLUSIVE"
+            gate.warnings = [
+                *(gate.warnings or []), f"{unchecked} required scenario expectation(s) unavailable",
+            ]
+        missing_scenarios = _unmatched(scenario_ids, {o.scenario_id for o in outcomes})
+        missing_cases = _unmatched(
+            case_ids, {gc.evaluation_case_id for gc in all_cases if gc.evaluation_case_id}
+        )
+        if missing_scenarios:
+            scenario_status = _worst(scenario_status, "NO_COVERAGE")
+        unmatched = [
+            *([_unmatched_warning("scenario", missing_scenarios)] if missing_scenarios else []),
+            *([_unmatched_warning("case", missing_cases)] if missing_cases else []),
+        ]
+        if unmatched:
+            gate.warnings = list(dict.fromkeys([*(gate.warnings or []), *unmatched]))
         # Phase 2 recomputes the verdict from scratch, so the misconfiguration phase 1 detected has
         # to be re-checked here too — otherwise an unrunnable suite finishes green.
         if not outcomes and self._endpoint_missing_for_enabled_scenarios(
@@ -450,35 +500,47 @@ class GateService:
             gate.passed, gate.failed, gate.skipped, gate.incomplete or 0,
             gate.total - len(outcomes) - len(orphaned), gate.warnings or [],
         )
+        if missing_cases:
+            case_status = _worst(case_status, "NO_COVERAGE")
         gate.passed += sum(o.verdict == "PASS" for o in outcomes)
         gate.failed += sum(o.verdict in ("FAIL", "UNGRADED") for o in outcomes)
         gate.skipped += sum(o.verdict == "SKIP" for o in outcomes) + len(orphaned)
         # A gate is only as good as its worst half.
         gate.status = _worst(case_status, scenario_status)
-        drops, unchecked = self._score_drops(gate, outcomes, max_score_drop)
-        if drops or unchecked:
+        comparison = self._score_comparison(gate, outcomes, max_score_drop)
+        for gc in pending:
+            coverage = comparison.coverage.get(gc.scenario_id)
+            if coverage is not None:
+                gc.detail = {
+                    **gc.detail,
+                    "score_comparison": coverage,
+                    "comparison_gap": bool(coverage["errored"] or coverage["missing"]),
+                }
+
+        if comparison.warnings:
+            gate.warnings = list(dict.fromkeys([*(gate.warnings or []), *comparison.warnings]))
+            if max_score_drop is not None or settings.gate_block_on_warnings:
+                gate.status = _worst(gate.status, "INCONCLUSIVE")
+        drops = comparison.drops
+        if drops:
             gate.warnings = list(dict.fromkeys([
-                *(gate.warnings or []), *(f"score drop: {d.message()}" for d in drops), *unchecked,
+                *(gate.warnings or []), *(f"score drop: {d.message()}" for d in drops),
             ]))
             blocking = max_score_drop is not None and any(
                 -d.delta >= max_score_drop - 1e-9 for d in drops
             )
-            if blocking or (drops and settings.gate_block_on_warnings):
+            if blocking or settings.gate_block_on_warnings:
                 gate.status = _worst(gate.status, "FAIL")
-            # Not measured is neither a drop nor a pass. `_worst` keeps a real FAIL on top.
-            if unchecked and (max_score_drop is not None or settings.gate_block_on_warnings):
-                gate.status = _worst(gate.status, "INCOMPLETE")
         gate.finished_at = datetime.now(timezone.utc)
         self.session.commit()
         log.info("scenario_gate", gate_id=gate.id, status=gate.status, **summary)
         self._notify_gate(gate)
         return gate
 
-    def _score_drops(
+    def _score_comparison(
         self, gate: GateRun, outcomes: list[ScenarioOutcome], max_score_drop: float | None
-    ) -> tuple[list[ScoreDrop], list[str]]:
-        """Evaluators whose mean fell vs the last green scenario gate, per shared scenario, plus a
-        warning for each one that could not be compared because it only errored in this run.
+    ) -> Comparison:
+        """Evaluators whose mean fell vs the last green scenario gate, per shared scenario.
 
         Read from ClickHouse for BOTH runs rather than stored on the row: the baseline's
         conversations are still there (`detail["trace_ids"]`), and re-reading them means a judge
@@ -489,42 +551,44 @@ class GateService:
         threshold = settings.gate_score_drop_warn
         if max_score_drop is not None:
             threshold = min(threshold, max_score_drop)
-        current = {o.scenario_id: o.trace_ids for o in outcomes if o.scenario_id and o.trace_ids}
+        current = {o.scenario_id: o.trace_ids for o in outcomes if o.scenario_id}
         current_threads = {
             o.scenario_id: o.conversation_id for o in outcomes if o.scenario_id in current
         }
         if not current:
-            return [], []
-        baseline = self.session.execute(
-            select(GateRun)
-            .join(GateCase, GateCase.gate_run_id == GateRun.id)
+            return compare_scores({}, {}, threshold, required=max_score_drop is not None)
+        # One baseline per scenario. A newer green gate for a different subset must not
+        # erase the last comparable result. Rank IDs only, then fetch the winning rows.
+        ranked = (
+            select(
+                GateCase.id,
+                func.row_number().over(
+                    partition_by=GateCase.scenario_id,
+                    order_by=(GateRun.created_at.desc(), GateRun.id.desc()),
+                ).label("position"),
+            )
+            .join(GateRun, GateCase.gate_run_id == GateRun.id)
             .where(
                 GateRun.project_id == gate.project_id,
                 GateRun.agent_id == gate.agent_id,
                 GateRun.status == "PASS",
                 GateRun.id != gate.id,
-                GateCase.scenario_id.is_not(None),
+                GateRun.created_at <= gate.created_at,
+                GateCase.scenario_id.in_(current.keys()),
+                # A warning-only PASS with missing scores must not redefine the next
+                # run's baseline. Older rows do not carry this field and stay eligible.
+                GateCase.detail["comparison_gap"].as_boolean().is_not(True),
+                GateCase.verdict.in_(("PASS", "FAIL")),
             )
-            .order_by(GateRun.created_at.desc())
-            .limit(1)
-        ).scalar_one_or_none()
-        if baseline is None:
-            return [], []
-        baseline_cases = [
-            gc
-            for gc in self.session.execute(
-                select(GateCase).where(
-                    GateCase.gate_run_id == baseline.id, GateCase.scenario_id.is_not(None)
-                )
-            ).scalars()
-            if gc.scenario_id in current
-        ]
+            .subquery()
+        )
+        baseline_cases = self.session.scalars(
+            select(GateCase).join(ranked, ranked.c.id == GateCase.id).where(ranked.c.position == 1)
+        ).all()
         previous = {
             gc.scenario_id: list((gc.detail or {}).get("trace_ids") or []) for gc in baseline_cases
         }
         previous_threads = {gc.scenario_id: gc.candidate_trace_id for gc in baseline_cases}
-        if not previous:
-            return [], []
         scores = self.trace_reader.scores_by_trace(
             gate.project_id, [t for tids in (*current.values(), *previous.values()) for t in tids]
         )
@@ -533,48 +597,20 @@ class GateService:
             gate.project_id, [*current_threads.values(), *previous_threads.values()]
         )
 
-        def table(
-            by_scenario: dict[str, list[str]],
-            threads: dict[str, str],
-            errored: set[tuple[str, str]] | None = None,
-        ) -> dict[str, dict[str, list[float]]]:
-            out: dict[str, dict[str, list[float]]] = {}
-            for sid, tids in by_scenario.items():
-                rows = [s for tid in tids for s in scores.get(tid, [])]
-                rows += thread_scores.get(threads.get(sid) or "", [])
-                for s in rows:
-                    name, value = s.get("name") or "", s.get("value")
-                    if name.startswith("tracely.scenario."):
-                        continue
-                    if s.get("verdict") == ERROR:
-                        if errored is not None:
-                            errored.add((sid, name))
-                        continue
-                    # SKIP means "not graded" — its value says nothing about quality.
-                    if value is None or s.get("verdict") == "SKIP":
-                        continue
-                    out.setdefault(sid, {}).setdefault(name, []).append(float(value))
-            return out
+        def table(by_scenario: dict[str, list[str]], threads: dict[str, str]) -> dict[str, list]:
+            return {
+                sid: [s for tid in tids for s in scores.get(tid, [])]
+                + thread_scores.get(threads.get(sid) or "", [])
+                for sid, tids in by_scenario.items()
+            }
 
-        advisory = repositories.advisory_score_names(self.session, gate.project_id)
-        errored: set[tuple[str, str]] = set()
-        now = table(current, current_threads, errored)
-        before = table(previous, previous_threads)
-
-        unchecked: dict[str, int] = {}  # evaluator name -> scenarios it could not be compared on
-        for sid, name in sorted(errored):
-            base = before.get(sid, {}).get(name)
-            # Another turn's valid score still gets compared; off-unit scales never are.
-            if name in advisory or name in now.get(sid, {}) or not base:
-                continue
-            if all(0.0 <= v <= 1.0 for v in base):
-                unchecked[name] = unchecked.get(name, 0) + 1
-
-        return score_drops(now, before, threshold, exclude=advisory), [
-            f"score drop not checked: {name} errored in this run "
-            f"({n} scenario{'s' if n != 1 else ''}), nothing to compare with the last green gate"
-            for name, n in unchecked.items()
-        ]
+        return compare_scores(
+            table(current, current_threads),
+            table(previous, previous_threads),
+            threshold,
+            exclude=repositories.advisory_score_names(self.session, gate.project_id),
+            required=max_score_drop is not None,
+        )
 
     def _milestone_ci(self, gate: GateRun, candidate_spans: list[list]) -> None:
         """`ci_check_completed` — a REAL CI run graded the suite against a specific revision: it
@@ -597,7 +633,7 @@ class GateService:
         `NO_COVERAGE` pages too: a suite that could not run is the quietly-green failure this
         product exists to prevent, and it is exactly the case nobody notices in CI output.
         Best-effort — alerting must never fail the gate it is reporting on."""
-        if gate.status not in ("FAIL", "NO_COVERAGE", "INCOMPLETE"):
+        if gate.status not in ("FAIL", "NO_COVERAGE", "INCOMPLETE", "INCONCLUSIVE"):
             return
         try:
             from tracely.services.alert_events import gate_event
@@ -846,8 +882,13 @@ class GateService:
                 continue
             pooled = [s for tid in o.trace_ids for s in scores_by_trace.get(tid, [])]
             pooled += scores_by_thread.get(o.conversation_id, [])
-            o.verdict = conversation_verdict(pooled, advisory)
+            # The scenario's contract is authoritative even if reading the
+            # just-written scores returns only an unrelated passing grade.
+            o.verdict = "FAIL" if o.detail.get("failed_expectations") else conversation_verdict(pooled, advisory)
             o.detail = {**o.detail, "scores": len(pooled)}
+            if o.detail.get("unchecked_expectations") and o.verdict != "FAIL":
+                o.verdict = "UNGRADED"
+                o.detail["reason"] = "required scenario expectations unavailable"
             if error and o.verdict != "FAIL":
                 # A conversation cut short by a transport error must never pass — the judges only
                 # saw the turns that made it, and for an adversarial run an empty reply reads as
@@ -970,6 +1011,7 @@ class GateService:
         if not turns:
             return
         checked = 0
+        unchecked: list[str] = []
         failures: list[str] = []
         for index, trace_id in enumerate(outcome.trace_ids):
             if index >= len(turns) or not turns[index].has_expectations:
@@ -994,12 +1036,21 @@ class GateService:
                 self.score_writer.write_eval_scores(
                     project_id, trace_id, trace_id, results, thread_id=outcome.conversation_id
                 )
-                checked += len(results)
+                checked += sum(r.verdict in ("PASS", "FAIL") for r in results)
+                unchecked.extend(
+                    f"turn {index + 1} · {r.name} unavailable"
+                    for r in results if r.verdict not in ("PASS", "FAIL")
+                )
                 # A merge-blocker has to say why on the spot. Without this the reason lives only
                 # on the turn's trace, so the PR check tells you a gate failed and nothing else.
                 failures += [
                     f"turn {index + 1}: {r.comment}" for r in results if r.verdict == "FAIL"
                 ]
+        for index, turn in enumerate(turns[len(outcome.trace_ids):], len(outcome.trace_ids) + 1):
+            if turn.has_expectations:
+                unchecked.append(f"turn {index} was not recorded")
+        if unchecked:
+            outcome.detail = {**outcome.detail, "unchecked_expectations": unchecked}
         if checked:
             outcome.detail = {**outcome.detail, "expectations": checked}
         if failures:
@@ -1010,6 +1061,8 @@ class GateService:
     ) -> ExpectationResult:
         """LLM-judge one free-text turn expectation against the agent's reply."""
         _, reply = self._turn_io(spans)
+        if not reply.strip():
+            return expect_skipped("no recorded agent reply to judge")
         with use_project_key(project_id):
             if not llm_enabled():
                 return expect_skipped("no LLM key configured, so the expectation wasn't judged")
@@ -1136,11 +1189,11 @@ class GateService:
                 tid = candidates.get(case.id)
                 if tid:
                     spans = self.trace_reader.read_spans(project_id, tid)
-                    out[case.id] = Pairing(tid, spans, self._candidate_problem(case, spans, run_id), "run")
+                    out[case.id] = Pairing(tid, spans, candidate_problem(case, spans, run_id), "run")
                     continue
                 m = by_digest.get(case.input_digest)
                 if m:
-                    out[case.id] = Pairing(m[0], m[1], None, "run")
+                    out[case.id] = Pairing(m[0], m[1], candidate_problem(case, m[1], run_id), "run")
                 elif candidates:
                     continue  # explicit pairings given; this case simply wasn't run → SKIP
                 else:
@@ -1157,8 +1210,7 @@ class GateService:
                 tid = candidates.get(case.id)
                 if tid:
                     spans = self.trace_reader.read_spans(project_id, tid)
-                    if spans:
-                        out[case.id] = Pairing(tid, spans, None, "explicit-unscoped")
+                    out[case.id] = Pairing(tid, spans, candidate_problem(case, spans), "explicit-unscoped")
             return out
 
         trace_ids = self.trace_reader.latest_traces_for_env(project_id, agent_id, env, limit=300)
@@ -1172,20 +1224,8 @@ class GateService:
         for case in cases:
             m = digest_to_trace.get(case.input_digest)
             if m:
-                out[case.id] = Pairing(m[0], m[1], None, "digest-fallback")
+                out[case.id] = Pairing(m[0], m[1], candidate_problem(case, m[1]), "digest-fallback")
         return out
-
-    @staticmethod
-    def _candidate_problem(case: EvaluationCase, spans: list[dict], run_id: str) -> str | None:
-        if not spans:
-            return "candidate trace not found (not ingested yet, or not in this project)"
-        root = next((s for s in spans if s.get("parent_span_id", "") == "" or s.get("is_app_root")), spans[0])
-        stamped = str((root.get("metadata") or {}).get("tracely.replay.run_id") or "")
-        if stamped != run_id:
-            return "candidate trace was not produced by this run" + (f" (stamped {stamped})" if stamped else " (no run id on the trace)")
-        if input_digest(spans) != case.input_digest:
-            return "candidate input differs from the case input"
-        return None
 
     def _record_gate_cases(
         self,

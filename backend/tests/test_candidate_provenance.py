@@ -207,3 +207,56 @@ def test_verification_is_scoped_to_the_case_version(db):
     c.version = 2  # the contract changed (recapture / edited expectations)
     db.commit()
     assert c.verified_case_version == 1 != c.version  # stale: the UI must not show "verified"
+
+
+def test_manual_verification_refuses_unrelated_input_before_writing(db):
+    reader = _Reader({"other": _trace("other", "", text="another question")})
+    svc = RegressionService(db, trace_reader=reader, eval_service=_NoJudge())
+    svc.score_writer = _NoWrite()
+    with pytest.raises(ValueError, match="input differs"):
+        svc.replay_case(PROJECT, "c1", "other")
+    assert not _case(db).verified_candidate_trace_id
+    assert db.scalar(select(models.CaseReplay)) is None
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+@pytest.mark.parametrize("version,digest,reason", [
+    ("1", "current", "case version"),
+    ("2", "old", "artifact"),
+    (None, None, "no case version"),
+])
+def test_stale_recordings_cannot_verify_a_changed_case(db, explicit, version, digest, reason):
+    c = _case(db)
+    c.version, c.artifact_digest = 2, "current"
+    db.commit()
+    spans = _trace("tid", "run-1")
+    if version:
+        spans[0]["metadata"]["tracely.replay.case_version"] = version
+    if digest:
+        spans[0]["metadata"]["tracely.replay.artifact_digest"] = digest
+    reader = _Reader({"tid": spans})
+    svc = RegressionService(db, trace_reader=reader, eval_service=_NoJudge())
+    svc.score_writer = _NoWrite()
+    with pytest.raises(ValueError, match=reason):
+        svc.replay_case(PROJECT, "c1", "tid")
+    gate = _gate(db, reader, candidates={"c1": "tid"} if explicit else None, run_id="run-1")
+    assert gate.status == "INCOMPLETE" and reason in _gc(db).detail["reason"]
+    assert not c.verified_candidate_trace_id
+
+
+def test_matching_recording_and_partially_missing_selection(db):
+    c = _case(db)
+    c.version, c.artifact_digest = 2, "current"
+    db.commit()
+    spans = _trace("tid", "run-1")
+    spans[0]["metadata"].update({
+        "tracely.replay.case_version": "2", "tracely.replay.artifact_digest": "current",
+    })
+    gate = _gate(db, _Reader({"tid": spans}), run_id="run-1", case_ids=["c1", "retired"])
+    assert gate.status == "NO_COVERAGE" and any("retired" in w for w in gate.warnings)
+    assert gate.passed == 1 and c.verified_case_version == 2
+
+
+def test_only_a_missing_case_never_passes(db):
+    gate = _gate(db, _Reader({}), case_ids=["retired"])
+    assert gate.total == 0 and gate.status == "NO_COVERAGE"

@@ -363,7 +363,9 @@ export function RuleEditor({
               </label>
             ) : (
               <p className="max-w-[280px] text-[11.5px] text-fg-faint">
-                A threshold rule has no subject — the test renders the flow against the metric as it reads right now.
+                {TRIGGERS[draft.type].incident
+                  ? "Sends a test using the latest summary. This leaves the incident unchanged."
+                  : "The test renders the flow using the most recent summary."}
               </p>
             )}
             <button onClick={runTest} disabled={testing || !monitorId} className="btn-ghost text-[12.5px]">

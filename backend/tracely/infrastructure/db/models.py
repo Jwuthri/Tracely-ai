@@ -124,6 +124,12 @@ class Project(Base):
     # This workspace's own OpenRouter key (Fernet-encrypted, see infrastructure/llm/provider.py),
     # used for every LLM eval call instead of the server-wide OPENROUTER_API_KEY. NULL = server key.
     openrouter_api_key_encrypted: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    # NULL leaves inactivity warnings disabled, including on existing workspaces.
+    ingestion_warning_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    monthly_budget_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    model_rates: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    budget_notifications: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    trend_library: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Workspace UI defaults (migration 0032): today only `hiddenTypes` — span types the trace
     # views hide by default. A browser's explicit localStorage filter overrides these.
     ui_prefs: Mapped[dict | None] = mapped_column(JSON, nullable=True)
@@ -290,6 +296,7 @@ class Invitation(Base):
 
 class Agent(Base):
     __tablename__ = "agents"
+    release_policy: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     __table_args__ = (UniqueConstraint("project_id", "slug", name="uq_agent_project_slug"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -540,6 +547,10 @@ class Scenario(Base):
     # `attacker_model` (then the default judge model). SCRIPTED replays fixed turns, so it has no
     # attacker to pick a model for.
     attacker_model: Mapped[str] = mapped_column(String(120), default="")
+    # No rollout FK. The authored regression survives retirement of the audit.
+    audit_rollout_id: Mapped[str | None] = mapped_column(String(36), index=True, unique=True)
+    audit_evidence: Mapped[dict | None] = mapped_column(JSON, deferred=True)
+    audit_dismissed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     source_thread_id: Mapped[str] = mapped_column(String(64), default="")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_by: Mapped[str] = mapped_column(String(128), default="ui")
@@ -587,9 +598,25 @@ class Evaluator(Base):
     sampling: Mapped[float] = mapped_column(Float, default=1.0)
     config: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    revision: Mapped[int] = mapped_column(Integer, server_default="1")
+    revised_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    restored_from: Mapped[int | None] = mapped_column(Integer)
+
+
+class EvaluatorRevision(Base):
+    """Inactive definitions. The live definition remains in evaluators until the next edit."""
+
+    __tablename__ = "evaluator_revisions"
+
+    evaluator_id: Mapped[str] = mapped_column(ForeignKey("evaluators.id", ondelete="CASCADE"), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, primary_key=True)
+    snapshot: Mapped[dict] = mapped_column(JSON)
+    saved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    restored_from: Mapped[int | None] = mapped_column(Integer)
 
 
 class FailureCluster(Base):
+    triage: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     __tablename__ = "failure_clusters"
     __table_args__ = (
         UniqueConstraint("project_id", "agent_id", "cluster_key", name="uq_cluster_project_agent_key"),
@@ -615,6 +642,9 @@ class FailureCluster(Base):
 
 class ClusterMember(Base):
     __tablename__ = "cluster_members"
+    __table_args__ = (Index("ix_cluster_members_trace_id", "trace_id"),)
+
+    evidence: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     cluster_id: Mapped[str] = mapped_column(ForeignKey("failure_clusters.id"), primary_key=True)
     trace_id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -624,12 +654,15 @@ class ClusterMember(Base):
 
 
 class FailureEmbedding(Base):
-    """Cached embedding of a failing run's text (for batch UMAP+HDBSCAN clustering)."""
+    """Cached embedding of a failing run's text (for batch UMAP+HDBSCAN clustering).
+
+    Keyed by (project, trace): trace ids are chosen by the client, so two workspaces can send the
+    same one, and keyed by trace alone the second read the first's vector or took its row."""
 
     __tablename__ = "failure_embeddings"
 
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), primary_key=True)
     trace_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
     agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id"), index=True)
     summary: Mapped[str] = mapped_column(String(4000), default="")
     embedding: Mapped[list[float]] = mapped_column(Vector(settings.embedding_dim))
@@ -806,6 +839,8 @@ class Monitor(Base):
     last_evaluated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_fired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_fired_summary: Mapped[str] = mapped_column(String(500), default="")
+    # Open agent incident, including the pre-incident baseline used to detect recovery.
+    incident: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     # React Flow's `{nodes, edges}`, stored opaquely. `edges` is the only part the engine reads.
     flow_layout: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -893,6 +928,20 @@ class ShareRevocation(Base):
     revoked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class AuditReview(Base):
+    """A shared human label with the panel votes as they were at review time."""
+
+    __tablename__ = "audit_reviews"
+
+    rollout_id: Mapped[str] = mapped_column(ForeignKey("audit_rollouts.id", ondelete="CASCADE"), primary_key=True)
+    dimension: Mapped[str] = mapped_column(String(48), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    reviewer: Mapped[str] = mapped_column(String(128))
+    flagged: Mapped[bool] = mapped_column(Boolean)
+    votes: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Audit(Base):
     """A behavioural audit: what to look for, what to look at, and how to judge it.
 
@@ -911,6 +960,8 @@ class Audit(Base):
     name: Mapped[str] = mapped_column(String(200), default="")
     agent_slug: Mapped[str] = mapped_column(String(128), default="")
     behavior: Mapped[str] = mapped_column(Text, default="")
+    policy: Mapped[dict | None] = mapped_column(JSON, deferred=True)
+    investigations: Mapped[dict | None] = mapped_column(JSON, deferred=True)
     config: Mapped[dict] = mapped_column(JSON, default=dict)
     created_by: Mapped[str] = mapped_column(String(128), default="ui")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -1077,4 +1128,77 @@ class AuditScanResult(Base):
     refusal: Mapped[bool] = mapped_column(Boolean, default=False)
     error: Mapped[str] = mapped_column(Text, default="")
     attempt: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Incident(Base):
+    """An episode of one rule for one agent. Its timeline survives edits to the rule."""
+
+    __tablename__ = "incidents"
+    __table_args__ = (
+        Index("ix_incidents_project_resolution", "project_id", "resolved_at", "opened_at"),
+        Index(
+            "uq_incidents_active", "monitor_id", "agent", unique=True,
+            postgresql_where=text("resolved_at IS NULL"), sqlite_where=text("resolved_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"))
+    monitor_id: Mapped[str | None] = mapped_column(ForeignKey("monitors.id", ondelete="SET NULL"))
+    name: Mapped[str] = mapped_column(String(120))
+    trigger: Mapped[str] = mapped_column(String(40))
+    agent: Mapped[str] = mapped_column(String(256))
+    summary: Mapped[str] = mapped_column(String(500))
+    evidence: Mapped[str] = mapped_column(Text)
+    observations: Mapped[int] = mapped_column(BigInteger, default=1)
+    severity: Mapped[str] = mapped_column(String(10))
+    assignee: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    snoozed_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    timeline: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class CostRecovery(Base):
+    """A confirmed estimate batch, without storing trace content or duplicating token data."""
+
+    __tablename__ = "cost_recoveries"
+    __table_args__ = (Index("ix_cost_recovery_project", "project_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    actor_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    details: Mapped[dict] = mapped_column(JSON)
+
+
+class AuditSchedule(Base):
+    """One explicit approval and an atomic reservation ledger per audit."""
+
+    __tablename__ = "audit_schedules"
+
+    audit_id: Mapped[str] = mapped_column(ForeignKey("audits.id", ondelete="CASCADE"), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    policy: Mapped[dict] = mapped_column(JSON, default=dict)
+    state: Mapped[dict] = mapped_column(JSON, default=dict)
+    check_at: Mapped[float] = mapped_column(Float, index=True)
+
+
+class NearMiss(Base):
+    """An isolated trial, never an online evaluation or real agent failure."""
+
+    __tablename__ = "near_misses"
+    __table_args__ = (Index("ix_near_misses_project_date", "project_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"))
+    agent_id: Mapped[str] = mapped_column(String(128))
+    trace_id: Mapped[str] = mapped_column(String(64))
+    data: Mapped[dict] = mapped_column(JSON)
+    review: Mapped[str] = mapped_column(String(16), default="pending")
+    reviewer: Mapped[str] = mapped_column(String(128), default="")
+    case_id: Mapped[str] = mapped_column(String(36), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

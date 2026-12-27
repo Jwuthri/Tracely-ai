@@ -1,3 +1,4 @@
+import { appendFilters, type ExtraFilters, type TraceGrade } from "./tracesView";
 import { authHeaders } from "./auth";
 import type { Audit, AuditCatalog, AuditDetail, AuditRunDetail } from "./audits";
 
@@ -38,7 +39,7 @@ async function redirectIfSignedOut(res: Response): Promise<void> {
 }
 
 /** GET + parse JSON; throws `ApiError` on any non-2xx (→ error boundary). */
-async function getJson<T>(path: string): Promise<T> {
+export async function getJson<T>(path: string): Promise<T> {
   const res = await apiGet(path);
   await redirectIfSignedOut(res);
   if (!res.ok) throw new ApiError(res.status, path);
@@ -55,6 +56,8 @@ async function getJsonOrNull<T>(path: string): Promise<T | null> {
 }
 
 export type EvalScore = {
+  evaluator_id?: string | null;
+  evaluator_revision?: number | string | null;
   name: string;
   evaluation_level: string;
   observation_id: string | null;
@@ -88,6 +91,7 @@ export type SpanOut = {
   model_id: string;
   tokens: number;
   cost: number;
+  priced?: boolean | null;
   metadata: Record<string, string>;
   input: string | null;
   output: string | null;
@@ -108,6 +112,8 @@ export type Thread = {
   first_ts: string;
   last_ts: string;
   last_trace_id: string;
+  grade?: TraceGrade;
+  max_latency?: number;
   failing: number;
   // The conversation's agent — the registry slug its traces are filed under (the tenant, when the
   // SDK declared one). What gates, clusters, cases and scenarios are scoped by; the C-row Agent column.
@@ -126,7 +132,7 @@ export type Thread = {
 export type SessionSort = "recent" | "started" | "duration" | "tokens";
 export type SortOrder = "asc" | "desc";
 
-export type SessionsQuery = {
+export type SessionsQuery = ExtraFilters & {
   limit?: number;
   offset?: number;
   from?: string | null; // ISO-8601 (UTC) lower bound on a trace's start_time
@@ -150,6 +156,7 @@ function sessionsParams(opts: SessionsQuery): URLSearchParams {
   if (failing) qs.set("failing", "true");
   if (multi) qs.set("multi", "true");
   if (q) qs.set("q", q);
+  appendFilters(qs, opts);
   return qs;
 }
 
@@ -214,6 +221,7 @@ export type FullTurn = ThreadTurn & { spans: SpanOut[] };
 export type ConvNode = Thread & { turnsData?: FullTurn[] };
 
 export type TraceDetailData = {
+  grade?: TraceGrade;
   trace_id: string;
   thread_id?: string | null; // the conversation this trace belongs to (== trace_id when single-turn)
   spans: SpanOut[];
@@ -222,7 +230,7 @@ export type TraceDetailData = {
 };
 
 export async function getTrace(traceId: string): Promise<TraceDetailData> {
-  return getJson<TraceDetailData>(`/api/traces/${traceId}`);
+  return getJson<TraceDetailData>(`/api/traces/${encodeURIComponent(traceId)}`);
 }
 
 export type Replay = {
@@ -270,6 +278,10 @@ export type Page<T> = { items: T[]; total: number };
 
 export const PAGE_SIZE = 25;
 
+export function getGateCases(): Promise<Pick<EvalCase, "id" | "agent_id" | "title">[]> {
+  return getJson("/api/gate/cases");
+}
+
 export async function getCases(
   limit = PAGE_SIZE,
   offset = 0,
@@ -316,7 +328,7 @@ export async function getCaseCompare(caseId: string, candidate: string): Promise
 
 /** The case this trace was promoted into, or null — drives promote vs. remove on the trace page. */
 export async function getCaseForTrace(traceId: string): Promise<EvalCase | null> {
-  return getJsonOrNull<EvalCase>(`/api/traces/${traceId}/case`);
+  return getJsonOrNull<EvalCase>(`/api/traces/${encodeURIComponent(traceId)}/case`);
 }
 
 /** One user turn, plus what the agent is optionally expected to do with it. Both expectation
@@ -332,6 +344,8 @@ export type ScenarioTurn = {
 /** A multi-turn conversation Tracely drives against the agent's own endpoint. `SCRIPTED` replays
  *  `turns` (authored, or imported from a real thread); `ADVERSARIAL` improvises toward `goal`. */
 export type Scenario = {
+  audit_rollout_id?: string | null;
+  audit_dismissed?: boolean;
   id: string;
   agent_id: string;
   title: string;
@@ -379,6 +393,7 @@ export async function getAgentEndpoint(agentRef: string): Promise<AgentEndpoint 
  *  either a windowed threshold (evaluated every 5 min by the worker) or an event the pipeline
  *  fires the moment it happens — see `domain/monitoring/conditions.py`. */
 export type Monitor = {
+  incident_open?: boolean;
   id: string;
   name: string;
   description: string;
@@ -451,6 +466,8 @@ export async function getEvaluators(): Promise<
 // Per-evaluator LLM-judge cost over the last `days` — server-component shape (the browser
 // equivalent lives in `lib/evaluators.ts:getEvaluatorCost` for the Columns-menu chip).
 export type EvaluatorCostRow = {
+  unpriced_runs?: number;
+  models?: string[];
   runs: number;
   input_tokens: number;
   output_tokens: number;
@@ -470,8 +487,8 @@ export type EvaluatorCostPayload = {
   };
 };
 
-export async function getEvaluatorCost(days = 30): Promise<EvaluatorCostPayload> {
-  return getJson<EvaluatorCostPayload>(`/api/evaluators/cost?days=${days}`);
+export async function getEvaluatorCost(days = 30, period = ""): Promise<EvaluatorCostPayload> {
+  return getJson<EvaluatorCostPayload>(`/api/evaluators/cost?days=${days}${period ? "&" + period : ""}`);
 }
 
 export type ClusterMember = {
@@ -499,6 +516,8 @@ export type SuggestedEvaluator = {
 };
 
 export type FailureCluster = {
+  agent_id?: string;
+  agent_total?: number; // all matching occurrences for this agent, before the status filter
   id: string;
   agent: string | null;
   label: string;
@@ -532,8 +551,14 @@ export async function getClusters(
   minSize?: number,
   limit = PAGE_SIZE,
   offset = 0,
+  order?: import("./clusterPriority").ClusterQuery,
 ): Promise<Page<FailureCluster> & { open: number }> {
   const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  if (order) {
+    qs.set("sort", order.sort);
+    qs.set("direction", order.direction);
+    if (order.openOnly) qs.set("open_only", "true");
+  }
   if (minSize) qs.set("min_size", String(minSize));
   return getJson<Page<FailureCluster> & { open: number }>(`/api/clusters?${qs.toString()}`);
 }
@@ -612,8 +637,8 @@ export type Trends = {
   };
 };
 
-export async function getTrends(days = 14): Promise<Trends> {
-  return getJson<Trends>(`/api/trends?days=${days}`);
+export async function getTrends(days = 14, period = ""): Promise<Trends> {
+  return getJson<Trends>(`/api/trends?days=${days}${period ? "&" + period : ""}`);
 }
 
 /** Latency / throughput / cost roll-up. Durations are milliseconds; `cost` comes from OTLP
@@ -642,8 +667,8 @@ export type Ops = {
   slowest: { name: string; type: string; calls: number; p50: number; p95: number; max: number; errors: number }[];
 };
 
-export async function getOps(days = 14): Promise<Ops> {
-  return getJson<Ops>(`/api/ops?days=${days}`);
+export async function getOps(days = 14, period = ""): Promise<Ops> {
+  return getJson<Ops>(`/api/ops?days=${days}${period ? "&" + period : ""}`);
 }
 
 export type SharedSession = {

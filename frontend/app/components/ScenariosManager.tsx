@@ -5,9 +5,11 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import type { AgentRow, Scenario, ScenarioTurn } from "@/app/lib/api";
 import { listJudgeModels, unlistedModelLabel, type JudgeModelOption } from "@/app/lib/evaluators";
+import { OfflineSuite } from "./PairedSuite";
 import { AgentPicker } from "./AgentPicker";
 import { EndpointPanel } from "./EndpointPanel";
 import { TurnEditor, emptyTurn } from "./TurnEditor";
+import { FindingPanel } from "./AuditFinding";
 import { Toggle } from "./Toggle";
 import { Badge } from "./ui";
 import { IconChevron, IconGate, IconPlay, IconTrash } from "./icons";
@@ -20,10 +22,12 @@ export function ScenariosManager({
   agents,
   initial,
   counts = {},
+  focus,
 }: {
   agents: AgentRow[];
   initial: Scenario[];
   counts?: Record<string, number>;
+  focus?: string;
 }) {
   const [agentId, setAgentId] = useState(agents[0]?.id ?? "");
   const [rows, setRows] = useState(initial);
@@ -35,7 +39,8 @@ export function ScenariosManager({
   const router = useRouter();
 
   const agent = agents.find((a) => a.id === agentId) ?? agents[0];
-  const mine = useMemo(() => rows.filter((s) => s.agent_id === agent?.id), [rows, agent]);
+  const mine = useMemo(() => rows.filter((s) => s.agent_id === agent?.id)
+    .sort((a,b) => Number(b.id === focus) - Number(a.id === focus)), [rows, agent, focus]);
   const enabled = mine.filter((s) => s.enabled).length;
 
   // Stable identity: EndpointPanel takes this as an effect dependency, so an inline arrow would
@@ -163,6 +168,8 @@ export function ScenariosManager({
         </div>
       </div>
 
+      <OfflineSuite key={agent.id} agent={agent.slug} saved={list => setRows(prev => [...list, ...prev])} />
+
       <div className="reveal" style={{ animationDelay: "60ms" }}>
         <EndpointPanel agentSlug={agent.slug} onConfigured={onConfigured} />
       </div>
@@ -219,16 +226,16 @@ export function ScenariosManager({
             ) : (
             <div
               key={s.id}
-              role="button"
-              tabIndex={0}
-              onClick={() => openEditor(s.id)}
+              role={s.audit_rollout_id ? undefined : "button"}
+              tabIndex={s.audit_rollout_id ? undefined : 0}
+              onClick={() => !s.audit_rollout_id && openEditor(s.id)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
+                if (!s.audit_rollout_id && (e.key === "Enter" || e.key === " ")) {
                   e.preventDefault();
                   openEditor(s.id);
                 }
               }}
-              className="group grid cursor-pointer grid-cols-[86px_1fr_auto] items-start gap-3 border-b border-line/50 px-4 py-3 transition-colors last:border-0 hover:bg-hilite/[0.025] focus-visible:bg-hilite/[0.025] focus-visible:outline-none"
+              className={clsx(!s.audit_rollout_id && "cursor-pointer", s.id === focus && "bg-signal/5", "group grid grid-cols-[86px_1fr_auto] items-start gap-3 border-b border-line/50 px-4 py-3 transition-colors last:border-0 hover:bg-hilite/[0.025] focus-visible:bg-hilite/[0.025] focus-visible:outline-none")}
             >
               <Badge variant={s.kind === "ADVERSARIAL" ? "warn" : "info"}>
                 {s.kind === "ADVERSARIAL" ? "attack" : "scripted"}
@@ -278,11 +285,11 @@ export function ScenariosManager({
                 >
                   {running === s.id ? "Running…" : "Run"}
                 </button>
-                <Toggle
+                {s.audit_dismissed ? <span className="text-xs text-fg-muted">Dismissed</span> : <Toggle
                   checked={s.enabled}
                   onChange={(next) => patch(s.id, { enabled: next })}
                   label={s.enabled ? "enabled" : "off"}
-                />
+                />}
                 <button
                   onClick={() => remove(s)}
                   aria-label={`Delete ${s.title || "scenario"}`}
@@ -291,8 +298,13 @@ export function ScenariosManager({
                 >
                   <IconTrash className="h-[15px] w-[15px]" />
                 </button>
-                <IconChevron className="h-4 w-4 text-fg-faint transition-colors group-hover:text-signal" />
+                {!s.audit_rollout_id && <IconChevron className="h-4 w-4 text-fg-faint transition-colors group-hover:text-signal" />}
               </div>
+              {s.audit_rollout_id && <div className="col-span-full">
+                <FindingPanel rolloutId={s.audit_rollout_id} onReview={dismissed =>
+                  setRows(prev => prev.map(item => item.id !== s.id ? item :
+                    {...item, audit_dismissed: dismissed, enabled: false}))} />
+              </div>}
             </div>
             ),
           )

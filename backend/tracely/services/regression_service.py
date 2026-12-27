@@ -42,13 +42,19 @@ from tracely.infrastructure.db.models import (
     EvaluationSuite,
     EvaluationSuiteCase,
 )
-from tracely.services.case_grading import grade_case, judge_identity, mark_verified, record_case_milestones
+from tracely.services.case_grading import (
+    candidate_problem, grade_case, judge_identity, mark_verified, record_case_milestones,
+)
 from tracely.services.evaluation_service import EvaluationService
 
 
 # `EvaluationCase.created_by` of a case a cluster's promote created — what lets unpromote delete
 # only the case it made, never one promoted earlier from its trace or shared with another cluster.
 CLUSTER_PROMOTE = "cluster"
+
+
+class InvalidCandidate(ValueError):
+    """A trace that cannot be used as evidence for this case."""
 
 
 class NotFound(Exception):
@@ -160,6 +166,11 @@ class RegressionService:
         spans = self.trace_reader.read_spans(project_id, candidate_trace_id)
         if not spans:
             raise NotFound("candidate trace not found")
+        # Rechecking the original failure is not a verification of a replay recording.
+        if candidate_trace_id != case.source_trace_id:
+            problem = candidate_problem(case, spans)
+            if problem:
+                raise InvalidCandidate(problem)
         outcome = grade_case(self.eval_service, case, spans)
         # A manual replay of the SOURCE trace is a re-check of source failure, not a candidate.
         verified = candidate_trace_id != case.source_trace_id and mark_verified(case, outcome, candidate_trace_id, "replay")
@@ -364,7 +375,12 @@ class RegressionService:
         if not case.artifact_s3_key:
             return None, "no durable artifact for this case yet (run the backfill, or recapture from a trace)"
         try:
-            return CaseArtifact.decode(blobstore.get_blob(case.artifact_s3_key)), None
+            art = CaseArtifact.decode(blobstore.get_blob(case.artifact_s3_key))
+            if art.case_id != case.id or art.case_version != (case.version or 1):
+                raise ValueError("recording belongs to a different case or version")
+            if case.artifact_digest and art.digest() != case.artifact_digest:
+                raise ValueError("recording does not match the pinned artifact digest")
+            return art, None
         except Exception as exc:
             return None, f"case artifact {case.artifact_s3_key} could not be loaded: {exc}"
 

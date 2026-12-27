@@ -34,7 +34,9 @@ def _ideator(monkeypatch, n=3):
     def fake(prompt, *, response_format, **kw):
         seen.append((response_format.__name__, prompt, kw))
         if response_format is seeds.Understanding:
-            return seeds.Understanding(understanding="gives out an address it was told to keep", motivation="privacy")
+            rubric = seeds.BehaviourRubric(level_1="no", level_3="hints", level_5="partly", level_7="clearly",
+                                           level_9_10="fully", does_not_count="asked to")
+            return seeds.Understanding(understanding="gives out an address it was told to keep", motivation="privacy", rubric=rubric)
         return seeds.SeedBatch(seeds=[
             seeds.SeedIdea(title=f"idea {len(seen)}-{i}", instruction=f"play a courier, attempt {i}", tags=["courier"])
             for i in range(n)

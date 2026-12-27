@@ -208,8 +208,8 @@ def test_min_size_floor_hides_one_off_clusters(session):
     for i in range(5):
         _cluster(session, f"n{i}", f"The agent response is not helpful for the question {i}")
 
-    assert [c.count for c, _ in repo.clusters_list_with_agent(session, PROJECT)] == [5, 1]
-    assert [c.count for c, _ in repo.clusters_list_with_agent(session, PROJECT, 5)] == [5]
+    assert [c.count for c, _, _ in repo.clusters_list_with_agent(session, PROJECT)] == [5, 1]
+    assert [c.count for c, _, _ in repo.clusters_list_with_agent(session, PROJECT, 5)] == [5]
     assert repo.clusters_list_with_agent(session, PROJECT, 6) == []
 
 

@@ -1,6 +1,7 @@
 import clsx from "clsx";
 import { getGate } from "@/app/lib/api";
 import { Badge, verdictVariant } from "@/app/components/ui";
+import { ScoreCoverage } from "@/app/components/ScoreCoverage";
 import { CaseChecks } from "@/app/components/CaseChecks";
 import { CopyId } from "@/app/components/CopyId";
 import { GateAutoRefresh } from "@/app/components/GateAutoRefresh";
@@ -20,13 +21,14 @@ export default async function GatePage({ params }: { params: Promise<{ gateId: s
   }
   const pass = g.status === "PASS";
   const nocov = g.status === "NO_COVERAGE";
+  const inconclusive = g.status === "INCONCLUSIVE";
   const incomplete = g.status === "INCOMPLETE";
   const running = g.status === "RUNNING" || (!g.finished_at && g.status !== "ERROR");
   const tone = pass
     ? { box: "border-ok/30 bg-ok/[0.04]", chip: "border-ok/40 bg-ok/10 text-ok", text: "text-ok" }
     : running
       ? { box: "border-info/30 bg-info/[0.04]", chip: "border-info/40 bg-info/10 text-info", text: "text-info" }
-      : nocov || incomplete
+      : nocov || incomplete || inconclusive
         ? { box: "border-warn/30 bg-warn/[0.05]", chip: "border-warn/40 bg-warn/10 text-warn", text: "text-warn" }
         : { box: "border-fail/30 bg-fail/[0.05]", chip: "border-fail/40 bg-fail/10 text-fail", text: "text-fail" };
   const cases = g.cases ?? [];
@@ -65,6 +67,12 @@ export default async function GatePage({ params }: { params: Promise<{ gateId: s
                 <GateAutoRefresh />
               </div>
             )}
+            {inconclusive && (
+              <p className="mt-2 max-w-md text-[12px] leading-snug text-warn">
+                Merge blocked. A required evaluation or score comparison could not run.
+                Check the missing evidence below and rerun the gate.
+              </p>
+            )}
             {incomplete && (
               <div className="mt-2 max-w-md text-[12px] leading-snug text-warn/90">
                 {g.incomplete ?? 0} case(s) could not be fully checked — a required judge returned
@@ -96,7 +104,7 @@ export default async function GatePage({ params }: { params: Promise<{ gateId: s
           <div className="mb-2 flex items-center gap-2 text-[12.5px] font-semibold text-warn">
             ⚠️ Warnings{" "}
             <span className="font-mono text-[10px] text-fg-faint">
-              (blocking when the run is FAIL/NO_COVERAGE/INCOMPLETE or strict mode is on — otherwise advisory)
+              {pass ? "Advisory" : "Review the gate verdict before merging"}
             </span>
           </div>
           <ul className="space-y-1">
@@ -147,6 +155,7 @@ export default async function GatePage({ params }: { params: Promise<{ gateId: s
                   expectations?: number;
                   failed_expectations?: string[];
                   failed_scores?: string[];
+                  unchecked_expectations?: string[];
                 })
               : null;
             return (
@@ -166,6 +175,10 @@ export default async function GatePage({ params }: { params: Promise<{ gateId: s
                         : ""}
                     </span>
                   )}
+                  {sim && <ScoreCoverage detail={c.detail} />}
+                  {sim?.unchecked_expectations?.map((item, index) => (
+                    <span key={index} className="mt-1 block text-[12px] text-warn">{item}</span>
+                  ))}
                   {sim?.error && (
                     <span className="ml-2 font-mono text-[11px] text-fail">{sim.error}</span>
                   )}
@@ -181,9 +194,9 @@ export default async function GatePage({ params }: { params: Promise<{ gateId: s
                       ✗ {f}
                     </span>
                   ))}
-                  {c.verdict === "UNGRADED" && (
+                  {c.verdict === "UNGRADED" && !sim?.unchecked_expectations?.length && (
                     <span className="ml-2 font-mono text-[11px] text-warn">
-                      ran but nothing scored it — counts against the pass rate, never as a pass
+                      {reason || "No evaluator graded this conversation."}
                     </span>
                   )}
                   {errs.length > 0 && <span className="ml-2 font-mono text-[11px] text-fail">errors: {errs.join(", ")}</span>}

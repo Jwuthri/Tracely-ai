@@ -12,6 +12,8 @@ from tracely.api.auth import get_project_id
 from tracely.config import settings
 from tracely.infrastructure.db.session import get_session
 from tracely.otel import OtlpDecodeError, decode_request
+from tracely.otel.parser import has_live_spans
+from tracely.services.ingestion_diagnostics import record_rejection
 from tracely.services.ingestion_service import ingest_otlp
 from tracely.services.quota_service import quota_gate
 
@@ -60,6 +62,17 @@ async def otlp_traces(
     project_id: str = Depends(get_project_id),
     session: AsyncSession = Depends(get_session),
 ) -> Response:
+    try:
+        return await _accept(request, project_id, session)
+    except HTTPException as exc:
+        await record_rejection(project_id, exc.status_code)
+        raise
+    except Exception:
+        await record_rejection(project_id, 500)
+        raise
+
+
+async def _accept(request: Request, project_id: str, session: AsyncSession) -> Response:
     # Hosted-cloud quota (no-op unless BILLING_ENABLED): over the plan's monthly cap → 429 with
     # Retry-After, before we even read the body. Fail-open on any infra error — a quota is a
     # product limit, not a security boundary, and an outage must not drop customer traces.
@@ -80,10 +93,12 @@ async def otlp_traces(
     # A 200 tells the exporter the batch is safe and it never resends it, so only acknowledge a
     # body the worker will be able to decode. Malformed input is the client's to fix: 400.
     try:
-        await run_in_threadpool(decode_request, raw, content_type)
+        live = await run_in_threadpool(lambda: has_live_spans(decode_request(raw, content_type)))
     except OtlpDecodeError as e:
         raise HTTPException(status_code=400, detail=f"not a valid OTLP trace export: {e}") from None
     # ingest_otlp does sync S3 put + Celery enqueue -> offload from the event loop
-    await run_in_threadpool(ingest_otlp, project_id, content_type, raw)
-    # OTLP success = 200 with an (empty) ExportTraceServiceResponse
+    await run_in_threadpool(ingest_otlp, project_id, content_type, raw, live)
+    # An empty ExportTraceServiceResponse uses the same encoding as the request.
+    if "json" in content_type.lower():
+        return Response(status_code=200, media_type="application/json", content=b"{}")
     return Response(status_code=200, media_type="application/x-protobuf", content=b"")

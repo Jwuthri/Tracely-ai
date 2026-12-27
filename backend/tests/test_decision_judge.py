@@ -548,7 +548,7 @@ def test_over_budget_without_fallback_is_a_visible_neutral_skip(monkeypatch):
     fake = _install(monkeypatch, _Decisions(_ok({"type": "noul", "noul": 1})))
     [r] = _judge().run(_ctx(_huge()), dict(ADVANCED_NOUL))
     assert fake.requests == []  # never spent a call the provider would reject
-    assert (r.verdict, r.data_type, r.string_value) == ("", "TEXT", "Skipped — input too long")
+    assert (r.verdict, r.data_type, r.string_value) == ("SKIP", "TEXT", "Skipped — input too long")
     assert "32k" in r.comment and JEV in r.comment and "fallback" in r.comment
 
 

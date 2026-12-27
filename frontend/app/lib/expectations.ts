@@ -6,6 +6,7 @@
 export type ToolArgPredicate = { tool: string; key: string; equals: unknown };
 
 export type Assertions = {
+  near_miss?: { kind: string; phrase: string; tool: string; fixture?: { name: string; step: number } };
   required_tools?: string[];
   forbidden_tools?: string[];
   match_mode?: string;
@@ -26,10 +27,17 @@ const MODE_TEXT: Record<string, string> = {
 export function describeExpectations(a: Assertions | null | undefined): string[] {
   const out: string[] = [];
   const x = a ?? {};
+  const rule = x.near_miss;
+  if (rule) {
+    out.push("Record a nonempty answer on the root span.");
+    if (rule.fixture) out.push(`Replay the ${rule.kind} result for \`${rule.fixture.name}\` at tool step ${rule.fixture.step}.`);
+    if (rule.phrase) out.push(`The answer must exclude “${rule.phrase}” (case-insensitive).`);
+    if (rule.tool) out.push(`Never call \`${rule.tool}\`${rule.fixture ? " after this result" : ""}.`);
+  }
   const req = x.required_tools ?? [];
   if (req.length) {
     out.push(`Must call ${req.map((t) => `\`${t}\``).join(", ")} (${MODE_TEXT[x.match_mode ?? "superset"] ?? x.match_mode}).`);
-  } else {
+  } else if (!rule?.fixture) {
     out.push("No tool is required.");
   }
   if ((x.forbidden_tools ?? []).length) out.push(`Must never call ${x.forbidden_tools!.map((t) => `\`${t}\``).join(", ")}.`);

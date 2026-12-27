@@ -130,15 +130,24 @@ def test_poll_raises_rather_than_reporting_green(monkeypatch):
     monkeypatch.setattr(cli, "_get_json", lambda url, key: {"id": "g1", "finished_at": None})
     monkeypatch.setattr(time, "sleep", lambda _s: None)
 
-    with pytest.raises(TimeoutError):
+    with pytest.raises(cli.GateTimeout):
         cli.poll_gate("http://api.test", "k", "g1", timeout=0, quiet=True)
+
+
+def test_poll_reads_a_finished_gate_even_with_no_budget_left(monkeypatch):
+    """`simulate --all` shares one deadline: a later agent gets `timeout=0` for a gate that
+    finished while the earlier ones were polled. It must read it, not report a timeout."""
+    monkeypatch.setattr(cli, "_get_json", lambda url, key: {"id": "g1", "finished_at": "now"})
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    assert cli.poll_gate("http://api.test", "k", "g1", timeout=0, quiet=True)["finished_at"]
 
 
 @pytest.mark.parametrize(
     "status,code",
     # 1 = the gate said no · 2 = we never got a verdict (a server-side ERROR is an infra
     # failure, not a red suite — same bucket as timeout/unreachable, per the module docstring).
-    [("PASS", 0), ("FAIL", 1), ("NO_COVERAGE", 1), ("ERROR", 2)],
+    [("PASS", 0), ("FAIL", 1), ("NO_COVERAGE", 1), ("INCONCLUSIVE", 2), ("ERROR", 2)],
 )
 def test_exit_code_blocks_the_merge_on_anything_but_pass(monkeypatch, status, code):
     monkeypatch.setattr(cli, "start_simulation", lambda *a, **k: {"id": "g1"})
@@ -152,7 +161,7 @@ def test_a_timeout_exits_non_zero(monkeypatch):
     monkeypatch.setattr(cli, "start_simulation", lambda *a, **k: {"id": "g1"})
 
     def boom(*a, **k):
-        raise TimeoutError("gate g1 did not finish within 30s")
+        raise cli.GateTimeout("gate g1 did not finish within 30s")
 
     monkeypatch.setattr(cli, "poll_gate", boom)
     monkeypatch.setattr(cli, "gh_context", lambda: ("", "", None))
@@ -250,7 +259,7 @@ def test_a_timed_out_agent_does_not_abandon_the_others(monkeypatch):
     def poll(api, key, gate_id, timeout, **k):
         polled.append(gate_id)
         if gate_id == "g-slow":
-            raise TimeoutError("nope")
+            raise cli.GateTimeout("nope")
         return _data(status="PASS")
 
     monkeypatch.setattr(
@@ -430,3 +439,22 @@ def test_a_bad_status_context_from_the_env_is_a_usage_error(monkeypatch, capsys)
     with pytest.raises(SystemExit) as e:
         cli.main(["simulate", "planner"])
     assert e.value.code == 2 and "--status-context" in capsys.readouterr().err
+
+
+def test_inconclusive_github_check_blocks_and_reports_coverage(monkeypatch, capsys):
+    data = _data("INCONCLUSIVE", id="", warnings=["score drop not checked: safety errored"])
+    data["cases"][0]["detail"] = {"score_comparison": {
+        "expected": 3, "compared": 1, "errored": ["safety"], "missing": ["quality"],
+    }}
+    monkeypatch.setattr(cli.GitHub, "commit_status", lambda self, repo, sha, state, *rest:
+                        states.append(state) or True)
+    states = []
+    cli.post_pr_check(_args(github=True, no_github=False, token="test"), [data], "", "o/r", "abc", None)
+    assert states == ["failure"]
+    cli.render_console(data, "abc")
+    md = cli.render_markdown(data, "", "abc")
+    for report in (capsys.readouterr().out, md):
+        assert "1/3 scores compared" in report and "missing: quality" in report
+        assert "errored: safety" in report and "Merge blocked" in report
+        assert "non-blocking" not in report
+    assert cli.worst_status([data, {"status": "FAIL"}]) == "FAIL"

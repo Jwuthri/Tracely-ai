@@ -60,9 +60,10 @@ class ToolConsistencyEvaluator(Evaluator):
     Tools may be dispatched in user code without a TOOL span (e.g. a plain run_tool() loop with
     no tracely.tool() context manager). When that happens the model's next turn carries the
     tool result as a `{role:'tool', tool_call_id, content}` message in its input, and the
-    previous assistant message has `tool_calls[].id` ↔ `tool_calls[].function.name`. We walk
-    GENERATION inputs/outputs and resolve names via that map so we don't FAIL when the loop ran
-    fine but just wasn't span-wrapped.
+    previous assistant message has `tool_calls[].id` ↔ `tool_calls[].function.name`. Anthropic
+    carries the same pair as content blocks: `tool_result.tool_use_id` ↔ `tool_use.id`/`name`. We
+    walk GENERATION inputs/outputs and resolve names via that map so we don't FAIL when the loop
+    ran fine but just wasn't span-wrapped.
     """
 
     kind: ClassVar[str] = "structural"
@@ -88,8 +89,8 @@ class ToolConsistencyEvaluator(Evaluator):
     @staticmethod
     def _executed_via_generation_messages(spans: list[dict]) -> set[str]:
         """Resolve tools that ran without a TOOL span by walking the `{role:'tool'}` messages
-        in GENERATION span inputs/outputs and matching `tool_call_id` ↔ the previous assistant
-        message's `tool_calls[].id`/`function.name`."""
+        (or Anthropic `tool_result` blocks) in GENERATION span inputs/outputs and matching
+        `tool_call_id` ↔ the previous assistant message's `tool_calls[].id`/`function.name`."""
         executed: set[str] = set()
         call_id_to_name: dict[str, str] = {}
         tool_msg_ids: set[str] = set()
@@ -106,6 +107,18 @@ class ToolConsistencyEvaluator(Evaluator):
                 for m in parsed:
                     if not isinstance(m, dict):
                         continue
+                    content = m.get("content")
+                    for block in content if isinstance(content, list) else []:
+                        if not isinstance(block, dict):
+                            continue
+                        if block.get("type") == "tool_result" and block.get("tool_use_id"):
+                            tool_msg_ids.add(str(block["tool_use_id"]))
+                        elif (
+                            block.get("type") == "tool_use"
+                            and block.get("id")
+                            and block.get("name")
+                        ):
+                            call_id_to_name[str(block["id"])] = str(block["name"])
                     role = str(m.get("role") or "").lower()
                     if role == "tool":
                         cid = m.get("tool_call_id") or m.get("id")

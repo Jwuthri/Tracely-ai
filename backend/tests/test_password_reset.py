@@ -70,6 +70,52 @@ async def test_forgot_password_never_returns_the_token(client):
     assert "token" not in str(body).lower().replace("reset link", "")
 
 
+async def test_forgot_password_does_no_account_work_before_answering(client, sessionmaker, monkeypatch):
+    """Same answer in the same time: a known address used to wait for the grant insert and the
+    mail call while an unknown one returned at once. All of that now runs after the response."""
+    from fastapi import BackgroundTasks
+
+    from tracely.api.dto.auth import ForgotPasswordIn
+    from tracely.api.routers import auth as auth_router
+
+    await _register(client)
+    looked_up: list[str] = []
+    real = password_reset.create_reset
+
+    async def spy(session, email):
+        looked_up.append(email)
+        return await real(session, email)
+
+    monkeypatch.setattr(password_reset, "create_reset", spy)
+    for email in ("owner@x.test", "nobody@x.test"):
+        background = BackgroundTasks()
+        out = await auth_router.forgot_password(
+            ForgotPasswordIn(email=email), background, sessions=sessionmaker
+        )
+        assert out["ok"] is True
+        assert looked_up == []  # nothing about the account has happened yet
+        assert len(background.tasks) == 1
+        await background()
+        assert looked_up == [email]
+        looked_up.clear()
+
+
+async def test_a_known_address_still_gets_its_mail(client, monkeypatch):
+    from tracely.infrastructure import mailer
+
+    await _register(client)
+    sent: list[str] = []
+
+    async def fake_send(*, to, raw_token):
+        sent.append(to)
+
+    monkeypatch.setattr(mailer, "email_enabled", lambda: True)
+    monkeypatch.setattr(mailer, "send_password_reset_email", fake_send)
+    await client.post("/auth/forgot-password", json={"email": "owner@x.test"})
+    await client.post("/auth/forgot-password", json={"email": "nobody@x.test"})
+    assert sent == ["owner@x.test"]
+
+
 async def test_no_grant_is_created_for_an_unknown_email(client, session):
     await _register(client)
     await client.post("/auth/forgot-password", json={"email": "nobody@x.test"})

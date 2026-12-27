@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import get_project_id, require_user
+from tracely.api.routers import incidents
 from tracely.domain.alerting import (
     BASE_INPUTS,
     catalog_for_trigger,
@@ -31,6 +32,7 @@ from tracely.domain.alerting import (
     flow_layout_error,
     linear_flow_layout,
 )
+from tracely.domain.monitoring.agent_health import AGENT_TRIGGERS, condition_error
 from tracely.domain.monitoring.conditions import EVENT_TYPES, POLLED_TYPES, is_event_condition
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
@@ -41,8 +43,9 @@ from tracely.services.alert_flow_service import STEP_TYPES, run_flow
 from tracely.services.monitoring_service import MonitoringService
 
 router = APIRouter(prefix="/api")
+router.include_router(incidents.router)
 
-VALID_CONDITION_TYPES = POLLED_TYPES | EVENT_TYPES
+VALID_CONDITION_TYPES = POLLED_TYPES | EVENT_TYPES | set(AGENT_TRIGGERS)
 VALID_CHANNEL_TYPES = {"slack", "webhook", "email"}
 _MAX_STEPS = 20
 
@@ -85,6 +88,7 @@ def _monitor_dict(m: Monitor) -> dict[str, Any]:
         "last_evaluated_at": m.last_evaluated_at.isoformat() if m.last_evaluated_at else None,
         "last_fired_at": m.last_fired_at.isoformat() if m.last_fired_at else None,
         "last_fired_summary": m.last_fired_summary,
+        "incident_open": bool(m.incident),
         "created_at": m.created_at.isoformat() if m.created_at else None,
     }
 
@@ -106,11 +110,15 @@ def _execution_dict(ex: MonitorExecution) -> dict[str, Any]:
 
 def _validate_condition(cond: dict) -> None:
     cond_type = (cond or {}).get("type")
-    if cond_type not in VALID_CONDITION_TYPES:
+    if not isinstance(cond_type, str) or cond_type not in VALID_CONDITION_TYPES:
         raise HTTPException(
             status_code=400,
             detail=f"condition.type must be one of {sorted(VALID_CONDITION_TYPES)}",
         )
+    if cond_type in AGENT_TRIGGERS:
+        if error := condition_error(cond):
+            raise HTTPException(status_code=400, detail=error)
+        return
     if cond_type in EVENT_TYPES:
         # Event conditions carry only optional filters (`env`, `score_name`, `contains`) — no
         # filters at all is the valid, common case: "every failing gate in this workspace".
@@ -141,6 +149,15 @@ def _validate_condition(cond: dict) -> None:
             raise HTTPException(
                 status_code=400, detail=f"condition.{field} must be a whole number"
             ) from None
+
+
+def _validate_scope(session, project_id: str, condition: dict, target: str) -> None:
+    if condition.get("type") == "budget_warning" and (target or set(condition) != {"type"}):
+        raise HTTPException(400, "Budget alerts apply to the whole workspace.")
+    if condition.get("type") not in AGENT_TRIGGERS:
+        return
+    if not target or not repo.monitor_agent(session, project_id, target.strip()):
+        raise HTTPException(status_code=400, detail="Choose one agent from this workspace.")
 
 
 def _check_url(url: str, field: str) -> None:
@@ -258,6 +275,7 @@ async def create_monitor(body: MonitorCreate, project_id: str = Depends(get_proj
 
     def work():
         with SyncSessionLocal() as s:
+            _validate_scope(s, project_id, body.condition, body.target_agent)
             m = repo.monitor_create(
                 s, project_id,
                 name=body.name, description=body.description, target_agent=body.target_agent,
@@ -383,6 +401,16 @@ async def update_monitor(
 
     def work():
         with SyncSessionLocal() as s:
+            current = repo.monitor_get(s, project_id, monitor_id)
+            if current is None:
+                return None
+            if "condition" in patch or "target_agent" in patch or patch.get("enabled"):
+                if "target_agent" in patch:
+                    patch["target_agent"] = (patch["target_agent"] or "").strip()
+                _validate_scope(
+                    s, project_id, patch.get("condition", current.condition),
+                    patch.get("target_agent", current.target_agent),
+                )
             m = repo.monitor_update(s, project_id, monitor_id, patch)
             if m is None:
                 return None
@@ -471,6 +499,14 @@ async def test_monitor(
                 event = alert_events.metric_event(
                     m, Verdict(False, m.last_fired_summary or "test run", None, 0)
                 )
+                if trigger in AGENT_TRIGGERS:
+                    from urllib.parse import urlencode
+
+                    agent = repo.monitor_agent(s, project_id, m.target_agent)
+                    if agent:
+                        event["path"] = "/traces?" + urlencode({"agent": agent.id})
+                    event["state"] = "test"
+                    event["summary"] = f"Test · {m.target_agent} · {event['summary']}"
             from datetime import datetime, timezone
 
             from tracely.services.monitoring_service import _alert_group

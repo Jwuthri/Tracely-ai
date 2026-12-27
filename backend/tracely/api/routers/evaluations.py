@@ -178,8 +178,20 @@ async def evaluation_prompt(
     trace_id = introspection.stable_trace_id(project_id, introspection.EVAL, subject, level)
     spans = await async_reader.trace_spans(project_id, trace_id)
     calls = [s for s in spans if s["step_name"] == name and s["type"] == "GENERATION"]
+    # Only one generation carries a shared Jev receipt. Sibling columns retain
+    # their own question and answer in the evaluator span for this popover.
+    for span in spans:
+        if span["step_name"] != name or span["type"] != "CHAIN":
+            continue
+        spec = introspection.json_value(span["input"])
+        if isinstance(spec, dict) and isinstance(spec.get("shared_decisions"), list):
+            for view in spec["shared_decisions"]:
+                if isinstance(view, dict) and all(
+                    isinstance(view.get(k), str) for k in ("name", "model", "input", "output")
+                ):
+                    calls.append({**view, "model_id": view["model"]})
     if step:
-        calls = [s for s in calls if s["name"] == step] or calls
+        calls = [s for s in calls if s["name"] == step or s["name"].startswith(step + " · Jev: ")] or calls
     return {
         "trace_id": trace_id,
         "steps": [

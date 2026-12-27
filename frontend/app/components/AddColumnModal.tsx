@@ -36,6 +36,8 @@ import {
 } from "./DecisionQuestionEditor";
 import { OutputSchemaBuilder } from "./OutputSchemaBuilder";
 import { RunIfEditor, runIfProblem } from "./RunIfEditor";
+import { EvaluatorVersions } from "./EvaluatorVersions";
+import { EvaluatorPlayground } from "./EvaluatorPlayground";
 import { PromptPreview } from "./PromptPreview";
 
 // ── Add Evaluation Column ───────────────────────────────────────────────────────
@@ -440,33 +442,46 @@ export function AddColumnModal({
     }
   }
 
+  function draftConfig() {
+    return configFromForm(
+      // basic decision columns read the item itself; a rubric typed before switching models
+      // would only be dead weight (or, with @VARIABLEs, silently turn the column advanced)
+      isDecisionOutput(form.outputType) && promptMode === "basic" ? { ...form, prompt: "" } : form,
+      editing?.config ?? form.sourceConfig,
+    );
+  }
+
+  function draftProblem() {
+    const decisionCol = form.kind === "llm_judge" && isDecisionOutput(form.outputType);
+    if (decisionCol) {
+      if (promptMode === "advanced" && !form.prompt.trim()) {
+        return "Write the state template, or switch to Basic to send the item as-is.";
+      }
+      const problem = decisionProblem(form.outputType as Parameters<typeof decisionProblem>[0], form.decision, form.threshold);
+      if (problem) {
+        return problem;
+      }
+    } else if (form.kind === "llm_judge" && !form.prompt.trim()) {
+      return "Evaluation prompt is required.";
+    }
+    const condProblem = runIfProblem(form.runIf);
+    if (form.kind === "llm_judge" && condProblem) {
+      return condProblem;
+    }
+    if (form.kind === "llm_judge" && S_LEVELS.has(form.level) && form.spanTypes.length === 0) {
+      return "Select at least one step type to grade.";
+    }
+    return "";
+  }
+
   function submitConfig() {
     if (!form.name.trim()) {
       setError("Name is required.");
       return;
     }
-    const decisionCol = form.kind === "llm_judge" && isDecisionOutput(form.outputType);
-    if (decisionCol) {
-      if (promptMode === "advanced" && !form.prompt.trim()) {
-        setError("Write the state template, or switch to Basic to send the item as-is.");
-        return;
-      }
-      const problem = decisionProblem(form.outputType as Parameters<typeof decisionProblem>[0], form.decision, form.threshold);
-      if (problem) {
-        setError(problem);
-        return;
-      }
-    } else if (form.kind === "llm_judge" && !form.prompt.trim()) {
-      setError("Evaluation prompt is required.");
-      return;
-    }
-    const condProblem = runIfProblem(form.runIf);
-    if (form.kind === "llm_judge" && condProblem) {
-      setError(condProblem);
-      return;
-    }
-    if (form.kind === "llm_judge" && S_LEVELS.has(form.level) && form.spanTypes.length === 0) {
-      setError("Select at least one step type to grade.");
+    const problem = draftProblem();
+    if (problem) {
+      setError(problem);
       return;
     }
     setError("");
@@ -490,14 +505,10 @@ export function AddColumnModal({
     setBusy(true);
     setError("");
     try {
-      const config = configFromForm(
-        // basic decision columns read the item itself; a rubric typed before switching models
-        // would only be dead weight (or, with @VARIABLEs, silently turn the column advanced)
-        isDecisionOutput(form.outputType) && promptMode === "basic" ? { ...form, prompt: "" } : form,
-        editing?.config ?? form.sourceConfig,
-      );
+      const config = draftConfig();
       const saved = editing
         ? await updateEvaluator(editing.id, {
+            expected_revision: editing.revision,
             name: form.name.trim(),
             description: form.description.trim(),
             level: form.level,
@@ -563,6 +574,24 @@ export function AddColumnModal({
       return { ...f, model: id };
     });
   }
+
+  const playground = (
+    <details className="rounded-lg border border-line px-3 py-2.5 text-[12px]">
+      <summary className="cursor-pointer font-medium text-signal">Playground · Test on recent traces</summary>
+      <EvaluatorPlayground
+        key={JSON.stringify([editing?.id, form, promptMode])}
+        evaluatorId={editing?.id} kind={form.kind} level={form.level}
+        draft={() => {
+          const problem = draftProblem();
+          if (problem) throw new Error(problem);
+          if (form.outputType === "json" && !schemaPropertyCount(form.outputSchema)) {
+            throw new Error("Define an output field to test this JSON draft.");
+          }
+          return draftConfig();
+        }}
+      />
+    </details>
+  );
 
   // Breadcrumb: for the "library" path show type→library→config; for direct skip just show the relevant steps.
   const visibleSteps: Step[] = editing
@@ -1208,6 +1237,10 @@ export function AddColumnModal({
                 Run automatically on new traces
               </label>
 
+              {editing?.revision && <EvaluatorVersions key={editing.id} evaluator={editing}
+                onRestored={saved => { onSaved(saved); onClose(); }} />}
+              {(isStructural || form.outputType !== "json") && playground}
+
               {error && <p className="text-[12px] text-fail">{error}</p>}
 
               <div className="sticky bottom-0 z-10 -mx-5 -mb-5 mt-1 flex items-center justify-between border-t border-line bg-ink-900/95 px-5 py-3 backdrop-blur-sm">
@@ -1237,6 +1270,8 @@ export function AddColumnModal({
                 schema={form.outputSchema}
                 onChange={(schema) => setForm((f) => ({ ...f, outputSchema: schema }))}
               />
+
+              {playground}
 
               {error && <p className="text-[12px] text-fail">{error}</p>}
 

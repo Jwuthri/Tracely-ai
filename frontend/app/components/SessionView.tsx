@@ -111,7 +111,7 @@ export function SessionView({
             )}
             {/* State/Agents open drawers; the density toggle is a different kind of thing —
                 identical chrome made all three read as one undifferentiated row. */}
-            <span className="mx-0.5 h-4 w-px bg-line" />
+            <span className="mx-0.5 hidden h-4 w-px bg-line min-[1485px]:block" />
             <WideToggle wide={wide} onToggle={() => setWide(!wide)} />
           </>
         )}

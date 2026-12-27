@@ -293,3 +293,40 @@ def test_hard_gate_keeps_workspace_keys_working(monkeypatch):
     with provider.use_project_key("proj-1"):
         assert provider.effective_openrouter_key() == "sk-or-customer-key"
         assert provider.llm_enabled() is True
+
+
+# --- A dead key is refused at save time ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("status, rejected", [(401, True), (200, False), (429, False), (503, False)])
+def test_only_a_401_rejects_a_key(monkeypatch, status, rejected):
+    import httpx
+
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: httpx.Response(status))
+    assert provider.openrouter_key_rejected("sk-or-x") is rejected
+
+
+def test_an_unreachable_openrouter_never_blocks_saving(monkeypatch):
+    import httpx
+
+    def _down(*a, **k):
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(httpx, "get", _down)
+    assert provider.openrouter_key_rejected("sk-or-x") is False
+
+
+def test_saving_a_dead_key_is_a_400_and_stores_nothing(monkeypatch):
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from tracely.api.routers import admin
+
+    monkeypatch.setattr(provider, "openrouter_key_rejected", lambda key: True)
+    monkeypatch.setattr(
+        repo_module, "project_set_openrouter_key", lambda *a: pytest.fail("a rejected key was stored")
+    )
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(admin.set_llm_key(admin.OpenRouterKeyIn(api_key="sk-or-dead"), project_id="p"))
+    assert exc.value.status_code == 400

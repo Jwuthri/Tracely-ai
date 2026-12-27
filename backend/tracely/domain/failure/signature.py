@@ -1,22 +1,15 @@
-"""Cheap structural failure signature — the ingest-time clustering key.
-
-Drain3-flavored: failed-evaluator set + masked failure text (ids/numbers/quoted strings
-redacted) → sha256 → stable cluster_key. Two failures with the same masked signature group
-into the same `FailureCluster`. The semantic embedding pass (`services.failure_intel_service`)
-replaces these later, but the cheap signature is what the worker computes on every failing
-trace so the cluster appears immediately.
-
-Exact hashing alone splits LLM-judge prose into one cluster per trace ("the response is not
-helpful" vs "the answer is not a helpful reply"). So the key is only the FIRST lookup: the
-clusterer falls back to a token-overlap match (`matches` below). Near-identical text always
-merges — the failed-evaluator set only separates clusters whose text is genuinely different.
-"""
+"""Deterministic mechanism, path and evaluator features for online issue assignment."""
 
 from __future__ import annotations
 
 import hashlib
+import json
 import re
+from collections import Counter
 from dataclasses import dataclass
+from math import sqrt
+
+from tracely.domain.traces.spans import failure_facts
 
 _MASK_PATTERNS = [
     (re.compile(r"\b[0-9a-f]{8,}\b", re.I), "<id>"),  # hex/uuids
@@ -107,38 +100,100 @@ class FailureSignature:
     label: str
     taxonomy: str
 
-    def matches(self, other_signature: str, threshold: float) -> bool:
-        """True if an existing cluster's signature describes the same failure.
+    def score(self, other_signature: str) -> float:
+        """Conflicting mechanisms veto even a perfect lexical match."""
+        mine, path, words = features(self.signature)
+        theirs, other_path, other_words = features(other_signature)
+        if mine != theirs:
+            return 0.0
+        lexical = similarity(words, other_words)
+        a, b = eval_names(self.signature), eval_names(other_signature)
+        if lexical < _TEXT_MATCH_OVERRIDE and a and b and a.isdisjoint(b):
+            return 0.0
+        if not lexical and mine and not (words or other_words):
+            lexical = 1.0
+        if path and other_path and set(path).isdisjoint(other_path):
+            return 0.0
+        if path or other_path:
+            # Penalize different call order, even when the set of tools is identical.
+            def edges(p):
+                return frozenset(zip(("", *p), p))
 
-        Near-identical failure text (>= _TEXT_MATCH_OVERRIDE) is the same issue regardless of
-        which evaluators tripped — the evaluator set flaps (advisory judges, sampling, per-mode
-        eval passes) while the underlying error text does not, and gating on set equality is
-        exactly what duplicated clusters in production. Below the override, disjoint evaluator
-        sets keep different failure modes apart; overlapping (or absent) sets fall through to
-        the ordinary similarity threshold."""
-        sim = similarity(tokens(text_part(self.signature)), tokens(text_part(other_signature)))
-        if sim >= _TEXT_MATCH_OVERRIDE:
-            return True
-        mine, theirs = eval_names(self.signature), eval_names(other_signature)
-        if mine and theirs and mine.isdisjoint(theirs):
-            return False
-        return sim >= threshold
+            return lexical * (0.75 + 0.25 * similarity(edges(path), edges(other_path)))
+        return lexical
+
+    def matches(self, other_signature: str, threshold: float) -> bool:
+        score = self.score(other_signature)
+        return score > 0 and score >= threshold
 
     @classmethod
     def compute(cls, eval_failures, spans: list[dict]) -> "FailureSignature":
-        """Build a signature from the eval failures and the trace's spans.
-
-        `eval_failures` is a list of objects with `.name` and `.comment` (EvalResult-shaped).
-        """
         failed = sorted({f.name for f in eval_failures})
-        comments = {mask(f.comment) for f in eval_failures if f.comment}
-        for s in spans:
-            if s.get("level") == "ERROR" and s.get("status_message"):
-                comments.add(mask(s["status_message"]))
-        comment_list = sorted(c for c in comments if c)
-
-        sig = " || ".join(failed) + " ## " + " || ".join(comment_list)
-        label = (comment_list[0] if comment_list else (failed[0] if failed else "failure"))[:200]
+        errors = [s for s in spans if s.get("level") == "ERROR"]
+        messages = [s["status_message"] for s in errors if s.get("status_message")]
+        comments = [f.comment for f in eval_failures if f.comment]
+        raw = " ".join(messages or comments)
+        anchors = set()
+        for code in re.findall(
+            r"\b(?:https?(?:/[\d.]+)?|status(?:[_ ]?code)?|returned)\s*[:=]?\s*([45]\d{2})\b", raw, re.I
+        ):
+            anchors.add("HTTP " + code)
+        # HTTP clients often emit only the status and reason phrase.
+        for code in re.findall(
+            r"\b([45]\d{2})\s+(?:unauthorized|forbidden|not found|bad request|conflict|too many requests|internal server error|bad gateway|service unavailable|gateway timeout)\b",
+            raw,
+            re.I,
+        ):
+            anchors.add("HTTP " + code)
+        for exc in re.findall(r"\b[A-Z]\w*(?:Error|Exception)\b", raw):
+            anchors.add(exc)
+        for tool in re.findall(r"""\btool(?: call)?\s+['"\x60]([\w.:-]+)['"\x60]""", raw, re.I):
+            anchors.add("tool " + mask(tool)[:80])
+        path = [mask(s["name"])[:80] for s in spans if s.get("type") == "TOOL" and s.get("name")]
+        for span in errors:
+            if span.get("name") and span.get("type") in (None, "TOOL"):
+                anchors.add("tool " + mask(span["name"])[:80])
+        if spans:
+            anchors.update("missing " + mask(t)[:80] for t in failure_facts(spans).missing_tools)
+        if not anchors and path and (errors or "tracely.tool.success" in failed):
+            anchors.add("tool " + path[-1])
+        # A real exception is stronger evidence than accompanying judge prose.
+        reasons = sorted({mask(m) for m in messages or comments if m.strip()})
+        prefix = ""
+        if anchors or path:
+            prefix = json.dumps([sorted(anchors), path[-8:]], separators=(",", ":")) + " :: "
+        sig = " || ".join(failed) + " ## " + prefix + " || ".join(reasons)
+        label = reasons[0] if reasons else (failed[0] if failed else "failure")
+        if anchors:
+            label = " · ".join(sorted(anchors)) + " — " + label
         taxonomy = next((_TAXONOMY[n] for n in failed if n in _TAXONOMY), "execution: error")
-        key = hashlib.sha256(sig.encode()).hexdigest()[:16]
-        return cls(signature=sig, key=key, label=label, taxonomy=taxonomy)
+        return cls(sig, hashlib.sha256(sig.encode()).hexdigest()[:16], label[:200], taxonomy)
+
+
+def features(signature: str):
+    text = text_part(signature)
+    prefix, sep, reason = text.partition(" :: ")
+    if sep and prefix.startswith("[["):
+        try:
+            anchors, path = json.loads(prefix)
+            if (
+                isinstance(anchors, list)
+                and isinstance(path, list)
+                and all(isinstance(v, str) for v in anchors + path)
+            ):
+                return anchors, path, tokens(reason)
+        except (TypeError, ValueError):
+            pass
+    return [], [], tokens(text)
+
+
+def medoid(samples: dict[str, str]) -> str:
+    """Exact cosine medoid of binary term vectors in linear time via the vector sum."""
+    terms = {tid: tokens(mask(text)) for tid, text in samples.items()}
+    total = Counter()
+    for words in terms.values():
+        for w in words:
+            total[w] += 1 / sqrt(len(words))
+    return min(
+        terms, key=lambda t: (-sum(total[w] for w in sorted(terms[t])) / sqrt(len(terms[t]) or 1), t)
+    )

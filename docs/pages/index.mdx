@@ -1,76 +1,62 @@
 ---
-description: "Instrument your AI agents with the Tracely Python SDK — OpenTelemetry-native tracing that emits gen_ai.* and OpenInference attributes over OTLP."
+title: Introduction
+description: "Trace your AI agents, grade every run, and turn production failures into tests that gate a pull request."
 ---
 
-import { Callout } from "nextra/components";
+import Link from "next/link";
+import { Cards } from "../components/Cards";
 
-# Tracely SDK
+<div className="hero">
+  <h1>Your agent's failures, turned into tests.</h1>
+  <p>Tracely records what your agents do in production, grades every run, and groups what went wrong. Freeze a failure into a regression case and the same mistake can't ship twice.</p>
+  <div className="hero-actions">
+    <Link href="/quickstart">Send your first trace</Link>
+    <a href="/tour/index.html">Watch the walkthroughs</a>
+  </div>
+</div>
 
-**Instrument your AI agents and ship their traces to Tracely over OTLP.** `tracely-ai` is a thin
-wrapper over the OpenTelemetry SDK: you describe an agent run with a handful of context managers, and
-it emits standard `gen_ai.*` / OpenInference attributes **plus** Tracely's first-class `tracely.*`
-hints — so the backend can light up agent-native features (conversations, evaluators, failure
-clusters, regression gates) instead of treating everything as opaque spans.
+```python filename="agent.py"
+import tracely_sdk as tracely
+from openai import OpenAI
 
-<Callout type="info">
-  **The recorded run _is_ the test.** You never hand-author a dataset of questions and ideal
-  answers — production already handed you the perfect failing example. The same SDK that records a
-  run in production *replays* it deterministically in CI ([Hermetic replay](/replay)).
-</Callout>
+tracely.init(endpoint="http://localhost:8000", api_key="tracely_dev_key")
+client = OpenAI()
 
-It's two things in one small package:
-
-1. an **instrumentation SDK** — `tracely.agent(...)`, `tracely.llm(...)`, `tracely.tool(...)`, … (this guide), and
-2. the **`tracely` CLI** — `tracely simulate` / `gate` / `replay`, which turn an agent's behaviour into a pull-request check ([CI gate CLI](/cli)).
-
-## How it works
-
-You annotate spans; everything downstream is derived from them. The write path mirrors a proven
-design — **durable blob first, then async fan-in** — so an ingest spike never drops a trace:
-
-```
-your agent
-  │  tracely.agent("planner") · llm(...) · tool(...)        ← this SDK (OpenTelemetry spans)
-  ▼
-POST {endpoint}/v1/traces   (OTLP/HTTP, Bearer <ingest-key>)
-  │
-  ▼
-FastAPI  ─writes raw OTLP blob→  S3 / MinIO   (the source of truth)
-  │  enqueue
-  ▼
-Redis ──► Celery worker
-            • read the blob
-            • map OTLP span → event row  (gen_ai.* / openinference / tracely.*)
-            • resolve agent slug → registry id
-            • insert into ClickHouse `events`
-            • (debounced) run configured evaluators → `scores`
-  │
-  ▼
-ClickHouse (events + scores)  ─►  the Tracely UI: traces · clusters · cases · gates · trends
+with tracely.trace(agent="support-agent", conversation="conv-1"):
+    client.chat.completions.create(
+        model="gpt-5.4-mini",
+        messages=[{"role": "user", "content": "Where is my order?"}],
+    )
 ```
 
-The payoff of the `tracely.*` hints: agent / conversation / turn / step / observation-type / env
-become **first-class indexed columns** on each span — not read-time string parsing — which is what
-makes per-agent evaluation, conversation threading, and PR gating possible.
+Model, messages, tokens, cost, latency and tool calls are captured from the calls you already make.
 
-## Do you even need this SDK?
+![The Traces list in Tracely](/screenshots/traces-list.png)
 
-<Callout type="default">
-  Already on OpenTelemetry / OpenInference / a framework instrumentor (LangGraph, etc.)? You can skip
-  the instrumentation half — point your existing OTLP exporter at `POST {endpoint}/v1/traces` and set
-  the [`tracely.*` attributes](/api-reference#what-tracely-reads) yourself. This SDK is just the
-  ergonomic path. The **CLI**, though, is how you wire Tracely into CI.
-</Callout>
+## How a failure becomes a test
 
-## Next
+<ol className="loop">
+  <li style={{ "--tone": "var(--signal)" }}><a href="/product/traces">Trace</a>Every agent run arrives over OpenTelemetry, grouped into conversations.</li>
+  <li style={{ "--tone": "var(--fail)" }}><a href="/product/clusters">Detect</a>Evaluators grade each run. Failing runs are grouped by what went wrong.</li>
+  <li style={{ "--tone": "var(--warn)" }}><a href="/product/cases">Freeze</a>Promote a failing trace. Its recorded model and tool calls become a repeatable case.</li>
+  <li style={{ "--tone": "#34d399" }}><a href="/product/gates">Gate</a>CI replays the case against your new code and blocks the merge if it fails again.</li>
+</ol>
 
-- [**Quickstart**](/quickstart) — install, instrument an agent, see it in the UI.
-- [**Core concepts**](/concepts) — observation types, conversations, the trace tree.
-- [**Instrumenting an agent**](/instrumentation) — every helper, with examples.
-- [**API reference**](/api-reference) — the full surface.
-- [**Scenarios**](/scenarios) — multi-turn conversations and red-team runs against your endpoint.
-- [**Hermetic replay**](/replay) — record in prod, replay in CI.
-- [**CI gate CLI**](/cli) — `tracely simulate` / `gate` / `replay` + the GitHub Action.
-- [**MCP server**](/mcp) — point Claude Code or Cursor at your workspace: read traces, add evaluation columns.
-- [**Agent skill**](/skill) — `npx skills add …`: teach your coding agent to instrument, evaluate and gate for you.
-- [**Self-hosting**](/self-hosting) — one-click Railway, or docker compose on your own box.
+There is no dataset to write or maintain. Evaluations, clusters, cases and gates all come from the traces.
+
+## Where to start
+
+<Cards items={[
+  ["Send traces", "/automatic", "One line for OpenAI, Anthropic, Gemini, LangGraph, CrewAI and more."],
+  ["Grade every run", "/evaluations", "Free structural checks, plus LLM judges you write in plain language."],
+  ["Test conversations", "/scenarios", "Simulated users and attackers talk to your agent's own endpoint."],
+  ["Gate a pull request", "/cli#github-actions", "One GitHub Action posts a commit status and a comment."],
+  ["Use the app", "/product", "What each screen answers and how to work a failure through it."],
+  ["Connect a coding agent", "/mcp", "Let Claude Code or Cursor read traces and add evaluators."],
+]} />
+
+## Do you need the SDK?
+
+Not to send traces. If your agent already emits OpenTelemetry, OpenInference or OpenLLMetry spans, in any language, point its OTLP exporter at `{endpoint}/v1/traces` with your ingest key. [Any language, any framework](/automatic#any-language-any-framework) lists what Tracely recognises.
+
+The `tracely-ai` package is the short path in Python, and it includes the `tracely` command that runs the CI gate.

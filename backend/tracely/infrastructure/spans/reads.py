@@ -8,7 +8,7 @@ in `tracely.infrastructure.spans`). Two sources:
 
 The SQL twins every caller relies on, defined once each:
 
-- `_FAILING` / `_FAILING_THREADS` — the verdict policy: a FAIL on a NON-advisory evaluator,
+- `_FAILING` / `session_filters.GRADE` — the verdict policy: a FAIL on a NON-advisory evaluator,
   `name <> ALL(:adv)` (an empty array excludes nothing, exactly like ClickHouse `NOT IN []`).
   Mirror of `domain.evaluation.verdict`; change them together.
 - `_REAL` — `internal_kind = ''`: Tracely's own eval/sim recordings stay out of every list, count
@@ -21,9 +21,12 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
+from datetime import datetime
 
+from tracely.domain.traces.filters import TraceFilters
 from tracely.domain.traces.metadata import parse_thread_meta
 from tracely.domain.traces.spans import system_prompt
+from tracely.infrastructure.spans import session_filters
 from tracely.infrastructure.spans._pg import aquery, aquery_rows, like
 
 _ONLINE = "source = 'EVAL' AND evaluation_case_id = ''"
@@ -31,13 +34,10 @@ _FAILING = (
     f"SELECT trace_id FROM scores WHERE project_id = :p AND {_ONLINE} AND verdict = 'FAIL' "
     "AND name <> ALL(:adv)"
 )
-_FAILING_THREADS = (
-    f"SELECT session_id FROM scores WHERE project_id = :p AND {_ONLINE} AND verdict = 'FAIL' "
-    "AND evaluation_level = 'CONVERSATION' AND name <> ALL(:adv)"
-)
 _REAL = "internal_kind = ''"
 _SCORE_COLS = (
-    "name, evaluation_level, observation_id, value, string_value, verdict, comment, data_type"
+    "name, evaluation_level, observation_id, value, string_value, verdict, comment, data_type, "
+    "metadata->>'eval.revision' AS evaluator_revision, metadata->>'eval.evaluator_id' AS evaluator_id"
 )
 
 # The span columns the eval runner / regression / gate / FI read (`trace_reader._SPAN_COLS`).
@@ -93,6 +93,21 @@ def _mins_ago(param: str = "w") -> str:
     return f"now() - make_interval(mins => :{param})"
 
 
+# The one time-window rule, shared with the ClickHouse store (design doc 14 §5): a trace belongs to
+# the window its FIRST span started in (`traces.ts_min`), and everything it shows is the whole
+# trace. For span-level reads: the spans of the traces that started in the last `:d` days
+# (`start_time >= …` is a valid prune — none of such a trace's spans starts earlier).
+_STARTED_SINCE = (
+    f"start_time >= {_days_ago()} AND trace_id IN (SELECT trace_id FROM traces t "
+    f"WHERE t.project_id = :p AND t.ts_min >= {_days_ago()})"
+)
+
+
+# Monitors count a trace by its LAST activity (`ts_max`), not its start: see the ClickHouse
+# twin's `MONITOR_SCAN_WINDOWS`. Span-level monitor reads scan the same two windows it does.
+_MONITOR_SCAN = "now() - make_interval(mins => 2 * :w)"
+
+
 def _int(v) -> int:
     return int(v) if v is not None else 0
 
@@ -110,7 +125,7 @@ async def traces_overview(project_id: str, limit: int, advisory: Sequence[str] =
     if rows:
         ev = await aquery_rows(
             "SELECT trace_id, bool_or(verdict = 'FAIL' AND name <> ALL(:adv)) FROM scores "
-            f"WHERE project_id = :p AND {_ONLINE} AND verdict <> 'ERROR' AND trace_id = ANY(:ids) "
+            f"WHERE project_id = :p AND {_ONLINE} AND verdict NOT IN ('ERROR', 'SKIP', 'NOT_RUN') AND trace_id = ANY(:ids) "
             "GROUP BY trace_id",
             {"p": project_id, "adv": list(advisory), "ids": [r["trace_id"] for r in rows]},
         )
@@ -120,11 +135,32 @@ async def traces_overview(project_id: str, limit: int, advisory: Sequence[str] =
     return rows
 
 
+async def latest_ingestion(project_id: str, agent_ids: list[str]) -> list[dict]:
+    """One indexed seek per agent. Receipt time comes from the writer, not the exporter."""
+    return await aquery(
+        """
+        SELECT e.* FROM unnest(CAST(:agents AS text[])) AS a(id)
+        CROSS JOIN LATERAL (
+            SELECT agent_id, trace_id, created_at, telemetry_sdk_language,
+                   telemetry_sdk_name, telemetry_sdk_version
+            FROM events
+            WHERE project_id = :p AND agent_id = a.id AND internal_kind = ''
+              AND scope_name <> 'tracely.simulation' AND env NOT IN ('demo', 'sample')
+              AND lower(coalesce(metadata->>'tracely.sample', '')) NOT IN ('true', '1')
+              AND trace_id <> ''
+            ORDER BY created_at DESC, start_time DESC, trace_id DESC, span_id DESC
+            LIMIT 1
+        ) e
+        """,
+        {"p": project_id, "agents": agent_ids},
+    )
+
+
 async def trace_spans(project_id: str, trace_id: str) -> list[dict]:
     return await aquery(
         "SELECT span_id, parent_span_id, name, type, level, status_message, "
         "start_time, end_time, completion_start_time, agent_id, agent_run_id, turn_id, step_name, "
-        "model_id, input, output, metadata, conversation_id, tokens, cost "
+        "model_id, input, output, metadata, conversation_id, tokens, cost, cost_details <> '{}'::jsonb AS priced "
         "FROM events WHERE project_id = :p AND trace_id = :t ORDER BY start_time",
         {"p": project_id, "t": trace_id},
     )
@@ -163,33 +199,36 @@ def _meta_int(key: str) -> str:
     return f"CASE WHEN {v} ~ '^[0-9]+$' THEN {v}::bigint ELSE 0 END"
 
 
-async def evaluator_cost(project_id: str, days: int = 30) -> dict[str, dict]:
-    rows = await aquery_rows(
-        "SELECT name, count(*) FILTER (WHERE metadata ? 'eval.total_tokens') AS runs, "
-        f"sum({_meta_int('eval.input_tokens')})::bigint, sum({_meta_int('eval.output_tokens')})::bigint, "
-        f"sum({_meta_int('eval.total_tokens')})::bigint, "
-        "(array_agg(coalesce(metadata->>'eval.model', '') ORDER BY created_at DESC))[1] "
-        f"FROM scores WHERE project_id = :p AND {_ONLINE} AND created_at >= {_days_ago()} "
-        "GROUP BY name HAVING count(*) FILTER (WHERE metadata ? 'eval.total_tokens') > 0",
-        {"p": project_id, "d": days},
+_Window = tuple[datetime, datetime] | None
+
+
+def _range(column: str, window: _Window) -> str:
+    return f"{column} >= :lo AND {column} < :hi" if window else f"{column} >= {_days_ago()}"
+
+
+def _period_params(window: _Window) -> dict:
+    return {"lo": window[0], "hi": window[1]} if window else {}
+
+
+async def evaluator_cost(project_id: str, days: int = 30, *, window: _Window = None) -> list[dict]:
+    return await aquery(
+        "SELECT name, coalesce(metadata->>'eval.model', '') AS model, "
+        "count(*) FILTER (WHERE metadata ? 'eval.total_tokens') AS runs, "
+        f"sum({_meta_int('eval.input_tokens')})::bigint AS input_tokens, "
+        f"sum({_meta_int('eval.output_tokens')})::bigint AS output_tokens, "
+        f"sum({_meta_int('eval.total_tokens')})::bigint AS total_tokens "
+        f"FROM scores WHERE project_id = :p AND {_ONLINE} AND {_range('created_at', window)} "
+        "GROUP BY name, model HAVING count(*) FILTER (WHERE metadata ? 'eval.total_tokens') > 0 "
+        "ORDER BY max(created_at), model",
+        {"p": project_id, "d": days, **_period_params(window)},
     )
-    return {
-        r[0]: {
-            "runs": _int(r[1]),
-            "input_tokens": _int(r[2]),
-            "output_tokens": _int(r[3]),
-            "total_tokens": _int(r[4]),
-            "model": r[5] or "",
-        }
-        for r in rows
-    }
 
 
-async def traces_in_window(project_id: str, days: int) -> int:
+async def traces_in_window(project_id: str, days: int, *, window: _Window = None) -> int:
     rows = await aquery_rows(
-        f"SELECT count(*) FROM traces WHERE project_id = :p AND ts_max >= {_days_ago()} "
+        f"SELECT count(*) FROM traces WHERE project_id = :p AND {_range('ts_min', window)} "
         f"AND env <> 'ci' AND {_REAL}",
-        {"p": project_id, "d": days},
+        {"p": project_id, "d": days, **_period_params(window)},
     )
     return _int(rows[0][0]) if rows else 0
 
@@ -200,14 +239,15 @@ async def traces_in_window(project_id: str, days: int) -> int:
 async def score_samples_in_window(
     project_id: str, score_name: str, window_minutes: int, target_agent: str = ""
 ) -> list[dict]:
-    """See the ClickHouse twin. `target_agent` matches any span of the trace carrying that agent,
-    exactly as before (span-level, through the `events_agent` index)."""
+    """See the ClickHouse twin. `target_agent` attributes a score to the traces with a span of
+    that agent (span-level, through the `events_agent` index), over the same bounded scan as the
+    ClickHouse twin, so the two stores agree."""
     params = {"p": project_id, "n": score_name, "w": window_minutes}
     agent = ""
     if target_agent:
         agent = (
             "AND trace_id IN (SELECT DISTINCT trace_id FROM events WHERE project_id = :p "
-            f"AND agent_id = :ag AND env <> 'ci' AND {_REAL} AND start_time >= {_mins_ago()}) "
+            f"AND agent_id = :ag AND env <> 'ci' AND {_REAL} AND start_time >= {_MONITOR_SCAN}) "
         )
         params["ag"] = target_agent
     rows = await aquery_rows(
@@ -221,6 +261,8 @@ async def score_samples_in_window(
 async def trace_failure_samples_in_window(
     project_id: str, window_minutes: int, advisory: Sequence[str], target_agent: str = ""
 ) -> list[dict]:
+    """See the ClickHouse twin: one sample per trace whose LAST activity (`ts_max`) is in the
+    window. Exact here — the rollup holds each trace's last activity and root agent."""
     params: dict[str, object] = {"p": project_id, "w": window_minutes, "adv": list(advisory)}
     agent = ""
     if target_agent:
@@ -248,7 +290,7 @@ async def evaluator_catalog(project_id: str) -> list[dict]:
     rows = await aquery_rows(
         "SELECT name, (array_agg(evaluation_level ORDER BY created_at DESC))[1], count(*), "
         "count(*) FILTER (WHERE verdict = 'FAIL') "
-        f"FROM scores WHERE project_id = :p AND {_ONLINE} AND verdict NOT IN ('', 'ERROR') "
+        f"FROM scores WHERE project_id = :p AND {_ONLINE} AND verdict NOT IN ('', 'ERROR', 'SKIP', 'NOT_RUN') "
         f"AND {_REVIEWABLE} "
         "GROUP BY name ORDER BY count(*) DESC",
         {"p": project_id},
@@ -266,7 +308,7 @@ async def evaluator_score_queue(
         "SELECT trace_id, observation_id, session_id, evaluation_level, verdict, value, comment, "
         "to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') "
         f"FROM scores WHERE project_id = :p AND {_ONLINE} AND name = :n "
-        "AND verdict NOT IN ('', 'ERROR') "
+        "AND verdict NOT IN ('', 'ERROR', 'SKIP', 'NOT_RUN') "
         f"AND {_REVIEWABLE} AND (:v = '' OR verdict = :v) "
         "ORDER BY md5(id) LIMIT :lim OFFSET :off",
         {
@@ -345,6 +387,7 @@ async def sessions_overview(
     multi: bool | None = None,
     q: str = "",
     count_only: bool = False,
+    filters: TraceFilters | None = None,
 ) -> list[dict] | int:
     """Traces grouped into threads from the `traces` rollup. See the ClickHouse twin for the
     contract (filters over the whole set, content-less 1-turn threads dropped, text fetched for
@@ -352,7 +395,7 @@ async def sessions_overview(
     params: dict = {"p": project_id, "n": max(limit, 0), "o": max(offset, 0), "adv": list(advisory)}
     where = "" if include_internal else f" AND tr.{_REAL}"
     if from_ts:
-        where += " AND tr.ts_max >= CAST(CAST(:from AS text) AS timestamptz)"
+        where += " AND tr.ts_min >= CAST(CAST(:from AS text) AS timestamptz)"
         params["from"] = from_ts
     if to_ts:
         where += " AND tr.ts_min < CAST(CAST(:to AS text) AS timestamptz)"
@@ -362,6 +405,8 @@ async def sessions_overview(
         params["ag"] = agent_id
     filter_clause, fparams = session_filter_clauses(failing, multi, q)
     params.update(fparams)
+    extra_turn, extra_thread, extra_where = session_filters.refine(filters, params, pg=True)
+    filter_clause += extra_where
     hits_cte = hit_col = hit_join = text_hit = ""
     if "q" in fparams:
         # any span's text in the thread (GENERATION inputs excluded: whole history + system prompt)
@@ -373,10 +418,20 @@ async def sessions_overview(
         hit_join = "LEFT JOIN hits h ON h.trace_id = tr.trace_id"
         text_hit = ", bool_or(t_q) AS text_hit"
     body = f"""
-        WITH fail_t AS ({_FAILING}), fail_th AS ({_FAILING_THREADS}){hits_cte},
+        WITH grades AS (
+          SELECT trace_id, session_id, evaluation_level, verdict FROM scores
+          WHERE project_id=:p AND {_ONLINE} AND name <> ALL(:adv)
+            AND verdict IN ('PASS','FAIL','ERROR','SKIP')
+        ){hits_cte},
         t AS (
-          SELECT tr.*, (f.trace_id IS NOT NULL) AS t_failing{hit_col}
-          FROM traces tr LEFT JOIN (SELECT DISTINCT trace_id FROM fail_t) f ON f.trace_id = tr.trace_id
+          SELECT tr.*, coalesce(ts.r, 0) AS turn_rank, coalesce(cs.r, 0) AS thread_rank
+                 {hit_col}{extra_turn}
+          FROM traces tr
+          LEFT JOIN (SELECT trace_id, {session_filters.RANK} AS r FROM grades
+                     WHERE evaluation_level <> 'CONVERSATION' GROUP BY trace_id) ts USING (trace_id)
+          LEFT JOIN (SELECT session_id, {session_filters.RANK} AS r FROM grades
+                     WHERE evaluation_level = 'CONVERSATION' GROUP BY session_id) cs
+                 ON cs.session_id = tr.thread_id
           {hit_join}
           WHERE tr.project_id = :p{where}
         ),
@@ -403,10 +458,12 @@ async def sessions_overview(
             min(t.ts_min)                                           AS first_ts,
             max(t.ts_max)                                           AS last_ts,
             (array_agg(t.trace_id ORDER BY t.ts_max DESC))[1]       AS last_trace_id,
-            CASE WHEN bool_or(t.t_failing) OR t.thread_id IN (SELECT session_id FROM fail_th)
+            max(t.latency_ms) AS max_latency,
+            {session_filters.GRADE} AS grade,
+            CASE WHEN max(turn_rank)=4 OR max(thread_rank)=4
                  THEN 1 ELSE 0 END                                  AS failing,
             max(t.internal_kind)                                    AS internal_kind,
-            max(t.subject_id)                                       AS subject_id{text_hit}
+            max(t.subject_id)                                       AS subject_id{text_hit}{extra_thread}
           FROM t GROUP BY t.thread_id
         ),
         x AS (
@@ -438,6 +495,7 @@ async def sessions_overview(
         root_name = d.pop("_root_name")
         d.pop("_has_content")
         d.pop("text_hit", None)
+        session_filters.clean(d)
         if d["internal_kind"]:
             d["first_input"], d["last_output"] = root_name, d["subject_id"]
         else:
@@ -691,18 +749,23 @@ def _pct(q: float, col: str, cond: str = "") -> str:
     return f"floor(percentile_cont({q}) WITHIN GROUP (ORDER BY {col}){f})::bigint"
 
 
-async def ops_metrics(project_id: str, days: int) -> dict:
+async def ops_metrics(project_id: str, days: int, *, window: _Window = None) -> dict:
     """Latency / throughput / cost over the last `days`: per day (from the rollup), per model and
     by slowest span name (span-level). `GROUP BY ROLLUP` appends the grand total in the same scan,
     keyed like ClickHouse's WITH ROLLUP (`1970-01-01` / `''`) so the shaping below is unchanged."""
-    params = {"p": project_id, "d": days}
+    params = {"p": project_id, "d": days, **_period_params(window)}
+    started = (
+        "start_time >= :lo AND trace_id IN (SELECT trace_id FROM traces t "
+        "WHERE t.project_id = :p AND t.ts_min >= :lo AND t.ts_min < :hi)"
+        if window else _STARTED_SINCE
+    )
     daily_rows = await aquery_rows(
         "SELECT coalesce(d, DATE '1970-01-01') AS d, traces, p50, p95, p99, errors, tokens, cost FROM ("
         f"  SELECT {_UTC_DAY} AS d, count(*) AS traces, {_pct(0.5, 'latency_ms')} AS p50, "
         f"  {_pct(0.95, 'latency_ms')} AS p95, {_pct(0.99, 'latency_ms')} AS p99, "
         "  count(*) FILTER (WHERE has_error) AS errors, sum(tokens)::bigint AS tokens, "
         "  sum(cost)::float8 AS cost "
-        f"  FROM traces WHERE project_id = :p AND ts_min >= {_days_ago()} AND {_REAL} "
+        f"  FROM traces WHERE project_id = :p AND {_range('ts_min', window)} AND {_REAL} "
         f"  GROUP BY ROLLUP ({_UTC_DAY})) x ORDER BY d",
         params,
     )
@@ -716,7 +779,7 @@ async def ops_metrics(project_id: str, days: int) -> dict:
         f"  FROM (SELECT model_id, level, {_SPAN_MS} AS ms, "
         f"        {_ms('start_time', 'completion_start_time')} AS ttft, tokens, input_tokens, "
         "        output_tokens, cost FROM events WHERE project_id = :p AND model_id <> '' "
-        f"        AND {_REAL} AND start_time >= {_days_ago()}) s "
+        f"        AND {_REAL} AND {started}) s "
         "  GROUP BY ROLLUP (model_id)) x ORDER BY calls DESC",
         params,
     )
@@ -724,7 +787,7 @@ async def ops_metrics(project_id: str, days: int) -> dict:
         f"SELECT name, type, count(*) AS calls, {_pct(0.5, 'ms')} AS p50, {_pct(0.95, 'ms')} AS p95, "
         "max(ms) AS p_max, count(*) FILTER (WHERE level = 'ERROR') AS errors "
         f"FROM (SELECT name, type, level, {_SPAN_MS} AS ms FROM events WHERE project_id = :p "
-        f"      AND {_REAL} AND start_time >= {_days_ago()}) s "
+        f"      AND {_REAL} AND {started}) s "
         "GROUP BY name, type ORDER BY p95 DESC LIMIT 8",
         params,
     )
@@ -788,34 +851,100 @@ async def ops_metrics(project_id: str, days: int) -> dict:
     }
 
 
-async def daily_trace_failures(
+async def agent_metrics(
     project_id: str, days: int, advisory: Sequence[str] = ()
+) -> list[dict]:
+    """One row per trace owner, with percentiles over individual whole traces."""
+    return await aquery(
+        f"""
+        SELECT agent_id, count(*) AS traces,
+               count(*) FILTER (WHERE trace_id IN ({_FAILING})) AS failures,
+               count(*) FILTER (WHERE has_error) AS errors,
+               {_pct(0.5, 'latency_ms')} AS p50, {_pct(0.95, 'latency_ms')} AS p95,
+               sum(tokens)::bigint AS tokens
+        FROM traces
+        WHERE project_id = :p AND ts_min >= {_days_ago()} AND {_REAL} AND agent_id <> ''
+        GROUP BY agent_id ORDER BY traces DESC, agent_id
+        """,
+        {"p": project_id, "d": days, "adv": list(advisory)},
+    )
+
+
+async def version_metrics(
+    project_id: str, agent_id: str, days: int, advisory: Sequence[str], candidates: Sequence[str]
+) -> list[dict]:
+    """Attribute once per trace. Ignore other agents' versions and ambiguous owner versions."""
+    return await aquery(
+        f"""
+        WITH observed AS (
+            SELECT t.trace_id, t.ts_min, t.latency_ms, t.has_error, t.tokens, t.cost,
+                   min(e.agent_version_id) FILTER (WHERE e.agent_id = :a
+                       AND e.agent_version_id <> '') AS version_id,
+                   bool_or(e.cost_details <> '{{}}'::jsonb) AND
+                       NOT bool_or(e.tokens > 0 AND e.cost_details = '{{}}'::jsonb) AS priced
+            FROM traces t JOIN events e USING (project_id, trace_id)
+            WHERE t.project_id = :p AND t.agent_id = :a AND t.{_REAL}
+              AND t.ts_min >= {_days_ago()} AND t.ts_min < now()
+            GROUP BY t.project_id, t.trace_id
+            HAVING count(DISTINCT e.agent_version_id) FILTER (
+                WHERE e.agent_id = :a AND e.agent_version_id <> '') = 1
+        ), grades AS (
+            SELECT trace_id, bool_or(verdict = 'FAIL') AS failed
+            FROM scores WHERE project_id = :p AND {_ONLINE}
+              AND verdict IN ('PASS', 'FAIL') AND name <> ALL(:adv)
+            GROUP BY trace_id
+        )
+        SELECT version_id, count(*) AS traces, count(failed) AS evaluated,
+               count(*) FILTER (WHERE failed) AS failures,
+               count(*) FILTER (WHERE has_error) AS errors,
+               {_pct(0.5, "latency_ms")} AS p50, {_pct(0.95, "latency_ms")} AS p95,
+               sum(tokens)::bigint AS tokens, count(*) FILTER (WHERE priced) AS priced,
+               sum(cost) FILTER (WHERE priced) AS cost,
+               (array_agg(trace_id ORDER BY ts_min DESC, trace_id DESC))[1] AS latest_trace,
+               (array_agg(trace_id ORDER BY ts_min DESC, trace_id DESC)
+                   FILTER (WHERE failed))[1] AS failing_trace,
+               array_agg(trace_id) FILTER (WHERE trace_id = ANY(:candidates)) AS candidates
+        FROM observed LEFT JOIN grades USING (trace_id)
+        GROUP BY version_id ORDER BY max(ts_min) DESC, version_id
+        """,
+        {
+            "p": project_id,
+            "a": agent_id,
+            "d": days,
+            "adv": list(advisory),
+            "candidates": list(candidates),
+        },
+    )
+
+
+async def daily_trace_failures(
+    project_id: str, days: int, advisory: Sequence[str] = (), *, window: _Window = None
 ) -> list[dict]:
     rows = await aquery_rows(
         f"SELECT {_UTC_DAY} AS d, count(*), count(*) FILTER (WHERE trace_id IN ({_FAILING})) "
-        f"FROM traces WHERE project_id = :p AND ts_min >= {_days_ago()} AND {_REAL} "
+        f"FROM traces WHERE project_id = :p AND {_range('ts_min', window)} AND {_REAL} "
         "GROUP BY d ORDER BY d",
-        {"p": project_id, "d": days, "adv": list(advisory)},
+        {"p": project_id, "d": days, **_period_params(window), "adv": list(advisory)},
     )
     return [{"date": str(d), "traces": _int(t), "failures": _int(f)} for d, t, f in rows]
 
 
-async def trace_failure_totals(project_id: str, advisory: Sequence[str] = ()) -> tuple[int, int]:
-    total = await aquery_rows(
-        f"SELECT count(*) FROM traces WHERE project_id = :p AND {_REAL}", {"p": project_id}
+async def trace_failure_totals(
+    project_id: str, days: int, advisory: Sequence[str] = (), *, window: _Window = None
+) -> tuple[int, int]:
+    """See the ClickHouse twin: windowed as `daily_trace_failures` is."""
+    rows = await aquery_rows(
+        f"SELECT count(*), count(*) FILTER (WHERE trace_id IN ({_FAILING})) "
+        f"FROM traces WHERE project_id = :p AND {_range('ts_min', window)} AND {_REAL}",
+        {"p": project_id, "d": days, **_period_params(window), "adv": list(advisory)},
     )
-    fails = await aquery_rows(
-        f"SELECT count(DISTINCT trace_id) FROM ({_FAILING}) f",
-        {"p": project_id, "adv": list(advisory)},
-    )
-    return (_int(total[0][0]) if total else 0), (_int(fails[0][0]) if fails else 0)
+    return (_int(rows[0][0]), _int(rows[0][1])) if rows else (0, 0)
 
 
 # ── ops ───────────────────────────────────────────────────────────────────────
 
 
-async def store_health() -> tuple[object, float | None]:
-    """`(newest span time, disk free %)` for the self-check. Postgres cannot see its filesystem
-    from SQL, so the disk half is None here (the verdict is skipped, as when the store is down)."""
-    rows = await aquery_rows("SELECT max(ts_max) FROM traces")
-    return (rows[0][0] if rows else None), None
+async def store_health() -> float | None:
+    """Check span reads. Postgres cannot report filesystem free space from SQL."""
+    await aquery_rows("SELECT 1 FROM events LIMIT 1")
+    return None

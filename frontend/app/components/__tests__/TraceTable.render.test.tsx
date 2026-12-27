@@ -90,6 +90,18 @@ describe("TraceTable (render safety net)", () => {
     expect(screen.queryByText(/selected/)).not.toBeInTheDocument();
   });
 
+  it("retains selections when paging and drops them when the query hides the row", async () => {
+    const onDeleted = vi.fn();
+    const first = conv();
+    const second = conv({ thread: "thread-2" });
+    const { rerender } = render(<TraceTable conversations={[first]} onDeleted={onDeleted} />);
+    fireEvent.click((await screen.findAllByRole("checkbox"))[1]);
+    rerender(<TraceTable conversations={[first, second]} onDeleted={onDeleted} />);
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+    rerender(<TraceTable conversations={[second]} onDeleted={onDeleted} />);
+    expect(screen.queryByText("Delete")).not.toBeInTheDocument();
+  });
+
   it("has no checkboxes without onDeleted", async () => {
     render(<TraceTable conversations={[conv()]} />);
     await screen.findByText("Conversation");
@@ -148,6 +160,26 @@ function turnWith(spans: SpanOut[]): FullTurn {
     ts: "2026-06-14T10:00:00Z", failing: 0, scores: [], verdict: null, spans,
   };
 }
+
+describe("Detailed trace table", () => {
+  it("aligns the conversation, messages and steps and opens formatted previews", () => {
+    push.mockClear();
+    const turn = turnWith([stateSpan()]);
+    turn.output = "| Vendor | Cost |\n|---|---|\n| A | $1,500/mo |";
+    const { container } = render(<TraceTable embedded conversations={[conv({ turnsData: [turn] })]} />);
+    const rows = Array.from(container.querySelectorAll("tbody tr"));
+    expect(rows).toHaveLength(4);
+    for (const [i, label] of ["Where is my order", "hi", "Table · Vendor · Cost", "planner"].entries()) {
+      expect(rows[i].children[1]).toHaveTextContent(label);
+    }
+    expect(screen.getAllByText("Datetime")).toHaveLength(1);
+    expect(screen.getAllByText("State Δ")).toHaveLength(1);
+    fireEvent.click(screen.getByText("Table · Vendor · Cost"));
+    expect(screen.getByRole("columnheader", { name: "Cost" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("cell", { name: "$1,500/mo" }));
+    expect(push).not.toHaveBeenCalled();
+  });
+});
 
 describe("TraceTable State Δ columns", () => {
   it("shows the written delta as a JSON object at step and message level", async () => {

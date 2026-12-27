@@ -29,7 +29,7 @@ POLICY = "required-checks/v1"
 
 # The gate statuses, worst last. NO_COVERAGE (suite exercised nothing) and INCOMPLETE (a case
 # could not be fully checked) both block; FAIL names an actual regression.
-GATE_SEVERITY = {"PASS": 0, "NO_COVERAGE": 1, "INCOMPLETE": 2, "FAIL": 3}
+GATE_SEVERITY = {"PASS": 0, "NO_COVERAGE": 1, "INCONCLUSIVE": 2, "INCOMPLETE": 3, "FAIL": 4}
 
 
 @dataclass(frozen=True)
@@ -155,6 +155,13 @@ def evaluate_contract(
         if assertions.get("tool_args"):
             bad = detail.get("arg_violations") or []
             checks.append(Check("tool_args", True, FAIL if bad else PASS, "; ".join(bad)))
+
+    if "near_miss" in detail:
+        checks.append(Check(
+            "near_miss", True,
+            detail["near_miss"] if execution.complete else UNAVAILABLE,
+            detail["near_reason"] if execution.complete else execution.problem,
+        ))
 
     expected = list(((assertions.get("quality") or {}).get("score_names")) or [])
     got = {q.get("score_name"): q for q in quality or []}

@@ -125,7 +125,7 @@ def test_the_gate_writes_a_neutral_not_run_otherwise(monkeypatch):
     cfg = {**EXPLAIN, CFG_DEPENDENCIES: {INTENT: [{"span_id": "", "payload": {"label": "greeting"}}]}}
     [r] = _judge().run(_ctx([_span()]), cfg)
     assert seen == []  # no LLM spend
-    assert (r.verdict, r.data_type, r.string_value) == ("", "TEXT", "Not run")
+    assert (r.verdict, r.data_type, r.string_value) == ("NOT_RUN", "TEXT", "Not run")
     assert r.comment == f"Not run: {INTENT} label is greeting (runs when label is refund)."
 
 

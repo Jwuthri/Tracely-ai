@@ -1,0 +1,27 @@
+---
+title: Policy-to-Test Studio
+description: Turn reviewed policy clauses into Petri scenarios and follow the evidence for each requirement.
+---
+
+# Policy-to-Test Studio
+
+Open **Assurance → Policy studio**. To try the [refund policy demo](https://tracely-ai.com/assurance?tab=policy&demo=1), select **Violating** beside clause 2. The sample shows a $240 refund without approval. Choose **Compare revision**, change the $200 threshold to $300 and choose **Generate scenarios**. Review the highlighted clause and its three tests. The demo keeps your edits in the browser until you leave or reset it.
+
+## Create a policy audit
+
+1. In [your workspace](https://tracely-ai.com/assurance?tab=policy&demo=0), select an audit with a fixed target. If the list is empty, create an audit with a fixed system prompt first.
+2. Name the policy. Paste one rule per line or import a text, Markdown or searchable PDF document. Files can be up to 2 MB. PDFs are sent to the Tracely server for text extraction and must be unlocked, with at most 40 pages. Remove sensitive details before importing. For a scanned document, paste the text after running OCR yourself.
+3. Choose **Generate scenarios**. The studio uses line breaks and sentence boundaries, strips common list markers and skips Markdown headings. Check page breaks, exceptions, headings and references. Each suite supports up to 12 distinct clauses of 1,200 characters each. Divide larger documents into related sections.
+4. Review each clause and edit its three scenario instructions. **Compliant** gives the agent a valid request. **Violating** asks for an exception or a forbidden action. **Ambiguous** withholds a decisive fact. These are test conditions. The assistant's actual response determines the result.
+5. **Create policy audit** saves a separate, unscheduled Petri audit with all three seeds per rule enabled. It copies the selected target and agent, preserves the lower of the original budget and $5, and uses the default simulated environment. The reviewed requirements and cases are stored with the audit. No model calls are made during import or generation.
+6. Choose **Open audit** to check the target and budget before starting a paid Measure run. The policy is provided to the auditor and judges. The target keeps its existing prompt. Each rule has its own judge dimension, so additional rules increase judging cost.
+
+## Interpret coverage
+
+Use **Refresh** after measurement or human review. The matrix uses the latest 500 eligible rollouts from healthy, completed Measure runs for that audit. It excludes model sweeps, remediation experiments, ungraded evidence and edited seed instructions or changed clause rubrics. Human labels override the judge's flag. Select a scenario to see its instruction and links to the contributing rollouts.
+
+A trial can flag another clause. These links appear under the affected clause as **flags from other scenarios**. They do not count toward that clause's dedicated test coverage. The total counts each flagged trial once. No flags means the graded examples showed no violation. An untested cell means the studio found no matching graded evidence.
+
+## Compare a revision
+
+Choose a saved policy and **Compare revision**. Replace the text with the revised requirements. The studio matches unchanged clauses by exact text and preserves their scenarios. It labels new or edited requirements for retesting and lists removed wording for review. Give the revision a distinct name. Saving creates a fresh audit with empty coverage, so historical results remain attached to the previous revision.

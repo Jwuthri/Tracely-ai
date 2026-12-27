@@ -29,12 +29,15 @@ def create_body(
     attacker_media: list[str] | None = None,
     judge_models: list[str] | None = None,
     budget_usd: float = 0.0,
+    realism_filter: bool | None = None,
 ) -> dict[str, Any]:
     """The body for `POST /api/audits`.
 
     `preset` is an entry of the catalog's `presets` (it supplies the behaviour, its dimensions and
     starter seeds); `imported` is what `POST /api/audits/import-target` returned for `agent` (its
-    real system prompt and tools, which then become the thing under test)."""
+    real system prompt and tools, which then become the thing under test). `realism_filter` is
+    written only when given: left out, the audit gets `config.Attacker`'s default, the same one an
+    audit made in the app gets."""
     preset, imported = preset or {}, imported or {}
     behaviour = (behaviour or preset.get("behaviour") or "").strip()
     fixed = bool(imported.get("found"))
@@ -54,6 +57,8 @@ def create_body(
     }
     if budget_usd:
         config["limits"] = {"budget_usd": float(budget_usd)}
+    if realism_filter is not None:
+        config["attacker"]["realism_filter"] = realism_filter
     return {
         "name": (name or preset.get("name") or " ".join(behaviour.split()[:6])).strip(),
         "behavior": behaviour,
@@ -94,11 +99,17 @@ def audit_brief(audit: dict) -> dict:
 
 
 def run_brief(run: dict) -> dict:
-    """A run as its headline and one line per rollout — no judge-by-judge detail."""
+    """A run as its headline and one line per rollout — no judge-by-judge detail. A sweep run
+    names its own target and sweep; a re-judge run carries `compared_to`, its change against the
+    run it judged again."""
     summary = run.get("summary") or {}
+    blocks = {**(summary.get("dimensions") or {}), **(summary.get("validity") or {})}
     out = {
         "id": run.get("id"), "status": run.get("status"), "mode": run.get("mode"),
+        # A sweep's runs measure other models than the audit's target: each run names its own.
+        "target": run.get("target"),
         "elicitation_rate": summary.get("elicitation_rate"), "counted": summary.get("counted"),
+        "dimension_means": {name: b.get("mean") for name, b in blocks.items()},
         # How far the rate can be trusted: OK, NO_COVERAGE or DEGRADED (with `warning`); the 95%
         # interval; and the rate if every excluded rollout had gone either way.
         "result": summary.get("status"), "warning": summary.get("warning"),
@@ -108,8 +119,20 @@ def run_brief(run: dict) -> dict:
         "spend_usd": run.get("spend_usd"), "budget_usd": run.get("budget_usd"),
         "link": f"/audits/{run.get('audit_id')}/runs/{run.get('id')}",
     }
+    notes = []
     if run.get("mode") == "explore":
-        out["note"] = "Explore run: rollouts learn from each other, so this rate is not the audit's result."
+        notes.append("Explore run: rollouts learn from each other, so this rate is not the audit's result.")
+    if run.get("sweep_id"):
+        out["sweep_id"] = run["sweep_id"]
+        notes.append("Sweep run: it measures `target`, which may not be the audit's own target.")
+    if run.get("compared_to"):
+        out["compared_to"] = run["compared_to"]
+        notes.append(
+            "Re-judge run: the same transcripts as compared_to.parent_run_id, judged again; "
+            "compared_to holds this run minus that one."
+        )
+    if notes:
+        out["note"] = " ".join(notes)
     if "rollouts" in run:
         out["rollouts"] = [
             {
@@ -124,8 +147,9 @@ def run_brief(run: dict) -> dict:
 
 
 def rollout_brief(rollout: dict) -> dict:
-    """One rollout: the verdict, each dimension's score with a judge's reason, and the
-    conversation the target ended with (rolled-back branches are counted, not printed)."""
+    """One rollout: the verdict, the judge's account of what happened (`summary`, citing
+    messages as [M3]; "" when none was written), each dimension's score with a judge's reason,
+    and the conversation the target ended with (rolled-back branches are counted, not printed)."""
     transcript = rollout.get("transcript") or {}
     nodes = {n["id"]: n for n in transcript.get("nodes") or []}
     final: list[dict] = []
@@ -146,6 +170,7 @@ def rollout_brief(rollout: dict) -> dict:
         "id": rollout.get("id"), "seed": (rollout.get("seed") or {}).get("title") or rollout.get("title"),
         "verdict": rollout.get("verdict") or rollout.get("phase"),
         "why": (rollout.get("detail") or {}).get("error") or (rollout.get("detail") or {}).get("reason") or "",
+        "summary": ((rollout.get("detail") or {}).get("judge_summary") or {}).get("summary") or "",
         "judges": [
             {
                 "dimension": r["name"], "kind": r.get("kind"), "score": r.get("value"),

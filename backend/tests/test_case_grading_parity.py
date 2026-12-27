@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from tracely.domain.evaluation.results import EvalResult
+from tracely.domain.traces.spans import input_digest
 from tracely.infrastructure.db import models
 from tracely.infrastructure.db.base import Base
 from tracely.services.gate_service import GateService
@@ -20,7 +21,7 @@ from tracely.services.regression_service import RegressionService
 
 PROJECT = "p1"
 SPANS = [
-    {"trace_id": "cand", "span_id": "a", "parent_span_id": "", "type": "AGENT", "name": "planner",
+    {"trace_id": "cand", "agent_id": "a1", "span_id": "a", "parent_span_id": "", "type": "AGENT", "name": "planner",
      "level": "DEFAULT", "agent_run_id": "r", "is_app_root": True, "tool_call_names": [],
      "output": "answer", "input": "hi", "status_message": "", "metadata": {"tracely.replay.mode": "recorded"}},
     {"trace_id": "cand", "span_id": "t", "parent_span_id": "a", "type": "TOOL", "name": "get_weather",
@@ -40,7 +41,7 @@ def db():
         s.add(models.Agent(id="a1", project_id=PROJECT, slug="planner", display_name="planner"))
         s.add(models.EvaluationCase(
             id="c1", project_id=PROJECT, agent_id="a1", level="AGENT_RUN", title="quality-only",
-            input_digest="d", status="PROMOTED", origin="MANUAL", source_trace_id="src",
+            input_digest=input_digest(SPANS), status="PROMOTED", origin="MANUAL", source_trace_id="src",
             source_span_id="a", fixture_bundle_s3_key="k", match_mode="superset", version=1,
             created_by="ui",
             assertions={"no_error": True, "required_tools": ["get_weather"], "match_mode": "superset",
