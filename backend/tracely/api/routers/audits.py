@@ -71,6 +71,7 @@ def _run_dict(run: AuditRun) -> dict[str, Any]:
         "created_by": run.created_by,
         # A sweep's runs measure other targets than the audit's, so each run names its own.
         "target": ((run.config or {}).get("target") or {}).get("model"),
+        "environment": (run.config or {}).get("environment"),
         "sweep_id": (run.config or {}).get("sweep_id"),
         "schedule": (run.config or {}).get("schedule"),
         "remediation": (run.config or {}).get("remediation"),

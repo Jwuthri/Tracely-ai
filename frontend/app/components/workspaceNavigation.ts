@@ -29,6 +29,7 @@ const library: Destination[] = [
   { href: "/calibration", label: "Judge calibration", Icon: IconScale },
   { href: "/assurance", label: "Assurance", Icon: IconShield, keywords: "reliability command center" },
   { href: "/audits", label: "Audits", Icon: IconSearch, keywords: "petri" },
+  { href: "/desktop", label: "Sandbox desktop", Icon: IconGrid, keywords: "computer browser mouse keyboard" },
   { href: "/scenarios", label: "Scenarios", Icon: IconBolt, keywords: "simulations" },
 ];
 

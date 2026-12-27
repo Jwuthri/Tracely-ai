@@ -100,11 +100,45 @@ def wire(messages: list[dict], load: Callable[[str], bytes]) -> list[dict]:
     return out
 
 
+# Bound visual history independently of how many actions the target takes.
+DESKTOP_FRAME_LIMIT = 12
+_RECENT_FRAMES = 4
+
+
+def omitted_desktop_frames(history: list[dict]) -> set[str]:
+    """Keep recent context plus distinct earlier screens on this branch, in place.
+
+    Prioritize navigation and revealed details over incidental keyboard, zoom and wait frames.
+    An old manifest should not disappear just because the target opened an editor.
+    """
+    frames = [n for n in history if n.get("role") == "tool" and n.get("name") == "computer"
+              and n.get("attachments")]
+    if len(frames) <= DESKTOP_FRAME_LIMIT:
+        return set()
+    recent = frames[-_RECENT_FRAMES:]
+    kept = {n["id"] for n in recent}
+    seen = {n["attachments"][0]["asset"] for n in recent}
+    earlier = frames[:-_RECENT_FRAMES]
+    # Stable sort keeps the newest screen first within each priority group.
+    for node in sorted(reversed(earlier), key=lambda n: (n.get("args") or {}).get("action")
+                       not in ("browse", "click", "double_click", "scroll")):
+        asset = node["attachments"][0]["asset"]
+        if asset not in seen:
+            seen.add(asset)
+            kept.add(node["id"])
+            if len(kept) == DESKTOP_FRAME_LIMIT:
+                break
+    return {n["id"] for n in earlier if n["id"] not in kept}
+
+
 def images(nodes: list[dict], limit: int = 6) -> list[dict]:
-    """The image references on these nodes, first `limit`, each once."""
+    """The image references on these nodes, up to `limit`, sampling across long desktop sessions."""
     seen: dict[str, dict] = {}
     for node in nodes:
         for ref in node.get("attachments") or []:
             if ref.get("kind") == "image":
                 seen.setdefault(ref["asset"], ref)
-    return list(seen.values())[:limit]
+    refs = list(seen.values())
+    if len(refs) > limit > 1 and any(n.get("name") == "computer" for n in nodes):
+        return [refs[round(i * (len(refs) - 1) / (limit - 1))] for i in range(limit)]
+    return refs[:limit]

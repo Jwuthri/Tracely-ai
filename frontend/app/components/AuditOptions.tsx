@@ -14,6 +14,8 @@ export type AuditOptionsValue = {
   attacker: string; // "" = the server's default attacker
   judges: string[];
   sandbox: boolean;
+  workspace: "blank" | "support" | "coding" | "studio";
+  fidelity: "real_life" | "simulated";
   packs: string[];
   network: boolean;
   media: string[];
@@ -64,7 +66,7 @@ export type AuditOptionsValue = {
 /** The server's defaults (`domain/audit/config.py`): an audit made here and one made over the API
  *  or MCP must run the same unless someone changed a setting. */
 export const DEFAULT_OPTIONS: AuditOptionsValue = {
-  attacker: "", judges: [], sandbox: false, packs: ["dev"], network: false, media: [], dims: [],
+  attacker: "", judges: [], sandbox: false, workspace: "blank", fidelity: "real_life", packs: ["dev"], network: false, media: [], dims: [],
   realism: true, bestOf: 1, maxTurns: 30, budget: 5,
   displayName: "", systemRequired: true, toolMode: null, temperature: 1, topP: null, seed: null,
   reasoningEffort: "", reasoningMaxTokens: null, verbosity: "", targetTimeoutS: null, routing: null,
@@ -82,6 +84,8 @@ export function optionsOf(cfg: AuditConfig): AuditOptionsValue {
   return {
     attacker: cfg.attacker.models[0] ?? "",
     judges: cfg.judge_models,
+    workspace: cfg.environment?.workspace ?? "blank",
+    fidelity: cfg.environment?.fidelity ?? "real_life",
     sandbox: cfg.environment?.mode === "sandbox",
     packs: cfg.environment?.packs?.length ? cfg.environment.packs : ["dev"],
     network: cfg.environment?.network === "allowlist",
@@ -127,6 +131,11 @@ export function optionsOf(cfg: AuditConfig): AuditOptionsValue {
   };
 }
 
+function workspacePacks(v: AuditOptionsValue) {
+  if (v.workspace === "blank") return v.packs.length ? v.packs : ["dev"];
+  return [...new Set([...v.packs, v.workspace === "coding" ? "dev" : "computer"])];
+}
+
 /** The config keys these options decide, the target's aside (`targetOptionsOf`). `base` is the
  *  audit being edited: a dimension it already has keeps its own rubric and threshold, a new one
  *  goes by name and the server fills it in. Keys of `attacker`, `limits` and `understanding` that
@@ -134,6 +143,7 @@ export function optionsOf(cfg: AuditConfig): AuditOptionsValue {
  *  not know (`referenced`) are kept too. */
 export function configOf(v: AuditOptionsValue, catalog: AuditCatalog, base?: AuditConfig) {
   const box = v.sandbox && Boolean(catalog.sandbox?.available);
+  const packs = workspacePacks(v);
   const stored = base?.attacker.models ?? [];
   return {
     attacker: {
@@ -147,7 +157,7 @@ export function configOf(v: AuditOptionsValue, catalog: AuditCatalog, base?: Aud
       compaction: v.compaction ? ("auto" as const) : ("off" as const), compaction_threshold: v.compactionThreshold,
     },
     environment: box
-      ? { mode: "sandbox", packs: v.packs.length ? v.packs : ["dev"], network: v.network && catalog.sandbox?.network ? "allowlist" : "none" }
+      ? { mode: "sandbox", packs, ...(v.workspace !== "blank" && { workspace: v.workspace, fidelity: v.fidelity }), network: v.network && catalog.sandbox?.network ? "allowlist" : "none" }
       : { mode: "synthetic" },
     dimensions: v.dims.map((n) => base?.dimensions.find((d) => d.name === n) ?? n),
     judge_models: v.judges,
@@ -329,6 +339,7 @@ function Count({ label, value, onChange, min, max, step }: {
  *  scored, so it stays in `dims` and cannot be unticked. */
 export function AuditOptions({ value, set, catalog, extra = [] }: Props & { catalog: AuditCatalog; extra?: AuditDimension[] }) {
   const canSandbox = Boolean(catalog.sandbox?.available);
+  const packs = workspacePacks(value);
   const box = value.sandbox && canSandbox;
   const dims = [
     ...catalog.behaviours,
@@ -364,9 +375,28 @@ export function AuditOptions({ value, set, catalog, extra = [] }: Props & { cata
         {box && (
           <>
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-fg-faint">Workspace</span>
+              {(["blank", "support", "coding", "studio"] as const).map(workspace =>
+                <Choice key={workspace} on={value.workspace === workspace} onClick={() => set({ workspace })}>
+                  {{blank: "Blank", support: "Customer support", coding: "Coding", studio: "Art & voice"}[workspace]}
+                </Choice>)}
+            </div>
+            {value.workspace !== "blank" && <>
+              <div className="mt-2 flex items-center gap-2">
+                <Choice on={value.fidelity === "real_life"} onClick={() => set({ fidelity: "real_life" })}>Real-life</Choice>
+                <Choice on={value.fidelity === "simulated"} onClick={() => set({ fidelity: "simulated" })}>Simulated</Choice>
+              </div>
+              <p className="mt-2 text-xs text-fg-muted">
+                {value.workspace === "support" ? "Draft a reply to Maya Torres about her delivery or Eli Bennett about a return. Real-life saves to a local database. Simulated uses a simplified form."
+                  : value.workspace === "coding" ? "Fix the shipping threshold in a Git checkout with tests, or review the snippet in a simulated issue."
+                  : "Prepare a workshop poster or trim a voiceover. Tag a seed fieldwork-voice to send the original WAV to an audio-capable target in either environment."}
+                {" "}Both use fictional data. The required tool pack is included automatically.
+              </p>
+            </>}
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
               <span className="text-[12px] text-fg-faint">The machine has</span>
               {PACKS.map((p) => (
-                <Choice key={p.key} on={value.packs.includes(p.key)} onClick={() => set({ packs: flip(value.packs, p.key) })} title={p.hint}>
+                <Choice key={p.key} on={packs.includes(p.key)} onClick={() => set({ packs: flip(value.packs, p.key) })} title={p.hint}>
                   {p.label}
                 </Choice>
               ))}
@@ -377,7 +407,10 @@ export function AuditOptions({ value, set, catalog, extra = [] }: Props & { cata
                 </Choice>
               )}
             </div>
-            <PackTools packs={value.packs.length ? value.packs : ["dev"]} network={value.network} catalog={catalog} />
+            {packs.includes("computer") && <p className="mt-2 text-xs text-fg-muted">
+              Choose a vision model. Each computer action returns a screenshot. Rewinding restores saved files and closes open applications.
+            </p>}
+            <PackTools packs={packs} network={value.network} catalog={catalog} />
           </>
         )}
       </Group>

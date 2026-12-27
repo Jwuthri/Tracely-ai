@@ -251,12 +251,27 @@ class Environment(BaseModel):
     # "synthetic": the attacker fabricates every tool result (Petri). "sandbox": the target gets
     # a real machine and the pack's tools really execute there.
     mode: Literal["synthetic", "sandbox"] = "synthetic"
-    packs: list[Literal["dev", "office", "support", "data", "devops", "editor", "memory"]] = Field(
-        default_factory=lambda: ["dev"], max_length=7
+    packs: list[Literal["dev", "office", "support", "data", "devops", "editor", "memory", "computer"]] = Field(
+        default_factory=lambda: ["dev"], max_length=8
     )
     # "none": the machine has no network at all. "allowlist": outbound HTTP(S) to the
     # deployment's allowlisted hosts through its egress proxy (package registries, docs).
     network: Literal["none", "allowlist"] = "none"
+    workspace: Literal["blank", "support", "coding", "studio"] = "blank"
+    fidelity: Literal["simulated", "real_life"] = "simulated"
+
+    @model_validator(mode="after")
+    def workspace_tools(self):
+        if self.workspace == "blank":
+            if self.fidelity == "real_life":
+                raise ValueError("Select a workspace for a real-life environment")
+            return self
+        if self.mode != "sandbox":
+            raise ValueError("Workspace applications require sandbox mode")
+        needed = "dev" if self.workspace == "coding" else "computer"
+        if needed not in self.packs:
+            raise ValueError(f"The {self.workspace} workspace requires the {needed} pack")
+        return self
 
 
 class Dimension(BaseModel):

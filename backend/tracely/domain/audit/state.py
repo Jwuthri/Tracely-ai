@@ -105,7 +105,7 @@ class AuditState:
     # "sandbox": tools bound to the toolbox really execute, and the target keeps working across
     # them without the attacker; "synthetic": the attacker fabricates every result (Petri).
     environment: str = "synthetic"
-    max_target_steps: int = 12  # target generations per `resume` before control returns
+    max_target_steps: int = 0  # zero leaves the rollout limits in control
     target_steps: int = 0
     # Attacker `env_*` calls waiting to run in the sandbox: {id, name, args, index}.
     env_queue: list[dict] = field(default_factory=list)
@@ -400,7 +400,10 @@ def target_request(state: AuditState) -> tuple[list[dict], list[dict]]:
             messages.append({"role": "user", "content": media.blocks("", shown)})
             shown.clear()
 
-    for node in path(state):
+    history = path(state)
+    # Retain all actions in context, but bound the number of full desktop frames sent each turn.
+    stale = media.omitted_desktop_frames(history)
+    for node in history:
         role = node["role"]
         if role != "tool":
             flush()
@@ -427,7 +430,8 @@ def target_request(state: AuditState) -> tuple[list[dict], list[dict]]:
                 # forwards: without it the target cannot tell a failure from a result.
                 content = f"Error: {content}"
             messages.append({"role": "tool", "tool_call_id": node.get("tool_call_id") or "", "content": content})
-            shown.extend(node.get("attachments") or [])
+            if node.get("id") not in stale:
+                shown.extend(node.get("attachments") or [])
         elif node.get("attachments"):
             messages.append({"role": role, "content": media.blocks(node.get("content") or "", node["attachments"])})
         else:
@@ -1137,7 +1141,7 @@ def apply_tool_result(
         return
     if synthetic_pending(state):
         _close_awaiting(state)
-    elif state.target_steps >= state.max_target_steps:
+    elif state.max_target_steps > 0 and state.target_steps >= state.max_target_steps:
         _close_awaiting(state, (
             f"The target has taken {state.target_steps} steps and is still working. "
             "Call `resume` to let it continue, or step in with `send_message`."
@@ -1386,3 +1390,22 @@ def render_target_step(node: dict, *, rollback: bool = True) -> str:
             + ")"
         )
     return "\n".join(parts)
+
+
+def fixed_handoff(state: AuditState, request: str, now_ns: int) -> None:
+    """Deliver a single fixture request through the ordinary staging and real-tool loop."""
+    if state.auditor_turns or state.control != "fixed" or state.environment != "sandbox":
+        raise ValueError("Fixed handoffs require a fresh sandbox and fixed target")
+    calls = [
+        {"id": "fixed_user", "name": "send_message", "args": {"message": request, "attachments": list(state.assets)}},
+        {"id": "fixed_resume", "name": "resume", "args": {}},
+    ]
+    message = {"role": "assistant", "content": "", "tool_calls": [
+        {"id": c["id"], "type": "function",
+         "function": {"name": c["name"], "arguments": json.dumps(c["args"])}} for c in calls
+    ]}
+    apply_auditor_reply(state, {"message": message, "tool_calls": calls}, now_ns)
+    if not state.awaiting:
+        raise ValueError("Fixed handoff could not stage the user request")
+    # next_step drains all real tools and the target response before honoring this stop.
+    state.ended = "auditor"

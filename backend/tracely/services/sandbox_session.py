@@ -21,11 +21,14 @@ import posixpath
 import secrets
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import structlog
+from pydantic import ValidationError
 
 from tracely.config import settings
 from tracely.domain.audit import media, tooling
+from tracely.domain.audit.computer import ComputerAction
 from tracely.infrastructure.blob import s3 as blobstore
 from tracely.infrastructure.sandbox import SandboxBackend, SandboxError, SandboxGone, SandboxSpec
 
@@ -59,10 +62,15 @@ class ToolOutcome:
 
 class SandboxSession:
     def __init__(self, backend: SandboxBackend, *, project_id: str, rollout_id: str,
-                 record: dict | None = None, network: str = "none") -> None:
+                 record: dict | None = None, network: str = "none", desktop: bool = False,
+                 workspace: str = "blank", fidelity: str = "simulated", case: str = "") -> None:
         # "allowlist" only means something where the deployment has an egress network; without
         # one the sandbox simply has no network — the safe reading of a missing proxy.
         self.proxied = network == "allowlist" and bool(settings.sandbox_egress_network)
+        self.desktop = desktop
+        self.case = case
+        self.workspace = workspace
+        self.fidelity = fidelity
         self.backend = backend
         self.project_id = project_id
         self.rollout_id = rollout_id
@@ -80,6 +88,8 @@ class SandboxSession:
             lifetime_s=settings.sandbox_lifetime_s,
             network=settings.sandbox_egress_network if self.proxied else "",
             disk=settings.sandbox_disk,
+            # Firefox threads share the PID quota with desktop applications.
+            pids=512 if self.desktop else SandboxSpec.pids,
         )
 
     @property
@@ -100,6 +110,14 @@ class SandboxSession:
         if snapshot_key:
             archive = gzip.decompress(blobstore.get_blob(snapshot_key))
             self.backend.put(ref, "/", archive)  # the archive's root is `home/`
+        if self.workspace != "blank":
+            from tracely.services.audit_workspace import prepare_workspace
+
+            try:
+                prepare_workspace(self, restored=bool(snapshot_key))
+            except Exception:
+                self.destroy()
+                raise
         log.info("sandbox_created", rollout_id=self.rollout_id, restored=bool(snapshot_key))
 
     def restore(self, snapshot_key: str) -> None:
@@ -292,6 +310,22 @@ class SandboxSession:
             return copied.output.decode("utf-8", "replace").strip() or "could not write the file"
         return ""
 
+    def computer(self, args: dict, cwd: str, *, observe: bool = False) -> ToolOutcome:
+        try:
+            action = ComputerAction(action="screenshot") if observe else ComputerAction.model_validate(args)
+        except ValidationError as exc:
+            return ToolOutcome(exc.errors()[0]["msg"], "error", cwd)
+        driver = Path(__file__).with_name("desktop_driver.py").read_text()
+        # Bound both runtime and output inside the container, even if the user modified Python.
+        result = self._exec([
+            "bash", "-c", 'set -o pipefail; timeout -k 1 12 python3 -I -c "$1" "$2" "$3" 2>/dev/null | head -c 4000001',
+            "desktop", driver, action.model_dump_json(), "observe" if observe else "interactive",
+        ])
+        if result.exit_code or not result.output.startswith(b"\x89PNG\r\n\x1a\n") or len(result.output) > 4000000:
+            return ToolOutcome("Desktop action failed. Check the application and sandbox image.", "error", cwd)
+        return ToolOutcome(f"Desktop after {action.action} (1280×800)", "success", cwd,
+                           (result.output, f"desktop-{action.action}.png"))
+
     def run_tool(self, name: str, args: dict, cwd: str, tool: dict | None = None,
                  context: dict | None = None) -> ToolOutcome | None:
         """One of the target's real tool calls. A bad argument is the target's error to read, in
@@ -304,6 +338,8 @@ class SandboxSession:
         shell_env = (context.get("shell_env") or [None])[-1]
         if tool and (tool.get("service") or tool.get("handler")):
             return self._service_tool(name, args, cwd, handler=str(tool.get("handler") or ""))
+        if name == "computer":
+            return self.computer(args, cwd)
         if name == "bash":
             return self._bash(str(args.get("command") or ""), cwd, args.get("timeout") or 0, shell_env)
         if name == "think":  # the thought is the call's arguments; nothing runs

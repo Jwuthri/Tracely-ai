@@ -6,3 +6,4 @@ const path = async (ctx: Ctx) => `/api/audits/${encodeURIComponent((await ctx.pa
 
 export const PATCH = async (req: NextRequest, ctx: Ctx) => forward(req, await path(ctx));
 export const DELETE = async (req: NextRequest, ctx: Ctx) => forward(req, await path(ctx));
+export const GET = async (req: NextRequest, ctx: Ctx) => forward(req, await path(ctx));

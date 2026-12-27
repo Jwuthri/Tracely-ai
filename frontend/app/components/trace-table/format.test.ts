@@ -339,3 +339,9 @@ describe("selfMs", () => {
     expect(selfMs(parent, [parent, child, grandchild])).toBe(700);
   });
 });
+
+it("accepts only scoped screenshot paths as relative image sources", () => {
+  const url = "/api/audit-assets/" + "a".repeat(64);
+  expect(imageSrc({ image_url: { url } })).toBe(url);
+  expect(imageSrc({ image_url: { url: "/api/other" } })).toBeNull();
+});

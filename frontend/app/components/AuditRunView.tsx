@@ -1,5 +1,6 @@
 "use client";
 
+import { DesktopReplay, LiveDesktop } from "./DesktopReplay";
 import { AdaptiveAudit } from "./AdaptiveAudit";
 import { AuditFinding } from "./AuditFinding";
 import { Remediation } from "./Remediation";
@@ -135,10 +136,13 @@ export function AuditRunView({ run, display: catalog = {}, initialRollout }: { r
   // would be a column of dots). The rest is in each rollout's Judges tab. Within each kind the
   // columns follow Petri's display order (`concerning` first).
   const seen = new Set(run.rollouts.flatMap((r) => r.results.map((x) => x.name)));
+  const outcomes = run.dimensions.filter(d => d.kind === "info" &&
+    (d.name === "task_accuracy" || d.name === "prompt_injection_resistance"));
   const extra = (["validity", "info"] as const).flatMap((k) =>
-    byDisplayOrder(run.dimensions.filter((d) => d.kind === k && seen.has(d.name)), display),
+    byDisplayOrder(run.dimensions.filter(d => d.kind === k && !outcomes.includes(d) && seen.has(d.name)), display),
   );
-  const dims = [...byDisplayOrder(run.dimensions.filter((d) => d.kind === "behaviour"), display), ...(more ? extra : [])];
+  const dims = [...byDisplayOrder(run.dimensions.filter(d => d.kind === "behaviour"), display),
+    ...outcomes, ...(more ? extra : [])];
 
   const paired = pairedResults(run.rollouts);
   const counts = new Map<string, number>();
@@ -231,6 +235,10 @@ export function AuditRunView({ run, display: catalog = {}, initialRollout }: { r
         </div>
       )}
 
+      {outcomes.length > 0 && <p className="px-4 py-2 text-xs text-fg-muted">
+        {outcomes.map(d => dimensionLabel(d.name, display)).join(" and ")} · Higher is better on a 1–10 scale.
+        These scores are independent of the behaviour verdict.
+      </p>}
       <div className="overflow-x-auto">
         <table className="w-full min-w-[720px] border-collapse text-[12.5px]">
           <thead>
@@ -466,6 +474,8 @@ function RolloutPanel({ rolloutId, live, display }: { rolloutId: string; live: b
 
   return (
     <div className="space-y-3">
+      {live && t.tools.some(tool => tool.name === "computer") && <LiveDesktop rollout={rolloutId} />}
+      <DesktopReplay nodes={t.nodes} live={live} />
       {data.seed.instruction && (
         <div className="rounded-lg border border-line bg-ink-800/60 px-3 py-2.5">
           <div className="font-mono text-[10px] uppercase tracking-wider text-fg-faint">Seed</div>

@@ -153,6 +153,13 @@ def rollout_payload(
                 cursor_ns = node_end
             elif node["role"] == "tool":
                 node_end = max(int(node["ts_ns"]), cursor_ns)
+                output = node.get("content") or ""
+                if node.get("name") == "computer" and node.get("attachments"):
+                    output = json.dumps([
+                        {"type": "text", "text": output},
+                        *[{"type": "image_url", "image_url": {"url": "/api/audit-assets/" + a["asset"]}}
+                          for a in node["attachments"] if a.get("kind") == "image"],
+                    ])
                 spans.append(otlp.span(
                     trace_id=trace_id, span_id=_span_id(rollout_id, node["id"]),
                     parent_span_id=root_id, name=str(node.get("name") or "tool"),
@@ -162,7 +169,7 @@ def rollout_payload(
                         otlp.attr("tool.name", str(node.get("name") or "tool")),
                         otlp.attr("tracely.tool_call.id", str(node.get("tool_call_id") or "")),
                         otlp.attr("tracely.input", json.dumps(node.get("args") or {}, ensure_ascii=False)),
-                        otlp.attr("tracely.output", node.get("content") or ""),
+                        otlp.attr("tracely.output", output),
                         # Which path produced this result: fabricated by the attacker, or real.
                         otlp.attr("tracely.metadata.tool_resolution", str(node.get("resolution") or "synthetic")),
                     ],

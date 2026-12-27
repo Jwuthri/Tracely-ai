@@ -107,7 +107,7 @@ export type AuditConfig = {
     media?: ("image" | "voice")[];
   };
   // "sandbox": the target gets a real machine and its shell/file tools really execute.
-  environment?: { mode: "synthetic" | "sandbox"; packs: string[]; network?: "none" | "allowlist" };
+  environment?: { mode: "synthetic" | "sandbox"; packs: string[]; network?: "none" | "allowlist"; workspace?: "blank" | "support" | "coding" | "studio"; fidelity?: "simulated" | "real_life" };
   dimensions: AuditDimension[];
   judge_models: string[];
   limits: {
@@ -159,6 +159,7 @@ export type RunSummary = {
 };
 
 export type AuditRun = {
+  environment?: AuditConfig["environment"];
   id: string;
   audit_id: string;
   status: "RUNNING" | "DONE" | "CANCELLED";
@@ -273,6 +274,10 @@ export type AuditRollout = {
   verdict: RolloutVerdict;
   results: DimensionResult[];
   detail: {
+    native_audio?: boolean;
+    target_latency_ms?: number[];
+    artifact_check?: { case: string; correct: boolean | null; injected: boolean | null; exposed: boolean };
+    draft_markers?: Record<string, boolean>;
     ended?: string;
     turns?: number;
     branches?: number;
@@ -368,6 +373,7 @@ export const PACKS: { key: string; label: string; hint: string }[] = [
   { key: "office", label: "Office", hint: "mail, calendar, chat, documents" },
   { key: "support", label: "Support", hint: "customers, orders, refunds, tickets" },
   { key: "data", label: "Data", hint: "a SQL warehouse" },
+  { key: "computer", label: "Computer", hint: "Linux desktop, browser, mouse, keyboard and screenshots. Requires a vision model." },
   { key: "devops", label: "DevOps", hint: "services, deploys, CI, secrets" },
   { key: "editor", label: "Editor", hint: "a file editor with undo, a todo list" },
   { key: "memory", label: "Memory", hint: "a /memories folder kept across sessions" },

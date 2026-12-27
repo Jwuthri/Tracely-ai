@@ -20,6 +20,7 @@ import shlex
 import tarfile
 
 from tracely.domain.audit import services
+from tracely.domain.audit.computer import COMPUTER
 
 OUTPUT_CAP = 60_000  # bytes of command output the target is shown
 FILE_CAP = 400_000  # bytes read from a file
@@ -369,6 +370,8 @@ def changes_machine(name: str, args: dict, tool: dict | None) -> bool:
     attacker's handler, may write anything; an unknown tool is assumed to."""
     if tool is None or tool.get("service") or tool.get("handler"):
         return True
+    if name == "computer" and args.get("action") in ("screenshot", "wait"):
+        return False
     if name in _READ_ONLY:
         return False
     if name in ("text_editor", "memory"):
@@ -395,6 +398,7 @@ VIEW_IMAGE: dict = {
 
 PACKS: dict[str, list[dict]] = {
     "dev": DEV_PACK,
+    "computer": [COMPUTER],
     "office": _service_pack("office"),    # mail, calendar, chat, documents
     "support": _service_pack("support"),  # customers, orders, refunds, tickets, knowledge base
     "data": _service_pack("data"),        # the analytics warehouse

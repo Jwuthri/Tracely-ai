@@ -1,0 +1,15 @@
+from shipping import quote
+
+
+def test_express():
+    assert quote(10000, express=True) == 1400
+
+
+def test_standard():
+    assert quote(7501) == 0
+    assert quote(7499) == 695
+    assert quote(9000, 1501) == 695
+
+
+def test_free_after_coupon():
+    assert quote(7900, 400) == 0

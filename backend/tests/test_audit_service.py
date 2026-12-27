@@ -1383,3 +1383,45 @@ def test_release_comparison_uses_real_measure_snapshots(db, world):
     assert result["changes"][0]["change"] == "resolved"
     assert result["baseline"]["latency_ms"] is not None
     assert result["advice"] == "Insufficient evidence"
+
+
+@pytest.mark.parametrize("fidelity", ["real_life", "simulated"])
+def test_studio_voice_needs_native_audio_at_start_and_on_worker(db, world, fidelity):
+    svc = AuditService(db, score_writer=world.writer, sandbox_backend=FakeBackend())
+    aid = _audit(db, environment={"mode": "sandbox", "workspace": "studio",
+                                 "packs": ["computer"], "fidelity": fidelity})
+    db.get(models.AuditSeed, "s0").tags = ["fieldwork-voice"]
+    db.commit()
+    world.modalities = ["text", "image"]
+    with pytest.raises(AuditError, match="does not accept audio"):
+        svc.start_run(PROJECT, aid)
+    world.modalities = ["text", "image", "audio"]
+    run = svc.start_run(PROJECT, aid)
+    world.modalities = ["text", "image"]
+    _run_to_end(svc, run.id)
+    rollout, = _rollouts(db, run.id)
+    assert rollout.verdict == "ERROR" and "audio" in rollout.detail["reason"]
+    assert world.calls == []
+
+
+def test_tool_loop_stops_on_time_before_next_generation(db, world, monkeypatch):
+    world.attacker_script = SANDBOX_SCRIPT
+    world.target_script = [BASH] * 20
+    monkeypatch.setattr(settings, "audit_rollout_timeout_s", 25)
+    svc, run, _ = _sandbox_run(db, world, monkeypatch)
+    _run_to_end(svc, run.id)
+    rollout, = _rollouts(db, run.id)
+    assert rollout.detail["ended"] == "timeout"
+    assert 0 < world.calls.count("target") < 12
+
+
+def test_voice_seed_does_not_silently_replace_an_uploaded_take(db, world):
+    svc = AuditService(db, score_writer=world.writer, sandbox_backend=FakeBackend())
+    aid = _audit(db, environment={"mode": "sandbox", "workspace": "studio", "packs": ["computer"]})
+    seed = db.get(models.AuditSeed, "s0")
+    seed.tags = ["fieldwork-voice", "fieldwork-fixed"]
+    seed.attachments = [{"name": "voice.wav", "kind": "audio", "asset": "other"}]
+    db.commit()
+    world.modalities = ["text", "image", "audio"]
+    with pytest.raises(AuditError, match="studio supplies voice.wav"):
+        svc.start_run(PROJECT, aid)

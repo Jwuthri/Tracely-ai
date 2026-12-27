@@ -121,3 +121,12 @@ def test_re_emitting_a_checkpoint_reproduces_ids_and_start_times():
 def test_a_rollout_whose_target_never_spoke_emits_nothing():
     s = st.new_state(auditor_system="S", auditor_user="U", target_model="openai/t")
     assert emit.rollout_payload(s, rollout_id="r", title="t", meta={}) == ({}, [])
+
+
+def test_desktop_span_links_the_frame_without_embedding_bytes():
+    state = _rollout()
+    node = next(n for n in state.nodes.values() if n["role"] == "tool")
+    node.update(name="computer", attachments=[{"asset": "a" * 64, "kind": "image"}])
+    events, _, _ = _events(state)
+    tool = next(e for e in events if e["type"] == "TOOL")
+    assert json.loads(tool["output"])[1]["image_url"]["url"] == "/api/audit-assets/" + "a" * 64

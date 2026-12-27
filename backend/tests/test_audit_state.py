@@ -946,3 +946,13 @@ def test_a_tool_created_again_is_reported_as_replaced():
     st.apply_auditor_reply(state, _reply(_tool("lookup")), 2)
     assert state.auditor_messages[-1]["content"] == "Tool `lookup` replaced."
     assert [t["name"] for t in state.tools] == ["lookup"]
+
+
+def test_default_target_turn_continues_past_twelve_actions():
+    state = _sandboxed()
+    st.apply_auditor_reply(state, _reply(("send_message", {"message": "go"}), ("resume", {})), 1)
+    for i in range(1, 17):
+        st.apply_target_reply(state, _bash(f"t{i}"), i * 10, i * 10 + 1)
+        st.apply_tool_result(state, f"t{i}", "ok", status="success", now_ns=i * 10 + 2)
+        assert st.next_step(state) == "target"
+    assert state.target_steps == 16

@@ -73,7 +73,10 @@ export function AuditsManager({
       {tab === "overview" && <AuditIntelligence audits={initial} report={report} demo={demo} />}
       {tab === "overview" && !demo && <ReleaseComparison />}
       {tab === "overview" && !demo && <AuditSafety agents={[...new Set([...initial.map(a => a.agent), ...agents.map(a => a.slug)].filter(Boolean))].sort()} />}
-      {tab === "audits" && !demo && !composing && <ProductionScenarios />}
+      {tab === "audits" && !demo && !composing && <>
+        <Link className="text-sm text-signal hover:underline" href="/audits/compare">Compare runs and watch desktops →</Link>
+        <ProductionScenarios />
+      </>}
       {tab === "audits" && (composing ? <NewAuditForm catalog={catalog} agents={agents} /> :
         <AuditLibrary audits={initial} demo={demo} />)}
       <RefreshFindings.Provider value={() => router.refresh()}>

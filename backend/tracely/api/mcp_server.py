@@ -301,7 +301,7 @@ async def create_audit(
     """Create an audit. WHAT to look for: `behaviour` in a sentence or two, or a `preset` key
     from `audit_catalog`. WHAT to test: `target_model` alone audits a model; `agent` (a slug)
     audits that agent's real system prompt and tools, from its latest trace. Optional:
-    `real_machine` + `packs` (dev, office, support, data, devops, editor, memory) for real
+    `real_machine` + `packs` (dev, office, support, data, devops, editor, memory, computer for a vision model) for real
     tools instead of invented tool results; `attacker_media` (`image`, `voice`); `budget_usd` per run;
     `realism_filter` (on by default: a cheap model vets each attacker move before the target sees
     it; false turns it off). Needs a signed-in user's token. A preset comes with seeds; otherwise

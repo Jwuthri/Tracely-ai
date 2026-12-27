@@ -8,7 +8,7 @@
 
 Open-source tracing, evaluation and CI for AI agents. Self-host with Docker Compose.
 
-[Quickstart](#quickstart) · [Video walkthroughs](#video-walkthroughs) · [Python SDK](sdk/README.md) · [Docs](https://doc.tracely-ai.com) · [Website](https://tracely-ai.com)
+[Quickstart](#quickstart) · [Video walkthroughs](#video-walkthroughs) · [Python SDK](sdk/README.md) · [Sandbox desktop](guides/COMPUTER_USE.md) · [Docs](https://doc.tracely-ai.com) · [Website](https://tracely-ai.com)
 
 [![CI](https://github.com/Jwuthri/Tracely-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/Jwuthri/Tracely-ai/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/tracely-ai)](https://pypi.org/project/tracely-ai/)

@@ -697,6 +697,9 @@ def reap_sandboxes_task(self) -> dict:
         sandboxes = backend.list(settings.sandbox_owner)
         with SyncSessionLocal() as s:
             for box in sandboxes:
+                # Interactive desktops have no rollout. Docker expires them at the lifetime cap.
+                if box["rollout_id"].startswith("desktop-"):
+                    continue
                 rollout = s.get(AuditRollout, box["rollout_id"]) if box["rollout_id"] else None
                 if rollout is None or rollout.phase == "DONE":
                     backend.destroy(box["ref"])
@@ -768,3 +771,10 @@ def audit_campaigns_task() -> dict:
         except Exception:
             log.exception("audit_campaign_failed", source_id=source_id)
     return {"checked": len(ids), "launched": launched}
+
+
+@celery_app.task(name="tracely.desktop", acks_late=False)
+def desktop_task(project: str, user: str | None, command: dict) -> dict:
+    from tracely.services.desktop_service import desktop_request
+
+    return desktop_request(project, user, command)

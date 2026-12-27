@@ -402,6 +402,7 @@ export function imageSrc(b: unknown): string | null {
     o.url ??
     src.url ??
     (typeof o.image === "string" ? o.image : undefined);
+  if (typeof cand === "string" && /^\/api\/audit-assets\/[a-f0-9]{64}$/.test(cand)) return cand;
   if (typeof cand === "string" && /^(https?:|data:|blob:)/.test(cand)) return cand;
   const data = src.data ?? o.data;
   if (typeof data === "string" && data.length > 16) {
