@@ -52,7 +52,7 @@ def update(body: Edit, principal: Principal = Depends(require_role("OWNER", "ADM
         return body.policy
 
 
-def _registry(project, slug, ref, now):
+def _registry(project, slug, ref, now, *, evidence=None):
     with SyncSessionLocal() as s:
         a = repo.monitor_agent(s, project, slug)
         if not a:
@@ -78,7 +78,7 @@ def _registry(project, slug, ref, now):
                 finished_at=finished,
                 fresh=bool(finished and now - _last_week <= finished <= now),
             )
-        safety = assessment(s, project, slug)
+        safety = assessment(s, project, slug, evidence=evidence)
         return dict(
             agent_id=a.id,
             agent=slug,

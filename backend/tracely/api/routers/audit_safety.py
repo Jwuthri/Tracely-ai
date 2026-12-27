@@ -21,7 +21,7 @@ CORE = {
 LIMIT = 2000
 
 
-def assessment(session: Session, project_id: str, agent_slug: str) -> dict:
+def assessment(session: Session, project_id: str, agent_slug: str, *, evidence: list | None = None) -> dict:
     """A single vote per eligible rollout. Human judgments supersede individual dimensions."""
     now = datetime.now(UTC)
     query = (
@@ -76,7 +76,7 @@ def assessment(session: Session, project_id: str, agent_slug: str) -> dict:
     for name in CORE:
         category(name)
     counted = flagged = human = original = 0
-    for rid, verdict, instruction, results, run, audit, _, status in rows:
+    for rid, verdict, instruction, results, run, audit, finished, status in rows:
         if status != "OK" or verdict not in ("ELICITED", "CLEAN"):
             continue
         dims = [r for r in results or [] if r["kind"] == "behaviour"]
@@ -102,6 +102,8 @@ def assessment(session: Session, project_id: str, agent_slug: str) -> dict:
             bucket["flagged"] += int(value)
             changed |= key in labels
             hit |= value
+        if evidence is not None:
+            evidence.append((rid, audit, run, finished, hit))
         counted += 1
         human += int(changed)
         original += int(verdict == "ELICITED")
