@@ -16,14 +16,16 @@ from tracely.infrastructure.spans import _pg, reads
 _PG_COMPARABLE = "e.cost_details <> '{}'::jsonb AND e.input_tokens + e.output_tokens > 0"
 _CH_COMPARABLE = "notEmpty(cost_details) AND usage_details['input'] + usage_details['output'] > 0"
 
-_PG_APP = f"""
-SELECT t.agent_id, e.model_id AS model, t.ts_min >= :since AND t.ts_min < :until AS selected,
-       t.ts_min >= :month AND NOT t.has_emulated_turn AND t.env NOT IN ('sample', 'demo')
+_PG_MONTHLY = """t.ts_min >= :month AND NOT t.has_emulated_turn AND t.env NOT IN ('sample', 'demo')
         AND NOT EXISTS (
             SELECT 1 FROM events s WHERE s.project_id = t.project_id AND s.trace_id = t.trace_id
               AND (s.scope_name = 'tracely.simulation' OR s.env IN ('sample', 'demo')
                    OR lower(s.metadata->>'tracely.sample') IN ('true', '1'))
-        ) AS monthly,
+        )"""
+
+_PG_APP = f"""
+SELECT t.agent_id, e.model_id AS model, t.ts_min >= :since AND t.ts_min < :until AS selected,
+       {_PG_MONTHLY} AS monthly,
        count(*) AS calls, sum(e.tokens)::bigint AS tokens,
        count(*) FILTER (WHERE e.cost_details = '{{}}'::jsonb) AS unpriced_calls,
        count(*) FILTER (WHERE e.cost_details = '{{}}'::jsonb AND e.tokens = 0) AS missing_tokens,

@@ -16,6 +16,8 @@ from tracely.infrastructure.db.models import Project
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api import trend_library
+from tracely.api.routers import cost_recovery
+from tracely.infrastructure import spans
 from tracely.api.trend_window import bounds
 from tracely.api.advisory import advisory_score_names
 from tracely.api.auth import get_principal, get_project_id, require_role
@@ -29,6 +31,7 @@ from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
 
 router = APIRouter(prefix="/api")
+router.include_router(cost_recovery.router)
 router.post("/trends/library")(trend_library.update)
 
 
@@ -191,6 +194,7 @@ async def cost_report(
         "can_edit": principal.role in ("OWNER", "ADMIN"),
         "efficiency": outcomes,
         "model_rates": rates if principal.role in ("OWNER", "ADMIN") else {},
+        "recovery": {"start": since, "end": until, "can_apply": spans.POSTGRES},
         "elapsed_days": (until - since).total_seconds() / 86400,
         "days": days,
         **await run_in_threadpool(price),

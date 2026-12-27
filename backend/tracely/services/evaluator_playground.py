@@ -1,4 +1,4 @@
-"""Compare one unsaved evaluator with recorded scores without writing to the evaluation pipeline."""
+"""Preview a draft or compare two saved versions without writing to the evaluation pipeline."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ class QuoteJudge(LLMJudgeEvaluator):
         )
 
 
-def _context(project_id, level, config, item):
+def _context(project_id, level, configs, item):
     reader = TraceReader()
     thread = item["thread"]
     if level == CONVERSATION:
@@ -57,7 +57,9 @@ def _context(project_id, level, config, item):
     if not spans or any(s.get("internal_kind") for s in spans):
         return None
     history = None
-    if trace and thread != trace and references_conversation_scope(config.get("template_variables") or []):
+    if trace and thread != trace and any(
+        references_conversation_scope(c.get("template_variables") or []) for c in configs
+    ):
         history = reader.read_thread_spans(project_id, thread)
         if any(s.get("internal_kind") for s in history):
             return None
@@ -100,7 +102,7 @@ def _draft(result):
     return _cell(result.verdict, result.value, result.string_value, result.comment)
 
 
-def compare(project_id, kind, level, config, name, items, scores, labels, confirmed):
+def compare(project_id, kind, level, configs, name, items, scores, labels, confirmed, evaluator_id, versions):
     """The sample and its cost must still match what the reviewer saw before any provider call."""
     contexts = []
     usages = []
@@ -109,21 +111,25 @@ def compare(project_id, kind, level, config, name, items, scores, labels, confir
         if kind == "llm_judge" and not provider.llm_enabled():
             raise ValueError("Add a workspace OpenRouter key in Settings to try an AI judge.")
         for item in items:
-            ctx = _context(project_id, level, config, item)
+            ctx = _context(project_id, level, configs, item)
             if not ctx:
                 continue
             history = scores.get(ctx.trace_id or ctx.thread_id, [])
-            cfg = _config(config, history)
+            prepared = [_config(c, history) for c in configs]
             span = ""
             if kind == "llm_judge":
-                estimator = QuoteJudge()
-                estimator.level = level
-                estimator.score_name = name
-                preview = estimator.run(ctx, cfg)
-                if preview:
-                    span = preview[0].target_span_id or ""
-                    if preview[0].usage:
+                targets = set()
+                for cfg in prepared:
+                    estimator = QuoteJudge()
+                    estimator.level = level
+                    estimator.score_name = name
+                    preview = estimator.run(ctx, cfg)
+                    targets.add((preview[0].target_span_id or "") if preview else "")
+                    if preview and preview[0].usage:
                         usages.append(preview[0].usage)
+                if len(targets) > 1:
+                    raise ValueError("These versions select different steps. Choose a compatible pair.")
+                span = targets.pop()
             elif level == "TOOL":
                 span = next((s["span_id"] for s in ctx.spans if s["type"] == "TOOL"), "")
             before = next((s for s in history if name and s["name"] == name
@@ -133,10 +139,10 @@ def compare(project_id, kind, level, config, name, items, scores, labels, confir
                 "trace_id": item["trace_id"], "thread_id": ctx.thread_id, "span_id": span,
                 "preview": user_message(ctx.root)[:120],
                 "before": _cell(before["verdict"], before.get("value"), before.get("string_value"),
-                                before.get("comment")) if before else None,
+                                before.get("comment")) if before and not versions else None,
                 "human": labels.get((ctx.trace_id, ctx.thread_id, span)),
             })
-            contexts.append((ctx, cfg))
+            contexts.append((ctx, prepared))
         if any(u["input_tokens"] > 32000 for u in usages):
             raise ValueError("A sample exceeds the 32k input token preview limit. Narrow the prompt.")
         cost = None
@@ -145,22 +151,25 @@ def compare(project_id, kind, level, config, name, items, scores, labels, confir
                 provider.estimate_cost_usd(u["model"], u["input_tokens"], u["output_tokens"])
                 for u in usages
             )
+        if versions and cost is None:
+            raise ValueError("Pricing is unavailable for this pair. Choose versions with known model prices.")
         if cost is not None and cost > 1:
             raise ValueError("This preview would exceed $1 estimated spend. Try fewer items or another model.")
         # Concurrency check, not a credential. Bind to workspace, draft, sample, inputs and prices.
-        key = [project_id, kind, level, name, config, rows, usages, cost,
+        key = [project_id, kind, level, evaluator_id, versions, name, configs, rows, usages, cost,
                [(c.spans, c.thread_spans, cfg) for c, cfg in contexts]]
         digest = hashlib.sha256(json.dumps(key, sort_keys=True, default=str).encode()).hexdigest()
         if confirmed:
             if confirmed != digest or not rows:
                 return None
-            for row, (ctx, cfg) in zip(rows, contexts):
-                try:
-                    results = default_registry.dispatch(kind, cfg, name, level, ctx)
-                    result = results[0] if results else None
-                    row["after"] = _draft(result)
-                except Exception:
-                    row["after"] = _cell("ERROR", None, "", "Couldn’t evaluate this item.")
+            slots = ("before", "after") if versions else ("after",)
+            for row, (ctx, prepared) in zip(rows, contexts):
+                for slot, cfg in zip(slots, prepared, strict=True):
+                    try:
+                        results = default_registry.dispatch(kind, cfg, name, level, ctx)
+                        row[slot] = _draft(results[0] if results else None)
+                    except Exception:
+                        row[slot] = _cell("ERROR", None, "", "Couldn’t evaluate this item.")
         return {
             "sample": digest, "rows": rows, "estimated_usd": cost, "grades": len(usages),
             "models": sorted({u["model"] for u in usages}),

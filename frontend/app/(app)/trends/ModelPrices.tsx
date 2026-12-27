@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import type { CostReport } from "@/app/lib/costs";
+import { CostRecovery } from "./CostRecovery";
 
 export function ModelPrices({ costs }: { costs: CostReport }) {
   const router = useRouter();
@@ -54,9 +55,11 @@ export function ModelPrices({ costs }: { costs: CostReport }) {
     }
   }
   return (
+    <>
+    <CostRecovery costs={costs} />
     <details className="px-5 pb-4 text-xs">
       <summary className="w-fit cursor-pointer text-signal">Custom model prices ({Object.keys(prices).length})</summary>
-      <p className="my-3 leading-relaxed text-fg-muted">Use the exact model ID. Prices apply to new calls with token counts when neither the provider nor the catalog supplies a price. Past totals stay the same.</p>
+      <p className="my-3 leading-relaxed text-fg-muted">Use the exact model ID. Prices apply to new calls with token counts when neither the provider nor the catalog supplies a price. Saving a price leaves past totals unchanged.</p>
       <fieldset disabled={saving}>
         {Object.entries(prices).map(([name, rates]) => (
           <button key={name} type="button" onClick={() => select(name)}
@@ -82,5 +85,6 @@ export function ModelPrices({ costs }: { costs: CostReport }) {
       </fieldset>
       {message && <p role="status" className="mt-2 text-fg-muted">{message}</p>}
     </details>
+    </>
   );
 }

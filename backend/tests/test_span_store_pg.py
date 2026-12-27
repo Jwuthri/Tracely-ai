@@ -682,3 +682,91 @@ async def test_custom_trend_bounds_include_only_traces_starting_within_range(sto
                                    NOW + timedelta(seconds=1), until=end)
     assert sum(r["calls"] for r in rows if r["selected"]) == 1
     assert sum(r["calls"] for r in rows if r["monthly"]) == 1
+
+
+async def test_combined_session_filters_keep_whole_threads_and_count(store):
+    from tracely.domain.traces.filters import TraceFilters
+    from tracely.infrastructure.spans import reads, writer
+
+    _seed(store)
+    writer.insert_events([_span("unpriced", "s", input="hello", model_id="m")])
+    filters = TraceFilters(
+        grade="FAIL", model="m", meta_key="customer", meta_value="acme",
+        min_cost_usd=0.25, max_cost_usd=0.25, min_latency_ms=2000, max_latency_ms=2000,
+    )
+    page = await reads.sessions_overview(P, 1, 0, filters=filters, multi=True, q="thanks")
+    assert [(r["thread"], r["grade"], r["turns"], r["cost"]) for r in page] == [
+        ("C", "FAIL", 2, 0.25)
+    ]
+    assert await reads.sessions_overview(P, 1, 0, filters=filters, count_only=True) == 1
+    for overrides in (dict(grade="PASS"), dict(model="missing"), dict(meta_value="Acme"),
+                      dict(max_cost_usd=0.24, min_cost_usd=0), dict(min_latency_ms=2001, max_latency_ms=None)):
+        mismatch = filters.model_copy(update=overrides)
+        assert await reads.sessions_overview(P, 1, 0, filters=mismatch, count_only=True) == 0
+    assert await reads.sessions_overview(P, 1, 0, filters=TraceFilters(max_cost_usd=0)) == []
+    unknown = await reads.sessions_overview(P, 1, 0, filters=TraceFilters(grade="UNGRADED"))
+    assert unknown[0]["thread"] == "unpriced"
+
+
+@pytest.mark.asyncio
+async def test_release_cohorts_exclude_other_traffic(store, monkeypatch):
+    from tracely.infrastructure import spans
+    from tracely.infrastructure.spans import releases, writer
+    from tracely.infrastructure.spans.score_writer import ScoreWriter
+
+    monkeypatch.setattr(spans, "POSTGRES", True)
+    project = "release-project"
+    events = []
+    scores = ScoreWriter()
+    for i, (minutes, version, env, verdict) in enumerate([
+        (-61, "old", "prod", "FAIL"),  # before matched window
+        (-20, "old", "prod", "PASS"),
+        (0, "new", "prod", "FAIL"),
+        (1, "new", "prod", "ERROR"),
+        (2, "old", "prod", "PASS"),  # residual traffic
+        (3, "newer", "dev", "FAIL"),
+    ]):
+        tid = f"release-{i}"
+        events.append(_span(tid, tid, project_id=project, start_time=NOW+timedelta(minutes=minutes),
+                            agent_id="agent", agent_version_id=version, env=env, model_id="model",
+                            cost_details={"usd": 0.2} if i != 3 else {}))
+        scores.write_eval_scores(project, tid, tid, [_Res("quality", verdict), _Res("opinion", "FAIL")], thread_id=tid)
+    writer.insert_events(events)
+    rows = await releases.cohorts(project, NOW-timedelta(hours=1), NOW+timedelta(hours=1), ["opinion"])
+    assert len(rows) == 2
+    samples = {r["version"]: r for r in rows}
+    assert samples["old"]["traces"] == 1 and samples["old"]["failures"] == 0
+    new = samples["new"]
+    assert new["traces"] == 2 and new["evaluated"] == new["failures"] == 1
+    assert new["priced_count"] == 1 and new["mean_cost"] == pytest.approx(0.2)
+    assert new["example"] == "release-2"
+
+
+async def test_conversation_grade_requires_coverage_and_ignores_advisory(store):
+    from tracely.infrastructure.spans import reads, writer
+    from tracely.infrastructure.spans.score_writer import ScoreWriter
+
+    _seed(store)
+    writer.insert_events([
+        _span("u1", "a", input="first", conversation_id="U"),
+        _span("u2", "b", input="second", conversation_id="U"),
+    ])
+    sw = ScoreWriter()
+
+    async def grade():
+        rows = await reads.sessions_overview(P, 10, 0, advisory=["style"])
+        row = next(r for r in rows if r["thread"] == "U")
+        assert row["turns"] == 2
+        assert row["failing"] == int(row["grade"] == "FAIL")
+        return row["grade"]
+
+    sw.write_eval_scores(P, "u1", "u1", [_Res("tool", "PASS"), _Res("style", "FAIL")], thread_id="U")
+    assert await grade() == "UNGRADED"  # second turn still uncovered
+    sw.write_eval_scores(P, "u1", "u1", [_Res("whole", "PASS", "CONVERSATION")], thread_id="U")
+    assert await grade() == "PASS"
+    sw.write_eval_scores(P, "u2", "u2", [_Res("tool", "SKIP")], thread_id="U")
+    assert await grade() == "UNGRADED"
+    sw.write_eval_scores(P, "u2", "u2", [_Res("judge", "ERROR")], thread_id="U")
+    assert await grade() == "ERROR"
+    sw.write_eval_scores(P, "u2", "u2", [_Res("policy", "FAIL", "CONVERSATION")], thread_id="U")
+    assert await grade() == "FAIL"

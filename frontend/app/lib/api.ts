@@ -1,3 +1,4 @@
+import { appendFilters, type ExtraFilters, type TraceGrade } from "./tracesView";
 import { authHeaders } from "./auth";
 import type { Audit, AuditCatalog, AuditDetail, AuditRunDetail } from "./audits";
 
@@ -55,6 +56,8 @@ async function getJsonOrNull<T>(path: string): Promise<T | null> {
 }
 
 export type EvalScore = {
+  evaluator_id?: string | null;
+  evaluator_revision?: number | string | null;
   name: string;
   evaluation_level: string;
   observation_id: string | null;
@@ -88,6 +91,7 @@ export type SpanOut = {
   model_id: string;
   tokens: number;
   cost: number;
+  priced?: boolean | null;
   metadata: Record<string, string>;
   input: string | null;
   output: string | null;
@@ -108,6 +112,8 @@ export type Thread = {
   first_ts: string;
   last_ts: string;
   last_trace_id: string;
+  grade?: TraceGrade;
+  max_latency?: number;
   failing: number;
   // The conversation's agent — the registry slug its traces are filed under (the tenant, when the
   // SDK declared one). What gates, clusters, cases and scenarios are scoped by; the C-row Agent column.
@@ -126,7 +132,7 @@ export type Thread = {
 export type SessionSort = "recent" | "started" | "duration" | "tokens";
 export type SortOrder = "asc" | "desc";
 
-export type SessionsQuery = {
+export type SessionsQuery = ExtraFilters & {
   limit?: number;
   offset?: number;
   from?: string | null; // ISO-8601 (UTC) lower bound on a trace's start_time
@@ -150,6 +156,7 @@ function sessionsParams(opts: SessionsQuery): URLSearchParams {
   if (failing) qs.set("failing", "true");
   if (multi) qs.set("multi", "true");
   if (q) qs.set("q", q);
+  appendFilters(qs, opts);
   return qs;
 }
 
@@ -214,6 +221,7 @@ export type FullTurn = ThreadTurn & { spans: SpanOut[] };
 export type ConvNode = Thread & { turnsData?: FullTurn[] };
 
 export type TraceDetailData = {
+  grade?: TraceGrade;
   trace_id: string;
   thread_id?: string | null; // the conversation this trace belongs to (== trace_id when single-turn)
   spans: SpanOut[];
@@ -222,7 +230,7 @@ export type TraceDetailData = {
 };
 
 export async function getTrace(traceId: string): Promise<TraceDetailData> {
-  return getJson<TraceDetailData>(`/api/traces/${traceId}`);
+  return getJson<TraceDetailData>(`/api/traces/${encodeURIComponent(traceId)}`);
 }
 
 export type Replay = {
@@ -320,7 +328,7 @@ export async function getCaseCompare(caseId: string, candidate: string): Promise
 
 /** The case this trace was promoted into, or null — drives promote vs. remove on the trace page. */
 export async function getCaseForTrace(traceId: string): Promise<EvalCase | null> {
-  return getJsonOrNull<EvalCase>(`/api/traces/${traceId}/case`);
+  return getJsonOrNull<EvalCase>(`/api/traces/${encodeURIComponent(traceId)}/case`);
 }
 
 /** One user turn, plus what the agent is optionally expected to do with it. Both expectation

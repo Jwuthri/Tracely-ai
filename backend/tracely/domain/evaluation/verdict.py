@@ -38,3 +38,19 @@ def rollup_verdict(scores: Iterable[dict], advisory: Sequence[str]) -> str | Non
     if not scores:
         return None
     return "FAIL" if is_failing(scores, advisory) else "PASS"
+
+
+def trace_grade(scores: Iterable[dict], advisory: Sequence[str]) -> str:
+    """Display coverage separately from the legacy binary failure roll-up.
+
+    An explicit failure wins. An error or skipped attempt must not be hidden
+    by another judge's pass. Conditional exclusions and labels are neutral.
+    """
+    outcomes = {s.get("verdict") for s in scores if s.get("name") not in advisory}
+    if "FAIL" in outcomes:
+        return "FAIL"
+    if "ERROR" in outcomes:
+        return "ERROR"
+    if "PASS" in outcomes and "SKIP" not in outcomes:
+        return "PASS"
+    return "UNGRADED"

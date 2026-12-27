@@ -29,6 +29,7 @@ from tracely.api.routers import (
     models,
     monitors,
     otlp,
+    releases,
     search,
     sessions,
     share,
@@ -162,6 +163,7 @@ app.include_router(scenarios.router)
 app.include_router(audits.router)
 app.include_router(clusters.router)
 app.include_router(analytics.router)
+app.include_router(releases.router)
 app.include_router(investigations.router)
 app.include_router(assistant.router)
 app.include_router(evaluators.router)

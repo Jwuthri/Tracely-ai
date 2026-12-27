@@ -17,9 +17,17 @@ A trace is one agent run. Runs with the same conversation ID are shown together 
 2. Expand a row to see the last reply and the checks that failed.
 3. Choose **Open conversation**, or **Timeline** to go straight to the steps.
 
-**Failing** shows conversations that a non-advisory evaluator failed. A conversation marked *No failures* may simply not be graded yet.
+The verdict reflects non-advisory evaluations. A **Failed** check takes priority over an **Evaluation error**. A skipped check leaves the conversation **Ungraded** unless a failure or error takes priority. **Passed** requires a passing conversation check or a pass on every selected turn.
 
-Search and filters cover the whole workspace, not only the rows on screen. **Copy link** shares the current view. A period such as "last 7 days" moves with time, so use a custom range to share fixed dates.
+## Narrow the list and save a search
+
+For example, choose **Multi-turn**, then **Filters**. Set **Verdict** to **Evaluation error**, enter a model ID, and set the minimum **Slowest turn** to `2000`. Select **Apply filters** to see conversations where at least one turn took two seconds or more.
+
+- Model IDs and metadata match exactly. Use a metadata key alone to check for its presence, or add a value. Different spans can satisfy the model and metadata filters.
+- Latency measures the slowest selected turn in milliseconds. Cost sums the selected turns in USD. A cost range excludes conversations with missing model prices. Both ranges include their endpoints.
+- Search and filters cover the full workspace. The result count uses the same criteria as the rows.
+
+Open **Saved searches**, enter a name and select **Save**. Reopen or remove a search from the same menu. Searches stay in this browser for your account and workspace. Use **Copy link** to share the view. The link includes search terms and metadata values, so check them before sharing. Relative dates such as **7d** move with time. Choose a custom range to share fixed dates.
 
 ## Read a conversation
 
@@ -83,3 +91,9 @@ Select a trace ID to open a single turn on its own. If it's failing, **Promote**
 <Callout type="info">
   **A run is missing or split up?** Turns only group together when they send the same `conversation` ID. A run with no agent name is filed under `default`. See the [quickstart](/quickstart#name-your-agent).
 </Callout>
+
+## Compare two traces
+
+Open a single trace, choose **Compare**, then pick a recent trace or paste another trace ID or link from the same workspace. Use **Swap sides** to change the baseline. The URL keeps both IDs so a teammate with access can open the same comparison.
+
+Check the request and response alongside duration, tokens, models, errors and cost. A price of $0 is different from an unpriced call. Expand **Evaluator results** to compare grades and any recorded evaluator versions. **Execution order** pairs steps by position and highlights the first change in call, model or error state. An extra step can shift the remaining rows.

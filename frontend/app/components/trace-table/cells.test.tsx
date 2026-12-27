@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { ConvNode } from "../../lib/api";
 import { renderCell } from "./cells";
@@ -20,4 +20,19 @@ describe("conversation title cell", () => {
     expect(screen.queryByRole("link")).toBeNull();
     expect(screen.getByRole("button")).toHaveTextContent(/user\s*create a sales agent/i);
   });
+});
+
+it("shows the version that graded a score separately from the current evaluator", async () => {
+  const evaluator = {
+    id: "check", name: "Helpful", revision: 4, score_name: "helpful", kind: "llm_judge" as const,
+    level: "CONVERSATION" as const, enabled: true, description: "Newest description", config: {},
+  };
+  const conv = { thread: "thread", scores: [{
+    name: "helpful", evaluation_level: "CONVERSATION", evaluator_id: "check", evaluator_revision: "2",
+    observation_id: null, value: null, verdict: "PASS", comment: "Relevant", data_type: "BOOLEAN",
+  }] } as ConvNode;
+  render(<>{renderCell({ ...col, evaluator }, { level: "C", conv, agentCount: 1 })}</>);
+  fireEvent.click(screen.getByText("Relevant"));
+  expect(await screen.findByText("v2 · current v4")).toBeVisible();
+  expect(screen.queryByText("Newest description")).toBeNull();
 });

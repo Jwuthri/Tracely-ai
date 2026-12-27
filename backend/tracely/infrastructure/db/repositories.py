@@ -39,6 +39,7 @@ from tracely.infrastructure.db.models import (
     EvaluationSuite,
     EvaluationSuiteCase,
     Evaluator,
+    EvaluatorRevision,
     FailureCluster,
     FailureEmbedding,
     GateCase,
@@ -444,6 +445,7 @@ def evaluator_create(
             n += 1
         resolved = f"{base}_{n}"[:80]
     e = Evaluator(
+        revised_at=datetime.now(UTC),
         id=str(uuid4()),
         project_id=project_id,
         name=name.strip(),
@@ -460,16 +462,58 @@ def evaluator_create(
     return e
 
 
+_EDITABLE = ("name", "description", "level", "enabled", "target_agent", "target_env", "sampling", "config")
+
+
+def evaluator_for_update(s: Session, project_id: str, evaluator_id: str) -> Evaluator | None:
+    return s.scalar(select(Evaluator).where(
+        Evaluator.id == evaluator_id, Evaluator.project_id == project_id
+    ).with_for_update().execution_options(populate_existing=True))
+
+
+def evaluator_revision(s: Session, e: Evaluator, revision: int) -> dict | None:
+    if revision == e.revision:
+        return {k: getattr(e, k) for k in _EDITABLE}
+    prior = s.get(EvaluatorRevision, (e.id, revision))
+    return prior.snapshot if prior else None
+
+
+def evaluator_history(s: Session, e: Evaluator, before: int | None) -> list[dict]:
+    # The first version of a pre-existing evaluator starts at migration. Its actual
+    # last edit time before that is unknown, so only date changes we observed.
+    items = []
+    if before is None:
+        items.append({**evaluator_revision(s, e, e.revision), "revision": e.revision,
+                      "saved_at": e.revised_at, "restored_from": e.restored_from})
+    versions = s.scalars(select(EvaluatorRevision).where(
+        EvaluatorRevision.evaluator_id == e.id,
+        EvaluatorRevision.revision < min(before or e.revision, e.revision),
+    ).order_by(EvaluatorRevision.revision.desc()).limit(30))
+    return items + [{**v.snapshot, "revision": v.revision, "saved_at": v.saved_at,
+                     "restored_from": v.restored_from} for v in versions]
+
+
 def evaluator_update(
-    s: Session, project_id: str, evaluator_id: str, patch: dict
-) -> Evaluator | None:
-    e = evaluator_get(s, project_id, evaluator_id)
-    if e is None:
-        return None
+    s: Session, e: Evaluator, patch: dict, *, restored_from: int | None = None,
+) -> Evaluator:
+    """Archive the locked row and advance it in the same transaction."""
+    old = evaluator_revision(s, e, e.revision)
+    if restored_from is None and all(old[k] == value for k, value in patch.items()):
+        return e
+    s.add(EvaluatorRevision(
+        evaluator_id=e.id, revision=e.revision, snapshot=old,
+        saved_at=e.revised_at, restored_from=e.restored_from,
+    ))
     for field_name, value in patch.items():
         setattr(e, field_name, value)
+    e.revision += 1
+    e.revised_at = datetime.now(UTC)
+    e.restored_from = restored_from
+    # Return exactly the change we made. Refreshing after releasing the lock
+    # could surface another editor's next revision in this response.
+    s.flush()
+    s.expunge(e)
     s.commit()
-    s.refresh(e)
     return e
 
 
@@ -569,6 +613,7 @@ def evaluator_enabled_specs(
     all_specs = [
         {
             "id": r.id,
+            "revision": r.revision,
             "kind": r.kind,
             "config": _flat_config(r.config),
             "score_name": r.score_name,

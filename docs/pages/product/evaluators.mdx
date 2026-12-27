@@ -26,6 +26,18 @@ Mark an evaluator advisory while you're still tuning it. You'll see its scores w
 
 [Evaluations](/evaluations) covers how to choose a level, a model and a prompt.
 
+## Compare and restore versions
+
+Open a saved evaluator and expand **Version history**. Each saved change creates a version, including toggling the evaluator on or off. Existing evaluators start at v1. To see which version produced a new grade, open the score details in **Traces**. Older grades may have no version.
+
+1. Choose two versions to see the settings that changed, including the prompt, model and threshold.
+2. Choose **Preview & estimate** for a shared sample of recent traces or conversations. Check the combined estimate, then select **Run both versions** to grade that sample twice. The comparison uses saved settings and leaves recorded scores alone. Both versions must use batch mode at the same level and select the same steps. AI comparisons require known model prices.
+3. To return to earlier settings, select the version under **From**, click **Restore**, then confirm. This creates a new version and discards unsaved edits. If someone else changed the evaluator, reload and review their edits first.
+
+<Callout type="warning">
+  Restoring a different evaluation level removes the column’s existing scores. Run the column again to grade older traces at the restored level. Deleting an evaluator also removes its version history.
+</Callout>
+
 ## Test a draft in the playground
 
 Open an evaluator or start a new one, then expand **Playground** near the save button. For JSON, define the output fields first.

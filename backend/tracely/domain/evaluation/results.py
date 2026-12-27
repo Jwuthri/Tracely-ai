@@ -41,6 +41,8 @@ class EvalResult:
     # True when the grade was attempted and FAILED (provider error, 429, bad reply). Distinct
     # from a legitimate "Not run"/"Skipped": a sequential chain must not advance past it.
     error: bool = False
+    evaluator_id: str = ""
+    evaluator_revision: int | None = None
 
 
 def chain_payload(

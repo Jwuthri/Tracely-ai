@@ -16,7 +16,7 @@ from tracely.infrastructure.clickhouse.score_writer import (
     _CONVERSATION,
     ScoreWriter as _ClickHouseScoreWriter,
     _EvalResultLike,
-    _usage_metadata,
+    _score_metadata,
 )
 from tracely.infrastructure.spans import _pg
 
@@ -117,7 +117,7 @@ class ScoreWriter:
                     verdict=r.verdict,
                     evaluation_level=r.level,
                     comment=r.comment,
-                    metadata=_usage_metadata(getattr(r, "usage", None)),
+                    metadata=_score_metadata(r),
                     created_at=now,
                 )
             )

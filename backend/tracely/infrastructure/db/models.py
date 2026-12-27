@@ -593,6 +593,21 @@ class Evaluator(Base):
     sampling: Mapped[float] = mapped_column(Float, default=1.0)
     config: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    revision: Mapped[int] = mapped_column(Integer, server_default="1")
+    revised_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    restored_from: Mapped[int | None] = mapped_column(Integer)
+
+
+class EvaluatorRevision(Base):
+    """Inactive definitions. The live definition remains in evaluators until the next edit."""
+
+    __tablename__ = "evaluator_revisions"
+
+    evaluator_id: Mapped[str] = mapped_column(ForeignKey("evaluators.id", ondelete="CASCADE"), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, primary_key=True)
+    snapshot: Mapped[dict] = mapped_column(JSON)
+    saved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    restored_from: Mapped[int | None] = mapped_column(Integer)
 
 
 class FailureCluster(Base):
@@ -1124,3 +1139,16 @@ class Incident(Base):
     snoozed_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     timeline: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class CostRecovery(Base):
+    """A confirmed estimate batch, without storing trace content or duplicating token data."""
+
+    __tablename__ = "cost_recoveries"
+    __table_args__ = (Index("ix_cost_recovery_project", "project_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    actor_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    details: Mapped[dict] = mapped_column(JSON)
