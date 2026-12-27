@@ -208,6 +208,7 @@ def experiment(rid: str, body: Experiment, caller: Principal = Depends(require_u
                     "target",
                     "attacker",
                     "environment",
+                    "world",
                     "behavior",
                     "judge_models",
                     "dimensions",
