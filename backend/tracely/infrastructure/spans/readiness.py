@@ -51,10 +51,10 @@ WITH runs AS (
          countIf(agent_id={{a:String}} AND metadata['tracely.agent.version']={{ref:String}})>0 AND
          countIf(agent_id={{a:String}} AND metadata['tracely.agent.version'] NOT IN ('',{{ref:String}}))=0))
 )
-SELECT cohort AS environment,count() AS traces,countIf(failed OR passed) AS graded,countIf(failed) AS failed,
+SELECT cohort AS environment,count() AS traces,countIf(has_failure OR passed) AS graded,countIf(has_failure) AS failed,
        floor(quantileExactInclusive(0.95)(ms)) AS p95,countIf(known) AS priced,avgOrNullIf(spend,known) AS cost
 FROM runs LEFT JOIN (
-    SELECT trace_id,max(verdict='FAIL') AS failed,
+    SELECT trace_id,max(verdict='FAIL') AS has_failure,
            max(verdict='PASS') AND countIf(verdict IN ('ERROR','SKIP'))=0 AS passed
     FROM scores FINAL WHERE project_id={{p:String}} AND {ch._ONLINE} AND is_deleted=0
       AND name NOT IN {{adv:Array(String)}} AND trace_id IN (SELECT trace_id FROM runs)
