@@ -1,5 +1,6 @@
 "use client";
 
+import { AuditInvestigations } from "./AuditInvestigation";
 import Link from "next/link";
 import { useState } from "react";
 
@@ -50,6 +51,7 @@ function Finding({ item, demo, expanded }: { item: InboxItem; demo: boolean; exp
 export function AuditFindingsInbox({ items, demo, run, cell }: {
   items: InboxItem[] | null; demo: boolean; run?: string; cell?: string;
 }) {
+  const [grouped, setGrouped] = useState(false);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
   if (!items) return <p className="card p-5 text-sm text-warn" role="alert">Couldn’t load findings. Refresh to try again.</p>;
@@ -68,6 +70,7 @@ export function AuditFindingsInbox({ items, demo, run, cell }: {
       </div>
       {(run || cell) && <Link className="text-signal hover:underline" href={overview}>← Back to overview</Link>}
       {!!scope.length && <div className="flex w-full flex-wrap gap-2 sm:w-auto">
+        <button type="button" className={control + " aria-pressed:border-signal aria-pressed:text-signal"} aria-pressed={grouped} onClick={() => setGrouped(!grouped)}>Group findings</button>
         <input className={control + " flex-1"} type="search" aria-label="Search findings" placeholder="Search findings" value={query} onChange={e => setQuery(e.target.value)} />
         <select className={control} aria-label="Finding status" value={status} onChange={e => setStatus(e.target.value)}>
           <option value="">All statuses</option>
@@ -81,6 +84,6 @@ export function AuditFindingsInbox({ items, demo, run, cell }: {
       {!run && !cell && <Link className="mt-4 inline-block text-signal hover:underline" href={demo ? overview : "/audits?tab=audits"}>{demo ? "Back to overview" : "View audits"} →</Link>}
     </div> : !matches.length ? <div className="p-10 text-center">
       No matching findings. <button type="button" className="text-signal hover:underline" onClick={() => { setQuery(""); setStatus(""); }}>Clear filters</button>
-    </div> : matches.map((item, i) => <Finding key={item.id} item={item} demo={demo} expanded={!!run && i === 0} />)}
+    </div> : grouped ? <AuditInvestigations items={matches} demo={demo} /> : matches.map((item, i) => <Finding key={item.id} item={item} demo={demo} expanded={!!run && i === 0} />)}
   </section>;
 }

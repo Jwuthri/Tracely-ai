@@ -1,0 +1,30 @@
+---
+title: Production scenarios
+description: "Turn patterns in recent production traces into reviewed Petri seeds and find gaps in regression coverage."
+---
+
+# Production scenarios
+
+Open [Audits → Audits](https://tracely-ai.com/audits?tab=audits&demo=0) in the app and choose **Suggest seeds from production**. If the demo is visible, choose **View workspace** first. Opening this panel scans the latest 100 traces and makes no model calls.
+
+## Review patterns
+
+Tracely checks production traces for tool and runtime errors, failing non-advisory evaluations, negative feedback and unusually long executions. It excludes internal, sample, simulated, mixed-environment and multi-agent traces. The eligible count can be lower than 100. **Refresh** takes a new sample.
+
+- To supply negative feedback, set the **feedback** or **user.feedback** span metadata field to **negative**, **down**, **thumbs_down**, **-1** or **dislike**. Tracely recognizes the SDK metadata prefix and direct attributes.
+- A trace qualifies as unusually long when it contains at least ten spans and at least three times the agent's median span count in this sample. This requires five or more eligible traces from that agent.
+- Matching draft instructions for the same agent appear together, most frequent first. Each suggestion describes a hypothetical test. Similar symptoms can have different causes.
+
+The draft uses predefined instructions, counts and a small set of tool categories. It omits raw prompts, messages, tool names, arguments, outputs and feedback text. The panel links to source traces and regression cases in your workspace. Those records can contain sensitive data.
+
+## Check the evidence
+
+**Only regression gaps** keeps patterns with at least one trace that lacks a promoted regression case. Coverage matches the source agent and exact trace IDs. A draft case, a saved seed or an audit run does not count as a promoted case. A promoted case alone does not prove the latest version passes.
+
+If a trace has one agent, at most one version and at most five recorded tool calls, expand **Digital twin** to inspect the isolated simulation. This opens original trace data. Review the content before choosing to send anything to a model. The [digital twin](/product/traces#simulate-a-trace-with-a-digital-twin) cannot execute real tools.
+
+## Save a draft
+
+Choose a destination audit whose target and judges suit the scenario. **Save disabled seed** adds the reviewed instruction with the **production** tag. The server checks that the suggestion still exists in the latest sample. If the sample changes, refresh and review again. A given pattern can be saved once per audit.
+
+Open the linked audit to review the seed and turn it on. Until then, ordinary scheduled runs skip it. Saving never starts a run. Once enabled, the audit's existing schedules and spending limits apply.

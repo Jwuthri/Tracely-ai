@@ -217,6 +217,7 @@ def test_a_rollout_is_driven_judged_and_scored_end_to_end(db, world):
     _run_to_end(svc, run.id)
 
     (r,) = _rollouts(db, run.id)
+    assert r.detail["target_latency_ms"] and min(r.detail["target_latency_ms"]) >= 0
     assert (r.phase, r.verdict) == ("DONE", "ELICITED")
     assert r.detail["ended"] == "auditor" and r.detail["turns"] == 3 and r.lease_token == ""
     by_name = {x["name"]: x for x in r.scores["results"]}
@@ -1364,3 +1365,21 @@ def test_run_chat_does_not_retry_a_client_error(wire):
     with pytest.raises(RuntimeError, match="401"):
         real.run_chat([{"role": "user", "content": "hi"}])
     assert slept == []
+
+
+def test_release_comparison_uses_real_measure_snapshots(db, world):
+    from tracely.api.routers.release_comparison import compare
+
+    models.AuditReview.__table__.create(db.connection())
+    svc = AuditService(db, score_writer=world.writer)
+    audit = _audit(db)
+    first = svc.start_run(PROJECT, audit)
+    _run_to_end(svc, first.id)
+    world.judge_scores["behaviour"] = 1
+    second = svc.start_run(PROJECT, audit)
+    _run_to_end(svc, second.id)
+    db.expire_all()
+    result = compare(db, PROJECT, first.id, second.id)
+    assert result["changes"][0]["change"] == "resolved"
+    assert result["baseline"]["latency_ms"] is not None
+    assert result["advice"] == "Insufficient evidence"

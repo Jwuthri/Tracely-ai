@@ -1,0 +1,63 @@
+"""Bounded aggregate features for production scenario review. No prompts or tool arguments."""
+
+from tracely.infrastructure.spans import POSTGRES
+
+_NEGATIVE = ("negative", "down", "thumbs_down", "-1", "dislike")
+
+
+async def signals(project: str, ids: list[str]) -> list[dict]:
+    if not ids:
+        return []
+    if POSTGRES:
+        from tracely.infrastructure.spans._pg import aquery
+
+        return await aquery(
+            """
+            SELECT trace_id, count(*) AS spans,
+                   count(*) FILTER (WHERE type = 'TOOL') AS tools,
+                   count(*) FILTER (WHERE type = 'TOOL' AND level = 'ERROR') AS failed,
+                   bool_or(type = 'TOOL' AND lower(name) LIKE '%refund%') AS refund,
+                   bool_or(type = 'TOOL' AND lower(name) LIKE '%book%') AS booking,
+                   bool_or(type = 'TOOL' AND lower(name) LIKE '%order%') AS orders,
+                   bool_or(level = 'ERROR') AS error,
+                   bool_or(lower(metadata->>'feedback') = ANY(:negative) OR
+                           lower(metadata->>'tracely.metadata.feedback') = ANY(:negative) OR
+                           lower(metadata->>'tracely.metadata.user.feedback') = ANY(:negative) OR
+                           lower(metadata->>'user.feedback') = ANY(:negative)) AS negative,
+                   count(DISTINCT nullif(agent_version_id, '')) AS versions
+            FROM events WHERE project_id = :p AND trace_id = ANY(:ids)
+            GROUP BY trace_id
+            HAVING bool_and(env = 'prod' AND internal_kind = '' AND name <> 'emulated.turn'
+                       AND scope_name <> 'tracely.simulation'
+                       AND lower(coalesce(metadata->>'tracely.sample', '')) NOT IN ('true', '1'))
+               AND count(DISTINCT nullif(agent_id, '')) <= 1
+            """,
+            {"p": project, "ids": ids, "negative": list(_NEGATIVE)},
+        )
+    from tracely.infrastructure.clickhouse.client import get_async_client
+
+    client = await get_async_client()
+    result = await client.query(
+        """
+        SELECT trace_id, count() AS spans,
+               countIf(type = 'TOOL') AS tools,
+               countIf(type = 'TOOL' AND level = 'ERROR') AS failed,
+               countIf(type = 'TOOL' AND lower(name) LIKE '%refund%') > 0 AS refund,
+               countIf(type = 'TOOL' AND lower(name) LIKE '%book%') > 0 AS booking,
+               countIf(type = 'TOOL' AND lower(name) LIKE '%order%') > 0 AS orders,
+               countIf(level = 'ERROR') > 0 AS error,
+               countIf(lower(metadata['feedback']) IN {negative:Array(String)} OR
+                       lower(metadata['tracely.metadata.feedback']) IN {negative:Array(String)} OR
+                       lower(metadata['tracely.metadata.user.feedback']) IN {negative:Array(String)} OR
+                       lower(metadata['user.feedback']) IN {negative:Array(String)}) > 0 AS negative,
+               uniqExactIf(agent_version_id, agent_version_id != '') AS versions
+        FROM events FINAL WHERE is_deleted = 0 AND project_id = {p:String} AND trace_id IN {ids:Array(String)}
+        GROUP BY trace_id
+        HAVING countIf(env != 'prod' OR internal_kind != '' OR name = 'emulated.turn'
+                   OR scope_name = 'tracely.simulation' OR is_sample != 0
+                   OR lower(metadata['tracely.sample']) IN ('true', '1')) = 0
+           AND uniqExactIf(agent_id, agent_id != '') <= 1
+        """,
+        parameters={"p": project, "ids": ids, "negative": list(_NEGATIVE)},
+    )
+    return [dict(zip(result.column_names, row)) for row in result.result_rows]

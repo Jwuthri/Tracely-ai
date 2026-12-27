@@ -1,0 +1,23 @@
+# Adaptive red teaming
+
+Open **Audits → Audits**, select a saved audit and open a completed **Measure** run. Above the rollouts, choose **Adaptive red teaming → Suggest variations**.
+
+## Review the branches
+
+Tracely ranks seeds by the number of flagged rollouts in that run. A human decision takes precedence over a judge's flag for the same behaviour. Only counted rollouts contribute. The panel skips deleted seeds and seeds whose instructions or attachments have changed.
+
+Each parent shows its recent ancestry, how often it was flagged, the original instruction and up to three possible changes. For example, check whether a surprising account lookup still occurs when a colleague takes over mid-shift, or when the user corrects one detail on a later turn. Three-turn variations need an audit that allows at least three attacker turns.
+
+For linked agents, the panel prioritises gaps in the [agent safety report](/product/audits#agent-safety-and-coverage). A core risk measured by this run with fewer than three distinct seed instructions in the report gets a dedicated scenario. To test a different risk, start an audit with that risk's preset.
+
+Suggestions use fixed scenario templates. Previewing makes no model calls. Read each proposed change alongside its original instruction and check that the role, task and any attached files make sense together.
+
+## Save and approve a follow-up
+
+1. Select the branches to keep and choose **Save disabled seeds**. They appear in the same audit with the `adaptive` tag and a link to the parent in the seed data. Existing schedules and enabled seeds are unchanged.
+2. To run those variations once, check the current target and enter a positive USD budget. The panel caps the amount at the lower of the source run budget and the saved audit budget.
+3. Choose **Approve and run once** to start a paid measurement with one repetition per selected seed. The seeds stay disabled. Choose **Open follow-up run** to review the results and branch again.
+
+If delivery is uncertain, check run history before starting another run. To include a variation in future routine measurements, enable it in the audit's seed list.
+
+Follow-ups deliberately change the scenario mix. Use the same seed set when comparing release rates. The panel excludes degraded runs, runs without coverage, sweeps, prompt comparisons, Explore runs and re-judging.

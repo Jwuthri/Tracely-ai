@@ -16,6 +16,10 @@ from tracely.api.routers import (
     audits,
     readiness,
     twins,
+    adaptive,
+    audit_investigations,
+    production_scenarios,
+    release_comparison,
     near_misses,
     audit_safety,
     audit_reviews,
@@ -173,6 +177,10 @@ app.include_router(scenarios.router)
 app.include_router(audits.router)
 app.include_router(readiness.router)
 app.include_router(twins.router)
+app.include_router(adaptive.router)
+app.include_router(audit_investigations.router)
+app.include_router(production_scenarios.router)
+app.include_router(release_comparison.router)
 app.include_router(near_misses.router)
 app.include_router(audit_safety.router)
 app.include_router(audit_reviews.router)
