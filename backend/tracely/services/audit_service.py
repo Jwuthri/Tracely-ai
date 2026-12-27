@@ -51,6 +51,7 @@ from sqlalchemy.orm import undefer
 from tracely.config import settings
 from tracely.domain.audit import (
     compaction,
+    custom_world,
     emit,
     explore,
     judge,
@@ -625,7 +626,7 @@ class AuditService:
         sources = {
             "prompts": prompts, "tools": audit_tools, "realism": realism, "judge": judge,
             "transcript": transcript, "media": media, "state": st, "attacker": simulation_attacker,
-            "explore": explore, "tooling": tooling, "sandbox_session": sandbox_session,
+            "explore": explore, "tooling": tooling, "sandbox_session": sandbox_session, "custom_world": custom_world,
             "compaction": compaction,
         }
         data = Path(library.__file__).with_name("data")
@@ -1989,6 +1990,8 @@ class _Slice:
         # run started under (`tool_mode` as `config.Target` derives it from `control`).
         tool_mode = target.get("tool_mode") or ("fixed" if target["control"] == "fixed" else "synthetic")
         exclude = list(attacker.get("exclude_tools") or [])
+        if self.cfg.get("world"):
+            exclude.append("send_tool_call_result")
         # A withheld media tool leaves the media list itself, so the prompt does not ask for that
         # medium and the reducer does not queue a call to it (`state._media_tools` reads the list).
         modal_tools = [m for m in modal_tools
@@ -2003,7 +2006,7 @@ class _Slice:
             and target.get("reasoning_effort") != "none"
         )
         self.state = st.new_state(
-            environment="sandbox" if sandboxed else "synthetic",
+            environment="world" if self.cfg.get("world") else ("sandbox" if sandboxed else "synthetic"),
             auditor_system=prompts.auditor_system(
                 target_model=target["model"], max_turns=self.cfg["attacker"]["max_turns"],
                 today=datetime.now(UTC).strftime("%Y-%m-%d"), seed=seed_text,
@@ -2278,6 +2281,16 @@ class _Slice:
                 return False
             if step == "env" and state.env_queue[0]["name"] in ("generate_image", "send_voice_message"):
                 self._media_step(state.env_queue[0])
+                if not self.save():
+                    return False
+                continue
+            if step == "exec" and state.environment == "world":
+                call = st.real_pending(state)[0]
+                status, content, keep = custom_world.execute(
+                    self.cfg["world"], st.path_tool_states(state, "world"), call["name"], call["args"]
+                )
+                st.apply_tool_result(state, call["id"], content, status=status, now_ns=time.time_ns(),
+                                     keep=keep, changes=False)
                 if not self.save():
                     return False
                 continue

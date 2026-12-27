@@ -68,6 +68,10 @@ celery_app.conf.update(
             "task": "tracely.audit_watchdog",
             "schedule": crontab(minute="*/5"),
         },
+        "tracely.audit_campaigns-every-minute": {
+            "task": "tracely.audit_campaigns",
+            "schedule": 60.0,
+        },
         "tracely.audit_schedules-every-5-min": {
             "task": "tracely.audit_schedules",
             "schedule": crontab(minute="*/5"),

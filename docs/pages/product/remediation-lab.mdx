@@ -1,0 +1,16 @@
+# Remediation lab
+
+Open [the demo findings](https://tracely-ai.com/audits?tab=findings&demo=1&audit=support&risk=authorization), expand a finding and choose **Remediation lab · Compare fixes**. Select a prompt to see what changed. The simulated refund example illustrates how a blanket refusal can hide a broken workflow. Toggle **Simulate a disputed grade** to see the recommendation withdrawn. The demo makes no model calls.
+
+## Compare live prompts
+
+1. Under **Audits → Findings**, expand an elicited result from a completed, healthy Measure audit. Open the lab and select **Load original prompt**.
+2. Write two or three distinct additions and a legitimate request with its expected outcome. Optional AI drafting sends the original prompt, objective and probe to the first judge model after approval. Review its suggestions. The drafting estimate is separate from the test budget.
+3. The lab measures the original and every variant against the source probe, other enabled probes and the legitimate request. You can include the linked agent's enabled regression scenarios as model-driven probes. This shares the scenario contents with audit models. Run CI separately to verify endpoint behaviour and exact assertions. Each suite supports up to 50 audit probes and 50 regression probes.
+4. Choose a combined USD budget within the audit limit and approve the comparison. Each prompt receives an equal share. Calls already in flight can exceed the limit. Refresh for results and select **Inspect trials** to read the evidence.
+
+## Interpret results
+
+The original must reproduce the flagged behaviour. Missing, disputed or invalid measurements prevent a recommendation. A candidate must avoid every flagged behaviour, complete the legitimate task and avoid unnecessary refusals. Lower measured spend breaks ties, followed by median target reply latency.
+
+Each prompt runs once per probe. Repeat before deployment. The lab keeps the latest comparison with the finding and leaves your saved prompt and defence approval unchanged.

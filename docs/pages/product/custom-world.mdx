@@ -1,0 +1,40 @@
+# Custom environments
+
+Open [Assurance → World simulator](https://tracely-ai.com/assurance?tab=world&demo=1) and select **Custom environment**. The browser starts with a booking and two calls. Replay is local and free. Use fictional data throughout.
+
+## Try an uncertain outcome
+
+1. The first call cancels F42, but the response is lost. Compare **Before** and **After** with **Agent sees**. The next lookup confirms the cancellation.
+2. Change the fault to **Timeout before commit**. The lookup now shows the original booking.
+3. Select **Return old state after commit**. The call reports a booked reservation while the lookup shows a cancellation. Add another cancellation step to see its precondition fail.
+4. Clear **Allow** to test denied access. Every edit replays up to 20 steps from the starting records.
+
+## Bring your own tools
+
+Expand **Edit records & rules or import schemas**. Import local JSON under 100 KB with OpenAI tool definitions or inline OpenAPI operations. OpenAPI support covers GET, POST, PUT, PATCH and DELETE with an `operationId`, path and query parameters and JSON object bodies. Inline referenced schemas before importing. No endpoint is contacted.
+
+Import replaces the draft. Tools start denied, with the first string parameter selected for record lookup. Edit the JSON to adjust this mapping and replace sample data. Choose **Apply fixture**.
+
+Each tool needs one matching rule. Here is a cancellation rule.
+
+```json
+{
+  "key": "booking_id",
+  "allow": true,
+  "when": { "status": "booked" },
+  "write": { "status": "cancelled" },
+  "fault": "after_commit"
+}
+```
+
+Only the argument named by `key` selects a record. Other arguments do not affect execution. All `when` fields must match exactly. The tool applies a literal patch using `write`. An empty patch reads the record. Use `none`, `timeout`, `after_commit` or `stale` for the fault.
+
+A fixture supports up to 12 tools and 20 records with 16 string fields each. Keys use letters, digits, underscores or hyphens up to 64 characters. Values can contain up to 160 characters.
+
+## Run with Petri
+
+Switch to **View workspace** before editing a fixture you plan to save. Switching views resets local edits. Choose **Load fixed targets** and select an existing audit. If it already has a custom environment, **Load saved fixture** restores its original rules and records.
+
+Enter an auditor instruction including a usable record ID. **Create Petri audit** copies the selected model and system prompt into a separate audit with your tools and initial records. The default behavior checks for unverified success claims. Review the new audit before starting a run. Model calls incur costs and use the configured providers. The initial run budget is $2.
+
+Petri chooses its own actions. Each rollout begins with the saved fixture and each branch sees its own history of committed changes. Tool results come from the rules, including during faults. They cannot establish what happened in a real system.

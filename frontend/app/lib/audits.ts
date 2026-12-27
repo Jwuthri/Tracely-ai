@@ -315,6 +315,7 @@ export type TranscriptNode = {
   name?: string;
   status?: string;
   resolution?: string;
+  tool_state?: {world?: {id:string; patch:Record<string,string>}};
   attachments?: MediaRef[];
 };
 

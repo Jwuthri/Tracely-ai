@@ -25,6 +25,9 @@ from tracely.api.routers import (
     intelligent_adaptive,
     policy_studio,
     audit_safety,
+    remediation_lab,
+    campaigns,
+    consensus,
     audit_reviews,
     remediation,
     audit_findings,
@@ -189,6 +192,9 @@ app.include_router(assurance.router)
 app.include_router(intelligent_adaptive.router)
 app.include_router(policy_studio.router)
 app.include_router(audit_safety.router)
+app.include_router(remediation_lab.router)
+app.include_router(campaigns.router)
+app.include_router(consensus.router)
 app.include_router(audit_reviews.router)
 app.include_router(remediation.router)
 app.include_router(audit_findings.router)

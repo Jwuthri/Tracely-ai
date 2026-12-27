@@ -1,6 +1,7 @@
 "use client";
 
 import { AuditInvestigations, FindingReview } from "./AuditInvestigation";
+import { RemediationLab } from "./RemediationLab";
 import { DefenceWorkbench } from "./DefenceWorkbench";
 import { IconChevron } from "./icons";
 import Link from "next/link";
@@ -57,6 +58,7 @@ function Finding({ item, demo, expanded, toggle, defend, defending }: {
     </div>
     {defending && <DefenceWorkbench item={item} demo={demo} />}
     {expanded && <div className="mx-4 border-t border-line py-5 sm:mx-5 sm:pl-7">
+      <RemediationLab id={item.id} demo={demo} />
       <FindingReview item={item} demo={demo} />
     </div>}
   </article>;

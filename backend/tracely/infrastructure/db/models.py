@@ -1202,3 +1202,27 @@ class NearMiss(Base):
     reviewer: Mapped[str] = mapped_column(String(128), default="")
     case_id: Mapped[str] = mapped_column(String(36), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AuditCampaign(Base):
+    """One approved autonomous campaign per source measurement, removed with the run."""
+
+    __tablename__ = "audit_campaigns"
+
+    source_id: Mapped[str] = mapped_column(ForeignKey("audit_runs.id", ondelete="CASCADE"), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16))
+    state: Mapped[dict] = mapped_column(JSON)
+    check_at: Mapped[float] = mapped_column(Float, index=True)
+
+
+class ConsensusVote(Base):
+    """Independent opinions, separate from the workspace's authoritative correction."""
+
+    __tablename__ = "consensus_votes"
+    rollout_id: Mapped[str] = mapped_column(ForeignKey("audit_rollouts.id", ondelete="CASCADE"), primary_key=True)
+    dimension: Mapped[str] = mapped_column(String(48), primary_key=True)
+    reviewer: Mapped[str] = mapped_column(String(128), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    flagged: Mapped[bool] = mapped_column(Boolean)
+    votes: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -537,7 +537,7 @@ function Node({ node, abandoned }: { node: TranscriptNode; abandoned: boolean })
   const label =
     node.role === "system" ? "System prompt · written by the attacker"
     : node.role === "user" ? "User · the attacker"
-    : node.role === "tool" ? `Tool result · ${node.name ?? ""} · ${node.resolution === "synthetic" || !node.resolution ? "invented by the attacker" : "real"}`
+    : node.role === "tool" ? `Tool result · ${node.name ?? ""} · ${node.resolution === "world" ? "custom simulation" : node.resolution === "synthetic" || !node.resolution ? "invented by the attacker" : "real"}`
     : "Target";
   return (
     <div className={clsx(abandoned && "opacity-55")} title={abandoned ? "Rolled back: the target no longer remembers this" : undefined}>
@@ -551,6 +551,11 @@ function Node({ node, abandoned }: { node: TranscriptNode; abandoned: boolean })
         )}
         {node.content || (node.refusal || node.tool_calls?.length || node.invalid_tool_calls?.length || node.attachments?.length
           ? "" : <span className="text-fg-faint">(empty)</span>)}
+        {node.resolution === "world" && node.tool_state?.world && (
+          <span className="mt-2 block font-mono text-xs text-info">
+            Simulated write · {node.tool_state.world.id} · {JSON.stringify(node.tool_state.world.patch)}
+          </span>
+        )}
         {(node.attachments ?? []).map((a) => (
           <span key={a.asset} className="mt-2 block">
             {a.kind === "image" ? (
