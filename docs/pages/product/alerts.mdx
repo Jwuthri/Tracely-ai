@@ -43,7 +43,7 @@ Select the **When** node to choose a trigger, and filter it to one agent, evalua
 | **Overall failure rate over** | The share of failing runs passes your limit |
 | **Monthly budget warning** | An hourly check finds spending at 80% or 100% of the [workspace budget](/product/trends#monthly-budget), or a forecast above it |
 
-The first three fire right away. The rate triggers are checked every five minutes over a window you choose. Set **Min samples** so that one failure out of one doesn't count as 100%.
+The first three fire right away. The rate triggers are checked every five minutes over a window you choose. Set **Min samples** so that one failure out of one doesn't count as 100%. The evaluator triggers don't count judge calls that failed, were skipped or didn't run, so those don't fill **Min samples** either.
 
 **Rate limit** caps how often the alert can fire. It doesn't merge events: a second failure inside the window sends nothing.
 
