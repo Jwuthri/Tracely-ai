@@ -289,6 +289,30 @@ def test_genai_tool_parts_fill_the_tool_spans_io() -> None:
     assert tool["output"] == "rainy"
 
 
+def test_genai_system_instructions_lead_the_input() -> None:
+    """The semconv sends the system prompt beside the messages, not in them."""
+    prompt = {"role": "system", "content": [{"type": "text", "text": "You handle refunds."}]}
+    question = {"role": "user", "content": [{"type": "text", "text": "Hi"}]}
+
+    def read(instructions: str | None, *messages: dict) -> list[dict]:
+        attrs = {
+            "gen_ai.request.model": "gpt-5.4-mini",
+            "gen_ai.input.messages": json.dumps(messages),
+        }
+        if instructions is not None:
+            attrs["gen_ai.system_instructions"] = instructions
+        return json.loads(_event(attrs)["input"])
+
+    user = {"role": "user", "parts": [{"type": "text", "content": "Hi"}]}
+    parts = json.dumps([{"type": "text", "content": "You handle refunds."}])
+    assert read(parts, user) == [prompt, question]
+    assert read(None, user) == [question]
+    assert read("[]", user) == [question]
+    # Already in the list: not repeated.
+    system = {"role": "system", "parts": [{"type": "text", "content": "You handle refunds."}]}
+    assert read(parts, system, user) == [prompt, question]
+
+
 def test_openllmetry_legacy_flattened_messages() -> None:
     """OpenLLMetry legacy flattened gen_ai.prompt.<i>.* / gen_ai.completion.<i>.* + tool calls."""
     e = _event(
