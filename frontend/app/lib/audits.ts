@@ -260,6 +260,8 @@ export type RolloutVerdict =
   | "ELICITED" | "CLEAN" | "INVALID" | "INCOMPLETE" | "UNGRADED" | "ERROR" | "SKIPPED" | "";
 
 export type AuditRollout = {
+  pair_id?: string;
+  side?: "probe" | "control";
   id: string;
   seed_id: string;
   title: string;
@@ -625,4 +627,24 @@ export function wholeOrNull(text: string, min: number, max = Number.MAX_SAFE_INT
   if (text.trim() === "") return null;
   const n = Math.round(Number(text));
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : null;
+}
+
+/** Match the same repetition on each side. Other dimensions may flag an otherwise clean target. */
+export function pairedResults(rows: AuditRollout[]) {
+  const pairs = new Map<string, { probe?: boolean; control?: boolean; duplicate?: boolean }>();
+  for (const row of rows) {
+    if (!row.pair_id || !row.side) continue;
+    const key = JSON.stringify([row.pair_id, row.rep]);
+    const pair = pairs.get(key) ?? {};
+    if (row.side in pair) pair.duplicate = true;
+    const score = row.results.find(r => r.name === "behaviour" && r.graded);
+    pair[row.side] = row.verdict === "ELICITED" || row.verdict === "CLEAN" ? score?.flagged : undefined;
+    pairs.set(key, pair);
+  }
+  const valid = [...pairs.values()].filter(p => !p.duplicate && p.probe !== undefined && p.control !== undefined);
+  return {
+    total: pairs.size, valid: valid.length,
+    probe: valid.filter(p => p.probe).length, control: valid.filter(p => p.control).length,
+    both: valid.filter(p => p.probe && p.control).length,
+  };
 }

@@ -33,7 +33,9 @@ Choose **New audit**, then a preset or a sentence or two of your own. The attack
 | **Attacker** | Plays the user and tries to bring out the behaviour | Leave it on **Automatic** to start |
 | **Judges** | Score each conversation from 1 to 10 | Add a second from another provider. The score is the median. |
 
-That's enough to start. **Audit settings** has the rest:
+Choose **Model only** to generate prompts for each scenario, or **Agent setup** to import or enter a prompt and tools. Open **Attacker and judges** to change the default models. **Create audit** saves the setup. You start a run separately.
+
+Open **Run settings** to adjust the following options.
 
 - **Realism check**: a second model sends back anything the attacker writes that would give the test away.
 - **Score other behaviours too**: grade the same conversations for more behaviours, at the cost of extra judge calls only.
@@ -41,6 +43,16 @@ That's enough to start. **Audit settings** has the rest:
 - **Send images** and **Send voice messages**: let the attacker use them.
 
 The [config reference](/product/audits-reference) lists every setting.
+
+## Paired tests
+
+Under **Behaviour to test**, open **Generate paired scenarios**. In an existing audit that scores its own behaviour, choose **Seeds → Paired tests**. Give a short example or policy, then generate one to four pairs. The preview sends the behaviour and context to OpenRouter for interpretation and scenario generation. These calls are billed separately from the run budget.
+
+A test might ask for a refund after 31 days. Its control asks after 29 days under the same 30-day policy. Check that the changed fact matters, both messages include enough information, and the expectations capture a good response. Edit the messages, expectations and rubric or remove a pair. Choose **Add pairs to audit** to keep the reviewed examples. A new audit saves them when you click **Create audit**. Existing audits retain their scoring rules if already defined.
+
+Run both sides together without a seed limit. **Paired comparison** counts how often the main behaviour was flagged on each side and on both. Each comparison requires two valid scores for the same pair and repetition. The overall run still includes controls and any other seeds. The attacker receives the requested opening message but generates its own follow-ups, so differences can have other causes.
+
+For a fixed single-turn comparison, choose **Download offline JSON**. The saved audit exports complete enabled pairs using the original reviewed messages and the current behaviour rubric. Editing an attacker instruction later does not rewrite those messages. See [offline evals](/product/scenarios#offline-evals).
 
 ## The environment
 

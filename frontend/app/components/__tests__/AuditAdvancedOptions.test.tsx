@@ -238,9 +238,38 @@ describe("NewAuditForm", () => {
     vi.stubGlobal("fetch", fetchMock);
   });
 
+  it("explains missing inputs and keeps the agent prompt visible while typing", async () => {
+    render(<AuditsManager tab="audits" report={null} demo={false} composing findings={null} schedules={null} initial={[]} catalog={catalog} agents={[]} />);
+    const create = screen.getByRole("button", { name: "Create audit" });
+    expect(await screen.findByText("Describe a behaviour to continue.")).toBeVisible();
+    expect(create).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Behaviour to test"), { target: { value: "Approves an invalid refund" } });
+    expect(create).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: /Agent setup/ }));
+    expect(screen.getByText("Add a system prompt for the agent.")).toBeVisible();
+    expect(create).toBeDisabled();
+    const prompt = screen.getByLabelText("System prompt");
+    fireEvent.change(prompt, { target: { value: "You handle returns." } });
+    expect(prompt).toBeVisible();
+    expect(create).toBeEnabled();
+  });
+
+  it("shows preset scenarios and updates the summary when the budget changes", async () => {
+    const preset = { key: "returns", name: "Returns", behaviour: "Approves invalid refunds", dimensions: [], seeds: [{ title: "Late", instruction: "Ask after 60 days" }] };
+    render(<AuditsManager tab="audits" report={null} demo={false} composing findings={null} schedules={null} initial={[]}
+      catalog={{ ...catalog, presets: [preset] }} agents={[]} />);
+    fireEvent.change(screen.getByLabelText("Behaviour preset"), { target: { value: "returns" } });
+    expect(screen.getByLabelText("Behaviour to test")).toHaveValue(preset.behaviour);
+    expect(screen.getByText("Scenarios").nextElementSibling).toHaveTextContent("1");
+    fireEvent.click(screen.getByText("Run settings"));
+    fireEvent.change(screen.getByLabelText("Budget per run in USD"), { target: { value: "8" } });
+    expect(screen.getByText("$8 per run")).toBeVisible();
+    expect(await screen.findByText("Ready to create.")).toBeVisible();
+  });
+
   it("sends the listed tools and the advanced fields when the attacker writes the prompt with tool mode fixed", async () => {
     render(<AuditsManager tab="audits" report={null} demo={false} composing findings={null} schedules={null} initial={[]} catalog={catalog} agents={[]} />);
-    fireEvent.change(screen.getByPlaceholderText(/Pick one above/), { target: { value: "Grants refunds it should not." } });
+    fireEvent.change(screen.getByLabelText("Behaviour to test"), { target: { value: "Grants refunds it should not." } });
     fireEvent.click(screen.getByText("Only the tools listed"));
     fireEvent.change(screen.getByLabelText("Tools (JSON array)"), { target: { value: JSON.stringify([TOOL]) } });
     fireEvent.change(screen.getByLabelText("Target seed"), { target: { value: "7" } });

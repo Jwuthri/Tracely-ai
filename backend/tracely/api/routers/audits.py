@@ -36,13 +36,14 @@ from tracely.api.auth import get_principal, get_project_id, require_user
 from tracely.auth import Principal
 from tracely.config import settings
 from tracely.domain.audit import dimensions as audit_catalog
-from tracely.domain.audit import library, media, seedfile
+from tracely.domain.audit import library, media, paired, seedfile
 from tracely.domain.audit.config import MAX_REPS, normalize, resolved_dimensions
 from tracely.domain.audit.scanner import AuditQuestion
 from tracely.infrastructure.blob import s3 as blobstore
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.db.models import Audit, AuditRollout, AuditRun, AuditScan, AuditSeed
+from tracely.services import paired_suite
 from tracely.services.audit_scan_service import AuditScanService
 from tracely.services.audit_service import AuditConflict, AuditError, AuditService, SeedConflict
 
@@ -111,6 +112,7 @@ def _audit_dict(audit: Audit) -> dict[str, Any]:
 def _rollout_dict(r: AuditRollout) -> dict[str, Any]:
     return {
         "id": r.id, "seed_id": r.seed_id, "title": (r.seed or {}).get("title") or "",
+        **({"pair_id": r.seed["pair_id"], "side": r.seed["side"]} if (r.seed or {}).get("pair_id") else {}),
         "stage": int(r.stage or 0),
         "rep": r.rep, "position": r.position, "phase": r.phase, "verdict": r.verdict,
         "results": (r.scores or {}).get("results") or [],
@@ -151,6 +153,23 @@ def _seed_fields(body: dict) -> dict[str, Any]:
 
 
 # ── catalog + target import (declared before `/audits/{audit_id}`) ────────────
+
+
+@router.post("/audits/paired-preview", dependencies=[Depends(require_user)])
+async def preview_pairs(brief: paired.Brief, project_id: str = Depends(get_project_id)):
+    try:
+        draft = await run_in_threadpool(paired_suite.preview, project_id, brief)
+    except Exception:
+        raise HTTPException(502, "Could not generate a complete set of distinct pairs. Try fewer pairs or more context.") from None
+    if draft is None:
+        raise HTTPException(400, "Add an OpenRouter key in Settings to generate pairs.")
+    return draft
+
+
+def _reviewed_pairs(suite: paired.Suite, behaviour: str):
+    if suite.behaviour != behaviour.strip():
+        raise HTTPException(409, "The behaviour changed. Generate a fresh set of pairs.")
+    return [_seed_fields(row) for row in suite.seeds()]
 
 
 @router.get("/audits/catalog")
@@ -233,7 +252,19 @@ async def create_audit(project_id: str = Depends(get_project_id), body: dict = B
     refs = [x["source_ref"] for x in seeds if x["source_ref"]]
     if len(refs) != len(set(refs)):
         raise HTTPException(status_code=400, detail="two seeds share a source_ref")
-    origin = "preset" if body.get("preset") else "manual"
+    if body.get("suite") is not None:
+        try:
+            suite = paired.Suite.model_validate(body["suite"])
+        except ValidationError:
+            raise HTTPException(400, "Check the rubric and give each example a distinct message and an expectation.") from None
+        generated = _reviewed_pairs(suite, str(body.get("behavior") or ""))
+        if len(seeds) + len(generated) > _MAX_SEEDS:
+            raise HTTPException(400, "Too many seeds for one audit.")
+        if not any(d["name"] == "behaviour" for d in resolved_dimensions(config)):
+            config = _config_or_400({**config, "dimensions": ["behaviour", *config["dimensions"]]})
+        config["understanding"] = suite.reading()
+    else:
+        generated = []
 
     def work():
         with SyncSessionLocal() as s:
@@ -244,12 +275,13 @@ async def create_audit(project_id: str = Depends(get_project_id), body: dict = B
             )
             s.add(audit)
             s.flush()  # the audit row must exist before the seeds that reference it
-            for fields in seeds:
+            for i, fields in enumerate(seeds + generated):
+                origin = "generated" if i >= len(seeds) else ("preset" if body.get("preset") else "manual")
                 s.add(AuditSeed(
                     id=str(uuid.uuid4()), audit_id=audit.id, project_id=project_id, origin=origin, **fields,
                 ))
             s.commit()
-            return {**_audit_dict(audit), "seeds": len(seeds)}
+            return {**_audit_dict(audit), "seeds": len(seeds) + len(generated)}
 
     return await run_in_threadpool(work)
 
@@ -398,6 +430,33 @@ def _seed_call(fn):
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except Exception as exc:  # a model that would not produce the schema, a provider error
         raise HTTPException(status_code=502, detail=f"seed generation failed: {str(exc)[:300]}") from None
+
+
+@router.post("/audits/{audit_id}/seeds/paired", dependencies=[Depends(require_user)])
+async def add_pairs(audit_id: str, suite: paired.Suite, project_id: str = Depends(get_project_id)):
+    def work():
+        with SyncSessionLocal() as s:
+            audit = s.get(Audit, audit_id, with_for_update=True)
+            if audit is None or audit.project_id != project_id:
+                raise HTTPException(404, "Audit not found.")
+            fields = _reviewed_pairs(suite, audit.behavior)
+            existing = repo.audit_seeds_list(s, audit_id)
+            messages = {" ".join(str((seed.meta or {}).get("message", "")).casefold().split()) for seed in existing}
+            instructions = {seed.instruction for seed in existing}
+            if any(row["instruction"] in instructions or
+                   " ".join(row["meta"]["message"].casefold().split()) in messages for row in fields):
+                raise HTTPException(409, "An example is already in this audit. Remove the duplicate pair.")
+            if not any(d["name"] == "behaviour" for d in resolved_dimensions(audit.config)):
+                raise HTTPException(409, "This audit scores other dimensions only. Create a behaviour audit to compare pairs.")
+            if not audit.config.get("understanding"):
+                audit.config = {**audit.config, "understanding": suite.reading()}
+            rows = [AuditSeed(id=str(uuid.uuid4()), project_id=project_id, audit_id=audit_id,
+                              origin="generated", **row) for row in fields]
+            s.add_all(rows)
+            s.commit()
+            return [_seed_dict(row) for row in rows]
+
+    return await run_in_threadpool(work)
 
 
 @router.post("/audits/{audit_id}/seeds/generate", dependencies=[Depends(require_user)])

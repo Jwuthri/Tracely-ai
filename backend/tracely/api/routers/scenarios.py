@@ -13,6 +13,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import get_project_id, require_user
+from tracely.domain.audit.paired import Suite
 from tracely.domain.simulation import Turn, normalize_turns, serialize_turns, user_text
 from tracely.infrastructure.spans import async_reader
 from tracely.infrastructure.db import repositories as repo
@@ -117,6 +118,24 @@ async def create_scenario(project_id: str = Depends(get_project_id), body: dict 
             s.add(sc)
             s.commit()
             return _scenario_dict(sc, _slug(s, sc.agent_id))
+
+    return await run_in_threadpool(work)
+
+
+@router.post("/scenarios/paired", dependencies=[Depends(require_user)])
+async def save_pairs(agent: str = Body(...), suite: Suite = Body(...), project_id: str = Depends(get_project_id)):
+    """Save both sides together. Nothing joins a gate until explicitly enabled."""
+    def work():
+        with SyncSessionLocal() as s:
+            aid = _resolve_agent(s, project_id, agent)
+            rows = [Scenario(
+                id=str(uuid.uuid4()), project_id=project_id, agent_id=aid,
+                title=f"{pair.title} · {role}", kind="SCRIPTED", enabled=False,
+                turns=[{"message": example.message, "expect": example.expect, "tools": []}],
+            ) for pair, role, example in suite.examples()]
+            s.add_all(rows)
+            s.commit()
+            return [_scenario_dict(row, _slug(s, aid)) for row in rows]
 
     return await run_in_threadpool(work)
 
