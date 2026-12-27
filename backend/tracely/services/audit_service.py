@@ -2431,7 +2431,9 @@ class _Slice:
                 else:
                     self.detail.pop("busy_since", None)
                     self.detail["target_errors"] = 0
-                    st.apply_target_reply(state, reply, started, time.time_ns())
+                    ended = time.time_ns()
+                    self.detail.setdefault("target_latency_ms", []).append(max(0, ended - started) / 1e6)
+                    st.apply_target_reply(state, reply, started, ended)
             if not self.save():
                 return False
 

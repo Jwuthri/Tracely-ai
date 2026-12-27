@@ -1,0 +1,37 @@
+# Compare releases
+
+Open **Audits → Overview → View workspace** and expand **Compare releases**.
+Choose a baseline and a candidate from the same audit. Check the run date, target
+model and version label before interpreting the result. Version-triggered runs
+can carry a recorded deployment ID. A manual run represents the target snapshot
+you configured, with no automatic proof it was serving production traffic.
+
+## Make a fair comparison
+
+Run the same Measure audit twice, changing the target prompt, tools or model.
+Keep the seed selection and order, media, repetitions, attacker, judge panel,
+rubrics and environment unchanged. The picker uses the latest 100 completed
+healthy Measure runs with at most 500 trials each. An incomplete grade or
+mismatched protocol stops the comparison. No provider calls are made.
+
+## Read the evidence
+
+Each cell counts trials for one behaviour. A **new** finding means only the
+candidate was flagged. **Resolved** means only the baseline was flagged.
+**Persistent** means both were flagged. Open either trial to check the evidence.
+A human label supersedes the original grade. A trial with two flagged behaviours
+contributes to both rows and only once to the overall flagged rate.
+
+Each rate has its own 95% interval, calculated by resampling whole seed instructions.
+A single seed or all-identical verdicts cannot supply that interval. This is not
+a significance test of the difference. Repeated conversations may diverge even
+when the two targets are identical.
+
+Cost covers the whole run. Target latency is the median time for successful
+target calls, including provider retries. Older runs may lack timing data.
+Trial completion time also includes queueing, attacker and judge work.
+
+**Hold** means at least one new finding. **Review** means persistent findings
+remain. With neither, fewer than 20 trials or three distinct instructions
+leaves insufficient evidence. Otherwise the report says **No observed regressions**.
+This advice describes the two measurements only. It never changes a CI decision.
