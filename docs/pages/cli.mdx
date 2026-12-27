@@ -156,6 +156,18 @@ tracely gate support-agent
 
 Each case is matched to a trace with the same input. Set `TRACELY_RUN_ID` for both steps so the gate only accepts traces from this run. Without it, the latest trace with a matching input is used and the result carries a warning.
 
+## `tracely readiness`
+
+Use the CLI from this checkout (`pip install ./sdk`) with `TRACELY_API` and `TRACELY_KEY` set. Check [release readiness](/product/gates#release-readiness) after staging traffic and the regression gate have been recorded for the same commit.
+
+```sh
+tracely readiness planner --sha "$CANDIDATE_SHA"
+```
+
+In GitHub Actions, the command infers the pull request head SHA and writes the job summary. A conflicting explicit SHA is rejected. Add `--github` to create or update a PR comment. This requires a pull request event and a `GITHUB_TOKEN` with permission to write PR comments. The comment includes the agent, commit, checks, metric changes and recommended actions. Only enable it where these aggregates may be shared.
+
+The command exits 0 for Ready, 1 for Blocked and 2 for insufficient evidence, an unavailable report or a requested comment that could not be posted. Make this a separate required job if the policy should block a merge. Running it does not start audits, invoke the agent or change the existing gate.
+
 ## `tracely export`
 
 Downloads conversations as NDJSON, one per line, with their turns, steps, scores and cost.

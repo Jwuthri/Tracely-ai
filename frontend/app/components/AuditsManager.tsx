@@ -1,5 +1,6 @@
 "use client";
 
+import { AuditSafety } from "./AuditSafety";
 import { AuditIntelligence, type AuditReport } from "./AuditIntelligence";
 import clsx from "clsx";
 import Link from "next/link";
@@ -46,6 +47,7 @@ export function AuditsManager({
       </PageHeader>
 
       {!composing && initial.length > 0 && <AuditIntelligence audits={initial} report={report} />}
+      {!composing && <AuditSafety agents={[...new Set([...initial.map(a => a.agent), ...agents.map(a => a.slug)].filter(Boolean))].sort()} />}
       {composing && <NewAuditForm catalog={catalog} agents={agents} />}
       {(initial.length > 0 || !composing) && (
         <section className="card overflow-hidden">

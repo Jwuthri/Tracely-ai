@@ -296,6 +296,7 @@ class Invitation(Base):
 
 class Agent(Base):
     __tablename__ = "agents"
+    release_policy: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     __table_args__ = (UniqueConstraint("project_id", "slug", name="uq_agent_project_slug"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -925,6 +926,20 @@ class ShareRevocation(Base):
     kind: Mapped[str] = mapped_column(String(24), primary_key=True)
     subject_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     revoked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AuditReview(Base):
+    """A shared human label with the panel votes as they were at review time."""
+
+    __tablename__ = "audit_reviews"
+
+    rollout_id: Mapped[str] = mapped_column(ForeignKey("audit_rollouts.id", ondelete="CASCADE"), primary_key=True)
+    dimension: Mapped[str] = mapped_column(String(48), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    reviewer: Mapped[str] = mapped_column(String(128))
+    flagged: Mapped[bool] = mapped_column(Boolean)
+    votes: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Audit(Base):

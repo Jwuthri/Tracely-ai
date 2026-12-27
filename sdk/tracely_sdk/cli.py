@@ -652,6 +652,57 @@ def exit_code(status: str) -> int:
     return 2 if status in ("INCOMPLETE", "INCONCLUSIVE", "ERROR") else 1
 
 
+def cmd_readiness(args: argparse.Namespace) -> int:
+    """Explicit advisory report with its own exit code and optional PR comment."""
+    from hashlib import sha256
+    from urllib.parse import urlencode
+
+    api, key, _, agent = _conn(args)
+    repo, head, pr = gh_context()
+    ref = args.sha or head or os.getenv("GIT_REF", "")
+    if not agent or not ref or (head and ref != head):
+        print("Supply an agent and the exact candidate SHA. In Actions it must match the head commit.")
+        return 2
+    url = api.rstrip("/") + "/api/readiness?" + urlencode({"agent": agent, "ref": ref})
+    try:
+        data = _get_json(url, key)
+    except _NETWORK_ERRORS:
+        print("Could not load release readiness. Check the agent, API and workspace key.")
+        return 2
+    if not isinstance(data, dict) or data.get("ref") != ref or data.get("agent") != agent:
+        print("No matching readiness report.")
+        return 2
+    checks = data.get("checks")
+    status = data.get("status")
+    required = {"Regression gate", "Petri safety", "Failure rate", "p95 latency", "Cost per trace"}
+    if (not isinstance(checks, list) or not all(isinstance(c, dict) for c in checks)
+            or {c.get("name") for c in checks} != required
+            or status not in ("READY", "BLOCKED", "INSUFFICIENT_EVIDENCE")
+            or (status == "READY" and any(c.get("status") != "PASS" for c in checks))):
+        print("Incomplete readiness report.")
+        return 2
+
+    marker = "<!-- tracely-readiness-" + sha256(agent.encode()).hexdigest()[:16] + " -->"
+    safe_agent = re.sub(r"[^a-zA-Z0-9_.-]", "_", agent)
+    safe_ref = re.sub(r"[^a-zA-Z0-9_.-]", "_", ref)
+    lines = [marker, f"### Tracely release readiness · {status.replace('_', ' ')}",
+             f"`{safe_agent}` · `{safe_ref}` · Petri history covers the agent across versions.", ""]
+    for check in checks:
+        action = check.get("action") or ""
+        lines.append(f"- **{check['name']}** · {check.get('status')} · {check.get('detail', '')} {action}".rstrip())
+    text = "\n".join(lines)
+    print(text)
+    write_step_summary(text)
+    if args.github:
+        token = os.getenv("GITHUB_TOKEN")
+        if not token or not repo or not pr or not head:
+            print("Cannot publish the readiness summary without a GitHub PR event and token.")
+            return 2
+        if not GitHub(token).upsert_comment(repo, pr, text, marker):
+            return 2
+    return {"READY": 0, "BLOCKED": 1}.get(status, 2)
+
+
 def cmd_gate(args: argparse.Namespace) -> int:
     api, key, web_url, agent = _conn(args)
     if not agent:
@@ -1155,6 +1206,14 @@ def main(argv: list[str] | None = None) -> int:
     doctor.add_argument("--timeout", type=float, default=15, help="check budget in seconds (default 15)")
     doctor.set_defaults(web_url=None, agent=None)
 
+    ready = sub.add_parser("readiness", help="check release evidence for an exact commit")
+    ready.add_argument("agent", nargs="?", help="agent slug (TRACELY_AGENT)")
+    ready.add_argument("--api", help="Tracely API base (TRACELY_API)")
+    ready.add_argument("--key", help="workspace key (TRACELY_KEY)")
+    ready.add_argument("--sha", help="Git reference (default PR head SHA or GIT_REF)")
+    ready.add_argument("--github", action="store_true", help="also post the report to this pull request")
+    ready.set_defaults(web_url=None)
+
     g = sub.add_parser("gate", help="gate a PR on pre-emitted ci traces (matched by input)")
     g.add_argument("agent", nargs="?", help="agent slug (or --agent / TRACELY_AGENT)")
     g.add_argument("--agent", dest="agent_opt", help="agent slug")
@@ -1245,6 +1304,8 @@ def main(argv: list[str] | None = None) -> int:
         api, key, _, _ = _conn(args)
         return run(api, key, args.timeout, dev_key=DEV_KEY)
     args.agent = getattr(args, "agent_opt", None) or args.agent  # allow positional or --agent
+    if args.command == "readiness":
+        return cmd_readiness(args)
     if args.command == "gate":
         return cmd_gate(args)
     if args.command == "replay":

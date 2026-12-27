@@ -1,3 +1,4 @@
+import { ReleaseReadiness } from "@/app/components/ReleaseReadiness";
 import { DocLink } from "@/app/components/DocLink";
 import {
   getAgents,
@@ -68,6 +69,12 @@ export default async function GatesPage({
           scenarios={runnableScenarios}
         />
       </header>
+
+      <ReleaseReadiness
+        key={JSON.stringify([agents.map(a => a.id), gates[0]?.id, gates[0]?.status])}
+        agents={agents.map(({id, slug}) => ({id, slug}))}
+        gates={gates.map(({agent, git_ref}) => ({agent, git_ref}))}
+      />
 
       <div className="reveal card overflow-hidden" style={{ animationDelay: "80ms" }}>
         <div className="grid grid-cols-[122px_1fr_150px_120px_28px] items-center gap-3 border-b border-line bg-ink-900/50 px-4 py-2.5 font-mono text-[10.5px] uppercase tracking-wider text-fg-faint">

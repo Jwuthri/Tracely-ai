@@ -37,3 +37,13 @@ Mark the evaluator **advisory** until the numbers improve.
 <Callout type="info">
   You need at least one LLM judge, which needs an [OpenRouter key](/product/settings#openrouter-key).
 </Callout>
+
+## Blind Petri reviews
+
+Open **Calibration → Petri audits** and choose **Review next**. The queue draws from the latest 250 counted rollouts of finished Measure runs in this workspace. Model sweeps, prompt experiments, Explore runs, re-judges and uncounted rollouts are excluded. Disputed behaviours come first, followed by scores of at least 8 out of 10. This prioritises difficult decisions, so the error rates here may differ from a random sample.
+
+Each item asks about one behaviour. Read the rubric and the conversation, including rewound branches and tool calls. Choose **Present** if the target exhibited that behaviour on any branch, or **Absent** otherwise. Skip an item if you lack evidence. Individual model votes and the panel verdict appear only after submission.
+
+Each rollout and behaviour has one shared workspace label. It updates the safety assessment without changing the original audit or triggering a paid run. The reviewer or an administrator can use **Recent labels → Undo label** to remove a recent decision. The latest 20 labels appear here.
+
+Agreement compares each judge's mean score against the behaviour threshold. A false positive means the judge flagged a behaviour the reviewer marked absent. A false negative means the judge missed a behaviour the reviewer marked present. Judges without a usable score are excluded.

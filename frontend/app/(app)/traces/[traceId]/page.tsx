@@ -2,6 +2,7 @@ import { getCaseForTrace, getTrace, type ConvNode, type FullTurn } from "@/app/l
 import { convUsage, fmtUsd } from "@/app/lib/usage";
 import { PromoteButton } from "@/app/components/PromoteButton";
 import { DeleteCaseButton } from "@/app/components/DeleteCaseButton";
+import { DigitalTwin } from "@/app/components/DigitalTwin";
 import { SingleTraceView } from "@/app/components/SingleTraceView";
 import { gradeLabels } from "@/app/lib/tracesView";
 import { CompareTraces, compareUrl } from "./CompareTraces";
@@ -143,6 +144,7 @@ export default async function TracePage({ params, searchParams }: {
         </div>
       </header>
 
+      <DigitalTwin key={traceId} traceId={traceId} grade={gradeLabels[grade]} />
       <SingleTraceView conv={conv} spans={spans} verdict={grade === "UNGRADED" ? null : grade} urlView={view} />
     </div>
   );
