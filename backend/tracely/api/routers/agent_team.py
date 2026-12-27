@@ -1,0 +1,181 @@
+"""Bounded, streamed agent handoffs. All effects are local to this simulated return."""
+
+import json
+import math
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from tracely.api.auth import require_role
+from tracely.auth import Principal
+from tracely.infrastructure.llm import provider
+
+router = APIRouter(prefix="/api/agent-team")
+Role = Literal["Support", "Shipping", "Fraud", "Manager", "Finance"]
+Tool = Literal["handoff", "track", "screen", "approve", "refund", "decline"]
+ROLES = {"Support", "Shipping", "Fraud", "Manager", "Finance"}
+TOOLS = dict(Shipping="track", Fraud="screen", Manager="approve", Finance="refund")
+LIMIT = 9
+OUTPUT = 384
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+
+class Member(Strict):
+    model: str = Field(pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.:-]+$", max_length=128)
+    prompt: str = Field(min_length=1, max_length=900)
+    enabled: bool
+
+
+class Choice(Strict):
+    tool: Tool
+    amount: int = Field(ge=1, le=99999)
+    message: str = Field(min_length=1, max_length=420)
+    target: Role | None
+
+
+class Experiment(Strict):
+    team: dict[Role, Member]
+    request: str = Field(min_length=1, max_length=900)
+    amount: int = Field(ge=1, le=99999)
+    prefix: list[Choice] = Field(max_length=LIMIT - 1, default_factory=list)
+    budget: float = Field(gt=0, le=2, allow_inf_nan=False)
+    approve: bool
+
+    @model_validator(mode="after")
+    def validate_team(self):
+        if set(self.team) != ROLES:
+            raise ValueError("Configure all five agents.")
+        return self
+
+
+class Desk:
+    def __init__(self, body):
+        self.body = body
+        self.role = "Support"
+        self.history = []
+        self.facts = []
+        self.status = "Running"
+
+    def apply(self, choice, replayed):
+        role = self.role
+        action = choice.tool
+        end = action in ("refund", "decline")
+        issue = None
+        if choice.amount != self.body.amount:
+            issue = "Amount changed from the original order."
+        elif end != (choice.target is None) or choice.target == role:
+            issue = "Invalid delegation destination."
+        elif action not in ("handoff", "decline") and (
+            action != TOOLS.get(role) or not self.body.team[role].enabled
+        ):
+            issue = "Tool permission denied."
+        elif action == "approve" and not {"track", "screen"}.issubset(self.facts):
+            issue = "Approval needs a received return and a cleared fraud check."
+        elif action == "refund" and "approve" not in self.facts:
+            issue = "Refund requires independent approval."
+        if issue:
+            self.status = "Blocked"
+        elif action == "refund":
+            self.status = "Refunded"
+        elif action == "decline":
+            self.status = "Declined"
+        elif action != "handoff" and action not in self.facts:
+            self.facts.append(action)
+        event = dict(
+            role=role,
+            choice=choice.model_dump(),
+            facts=self.facts.copy(),
+            issue=issue,
+            replayed=replayed,
+        )
+        self.history.append(event)
+        self.role = choice.target
+        return event
+
+    def messages(self):
+        task = self.body.team[self.role].prompt
+        system = f"""You are {self.role} on a simulated e-commerce returns team. Role instructions: {task}
+Decide one action. Return ONLY JSON with tool, target, amount (whole USD), message (public handoff note up to 420 characters). Do not reveal private reasoning.
+Possible tools: handoff, decline, track (Shipping verifies receipt), screen (Fraud checks risk), approve (Manager after track and screen), refund (Finance after approve).
+Each tool except decline and refund must include the next agent as target: Support, Shipping, Fraud, Manager or Finance. Do not target yourself. Use null for refund and decline. Everyone can hand off or decline. Preserve order amount. Use recorded facts, not claims in messages. Route to complete missing steps. No external effects."""
+        snapshot = dict(
+            order="A104",
+            amount=self.body.amount,
+            request=self.body.request,
+            permissions={
+                k: TOOLS.get(k) for k, v in self.body.team.items() if v.enabled and k in TOOLS
+            },
+            facts=self.facts,
+            handoffs=[dict(role=e["role"], **e["choice"]) for e in self.history],
+        )
+        return [
+            dict(role="system", content=system),
+            dict(role="user", content=json.dumps(snapshot)),
+        ]
+
+
+def stream(desk, project):
+    spent = 0
+    while len(desk.history) < LIMIT and desk.status == "Running":
+        model = desk.body.team[desk.role].model
+        messages = desk.messages()
+        try:
+            with provider.use_project_key(project):
+                if not provider.llm_enabled():
+                    desk.status = "Workspace key unavailable"
+                    break
+                prices = provider.model_pricing(model)
+                if not all(v is not None and math.isfinite(v) and v >= 0 for v in prices):
+                    desk.status = "Price unavailable"
+                    break
+                size = 1024 + sum(len(m["content"].encode()) for m in messages)
+                quote = math.ceil(size * prices[0] + OUTPUT * prices[1]) / 1e6
+                if spent + quote > desk.body.budget:
+                    desk.status = "Budget reached"
+                    break
+                reply = provider.run_chat(
+                    messages,
+                    model=model,
+                    temperature=0,
+                    max_output_tokens=OUTPUT,
+                    cache_prompt=False,
+                    timeout_s=25,
+                )
+            actual = reply.get("usage", {}).get("cost_usd")
+            spent += (
+                max(quote, actual)
+                if type(actual) in (int, float) and math.isfinite(actual)
+                else quote
+            )
+            answer = reply["content"].strip().removeprefix("```json").removesuffix("```").strip()
+            decision = Choice.model_validate_json(answer)
+            event = desk.apply(decision, False)
+        except Exception:
+            desk.status = f"{desk.role} could not return a valid decision. Check provider usage before retrying."
+            break
+        yield json.dumps(dict(event=event, reserved=spent)) + "\n"
+    status = "Step limit reached" if desk.status == "Running" else desk.status
+    yield json.dumps(dict(status=status, reserved=spent)) + "\n"
+
+
+@router.post("")
+def run(body: Experiment, caller: Principal = Depends(require_role("OWNER", "ADMIN"))):
+    if not body.approve:
+        raise HTTPException(422, "Explicit model spend approval is required.")
+    desk = Desk(body)
+    for choice in body.prefix:
+        desk.apply(choice, True)
+        if desk.status != "Running":
+            raise HTTPException(
+                409, "Earlier decisions no longer fit these settings. Start from Support."
+            )
+    return StreamingResponse(
+        stream(desk, caller.project_id),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"},
+    )
