@@ -81,6 +81,14 @@ def report(session: Session, project: str) -> dict:
     return {"runs": items, "sweeps": recent}
 
 
+@router.get("/audit-demo")
+def audit_demo(project_id: str = Depends(get_project_id)) -> dict:
+    """Synthetic walkthrough only. This endpoint never reads or writes workspace data."""
+    from tracely.services.audit_demo import preview
+
+    return preview()
+
+
 @router.get("/audit-intelligence")
 def intelligence(project_id: str = Depends(get_project_id)) -> dict:
     with SyncSessionLocal() as session:

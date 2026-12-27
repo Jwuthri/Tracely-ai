@@ -193,8 +193,18 @@ async def seed_project_demo(project_id: str = Depends(get_project_id)) -> dict:
         raise HTTPException(status_code=400, detail="this workspace has no ingest key")
     if not demo_seed.available():  # trimmed image that ships without scripts/
         raise HTTPException(status_code=501, detail="seed_demo.py is not present in this image")
-    demo_seed.launch(ingest_key)
-    return {"queued": True}
+    def seed_audits():
+        from tracely.services.audit_demo import seed
+
+        with SyncSessionLocal() as s:
+            count = seed(s, project_id)
+            s.commit()
+            return count
+
+    added = await run_in_threadpool(seed_audits)
+    if not demo_seed.launch(ingest_key):
+        raise HTTPException(503, "Audit templates are ready, but the trace seeder could not start. Try again.")
+    return {"queued": True, "audits_added": added}
 
 
 # ── workspace OpenRouter key ──────────────────────────────────────────────────

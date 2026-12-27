@@ -239,7 +239,7 @@ describe("NewAuditForm", () => {
   });
 
   it("sends the listed tools and the advanced fields when the attacker writes the prompt with tool mode fixed", async () => {
-    render(<AuditsManager initial={[]} catalog={catalog} agents={[]} />);
+    render(<AuditsManager tab="audits" report={null} demo={false} composing findings={null} schedules={null} initial={[]} catalog={catalog} agents={[]} />);
     fireEvent.change(screen.getByPlaceholderText(/Pick one above/), { target: { value: "Grants refunds it should not." } });
     fireEvent.click(screen.getByText("Only the tools listed"));
     fireEvent.change(screen.getByLabelText("Tools (JSON array)"), { target: { value: JSON.stringify([TOOL]) } });

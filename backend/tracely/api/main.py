@@ -16,6 +16,7 @@ from tracely.api.routers import (
     audits,
     remediation,
     audit_findings,
+    audit_inbox,
     audit_schedules,
     intelligence,
     assistant,
@@ -167,6 +168,7 @@ app.include_router(scenarios.router)
 app.include_router(audits.router)
 app.include_router(remediation.router)
 app.include_router(audit_findings.router)
+app.include_router(audit_inbox.router)
 app.include_router(audit_schedules.router)
 app.include_router(intelligence.router)
 app.include_router(clusters.router)

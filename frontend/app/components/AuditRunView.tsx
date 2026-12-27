@@ -115,10 +115,13 @@ export function heat(kind: DimensionKind, value: number, palette?: Palette | nul
 
 /** `display` is the catalog's display metadata by name (`dimensionDisplay`); a dimension it does
  *  not have shows by its name, in the run's order, tinted by its kind. */
-export function AuditRunView({ run, display: catalog = {} }: { run: AuditRunDetail; display?: Record<string, DimensionDisplay> }) {
+export function AuditRunView({ run, display: catalog = {}, initialRollout }: { run: AuditRunDetail; initialRollout?: string; display?: Record<string, DimensionDisplay> }) {
   const display = withDistinctLabels(run.dimensions.map((d) => d.name), catalog);
   const router = useRouter();
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(initialRollout || null);
+  useEffect(() => {
+    if (initialRollout) document.getElementById("rollout-" + initialRollout)?.scrollIntoView?.({ block: "start" });
+  }, [initialRollout]);
   const [err, setErr] = useState<string | null>(null);
   const [sort, setSort] = useState<Sort | null>(null);
   const [only, setOnly] = useState<string[]>([]);
@@ -325,6 +328,7 @@ function RolloutRows({
   return (
     <>
       <tr
+        id={"rollout-" + rollout.id}
         onClick={onToggle}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {

@@ -117,7 +117,24 @@ def test_schedule_routes_scope_approval_and_pause(db, monkeypatch):
     who = Principal("p1", "u", "ADMIN", "local")
     assert client.put(path, json={**body, "month_cents": 1}).status_code == 422
     assert client.put(path, json=body).json()["enabled"]
+    collection = "/api/audit-schedules"
+    [item] = client.get(collection).json()
+    assert item == {
+        "audit_id": "a1",
+        "enabled": True,
+        "policy": body,
+        "reserved": 0,
+        "next": item["next"],
+        "notice": "",
+    }
+    assert item["next"] > 0
+    who = Principal("other", "u", "OWNER", "local")
+    assert client.get(collection).json() == []
+    who = Principal("p1", None, None, "ingest")
+    assert client.get(collection).status_code == 403
+    who = Principal("p1", "u", "ADMIN", "local")
     assert not client.delete(path).json()["enabled"]
+    assert not client.get(collection).json()[0]["enabled"]
     assert not client.get(path).json()["enabled"]
 
 
