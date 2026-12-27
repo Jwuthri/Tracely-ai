@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Tracely backend: FastAPI API + shared domain (ingestion, ClickHouse, registry, OTLP mapping, Celery tasks)."
 requires-python = ">=3.12"
 dependencies = [
-  "tracely-ai>=0.5.0",
+  "tracely-ai",
   "pydantic>=2.13.5",
   "pydantic-settings>=2.3",
   "sqlalchemy>=2.1.1",

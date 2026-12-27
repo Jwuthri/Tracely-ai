@@ -3,8 +3,8 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0066"
-down_revision = "0065"
+revision: str = "0066"
+down_revision: str = "0065"
 branch_labels = depends_on = None
 
 
