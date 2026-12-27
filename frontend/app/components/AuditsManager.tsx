@@ -28,9 +28,10 @@ import { targetOptionsOf } from "./AuditOptions";
 import { AuditAdvancedOptions, toolModeOf } from "./AuditAdvancedOptions";
 import { PageHeader } from "./PageHeader";
 import { IconChevron } from "./icons";
+import { MemoryTests } from "./MemoryTests";
 import { SafetyRules } from "./SafetyRules";
 
-const tabs = ["overview", "audits", "findings", "defences", "rules", "automation"] as const;
+const tabs = ["overview", "audits", "findings", "defences", "rules", "memory", "automation"] as const;
 export type AuditTab = typeof tabs[number];
 
 export function AuditsManager({
@@ -52,7 +53,7 @@ export function AuditsManager({
   const url = (view: AuditTab, sample = demo) => `/audits?tab=${view}&demo=${sample ? 1 : 0}`;
   return (
     <div className="min-w-0 space-y-5">
-      <PageHeader title={composing ? "New audit" : "Audits"} docs={tab === "rules" ? "/product/safety-rules" : "/product/audits"}>
+      <PageHeader title={composing ? "New audit" : "Audits"} docs={tab === "memory" ? "/product/memory-tests" : tab === "rules" ? "/product/safety-rules" : "/product/audits"}>
         {composing ? <Link href={url("audits", false)} className="btn-ghost">Cancel</Link> : <div className="flex flex-wrap items-center gap-2">
           <Link href={"/assurance?demo=" + (demo ? "1" : "0")} className="btn-ghost">Assurance ↗</Link>
           <Link className="btn-ghost" href={url(tab, !demo)}>{demo ? "View workspace" : "Preview demo"}</Link>
@@ -86,6 +87,7 @@ export function AuditsManager({
         </>}
       </>}
       </RefreshFindings.Provider>
+      {tab === "memory" && <MemoryTests demo={demo} />}
       {tab === "rules" && <SafetyRules demo={demo} />}
       {tab === "automation" && <AuditAutomation audits={initial} schedules={schedules} demo={demo} />}
     </div>

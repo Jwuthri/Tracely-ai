@@ -6,7 +6,7 @@ import hashlib
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import field_validator, model_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -403,6 +403,8 @@ class Settings(BaseSettings):
     # tool results. "docker" = sibling containers on this host's daemon — needs the Docker socket
     # mounted into the worker, which makes the worker root on the host, so it is for local and
     # single-tenant self-hosted use only (refused below on a public-signup production deployment).
+    # JSON registry of isolated team decision services by project and alias.
+    team_sandboxes: SecretStr = SecretStr("")
     sandbox_backend: Literal["", "docker"] = ""
     sandbox_image: str = "tracely-sandbox:latest"
     # A sandbox's hard lifetime: its main process exits and it removes itself, with or without us.

@@ -12,7 +12,7 @@ export default async function AuditsPage({ searchParams }: { searchParams: Promi
   const query = await searchParams;
   const composing = query.new === "1";
   const tab: AuditTab = composing || query.tab === "audits" ? "audits"
-    : query.tab === "findings" || query.tab === "rules" || query.tab === "defences" || query.tab === "automation" ? query.tab : "overview";
+    : query.tab === "findings" || query.tab === "memory" || query.tab === "rules" || query.tab === "defences" || query.tab === "automation" ? query.tab : "overview";
   const [audits, catalog, agents, report] = await Promise.all([
     getAudits(), getAuditCatalog(), getAgents(),
     tab === "overview" && query.demo !== "1" ? getJson<AuditReport>("/api/audit-intelligence").catch(() => null) : null,

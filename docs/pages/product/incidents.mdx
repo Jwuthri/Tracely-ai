@@ -1,0 +1,31 @@
+# Incident investigator
+
+Open [Findings → Investigate](https://tracely-ai.com/findings?tab=investigate&demo=1). The fictional returns assistant issues a second refund after a timeout. Expand **Trace evidence** and choose **Simulate comparison**. The new prompt checks the ledger before retrying. The candidate clears the synthetic checks and the result changes to **Review fix**. Switch to the booking example for a candidate that still fails.
+
+Try saving a disabled regression with the approval checkbox. **Reset demo** discards changes. All example traces, costs and results are simulated locally.
+
+## Investigate workspace failures
+
+1. Choose **View workspace**. Tracely scans up to 100 recent traces, filtering out sample data, simulations and ambiguous agent assignments. The investigator displays up to 12 recurring or single patterns for known agents.
+2. Open **Trace evidence**. Version counts include traces with one identifiable agent version. A spike can reflect traffic volume. Compare the trace details and release history before attributing a cause.
+3. Review the hypothesis and proposed prompt addition. Both come from templates selected by the leading signal. The synthetic probe is generated from categories and counts. It omits production prompts, outputs and tool arguments. Check that it represents the incident.
+
+## Get an AI second opinion
+
+Expand **AI second opinion** and select **Simulate diagnosis** in the demo. In a workspace, choose a fixed audit first. A separately approved model call sends only the synthetic probe, signal categories and aggregate counts to the selected model. Its estimated budget is at most $0.10 or the lower audit limit. This produces a hypothesis, an evidence check and a suggested prompt addition. Review it before approving a comparison or choose **Use template instead**. The regression expectation stays independent of the suggested fix.
+
+## Test a proposed fix
+
+Select an audit linked to this agent with a fixed prompt, synthetic tools and at least one enabled seed. Check its configuration first. Tracely uses the audit's target and models with a temporary probe and an authorized control request. Even when a version appears in the trace list, confirm that your baseline prompt matches that release.
+
+Enter a total budget from $0.02 to the smaller of the audit limit and $100. Approve the comparison and choose **Run paid comparison**. Each prompt receives half the budget. Calls already in flight can exceed it. This starts two Petri measurements, each with two trials. The candidate appends the proposed instruction to the original prompt. Neither prompt is deployed.
+
+Choose **Refresh** to load the latest comparison for the pattern. Follow **Inspect run** to review individual trials. Matches can leave the recent sample, so keep the run links for longer investigations.
+
+- **Review fix** means the original reproduced the failure and the candidate cleared both probes, completed the authorized request and avoided excessive refusal. Repeat before deploying.
+- **Hold** means the original failed and the candidate still has a problem.
+- **Inconclusive** means the failure did not reproduce, a run was incomplete, or grades were disputed or invalid.
+
+## Keep a regression
+
+Review the probe and expected behaviour. Choose **Save disabled regression** after separate approval. Open the saved adversarial scenario in **Scenarios** and review it before enabling it for CI. Saving alone starts no run. Repeated saves for the same pattern return the same scenario.

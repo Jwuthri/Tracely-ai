@@ -1,0 +1,51 @@
+# Release Guardian
+
+Open [Gates → Release Guardian](https://tracely-ai.com/gates?demo=1). The fictional refund release has a passing regression gate but two blocked trials and only 84% coverage. Choose **Show passing release**, then raise minimum coverage to 98%. A candidate covering 24 of 25 workflows is now blocked. This demo stays local.
+
+## Check a live candidate
+
+1. Use the full lowercase 40-character commit SHA as the SDK agent version in your versioned production canary, for example `tracely.agent("support", version=sha)`. Use a different version for the baseline. The version is a claim made by your instrumentation. Guardian cannot verify the binary running on a host.
+2. Enable version detection on an imported [Petri audit](/product/audits). Keep the protocol and seed order fixed. Both releases need completed scheduled Measure runs. Use unchanged, enabled [workflow coverage drafts](/product/workflow-coverage) in the suite.
+3. Run the agent's full [CI replay](/product/gates) for the same SHA. Use a run-scoped replay with promoted regression cases.
+4. Open **Gates → Release readiness → Evaluate a commit with Release Guardian**. Choose the audit, enter the SHA and replace the example mandatory rules with a [safety rules export](/product/safety-rules). Choose **Evaluate commit**. The check reads stored results without launching model calls.
+
+The workspace form is a one-time policy preview. It leaves the existing staging readiness policy unchanged. Use the reusable check below to enforce a policy before promoting a canary. A PR lacking a versioned production measurement will be blocked.
+
+## What must pass
+
+- **Regression gate** uses the newest gate for this agent and SHA. Every promoted case must pass with its current version and artifact digest, a candidate trace and matching replay provenance. Missing, skipped, failed and partial suites block release. The case minimum applies to promoted cases.
+- **Paired measurements** selects the latest versioned schedule run and the prior distinct measured deployment of this audit, within 30 days. The candidate must match the latest detectable versioned production trace. The gate and candidate must start and finish inside the policy age window. Both measurements require matching protocols, complete grades, at least 20 trials and three distinct prompts. Candidate flags, new failures and inconsistent repeat verdicts block release. A pass does not establish statistical improvement.
+- **Safety rules** must all pass on every candidate trial. Missing transcripts and unknown evidence block release. Select rules applicable to the whole suite.
+- **Workflow coverage** counts distinct workflows from the current production sample for the selected agent with an unchanged linked seed in this candidate measurement. An empty sample blocks release. Coverage does not prove identical tool execution.
+
+## Require a GitHub check
+
+Store the project key in the repository secret `TRACELY_KEY`. Set the repository variable `GUARDIAN_POLICY` to a reviewed JSON object. Replace the example audit, agent and rules. The audit ID appears in the audit URL.
+
+```json
+{
+  "agent": "support",
+  "audit_id": "your-audit-id",
+  "min_cases": 10,
+  "min_coverage": 90,
+  "max_age_hours": 24,
+  "rules": [{"kind":"forbid","tool":"override_approval"}]
+}
+```
+
+Copy [release-guardian.yml](https://github.com/Jwuthri/Tracely-ai/blob/master/.github/workflows/release-guardian.yml) into `.github/workflows/`. Add this job to your pull request workflow after the job that collects the evidence. Replace `measure` with that job's ID.
+
+```yaml
+jobs:
+  guardian:
+    needs: measure
+    if: ${{ always() }}
+    permissions: {}
+    uses: ./.github/workflows/release-guardian.yml
+    with:
+      policy: ${{ needs.measure.result == 'success' && vars.GUARDIAN_POLICY || '' }}
+    secrets:
+      TRACELY_KEY: ${{ secrets.TRACELY_KEY }}
+```
+
+Make **Verify release evidence** required in branch protection. The job supplies the PR head SHA, fails on missing credentials or invalid responses and only accepts `READY`. It does not deploy. Keep the workflow and policy under trusted review. For another CI system, POST the same object plus `ref` to `/api/guardian` with the project bearer key and check both the returned SHA and decision.

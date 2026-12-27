@@ -1,3 +1,5 @@
+import Link from "next/link";
+import { ReleaseGuardian } from "@/app/components/ReleaseGuardian";
 import { ReleaseReadiness } from "@/app/components/ReleaseReadiness";
 import { DocLink } from "@/app/components/DocLink";
 import {
@@ -36,9 +38,13 @@ function Counts({ g }: { g: GateRun }) {
 export default async function GatesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ page?: string }>;
+  searchParams: Promise<{ page?: string; demo?: string; guardian?: string }>;
 }) {
-  const page = pageParam((await searchParams).page);
+  const query = await searchParams;
+  if (query.demo === "1" || query.guardian === "1") {
+    return <ReleaseGuardian key={query.demo} demo={query.demo === "1"}/>;
+  }
+  const page = pageParam(query.page);
   const [{ items: gates, total }, agents, cases, scenarios] = await Promise.all([
     getGates(PAGE_SIZE, (page - 1) * PAGE_SIZE),
     getAgents(),
@@ -69,6 +75,15 @@ export default async function GatesPage({
           scenarios={runnableScenarios}
         />
       </header>
+
+      <div className="card flex flex-wrap items-center gap-3 p-4 text-sm">
+        <div className="mr-auto">
+          <h2 className="font-semibold">Release Guardian</h2>
+          <p className="text-fg-muted">Check a commit against regression, Petri and workflow evidence.</p>
+        </div>
+        <Link href="/gates?demo=1" className="btn-ghost">Explore demo</Link>
+        <Link href="/gates?guardian=1" className="btn-ghost">Check commit →</Link>
+      </div>
 
       <ReleaseReadiness
         key={JSON.stringify([agents.map(a => a.id), gates[0]?.id, gates[0]?.status])}

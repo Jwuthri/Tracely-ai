@@ -20,6 +20,10 @@ from tracely.api.routers import (
     audit_investigations,
     production_scenarios,
     workflow_coverage,
+    incident_investigator,
+    guardian,
+    memory_tests,
+    agent_team,
     safety_rules,
     release_comparison,
     near_misses,
@@ -190,6 +194,10 @@ app.include_router(adaptive.router)
 app.include_router(audit_investigations.router)
 app.include_router(production_scenarios.router)
 app.include_router(workflow_coverage.router)
+app.include_router(incident_investigator.router)
+app.include_router(guardian.router)
+app.include_router(memory_tests.router)
+app.include_router(agent_team.router)
 app.include_router(safety_rules.router)
 app.include_router(release_comparison.router)
 app.include_router(near_misses.router)
