@@ -42,6 +42,15 @@ it("uses combined monthly spend for alerts, handling projections and missing dat
   expect(screen.getByRole("status")).toHaveTextContent("Budget reached · $30.00 over");
 });
 
+it("distinguishes the last whole cent from a sub-cent balance", () => {
+  const display = (application_usd: number) => <MonthlyBudget {...props}
+    month={{ ...month, budget_cents: 9, application_usd, evaluation_usd: 0, forecast_usd: .1 }} />;
+  const view = render(display(.08));
+  expect(screen.getByRole("status")).toHaveTextContent("Projected over budget · $0.01 remaining");
+  view.rerender(display(.085));
+  expect(screen.getByRole("status")).toHaveTextContent("Projected over budget · <$0.01 remaining");
+});
+
 it("saves decimal USD as integer cents with workspace guard and handles removal", async () => {
   const fetch = vi.fn().mockResolvedValue({ ok: true });
   vi.stubGlobal("fetch", fetch);

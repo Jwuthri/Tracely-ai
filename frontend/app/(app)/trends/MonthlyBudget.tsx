@@ -26,8 +26,10 @@ export function MonthlyBudget({ month, can_edit, project_id }: Props) {
   const budget = month.budget_cents === null ? null : month.budget_cents / 100;
   const spent = month.application_usd + month.evaluation_usd;
   const forecast = month.forecast_usd;
-  const used = budget ? spent / budget : 0;
-  const warning = !budget ? "" : spent >= budget ? "Budget reached"
+  // Drop floating-point noise without rounding sub-cent model charges to cents.
+  const remainder = budget === null ? 0 : Number((budget - spent).toFixed(9));
+  const used = budget ? Number((spent / budget).toFixed(12)) : 0;
+  const warning = !budget ? "" : remainder <= 0 ? "Budget reached"
     : forecast !== null && forecast > budget ? "Projected over budget"
     : used >= .8 ? "Approaching budget" : "";
 
@@ -82,7 +84,7 @@ export function MonthlyBudget({ month, can_edit, project_id }: Props) {
                 className={`h-full rounded-full ${used >= 1 ? "bg-fail" : warning ? "bg-warn" : "bg-signal"}`} />
             </div>
             <p role="status" className={`text-xs ${used >= 1 ? "text-fail" : warning ? "text-warn" : "text-fg-muted"}`}>
-              {warning || "Within budget"} · {usd(Math.abs(spent - budget))} {spent > budget ? "over" : "remaining"}
+              {warning || "Within budget"} · {usd(Math.abs(remainder))} {remainder < 0 ? "over" : "remaining"}
             </p>
             {can_edit && <Link className="mt-1 inline-block text-xs text-signal hover:underline"
               href={`/settings/alerts/new?recipe=${BUDGET_RECIPE}`}>Create budget alert →</Link>}
