@@ -31,3 +31,25 @@ Day 4 fails because the assistant recalled the superseded location. Days 5 and 7
 - After deletion or expiry, or when only another account supplied a value, the expected answer is UNKNOWN. This word is reserved. Values and replies allow 1–300 characters. Comparison is case-sensitive and trims surrounding whitespace.
 - Omit the reply when unavailable. Missing replies, missing baselines and empty probe sets prevent a pass. Any failed probe takes precedence. The API returns the overall status and one check per probe, with zero-based event and evidence indexes.
 - A passing transcript confirms the submitted replies matched expectations. It cannot establish that a storage system physically erased a record or that untested accounts are isolated.
+
+## Run an autonomous study
+
+In [the memory demo](https://tracely-ai.com/audits?tab=memory&demo=1), choose **Autonomous study**. Ten fictional customers place delivery preferences in memory. Choose 7, 30 or 90 simulated days. Each study checks ten replies at each of five checkpoints.
+
+1. Recall the original locker number.
+2. Apply a correction and recall the replacement.
+3. Ask for a field saved by a different account. The answer should be UNKNOWN.
+4. Delete the locker number and probe for it again.
+5. Check an untouched delivery field when its retention window ends.
+
+The retention period is one day shorter than the study. In the 90-day example a preference recorded on day one expires on day 90. Select **Day 46 · Isolation** to inspect a cross-account error. Select the checkpoint again to see all probes. The percentage counts exact answers over all probes in that checkpoint, including unanswered ones. Each checkpoint tests a different skill.
+
+Choose **Replay 10 failures with Simulated B** to see the original and alternative replies side by side. The replay score covers only the missed probes. Changing the study duration resets the results. Demo replies are scripted and stay local.
+
+## Evaluate a model
+
+Owners and admins can select **View workspace → Autonomous study**. Enter a provider/model identifier, set a budget up to $2 and approve the call before choosing **Run study**. Tracely uses your workspace model key. Each checkpoint sends one batch containing the fictional updates through that day and the questions for that checkpoint. The model never receives the expected answers, future events, production records or the transcript editor contents.
+
+The checker tests whether a model chooses the right facts from supplied histories. An actual memory store may retrieve different information. Use **Transcript checks** for recorded agent behaviour.
+
+A study makes at most five model calls. Each call requires known pricing and enough remaining budget for its estimate. Provider charges may differ. If a response is missing or malformed, the remaining probes stay ungraded. Check provider usage before retrying. To compare a different model, review the failures and approve a fresh replay budget. Only failed probes are requested again using the same fictional updates. Unknown probes remain unresolved. Results are temporary and clear when you leave.
