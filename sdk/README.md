@@ -2,9 +2,22 @@
 
 Run experiments, monitor results, instrument agents and run CI checks with `tracely-ai` (Python 3.10+).
 
+## Run a local Petri study
+
+This example simulates an agent that always escalates. Replace the callback with a decision-only adapter and keep payment tools disconnected. See the [chaos](https://doc.tracely-ai.com/product/chaos) and [metamorphic](https://doc.tracely-ai.com/product/metamorphic) guides for supported decisions.
+
+```python
+import json
+from tracely_sdk.petri import run_study
+
+run = run_study("chaos", lambda observation: "escalate")
+print(run["result"])
+print(json.dumps(run["evidence"]))
+```
+
 ## Run a Python experiment
 
-Use the 0.6.0 SDK with Python 3.10 or later. From a checkout, run `python -m pip install -e ./sdk` at the repository root. The [script](https://github.com/Jwuthri/Tracely-ai/blob/master/sdk/examples/playground.py) and [notebook](https://github.com/Jwuthri/Tracely-ai/blob/master/sdk/examples/playground.ipynb) work without a model account.
+Install `python -m pip install tracely-ai==0.7.0` with Python 3.10 or later. From a checkout, run `python -m pip install -e ./sdk` at the repository root. The [script](https://github.com/Jwuthri/Tracely-ai/blob/master/sdk/examples/playground.py) and [notebook](https://github.com/Jwuthri/Tracely-ai/blob/master/sdk/examples/playground.ipynb) work without a model account.
 
 ```python
 import tracely_sdk as tr
