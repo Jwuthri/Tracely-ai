@@ -187,7 +187,7 @@ export default async function CasePage({
           <li>
             <span className="text-fg-faint">○</span> Branch protection: <span className="text-fg-muted">not confirmed by Tracely</span> — make the{" "}
             <code className="font-mono">tracely/regression-gate</code> status a required check in your repository settings.{" "}
-            <a href="https://docs.tracely-ai.com/product/gates" className="text-signal">how →</a>
+            <a href="https://doc.tracely-ai.com/product/gates" className="text-signal">how →</a>
           </li>
         </ul>
       </Section>

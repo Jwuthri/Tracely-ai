@@ -40,7 +40,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
-from tracely.api.auth import get_principal
+from tracely.api.auth import get_principal, require_user
 from tracely.config import settings
 from tracely.domain.audit import media
 from tracely.api.internal_client import auth_headers_from
@@ -442,12 +442,14 @@ async def voice_config(principal: Principal = Depends(get_principal)) -> dict:
 
 @router.post("/assistant/voice/session")
 async def voice_session(
-    body: VoiceSessionBody, principal: Principal = Depends(get_principal)
+    body: VoiceSessionBody, principal: Principal = Depends(require_user)
 ) -> dict:
     """Mint an ephemeral client token for one voice session and hand back everything the
     browser needs to connect on its own. The reply's `connection.type` tells it which
     transport: `webrtc` (OpenAI — POST the SDP offer to `connection.url`) or `websocket`
-    (xAI — connect to `connection.url` and send `connection.session_update` first)."""
+    (xAI — connect to `connection.url` and send `connection.session_update` first).
+
+    A signed-in user only: the session runs on the server's own OpenAI/xAI key."""
     if _rate_limited(principal.project_id):
         raise HTTPException(status_code=429, detail="too many voice sessions — wait a minute")
     ttl = settings.voice_token_ttl_seconds

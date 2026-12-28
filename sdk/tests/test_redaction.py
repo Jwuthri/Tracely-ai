@@ -141,3 +141,14 @@ def test_callable_redactor_sees_the_status_message_under_its_own_key() -> None:
 
     assert exported.status.description == "failed"
     assert exported.events[0].attributes["exception.message"] == "no account for jane@example.com"
+
+
+def test_a_redactor_that_raises_never_exports_the_raw_value(caplog) -> None:
+    def broken(key: str, value: str) -> str:
+        raise KeyError(value)
+
+    attrs = {"input": "jane@example.com", "tags": ["jane@example.com", "x"], "n": 1}
+    assert tracely._scrubbed_mapping(attrs, broken) == {
+        "input": "[REDACTED]", "tags": ["[REDACTED]", "[REDACTED]"], "n": 1,
+    }
+    assert "KeyError" in caplog.text and "jane@example.com" not in caplog.text

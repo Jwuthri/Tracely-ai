@@ -23,8 +23,9 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from tracely.api.auth import get_project_id, require_user
+from tracely.api.auth import USER_ROLES, get_principal, get_project_id, require_user
 from tracely.api.routers import incidents
+from tracely.auth import Principal
 from tracely.domain.alerting import (
     BASE_INPUTS,
     catalog_for_trigger,
@@ -48,6 +49,21 @@ router.include_router(incidents.router)
 VALID_CONDITION_TYPES = POLLED_TYPES | EVENT_TYPES | set(AGENT_TRIGGERS)
 VALID_CHANNEL_TYPES = {"slack", "webhook", "email"}
 _MAX_STEPS = 20
+# Where an alert keeps its credentials: a Slack or webhook URL is a secret by itself, headers carry
+# `Authorization`, and a body can hold a routing key (PagerDuty).
+_SECRET_FIELDS = {"url", "headers", "body", "body_template"}
+_HIDDEN = "[hidden: visible to signed-in users]"
+
+
+def _hide_secrets(v: Any) -> Any:
+    if isinstance(v, dict):
+        return {k: _HIDDEN if k in _SECRET_FIELDS and x else _hide_secrets(x) for k, x in v.items()}
+    return [_hide_secrets(x) for x in v] if isinstance(v, list) else v
+
+
+def _readable_by(principal: Principal, v: Any) -> Any:
+    """An ingest key may list the alerts, not read the credentials inside them."""
+    return v if principal.role in USER_ROLES else _hide_secrets(v)
 
 
 def _step_dict(step: Any) -> dict[str, Any]:
@@ -257,12 +273,12 @@ class MonitorUpdate(BaseModel):
 
 
 @router.get("/monitors")
-async def list_monitors(project_id: str = Depends(get_project_id)) -> list[dict]:
+async def list_monitors(principal: Principal = Depends(get_principal)) -> list[dict]:
     def work():
         with SyncSessionLocal() as s:
-            return [_monitor_dict(m) for m in repo.monitors_list(s, project_id)]
+            return [_monitor_dict(m) for m in repo.monitors_list(s, principal.project_id)]
 
-    return await run_in_threadpool(work)
+    return _readable_by(principal, await run_in_threadpool(work))
 
 
 @router.post("/monitors", dependencies=[Depends(require_user)])
@@ -370,16 +386,16 @@ async def subjects(trigger: str, project_id: str = Depends(get_project_id)) -> l
 
 
 @router.get("/monitors/{monitor_id}")
-async def get_monitor(monitor_id: str, project_id: str = Depends(get_project_id)) -> dict:
+async def get_monitor(monitor_id: str, principal: Principal = Depends(get_principal)) -> dict:
     def work():
         with SyncSessionLocal() as s:
-            m = repo.monitor_get(s, project_id, monitor_id)
+            m = repo.monitor_get(s, principal.project_id, monitor_id)
             return None if m is None else _monitor_dict(m)
 
     res = await run_in_threadpool(work)
     if res is None:
         raise HTTPException(status_code=404, detail="monitor not found")
-    return res
+    return _readable_by(principal, res)
 
 
 @router.patch("/monitors/{monitor_id}", dependencies=[Depends(require_user)])
@@ -442,16 +458,18 @@ async def delete_monitor(monitor_id: str, project_id: str = Depends(get_project_
 
 @router.get("/monitors/{monitor_id}/executions")
 async def monitor_executions(
-    monitor_id: str, limit: int = 20, project_id: str = Depends(get_project_id)
+    monitor_id: str, limit: int = 20, principal: Principal = Depends(get_principal)
 ) -> list[dict]:
     """This rule's runs, newest first, each with its per-step audit trail."""
 
     def work():
         with SyncSessionLocal() as s:
-            rows = repo.monitor_executions(s, project_id, monitor_id, min(max(limit, 1), 100))
+            rows = repo.monitor_executions(
+                s, principal.project_id, monitor_id, min(max(limit, 1), 100)
+            )
             return [_execution_dict(e) for e in rows]
 
-    return await run_in_threadpool(work)
+    return _readable_by(principal, await run_in_threadpool(work))
 
 
 @router.post("/monitors/{monitor_id}/test", dependencies=[Depends(require_user)])

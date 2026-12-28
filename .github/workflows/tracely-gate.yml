@@ -46,12 +46,17 @@ jobs:
           TRACELY_KEY: ${{ secrets.TRACELY_KEY }}
           TRACELY_WEB_URL: ${{ secrets.TRACELY_WEB_URL }}
           PYTHONPATH: sdk/examples
+          SECRETS_WITHHELD: ${{ github.actor == 'dependabot[bot]' || github.event.pull_request.user.login == 'dependabot[bot]' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
         run: |
           # Same reason as the composite action: Dependabot and fork PRs get no secrets, so this
-          # job cannot run there and must not paint them red.
+          # job cannot run there and must not paint them red. Elsewhere a missing secret fails.
           if [ -z "$TRACELY_API" ] || [ -z "$TRACELY_KEY" ]; then
-            echo "::notice title=Tracely gate skipped::No TRACELY_API/TRACELY_KEY available (fork or Dependabot pull request)."
-            exit 0
+            if [ "$SECRETS_WITHHELD" = "true" ]; then
+              echo "::notice title=Tracely gate skipped::Fork or Dependabot pull request: GitHub withholds the secrets."
+              exit 0
+            fi
+            echo "::error title=Tracely gate not configured::TRACELY_API or TRACELY_KEY is empty, so nothing was checked."
+            exit 2
           fi
           pip install ./sdk
           tracely replay planner --entrypoint weather_agent:run

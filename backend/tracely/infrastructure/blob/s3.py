@@ -159,14 +159,20 @@ def delete_project_blobs(
     `regression_service`): `{prefix}{project}/…` for uploads, `{prefix}fixtures/{project}/…` for
     promoted regression bundles.
 
-    `traces_only` is the Data → wipe half: raw OTLP bodies and the fixture bundles of the cases
-    it deletes, but NOT `{project}/assistant/` — chat attachments are not traces, and that wipe
-    keeps the workspace's configuration. A workspace delete takes everything.
+    `traces_only` is the Data → wipe half: raw OTLP bodies, the fixture bundles of the cases it
+    deletes and what audit runs left (transcripts, screen recordings, sandbox snapshots), but NOT
+    `{project}/assistant/` — chat attachments are not traces — nor `{project}/audits/assets/`, the
+    files the kept seeds attach: that wipe keeps the workspace's configuration. A workspace delete
+    takes everything.
     """
     base = settings.s3_event_prefix
-    project_prefix = f"{base}{project_id}/otlp/" if traces_only else f"{base}{project_id}/"
+    prefixes = [f"{base}{project_id}/"]
+    if traces_only:
+        prefixes = [f"{base}{project_id}/otlp/"] + [
+            audit_blob_key(project_id, f"{kind}/") for kind in ("rollouts", "recordings", "snapshots")
+        ]
     return (
-        _delete_prefix(project_prefix, before)
+        sum(_delete_prefix(p, before) for p in prefixes)
         + _delete_prefix(f"{base}fixtures/{project_id}/", before)
         # the durable case artifacts (`domain/regression/artifact.py`) — deleted with the cases
         + _delete_prefix(f"{base}cases/{project_id}/", before)

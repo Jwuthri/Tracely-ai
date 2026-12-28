@@ -190,7 +190,7 @@ jobs:
           key: ${{ secrets.TRACELY_KEY }}
 ```
 
-The [action](.github/actions/tracely-gate/action.yml) skips runs without secrets, including typical fork PRs.
+The [action](.github/actions/tracely-gate/action.yml) skips fork and Dependabot PRs, where GitHub withholds secrets. Anywhere else a missing secret fails the job.
 For a Python agent, see [the repository’s replay workflow](.github/workflows/tracely-gate.yml).
 
 </details>

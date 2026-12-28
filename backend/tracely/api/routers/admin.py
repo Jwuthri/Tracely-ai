@@ -47,7 +47,8 @@ async def wipe_project_data(body: WipeBody, project_id: str = Depends(get_projec
     "Everything" includes the raw OTLP bodies in object storage, which are the source of truth and
     hold the customer's payloads verbatim — deleting only the ClickHouse rows would empty the UI
     while leaving every byte on disk, and nothing left in the product could ever reach them again.
-    Chat attachments stay: they are not traces (a workspace delete takes those).
+    Audit transcripts, recordings and snapshots go with the runs. Chat attachments and the files
+    attached to audit seeds stay: they are not traces (a workspace delete takes those).
 
     Inline: mask the ClickHouse rows, then Postgres — the fast part, so the UI is empty on the next
     fetch. Queued (`purge_service.schedule_purge`): the blobs and the rewrite that takes the masked

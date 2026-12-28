@@ -25,6 +25,9 @@ DESTRUCTIVE = [
     ("POST", "/api/clusters/c1/unpromote", None),
     ("DELETE", "/api/evaluators/e1", None),
     ("DELETE", "/api/scenarios/s1", None),
+    ("PATCH", "/api/scenarios/s1", {"enabled": False}),
+    # Mints a session on the SERVER's own OpenAI/xAI key.
+    ("POST", "/api/assistant/voice/session", {"provider": "openai"}),
     ("DELETE", "/api/meta-analyses/m1", None),
     ("POST", "/api/monitors", {"name": "m", "condition": {"type": "trace_failure_rate", "threshold": 0.5}}),
     ("PATCH", "/api/monitors/m1", {"enabled": False}),
@@ -77,3 +80,42 @@ async def test_dev_mode_key_acts_as_owner(session, make_workspace, monkeypatch):
     monkeypatch.setattr(settings, "auth_mode", "local")
     p = await resolve_principal(token="tk_dev", x_project=None, session=session)
     assert p.role is None
+
+
+async def test_an_ingest_key_does_not_read_alert_credentials(monkeypatch):
+    from contextlib import nullcontext
+
+    from tracely.api.routers import monitors
+    from tracely.auth import Principal
+    from tracely.infrastructure.db.models import Monitor, MonitorExecution, MonitorStep
+
+    headers = [{"key": "Authorization", "value": "Bearer s3cret"}]
+    rule = Monitor(
+        id="m1", project_id="p", name="Pager", condition={"type": "gate_failed"}, enabled=True,
+        channels=[{"type": "slack", "url": "https://hooks.slack.com/s3cret"}],
+        steps=[MonitorStep(
+            id="s1", order_index=0, name="page", step_type="webhook",
+            config={"url": "https://x.test/s3cret", "headers": headers, "body_template": "s3cret"},
+        )],
+    )
+    run = MonitorExecution(
+        id="e1", monitor_id="m1", status="ok", step_results=[{"rendered": {"headers": headers}}]
+    )
+    monkeypatch.setattr(monitors, "SyncSessionLocal", lambda: nullcontext())
+    monkeypatch.setattr(monitors.repo, "monitors_list", lambda *a: [rule])
+    monkeypatch.setattr(monitors.repo, "monitor_get", lambda *a: rule)
+    monkeypatch.setattr(monitors.repo, "monitor_executions", lambda *a: [run])
+
+    async def read(role, kind):
+        who = Principal(project_id="p", user_id=None, role=role, kind=kind)
+        return [
+            await monitors.list_monitors(who),
+            await monitors.get_monitor("m1", who),
+            await monitors.monitor_executions("m1", 20, who),
+        ]
+
+    for seen in await read(None, "ingest"):
+        assert "s3cret" not in str(seen)
+    assert (await read(None, "ingest"))[0][0]["name"] == "Pager"
+    for seen in await read("MEMBER", "local"):
+        assert "s3cret" in str(seen)  # the editor needs the real values

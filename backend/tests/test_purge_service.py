@@ -73,11 +73,18 @@ def test_a_wipe_only_takes_what_existed_when_the_button_was_pressed(bucket):
         "events/p1/otlp/b.json": new,
         "events/fixtures/p1/f.json": old,
         "events/p1/assistant/chat.png": old,  # not a trace: a wipe keeps attachments
+        # The wipe deletes the audit runs' rows, so nothing could ever reach these again...
+        "events/p1/audits/rollouts/r1.json": old,
+        "events/p1/audits/rollouts/r1/attempt-1.json": old,
+        "events/p1/audits/recordings/abc": old,
+        "events/p1/audits/snapshots/r1/0-ff.tgz": old,
+        "events/p1/audits/assets/def": old,  # ...but the seeds stay, with their files
         "events/p2/otlp/z.json": old,  # someone else's
     })
-    assert s3.delete_project_blobs("p1", traces_only=True, before=NOW) == 2
+    assert s3.delete_project_blobs("p1", traces_only=True, before=NOW) == 6
     assert set(b.objects) == {
-        "events/p1/otlp/b.json", "events/p1/assistant/chat.png", "events/p2/otlp/z.json"
+        "events/p1/otlp/b.json", "events/p1/assistant/chat.png", "events/p1/audits/assets/def",
+        "events/p2/otlp/z.json",
     }
 
 

@@ -99,15 +99,22 @@ runs:
         # with it, so an older trace with the same input can never satisfy this run. Export the
         # same value (`${{ github.run_id }}-${{ github.run_attempt }}`) around your own agent run.
         TRACELY_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+        # 'true' only where GitHub itself withholds secrets.
+        SECRETS_WITHHELD: ${{ github.actor == 'dependabot[bot]' || github.event.pull_request.user.login == 'dependabot[bot]' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
       # the CLI auto-detects GitHub Actions and posts the status + comment; exit code gates the job
       run: |
         set -euo pipefail
         # GitHub does not give secrets to fork or Dependabot pull requests, so `api`/`key` arrive
         # empty there and no gate is possible. Skip rather than fail: a check that CANNOT run must
-        # not report a red X on every dependency bump. A key that IS set but wrong still fails.
+        # not report a red X on every dependency bump. Anywhere else an empty value is a secret that
+        # was renamed, deleted or never set, and skipping would leave the gate green for ever.
         if [ -z "$TRACELY_API" ] || [ -z "$TRACELY_KEY" ]; then
-          echo "::notice title=Tracely gate skipped::No TRACELY_API/TRACELY_KEY available. GitHub withholds secrets from fork and Dependabot pull requests; the gate will run on branches in the base repository."
-          exit 0
+          if [ "$SECRETS_WITHHELD" = "true" ]; then
+            echo "::notice title=Tracely gate skipped::GitHub withholds secrets from fork and Dependabot pull requests; the gate will run on branches in the base repository."
+            exit 0
+          fi
+          echo "::error title=Tracely gate not configured::TRACELY_API or TRACELY_KEY is empty, so nothing was checked. Set both repository secrets and pass them as the action's api and key inputs."
+          exit 2
         fi
         # Passed as a flag, not an env var: a CLI too old to know it then fails loudly instead of
         # silently posting the shared default context.

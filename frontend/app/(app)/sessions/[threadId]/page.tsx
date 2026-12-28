@@ -11,12 +11,12 @@ export default async function ThreadPage({ params, searchParams }: {
   const { view } = await searchParams;
   // Next hands dynamic params percent-encoded; every link below encodes once more.
   const thread = decodeURIComponent(threadId);
-  const { conv, turns, usage, agentRef } = await loadConversation(thread);
+  const { conv, turns, usage, agentRef, regression } = await loadConversation(thread);
 
   return (
     <div className="space-y-6">
       <ConversationHeader threadId={thread} turns={turns.length} usage={usage}
-        agentRef={agentRef} firstInput={turns[0]?.input ?? ""} />
+        agentRef={agentRef} regression={regression} firstInput={turns[0]?.input ?? ""} />
 
       {turns.length === 0 ? (
         // Not "not found" — a scenario run opens this page before its first turn is driven.

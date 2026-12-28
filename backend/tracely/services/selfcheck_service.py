@@ -1,14 +1,17 @@
 """Gather the numbers behind `domain/ops/selfcheck.py`, and say something when they're bad.
 
-Runs on the same Celery beat that drives monitors. Two consumers:
+Three consumers:
   • the beat task — logs `selfcheck` every tick (so log-based alerting has a heartbeat to watch)
     and pushes to the operator's channels when the verdict is degraded, deduped so a long outage
     pages once an hour rather than every five minutes;
+  • `watch`, the same check from inside the API process — the only one that still runs when the
+    worker is stuck or dead;
   • `GET /health/queue` — the same snapshot on demand, for a dashboard or an uptime probe.
 """
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 import structlog
@@ -26,8 +29,12 @@ LAST_ACCEPT_KEY = "tracely:ops:live_accept"
 LAST_WRITE_KEY = "tracely:ops:live_write"
 FIRST_PENDING_KEY = "tracely:ops:live_pending"
 BEAT_KEY = "tracely:ops:last_beat"
-ALERT_KEY = "tracely:ops:last_alert"
+# Not the old `last_alert`: that key was written without an expiry, and `SET NX` on it would mute
+# every page for ever.
+ALERT_KEY = "tracely:ops:alerted"
 ALERT_EVERY_S = 60 * 60
+WATCH_EVERY_S = 5 * 60
+CONFIRM_AFTER_S = 60
 
 
 def _redis():
@@ -66,14 +73,6 @@ def stamp(key: str, at: float | None = None) -> None:
             client.set(key, now)
     except Exception as exc:  # noqa: BLE001
         log.debug("selfcheck_stamp_failed", key=key, error=str(exc))
-
-
-def _age(client, key: str) -> float | None:
-    try:
-        raw = client.get(key)
-        return time.time() - float(raw) if raw else None
-    except Exception:  # noqa: BLE001
-        return None
 
 
 async def snapshot() -> Snapshot:
@@ -133,21 +132,60 @@ def _channels() -> list[dict]:
     return [{"type": "slack" if "hooks.slack.com" in url else "webhook", "url": url}]
 
 
-def _should_alert(client) -> bool:
-    """Once per ALERT_EVERY_S while degraded. An outage that pages every beat tick trains people
-    to mute the channel, which is worse than not alerting at all."""
+_alerted_at = 0.0  # this process's own memory of the last page, for when Redis cannot say
+
+
+def _claim_alert() -> bool:
+    """Once per ALERT_EVERY_S while degraded, across the beat task and every API replica: one
+    `SET NX`, so two checkers never both page. An outage that pages every tick trains people to
+    mute the channel, which is worse than not alerting at all."""
+    global _alerted_at
     try:
-        if _age(client, ALERT_KEY) is not None and (_age(client, ALERT_KEY) or 0) < ALERT_EVERY_S:
-            return False
-        client.set(ALERT_KEY, str(time.time()))
-    except Exception:  # noqa: BLE001
-        return True  # can't dedup → still alert; a duplicate page beats a missed one
-    return True
+        claimed = bool(_redis().set(ALERT_KEY, str(time.time()), nx=True, ex=ALERT_EVERY_S))
+    except Exception:  # noqa: BLE001 — Redis down is itself worth a page: dedupe per process
+        claimed = time.time() - _alerted_at >= ALERT_EVERY_S
+    if claimed:
+        _alerted_at = time.time()
+    return claimed
+
+
+def _release_alert() -> None:
+    """Nobody received the page, so the next check has to try again."""
+    global _alerted_at
+    _alerted_at = 0.0
+    try:
+        _redis().delete(ALERT_KEY)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("selfcheck_release_failed", error=str(exc))
 
 
 async def run() -> dict:
-    """One beat tick: measure, log, and alert if degraded. Never raises."""
+    """One beat tick: prove beat and the worker are alive, then check. Never raises."""
     stamp(BEAT_KEY)
+    return await check()
+
+
+async def watch() -> None:
+    """The same check from the API process, for as long as it runs.
+
+    The beat task is executed BY the worker, so the one outage that matters most, a stuck or dead
+    worker, also silences the check that should report it (production sat stuck for eight days
+    that way in 2026-11). The API is a different process and sees the same Redis.
+
+    Waits first: after a full restart the worker needs a moment to finish something. A bad reading
+    is confirmed a minute later before it pages, because Redis reads here time out in 200 ms."""
+    while True:
+        await asyncio.sleep(WATCH_EVERY_S)
+        try:
+            if (await check(alert=False))["degraded"]:
+                await asyncio.sleep(CONFIRM_AFTER_S)
+                await check()
+        except Exception as exc:  # noqa: BLE001 — the watcher must outlive whatever it watches
+            log.warning("selfcheck_watch_failed", error=str(exc))
+
+
+async def check(*, alert: bool = True) -> dict:
+    """Measure, log, and page if degraded."""
     snap = await snapshot()
     verdict: Verdict = evaluate(snap)
     payload = {
@@ -162,20 +200,24 @@ async def run() -> dict:
         "degraded": verdict.degraded,
         "problems": verdict.problems,
     }
-    if verdict.degraded:
-        log.warning("selfcheck_degraded", **payload)
-        channels = _channels()
-        if channels:
-            try:
-                if _should_alert(_redis()):
-                    dispatch_alert(
-                        channels,
-                        title="Tracely deployment is degraded",
-                        summary=summarize(verdict),
-                        webhook_payload=payload,
-                    )
-            except Exception as exc:  # noqa: BLE001
-                log.warning("selfcheck_alert_failed", error=str(exc))
-    else:
+    if not verdict.degraded:
         log.info("selfcheck", **payload)
+        return payload
+    log.warning("selfcheck_degraded", **payload)
+    channels = _channels()
+    if alert and channels and _claim_alert():
+        try:
+            # In a thread: the sender is blocking, and the API calls this on its event loop.
+            sent = await asyncio.to_thread(
+                dispatch_alert,
+                channels,
+                title="Tracely deployment is degraded",
+                summary=summarize(verdict),
+                webhook_payload=payload,
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.warning("selfcheck_alert_failed", error=str(exc))
+            sent = {"ok": 0}
+        if not sent["ok"]:
+            _release_alert()
     return payload

@@ -1,4 +1,4 @@
-// Same order as the app's sidebar: the daily screens, then Advanced, then Settings.
+// Daily screens first, then testing and audits, then Settings.
 export default {
   index: "Overview",
   trends: "Trends",

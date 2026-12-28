@@ -306,8 +306,10 @@ A 503 means one of your dependencies is down; check the JSON body for which.
 bites: **the worker dies and every client keeps getting 202s** while nothing lands in ClickHouse.
 Traffic looks perfect, data stops.
 
-`GET /health/queue` reports that shape — always **200**, because a backlog must make a human look,
-not make your orchestrator kill the API:
+`GET /health/queue` reports that shape — **200** by default, because a backlog must make a human
+look, not make your orchestrator kill the API. For an external uptime monitor that only reads the
+status code, use `/health/queue?strict=true`: it answers **503** when degraded. Never use that one
+as a restart or readiness probe.
 
 ```json
 {"degraded": true,
@@ -340,9 +342,10 @@ To verify a quiet deployment, sign in and open **Settings → Ingestion** at
 sent a private check span through the authenticated OTLP handler, stored it through
 the worker and read it back. Check the external SDK and network separately.
 
-The queue check runs on beat every 5 minutes. It logs a structured `selfcheck` line every tick (a
-heartbeat for log-based alerting) and, when `OPS_ALERT_WEBHOOK` is set, pushes to Slack or any
-webhook — at most **once an hour** while degraded, because an alert that fires every 5 minutes gets
+The check runs every 5 minutes in two places: on beat, and inside the API process. The beat one is
+executed by the worker, so a stuck worker silences it; the API one is what reports that. Each logs a
+structured `selfcheck` line (a heartbeat for log-based alerting) and, when `OPS_ALERT_WEBHOOK` is
+set, pushes to Slack or any webhook. Set it on both the API and the worker. The two share one limit: at most **once an hour** while degraded, because an alert that fires every 5 minutes gets
 muted and then it may as well not exist.
 
 ```dotenv
@@ -357,7 +360,7 @@ generous — a page nobody trusts is worse than no page):
 | deep queue **and** no task finished in 15m | worker stuck — the classic |
 | deep queue, worker still finishing | draining but deep; capacity warning, not an outage |
 | `stalled` or `unknown` ingestion | inspect the worker, Redis and span store |
-| `beat_age_s` > 3h | scheduler dead — monitors and this check itself stopped |
+| `beat_age_s` > 3h | scheduler dead — monitors stopped (the API's check still runs) |
 
 **Sentry** (optional, `SENTRY_DSN`) now initializes in the worker as well as the API — set it on
 both services. Exceptions inside tasks used to vanish into worker logs, which is exactly where

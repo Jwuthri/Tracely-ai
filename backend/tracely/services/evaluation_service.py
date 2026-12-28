@@ -680,11 +680,11 @@ class EvaluationService:
         ]
         if not specs:
             return {"scores": 0}
-        return {
-            "scores": self._evaluate_conversation(
-                project_id, thread_id, specs, on_result, apply_targeting=apply_targeting
-            )
-        }
+        ran: list[str] = []
+        count = self._evaluate_conversation(
+            project_id, thread_id, specs, on_result, apply_targeting=apply_targeting, ran=ran
+        )
+        return {"scores": count, "ran": ran}
 
     def _evaluate_conversation(
         self,
@@ -693,8 +693,10 @@ class EvaluationService:
         specs: list[dict],
         on_result: OnResult | None,
         apply_targeting: bool = False,
+        ran: list[str] | None = None,
     ) -> int:
-        """Run CONVERSATION-level specs over every span in the thread; persist thread-scoped."""
+        """Run CONVERSATION-level specs over every span in the thread; persist thread-scoped.
+        `ran` (optional) collects the evaluators that ran to completion, as `_dispatch_specs`."""
         spans = self.trace_reader.read_thread_spans(project_id, thread_id)
         if not spans:
             return 0
@@ -709,7 +711,7 @@ class EvaluationService:
         if not specs:
             return 0
         ctx = RunContext(project_id, "", "", spans, root_span(spans), thread_id=thread_id)
-        ran: list[str] = []
+        ran = [] if ran is None else ran
         results = self._dispatch_specs(specs, ctx, ran)
         # This pass writes with NO trace_id, so only CONVERSATION-level results are addressable
         # (readers find them by session_id). A span-scoped evaluator misconfigured to CONVERSATION

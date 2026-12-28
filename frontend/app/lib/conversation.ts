@@ -1,4 +1,4 @@
-import { getSession, getTrace, type ConvNode, type FullTurn } from "./api";
+import { getCaseForTrace, getSession, getTrace, type ConvNode, type FullTurn } from "./api";
 import { convUsage } from "./usage";
 
 /** Everything the conversation CHROME needs, loaded once. Table, Timeline, Replay and Fleet are
@@ -12,7 +12,18 @@ export type Conversation = {
   agentRef: string;
   spans: number;
   verdict: "PASS" | "FAIL" | null;
+  /** The first failing turn that is not a regression case yet, else the case it became. */
+  regression: Regression;
 };
+
+export type Regression = { traceId?: string; caseId?: string };
+
+async function findRegression(turns: FullTurn[]): Promise<Regression> {
+  const failing = turns.filter((t) => t.failing === 1 || t.verdict === "FAIL");
+  const cases = await Promise.all(failing.map((t) => getCaseForTrace(t.trace_id)));
+  const open = cases.indexOf(null);
+  return open === -1 ? { caseId: cases[0]?.id } : { traceId: failing[open].trace_id };
+}
 
 export async function loadConversation(threadId: string): Promise<Conversation> {
   const { turns, scores: threadScores } = await getSession(encodeURIComponent(threadId));
@@ -40,6 +51,7 @@ export async function loadConversation(threadId: string): Promise<Conversation> 
     agentRef: traces.flatMap((t) => t.spans).find((s) => s.agent_id)?.agent_id ?? "",
     spans: traces.reduce((n, t) => n + t.spans.length, 0),
     verdict: conversationVerdict(conv, fullTurns),
+    regression: await findRegression(fullTurns),
   };
 }
 

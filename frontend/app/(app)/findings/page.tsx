@@ -24,7 +24,7 @@ export default async function FindingsPage({
   );
   return (
     <div className="space-y-5">
-      <PageHeader title="Findings" docs={investigating ? "/product/incidents" : "/product/audits"}>
+      <PageHeader title="Audit findings" docs={investigating ? "/product/incidents" : "/product/audits"}>
         {investigating && <Link className="btn-primary" href={"/findings?tab=investigate&demo="+(demo==="1"?"0":"1")}>
           {demo==="1"?"View workspace":"Explore demo"}
         </Link>}

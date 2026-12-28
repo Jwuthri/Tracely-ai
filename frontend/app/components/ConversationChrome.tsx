@@ -3,10 +3,12 @@
 import clsx from "clsx";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import type { Regression } from "../lib/conversation";
 import type { ViewMode } from "../lib/traceViewMode";
 import { fmtUsd } from "../lib/usage";
 import { ViewSwitch } from "./chat-view/ViewSwitch";
 import { CopyId } from "./CopyId";
+import { PromoteButton } from "./PromoteButton";
 import { SaveAsScenarioButton } from "./SaveAsScenarioButton";
 import { ShareButton } from "./ShareButton";
 import { IconArrowLeft } from "./icons";
@@ -19,10 +21,10 @@ import { Badge, verdictVariant } from "./ui";
 export type ConvView = "table" | "timeline" | "replay" | "fleet";
 
 export function ConversationHeader({
-  threadId, turns, usage, agentRef, firstInput,
+  threadId, turns, usage, agentRef, firstInput, regression,
 }: {
   threadId: string; turns: number; usage: Record<string, number>;
-  agentRef: string; firstInput: string;
+  agentRef: string; firstInput: string; regression: Regression;
 }) {
   return (
     <header className="reveal">
@@ -45,6 +47,8 @@ export function ConversationHeader({
         {/* Only ACTIONS live up here — the lenses are tabs, and the grading hangs off the
             verdict pill. A header of eight equal ghost buttons said nothing was important. */}
         <div className="flex flex-wrap items-center gap-3">
+          {regression.traceId && <PromoteButton traceId={regression.traceId} />}
+          {regression.caseId && <Link href={`/cases/${regression.caseId}`} className="btn-ghost">⚑ Case</Link>}
           {turns > 0 && agentRef && (
             <SaveAsScenarioButton
               threadId={threadId}

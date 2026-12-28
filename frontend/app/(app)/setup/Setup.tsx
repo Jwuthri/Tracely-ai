@@ -3,7 +3,24 @@
 import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
 import { Badge } from "@/app/components/ui";
-import { ConnectAgent } from "./ConnectAgent";
+import { DocLink } from "@/app/components/DocLink";
+import { ConnectAgent, Copy } from "./ConnectAgent";
+
+const ci = `on: pull_request
+permissions: { contents: read, statuses: write, pull-requests: write }
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install tracely-ai -r requirements.txt
+      - run: tracely replay support-agent --entrypoint my_app.agent:run
+        env:
+          TRACELY_API: \${{ secrets.TRACELY_API }}
+          TRACELY_KEY: \${{ secrets.TRACELY_KEY }}
+          GITHUB_TOKEN: \${{ github.token }}`;
 
 type Milestone = {
   name: string;
@@ -123,6 +140,26 @@ export function Setup({ projectId, ingestKey }: { projectId?: string; ingestKey?
           <Link href="/traces?filter=failing" className="btn-ghost">View failing traces</Link>
           {failure ? <Link href="/cases" className="text-signal hover:underline">Regression cases</Link>
             : <Link href="/demo" className="text-signal hover:underline">Inspect a sample failure</Link>}
+        </div>
+      </Step>
+      <Step number={4} title="Block it in CI">
+        <p>
+          Replay your regression cases on every pull request. Replace the agent name and entrypoint, and add{" "}
+          <code className="text-fg">TRACELY_API</code> and <code className="text-fg">TRACELY_KEY</code> to your repository secrets.
+        </p>
+        <details>
+          <summary className="mb-2 w-fit cursor-pointer text-signal hover:underline">Show GitHub workflow</summary>
+          <div className="overflow-hidden rounded-lg border border-line bg-ink-900">
+            <div className="hairline flex flex-wrap items-center justify-between gap-2 px-4 py-2">
+              <code className="text-xs">.github/workflows/tracely.yml</code>
+              <Copy label="Copy workflow" value={ci} />
+            </div>
+            <pre tabIndex={0} aria-label="GitHub workflow" className="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-fg"><code>{ci}</code></pre>
+          </div>
+        </details>
+        <div className="flex flex-wrap items-center gap-3">
+          <Link href="/gates" className="btn-ghost">CI gates</Link>
+          <DocLink path="/cli" />
         </div>
       </Step>
     </ol>

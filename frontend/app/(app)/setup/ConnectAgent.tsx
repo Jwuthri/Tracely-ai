@@ -21,7 +21,7 @@ const otlp = `export OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
 export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="${endpoint}/v1/traces"
 export OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer%20$TRACELY_KEY"`;
 
-function Copy({ value, label }: { value: string; label: string }) {
+export function Copy({ value, label }: { value: string; label: string }) {
   const [state, setState] = useState<"idle" | "copied" | "error">("idle");
   async function copy() {
     try {

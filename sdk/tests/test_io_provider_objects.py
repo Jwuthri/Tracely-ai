@@ -63,3 +63,35 @@ def test_other_objects_still_fall_back_to_their_text():
     assert _recorded(output={"order": Order()}) == {"order": "order 7"}
     mock = MagicMock()  # answers `model_dump()` with another mock
     assert _recorded(output=[mock]) == [str(mock)]
+
+
+class _Broken:
+    def __repr__(self):
+        raise RuntimeError("no repr")
+
+
+def _circular() -> dict:
+    d: dict = {}
+    d["self"] = d
+    return d
+
+
+@pytest.mark.parametrize("value", [{("a", 1): 2}, _circular(), {"k": _Broken()}])
+async def test_observe_never_breaks_the_function_it_wraps(value):
+    """`json.dumps` rejects these; `@observe` used to raise that out of the customer's call."""
+    assert t.observe(lambda x: x)(value) is value
+
+    @t.observe(as_type="tool")
+    async def tool(x):
+        return x
+
+    assert await tool(value) is value
+    span = FakeSpan()
+    t.set_metadata(span, m=value)
+    assert isinstance(span.attrs["tracely.metadata.m"], str)
+
+
+def test_a_non_numeric_turn_does_not_raise():
+    t.init(env="prod", instrument=False)
+    with t.trace(turn="abc", conversation="c", weird={(1, 2): 3}), t.step("s"):
+        pass

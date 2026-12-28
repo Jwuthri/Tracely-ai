@@ -223,7 +223,7 @@ class TracelyContextSpanProcessor(SpanProcessor):
             span.set_attribute("tracely.conversation.id", str(ctx["conversation"]))
             span.set_attribute("session.id", str(ctx["conversation"]))
         if ctx.get("turn") is not None:
-            span.set_attribute("tracely.turn.index", int(ctx["turn"]))
+            _set_turn(span, ctx["turn"])
         if ctx.get("turn_id"):
             span.set_attribute("tracely.turn.id", str(ctx["turn_id"]))
         if ctx.get("user"):
@@ -234,14 +234,14 @@ class TracelyContextSpanProcessor(SpanProcessor):
             if v is not None:
                 span.set_attribute(
                     f"tracely.metadata.{k}",
-                    v if isinstance(v, (str, int, float, bool)) else json.dumps(v, default=str),
+                    v if isinstance(v, (int, float, bool)) else _as_str(v, str),
                 )
         # Conversation agent catalog (declared by the user) — stamped as one JSON attribute. The
         # backend extracts it per conversation (and strips it before ClickHouse) for the Agents
         # panel + @AGENTS. Typically set once on the first turn; the redundancy is harmless.
         agents = ctx.get("agents")
         if agents:
-            span.set_attribute("tracely.agents", json.dumps(agents, default=str))
+            span.set_attribute("tracely.agents", _as_str(agents, str))
 
     def on_end(self, span: Any) -> None:
         pass
@@ -315,8 +315,14 @@ def _scrubbed_mapping(
                 scrubbed = [redactor(k, x) for x in v]
                 if scrubbed != list(v):
                     nv = scrubbed
-        except Exception:  # noqa: BLE001 — redaction must never break the export path
-            nv = v
+        except Exception as exc:  # noqa: BLE001 — redaction must never break the export path
+            # Nor may it leak: a redactor that crashed on a value has not cleared it. The
+            # exception's text can quote the value, so only its type is logged.
+            nv = _REDACTED if isinstance(v, str) else [_REDACTED] * len(v)
+            log.warning(
+                "tracely: the redactor raised %s on %s; the whole value was replaced by %s",
+                type(exc).__name__, k, _REDACTED,
+            )
         if nv != v:
             changed = True
         out[k] = nv
@@ -1034,7 +1040,7 @@ def agent(
             span.set_attribute("tracely.conversation.id", conversation)
             span.set_attribute("session.id", conversation)
         if turn is not None:
-            span.set_attribute("tracely.turn.index", int(turn))
+            _set_turn(span, turn)
         if user:
             span.set_attribute("tracely.user.id", user)
         if trace_name:
@@ -1234,8 +1240,26 @@ def _json_default(v: Any) -> Any:
     return dumped if isinstance(dumped, (dict, list)) else str(v)
 
 
-def _as_str(v: Any) -> str:
-    return v if isinstance(v, str) else json.dumps(v, default=_json_default)
+def _as_str(v: Any, default: Callable[[Any], Any] = _json_default) -> str:
+    """`v` as an attribute string. Never raises: `@observe` runs this around the customer's own
+    function, and a dict with tuple keys or a circular reference must not turn a call that
+    succeeded into a TypeError."""
+    if isinstance(v, str):
+        return v
+    try:
+        return json.dumps(v, default=default)
+    except Exception:  # noqa: BLE001 — json refuses it; fall back to what Python shows
+        try:
+            return repr(v)
+        except Exception:  # noqa: BLE001 — a broken __repr__
+            return f"<unserializable {type(v).__name__}>"
+
+
+def _set_turn(span: Any, turn: Any) -> None:
+    try:
+        span.set_attribute("tracely.turn.index", int(turn))
+    except (TypeError, ValueError, OverflowError):
+        log.warning("tracely: turn must be an integer, got %s; not recorded", type(turn).__name__)
 
 
 def set_io(span: Span, *, input: Any = None, output: Any = None) -> None:
@@ -1253,7 +1277,7 @@ def set_metadata(span: Span, **kv: Any) -> None:
             continue
         span.set_attribute(
             f"tracely.metadata.{k}",
-            v if isinstance(v, (str, int, float, bool)) else json.dumps(v, default=str),
+            v if isinstance(v, (int, float, bool)) else _as_str(v, str),
         )
 
 
@@ -1296,7 +1320,7 @@ def set_state(delta: dict, span: Span | None = None, *, max_bytes: int = 4096) -
         )
         return
     for k, v in delta.items():
-        s = v if isinstance(v, str) else json.dumps(v, default=str)
+        s = _as_str(v, str)
         if len(s) > max_bytes:
             s = s[:max_bytes] + "…[truncated]"
         target.set_attribute(f"tracely.state.{k}", s)
@@ -1310,7 +1334,7 @@ def set_agents(span: Span, agents: list[dict]) -> None:
     `tracely.trace(..., agents=[...])`, which flows it onto every span; use this to set it on one
     specific (e.g. the root) span."""
     if agents:
-        span.set_attribute("tracely.agents", json.dumps(agents, default=str))
+        span.set_attribute("tracely.agents", _as_str(agents, str))
 
 
 def set_usage(

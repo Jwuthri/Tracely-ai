@@ -41,22 +41,22 @@ describe("Workspace navigation", () => {
 
   it("keeps primary links visible and opens the group for the current route", () => {
     const { rerender } = render(<Sidebar me={null} />);
-    const advanced = screen.getByText("Library").closest("details");
+    const redTeam = screen.getByText("Red team").closest("details");
     const settings = screen.getByText("Settings").closest("details");
-    expect(advanced).not.toHaveAttribute("open");
+    expect(redTeam).not.toHaveAttribute("open");
     expect(settings).not.toHaveAttribute("open");
-    for (const name of ["Overview", "Traces", "Experiments", "Findings", "Monitoring"]) {
+    for (const name of ["Overview", "Traces", "Issues", "Regression cases", "CI gates", "Evaluators"]) {
       expect(screen.getByRole("link", { name }).closest("details")).toBeNull();
     }
     path = "/audits/123/runs/456";
     rerender(<Sidebar me={null} />);
     expect(screen.getByRole("link", { current: "page" })).toHaveTextContent("Audits");
-    expect(screen.getByText("Library").closest("details")).toHaveAttribute("open");
+    expect(screen.getByText("Red team").closest("details")).toHaveAttribute("open");
     path = "/settings/alerts/new";
     rerender(<Sidebar me={null} />);
     expect(screen.getByRole("link", { current: "page" })).toHaveTextContent("Alerts");
     expect(screen.getByText("Settings").closest("details")).toHaveAttribute("open");
-    expect(screen.getByText("Library").closest("details")).not.toHaveAttribute("open");
+    expect(screen.getByText("Red team").closest("details")).not.toHaveAttribute("open");
   });
 
   it.each([

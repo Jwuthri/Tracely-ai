@@ -92,9 +92,9 @@ Or use the [GitHub Action](/cli#github-actions). With `--all`, an agent joins th
 3. **Score drops.** Each evaluator's mean score is compared with the last green gate that ran the same scenario. A drop of 0.1 or more is a warning, and `--max-score-drop` turns it into a failure.
 
 A missing authored expectation or an unavailable comparison requested with
-`--max-score-drop` blocks the gate as **INCONCLUSIVE**. [See comparison coverage](/product/gates#score-comparison-coverage).
+`--max-score-drop` blocks the gate as **INCONCLUSIVE**. So does an enabled, non-advisory evaluator that errored or never ran, even if every other check passed. [See comparison coverage](/product/gates#score-comparison-coverage).
 
-A conversation that no evaluator could grade is **ungraded** and never counts as a pass. If none could be graded, or the endpoint isn't registered, the gate reports `NO_COVERAGE` and blocks.
+A conversation that no evaluator could grade is **ungraded** and never counts as a pass. If none could be graded, the endpoint isn't registered, or the agent has no enabled scenario and no promoted case, the gate reports `NO_COVERAGE` and blocks.
 
 ## Scenarios or replay?
 

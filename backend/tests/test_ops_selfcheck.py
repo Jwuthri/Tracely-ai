@@ -126,7 +126,95 @@ async def test_queue_reports_unknown_if_measurement_fails(client, monkeypatch):
         assert response.status_code == 200 and "private" not in response.text
         assert response.json()["ingestion_status"] == "unknown"
         assert response.json()["degraded"]
+        assert (await client.get("/health/queue?strict=true")).status_code == 503
         method.side_effect = None
+    assert (await client.get("/health/queue?strict=true")).status_code == 200
+
+
+class _FakeRedis:
+    """`SET NX EX` + `DELETE`, or an outage."""
+
+    def __init__(self):
+        self.keys, self.down = {}, False
+
+    def set(self, key, value, nx=False, ex=None):
+        if self.down:
+            raise OSError("redis down")
+        assert ex, "the claim must expire"
+        return None if nx and key in self.keys else self.keys.setdefault(key, value) and True
+
+    def delete(self, key):
+        self.keys.pop(key, None)
+
+
+async def _watch_ticks(monkeypatch, snaps, *, sent=1):
+    """Run `watch` over `snaps`, one per check, then stop it. Returns the pages sent."""
+    import asyncio
+
+    import pytest
+
+    from tracely.services import selfcheck_service as ops
+
+    pages, sleeps, todo = [], [], list(snaps)
+
+    async def sleep(s):
+        sleeps.append(s)
+        if not todo:
+            raise asyncio.CancelledError
+
+    async def snapshot():
+        snap = todo.pop(0)
+        if isinstance(snap, Exception):
+            raise snap
+        return snap
+
+    def dispatch(channels, **kw):
+        pages.append(kw["summary"])
+        return {"ok": sent}
+
+    monkeypatch.setattr(ops, "_alerted_at", 0.0)
+    monkeypatch.setattr(ops.asyncio, "sleep", sleep)
+    monkeypatch.setattr(ops, "snapshot", snapshot)
+    monkeypatch.setattr(ops, "dispatch_alert", dispatch)
+    monkeypatch.setattr(ops.settings, "ops_alert_webhook", "https://hooks.slack.com/x")
+    with pytest.raises(asyncio.CancelledError):
+        await ops.watch()
+    assert sleeps[0] == ops.WATCH_EVERY_S  # the worker gets a moment after a restart
+    return pages
+
+
+_STUCK = Snapshot(queue_depth=41_712, last_task_age_s=8 * 86400)
+
+
+async def test_the_api_pages_for_a_stuck_worker(monkeypatch):
+    """The beat check runs ON the worker, so a stuck worker silenced it: eight days in prod."""
+    from tracely.services import selfcheck_service as ops
+
+    redis = _FakeRedis()
+    monkeypatch.setattr(ops, "_redis", lambda: redis)
+    # A failed check does not end the watcher; one bad reading that clears is not a page.
+    pages = await _watch_ticks(monkeypatch, [OSError("boom"), _STUCK, Snapshot()])
+    assert pages == []
+    pages = await _watch_ticks(monkeypatch, [_STUCK] * 6)
+    assert len(pages) == 1 and "looks stuck" in pages[0]  # once an hour, not once a check
+
+
+async def test_a_page_nobody_received_is_retried(monkeypatch):
+    from tracely.services import selfcheck_service as ops
+
+    redis = _FakeRedis()
+    monkeypatch.setattr(ops, "_redis", lambda: redis)
+    assert len(await _watch_ticks(monkeypatch, [_STUCK] * 4, sent=0)) == 2
+
+
+async def test_redis_being_down_still_pages_once(monkeypatch):
+    from tracely.services import selfcheck_service as ops
+
+    redis = _FakeRedis()
+    redis.down = True
+    monkeypatch.setattr(ops, "_redis", lambda: redis)
+    down = Snapshot(ingestion_measurable=False)
+    assert len(await _watch_ticks(monkeypatch, [down] * 6)) == 1
 
 
 async def test_live_receipts_with_redis(monkeypatch):

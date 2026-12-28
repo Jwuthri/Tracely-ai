@@ -76,6 +76,7 @@ from tracely.infrastructure import spans
 from tracely.infrastructure.db.engine import AsyncSessionLocal, async_engine, sync_engine
 from tracely.infrastructure.db.models import IngestKey
 from tracely.log_config import configure_logging
+from tracely.services import selfcheck_service
 from tracely.services.seeding_service import DEFAULT_KEY
 
 log = structlog.get_logger()
@@ -135,10 +136,13 @@ async def lifespan(app: FastAPI):
     # Model prices come from OpenRouter's published catalog, not a list we maintain. Loaded in the
     # background — a 10s network timeout must never hold up the health check.
     asyncio.create_task(asyncio.to_thread(_warm_pricing))
+    # Watches the worker from outside it: a stuck worker cannot report itself.
+    watcher = asyncio.create_task(selfcheck_service.watch())
     # The MCP endpoint's streamable-HTTP transport needs its session manager running for the
     # lifetime of the app; it has no lifespan of its own, so this is the only place to run it.
     async with mcp_server.mcp.session_manager.run():
         yield
+    watcher.cancel()
     # Release pooled connections so reloads/restarts/shutdowns don't leak sockets + file descriptors.
     if not spans.POSTGRES:
         from tracely.infrastructure.clickhouse.client import close_async_client

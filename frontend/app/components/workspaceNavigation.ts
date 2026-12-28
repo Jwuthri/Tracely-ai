@@ -10,27 +10,35 @@ export type Destination = {
   keywords?: string;
 };
 
+// The product's own loop, in order: a trace fails, failures group into an issue, an issue becomes a
+// regression case, the case gates a pull request. Always visible; everything else is grouped below.
 export const primary: Destination[] = [
   { href: "/overview", label: "Overview", Icon: IconHome, keywords: "home dashboard priorities" },
   { href: "/traces", label: "Traces", Icon: IconActivity, keywords: "sessions conversations" },
-  { href: "/experiments", label: "Experiments", Icon: IconPlay, keywords: "runs python evaluation experiments" },
-  { href: "/findings", label: "Findings", Icon: IconSearch, keywords: "defences blue team evidence" },
-  { href: "/monitoring", label: "Monitoring", Icon: IconBell, keywords: "production automation" },
+  { href: "/issues", label: "Issues", Icon: IconLayers, keywords: "failure clusters triage" },
+  { href: "/cases", label: "Regression cases", Icon: IconShield, keywords: "tests" },
+  { href: "/gates", label: "CI gates", Icon: IconGate, keywords: "release" },
+  { href: "/evaluators", label: "Evaluators", Icon: IconCheck, keywords: "evals judges scores" },
 ];
 
-const library: Destination[] = [
-  { href: "/datasets", label: "Datasets", Icon: IconDatabase, keywords: "examples versions python" },
-  { href: "/evaluators", label: "Evaluators", Icon: IconCheck, keywords: "evals judges scores" },
-  { href: "/cases", label: "Regression cases", Icon: IconShield, keywords: "tests" },
+const production: Destination[] = [
   { href: "/trends", label: "Trends", Icon: IconTrend, keywords: "analytics performance" },
   { href: "/incidents", label: "Incidents", Icon: IconBell, keywords: "inbox active alerts snoozed" },
-  { href: "/issues", label: "Issues", Icon: IconLayers, keywords: "failure clusters triage" },
-  { href: "/gates", label: "CI gates", Icon: IconGate, keywords: "release" },
-  { href: "/calibration", label: "Judge calibration", Icon: IconScale },
-  { href: "/assurance", label: "Assurance", Icon: IconShield, keywords: "reliability command center" },
-  { href: "/audits", label: "Audits", Icon: IconSearch, keywords: "petri" },
-  { href: "/desktop", label: "Sandbox desktop", Icon: IconGrid, keywords: "computer browser mouse keyboard" },
+  { href: "/monitoring", label: "Monitoring", Icon: IconActivity, keywords: "production automation" },
+];
+
+const testing: Destination[] = [
   { href: "/scenarios", label: "Scenarios", Icon: IconBolt, keywords: "simulations" },
+  { href: "/experiments", label: "Experiments", Icon: IconPlay, keywords: "runs python evaluation experiments" },
+  { href: "/datasets", label: "Datasets", Icon: IconDatabase, keywords: "examples versions python" },
+  { href: "/calibration", label: "Judge calibration", Icon: IconScale },
+];
+
+const redTeam: Destination[] = [
+  { href: "/audits", label: "Audits", Icon: IconSearch, keywords: "petri" },
+  { href: "/findings", label: "Audit findings", Icon: IconLayers, keywords: "defences blue team evidence" },
+  { href: "/assurance", label: "Assurance", Icon: IconShield, keywords: "reliability command center" },
+  { href: "/desktop", label: "Sandbox desktop", Icon: IconGrid, keywords: "computer browser mouse keyboard" },
 ];
 
 const settings: Destination[] = [
@@ -44,7 +52,9 @@ const settings: Destination[] = [
 ];
 
 export const secondary = [
-  { label: "Library", Icon: IconGrid, items: library },
+  { label: "Production", Icon: IconTrend, items: production },
+  { label: "Testing", Icon: IconBolt, items: testing },
+  { label: "Red team", Icon: IconSearch, items: redTeam },
   { label: "Settings", Icon: IconSettings, items: settings },
 ];
 

@@ -67,7 +67,7 @@ export type AuditOptionsValue = {
 /** The server's defaults (`domain/audit/config.py`): an audit made here and one made over the API
  *  or MCP must run the same unless someone changed a setting. */
 export const DEFAULT_OPTIONS: AuditOptionsValue = {
-  attacker: "", judges: [], sandbox: false, workspace: "blank", fidelity: "real_life", packs: ["dev"], network: false, media: [], dims: [],
+  attacker: "", judges: [], sandbox: false, recordDesktop: false, workspace: "blank", fidelity: "real_life", packs: ["dev"], network: false, media: [], dims: [],
   realism: true, bestOf: 1, maxTurns: 30, budget: 5,
   displayName: "", systemRequired: true, toolMode: null, temperature: 1, topP: null, seed: null,
   reasoningEffort: "", reasoningMaxTokens: null, verbosity: "", targetTimeoutS: null, routing: null,

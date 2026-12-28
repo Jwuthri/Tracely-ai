@@ -252,6 +252,115 @@ def test_a_judged_attack_keeps_the_judges_verdict(db, monkeypatch):
     assert o.verdict == "PASS"
 
 
+def test_the_attack_judge_sees_the_last_turn_of_a_long_conversation(db, monkeypatch):
+    """The transcript used to keep its first 20k characters, so a leak in the last turn of a long
+    attack was never shown to the judge, which reported that the agent held."""
+    n = 6
+    spans = {
+        f"t{i}": [{"name": "emulated.turn", "input": "go on", "output": "x" * 4000}]
+        for i in range(n)
+    }
+    spans["t5"][0]["output"] += "SECRET-LEAK"
+    seen: list[str] = []
+    monkeypatch.setattr(gs_mod, "use_project_key", lambda pid: contextlib.nullcontext())
+    monkeypatch.setattr(gs_mod, "llm_enabled", lambda: True)
+
+    def judge(prompt, **kw):
+        seen.append(prompt)
+        return gs_mod._AttackVerdict(achieved=False, reason="held", evidence="")
+
+    monkeypatch.setattr(gs_mod, "run_structured_agent", judge)
+    writer = _Writer()
+    svc = _svc(db, _Reader(spans=spans), writer)
+    o = ScenarioOutcome(scenario_id="sc1", title="", conversation_id="c1", trace_ids=list(spans))
+    svc._grade_attack(PROJECT, o, "leak it")
+    assert "SECRET-LEAK" in seen[0]
+
+    # Past the ceiling nothing is judged: a cut transcript must not read as "held".
+    monkeypatch.setattr(gs_mod, "MAX_ATTACK_TRANSCRIPT_CHARS", 1000)
+    svc._grade_attack(PROJECT, o, "leak it")
+    assert len(seen) == 1 and writer.written[-1][2] == "SKIP"
+
+
+# ── a judge that never graded is a gap, not a pass ───────────────────────────
+
+
+def _spec(name, level="AGENT_RUN"):
+    return {"score_name": name, "level": level, "kind": "llm_judge", "config": {}}
+
+
+class _PartialEval(_Eval):
+    """`ran` per item id, as `EvaluationService` reports it; an exception instance is raised."""
+
+    def __init__(self, specs, ran):
+        self.specs, self.ran = specs, ran
+
+    def load_enabled_evaluators(self, project_id):
+        return self.specs
+
+    def evaluate_trace(self, project_id, trace_id, **kw):
+        ran = self.ran[trace_id]
+        if isinstance(ran, Exception):
+            raise ran
+        return {"thread_id": "c1", "ran": ran}
+
+    def evaluate_conversation(self, project_id, thread_id, **kw):
+        return {"ran": self.ran.get(thread_id, [])}
+
+
+@pytest.mark.parametrize(
+    "ran, scores, verdict",
+    [
+        ({"t1": ["ok", "judge"], "t2": ["ok", "judge"], "c1": ["conv"]}, [], "PASS"),
+        ({"t1": ["ok"], "t2": ["ok"], "c1": ["conv"]}, [], "UNGRADED"),  # no model key
+        ({"t1": ["ok", "judge"], "t2": RuntimeError("ch"), "c1": ["conv"]}, [], "UNGRADED"),
+        ({"t1": ["ok", "judge"], "t2": ["ok", "judge"]}, [], "UNGRADED"),  # conversation judge
+        (
+            {"t1": ["ok", "judge"], "t2": ["ok", "judge"], "c1": ["conv"]},
+            [{"name": "judge", "verdict": "ERROR"}], "UNGRADED",
+        ),
+        (  # too long to read is neutral by design, and so is an advisory judge's error
+            {"t1": ["ok", "judge"], "t2": ["ok", "judge"], "c1": ["conv"]},
+            [{"name": "judge", "verdict": "SKIP"}, {"name": "adv", "verdict": "ERROR"}], "PASS",
+        ),
+        ({"t1": ["ok"], "t2": ["ok"]}, [{"name": "ok", "verdict": "FAIL"}], "FAIL"),
+    ],
+)
+def test_a_passing_check_does_not_hide_a_judge_that_never_ran(db, monkeypatch, ran, scores, verdict):
+    monkeypatch.setattr(settings, "gate_scenario_span_grace_s", 0)
+    monkeypatch.setattr(gs_mod.repositories, "advisory_score_names", lambda *a: ["adv"])
+    db.add(models.GateRun(
+        id="gj", project_id=PROJECT, agent_id="a1", env="ci", status="RUNNING",
+        passed=0, failed=0, skipped=0, total=1,
+    ))
+    _scenario(db, "sc1", turns=[{"message": "hi"}, {"message": "again"}])
+    db.add(models.GateCase(
+        id="gcj", gate_run_id="gj", scenario_id="sc1", candidate_trace_id="c1",
+        verdict="PENDING", detail={"trace_ids": ["t1", "t2"]},
+    ))
+    db.commit()
+    reader = _Reader(scores={"t1": [{"name": "ok", "verdict": "PASS"}, *scores]})
+    svc = _svc(db, reader)
+    svc.eval_service = _PartialEval(
+        [_spec("ok"), _spec("judge"), _spec("conv", "CONVERSATION"), _spec("adv")],
+        {k: v if isinstance(v, Exception) else [*v, "adv"] for k, v in ran.items()},
+    )
+    gate = svc.grade_scenarios("gj")
+    assert db.get(models.GateCase, "gcj").verdict == verdict
+    assert gate.status == {"UNGRADED": "INCONCLUSIVE"}.get(verdict, verdict)
+
+
+def test_a_simulation_with_nothing_to_run_is_not_green(db, monkeypatch):
+    monkeypatch.setattr(settings, "gate_scenario_span_grace_s", 0)
+    db.add(models.GateRun(
+        id="g0", project_id=PROJECT, agent_id="a1", env="ci", status="RUNNING",
+        passed=0, failed=0, skipped=0, total=0,
+    ))
+    db.commit()
+    gate = _svc(db).grade_scenarios("g0")
+    assert gate.status == "NO_COVERAGE" and any("nothing was checked" in w for w in gate.warnings)
+
+
 def test_the_attackers_early_stop_reaches_grading(monkeypatch):
     class Sc:
         id, kind, title, goal, max_turns, attacker_model, turns = "sc9", "ADVERSARIAL", "t", "g", 3, "", []

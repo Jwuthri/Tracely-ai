@@ -22,17 +22,18 @@ log = structlog.get_logger()
 
 
 @router.get("/health/queue")
-async def queue_health() -> JSONResponse:
-    """The deployment's own vitals: queue depth, worker liveness, ingest freshness. Always 200 —
-    a backlog must not make the orchestrator kill the API, it must make a human look. `degraded`
-    + `problems` carry the verdict for an uptime probe or a dashboard to alert on."""
+async def queue_health(strict: bool = False) -> JSONResponse:
+    """The deployment's own vitals: queue depth, worker liveness, ingest freshness. 200 by
+    default — a backlog must not make the orchestrator kill the API, it must make a human look.
+    `degraded` + `problems` carry the verdict. `?strict=true` answers 503 when degraded, for an
+    external uptime monitor that only reads the status code; never point a restart probe at it."""
     from tracely.domain.ops.selfcheck import evaluate
     from tracely.services.selfcheck_service import snapshot
 
     snap = await snapshot()
     verdict = evaluate(snap)
     return JSONResponse(
-        status_code=200,
+        status_code=503 if strict and verdict.degraded else 200,
         content={
             "degraded": verdict.degraded,
             "problems": verdict.problems,

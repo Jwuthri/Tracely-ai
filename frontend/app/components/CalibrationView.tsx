@@ -63,6 +63,7 @@ export function CalibrationView() {
   const [queueLoading, setQueueLoading] = useState(false);
   const [more, setMore] = useState(false);
   const [revealed, setRevealed] = useState(false);
+  const [saveError, setSaveError] = useState(false);
 
   const loadSummary = async () => {
     const r = await fetch("/api/calibration", { cache: "no-store" });
@@ -158,11 +159,20 @@ export function CalibrationView() {
       };
       setQueue((q) => q.map((r) => (r === target ? { ...r, human_verdict: human } : r)));
       setRevealed(true);
-      await fetch("/api/annotations", {
+      setSaveError(false);
+      const saved = await fetch("/api/annotations", {
         method: human ? "POST" : "DELETE",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
-      }).catch(() => {});
+      }).then((r) => r.ok, () => false);
+      if (!saved) {
+        // Put the old label back: a verdict that never reached the server must not look recorded.
+        setQueue((q) => q.map((r) =>
+          r.trace_id === target.trace_id && r.observation_id === target.observation_id && r.session_id === target.session_id
+            ? { ...r, human_verdict: target.human_verdict } : r));
+        setSaveError(true);
+        return;
+      }
       loadSummary(); // refresh agreement cards
       if (human) setTimeout(() => go(1), 450); // let the reveal land, then advance
     },
@@ -320,6 +330,7 @@ export function CalibrationView() {
               onReveal={() => setRevealed(true)}
               onLabel={label}
             />
+            {saveError && <p role="alert" className="px-1 text-[12.5px] text-fail">Your label wasn’t saved. Try again.</p>}
             <div className="flex items-center justify-between gap-3 px-1">
               <button
                 onClick={() => go(-1)}

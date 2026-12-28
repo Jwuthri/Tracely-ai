@@ -31,7 +31,7 @@ x-app-env: &app-env
   CELERY_CONCURRENCY: ${CELERY_CONCURRENCY:-1}
   # The queue the API produces onto and the worker drains — the ops self-check measures its depth.
   CELERY_QUEUE: ${CELERY_QUEUE:-ingestion}
-  # Where the beat self-check sends "this deployment is degraded" (Slack incoming webhook or any
+  # Where the self-check (beat, and the API's own watcher) sends "this deployment is degraded" (Slack incoming webhook or any
   # webhook URL). Blank = log only: it still runs and still logs a `selfcheck` heartbeat.
   OPS_ALERT_WEBHOOK: ${OPS_ALERT_WEBHOOK:-}
   S3_ENDPOINT_URL: http://minio:9000

@@ -63,12 +63,12 @@ One closed loop. The sidebar teaches it as four stages (+ Insights):
 
 | Stage | Sidebar nav | What it does |
 |---|---|---|
-| 👀 **Observe** | *Traces · Trends* | OTLP traces, grouped into **conversation threads**, with a tabbed detail view |
+| 👀 **Observe** | *Traces* · Production → *Trends* | OTLP traces, grouped into **conversation threads**, with a tabbed detail view |
 | 🔬 **Detect** | *(automatic)* | Every run auto-graded — incl. **silent** failures |
-| 🧹 **Triage** | *Failure clusters* | Failures grouped into named **Issues** (Engine-style) |
-| 🧪 **Test** | *Regression cases · Judge calibration* | One failure → a fail-to-pass test with hermetic fixtures; ✓agree/✗disagree with judge verdicts |
+| 🧹 **Triage** | *Issues* | Failures grouped into named **Issues** (Engine-style) |
+| 🧪 **Test** | *Regression cases* · Testing → *Judge calibration* | One failure → a fail-to-pass test with hermetic fixtures; ✓agree/✗disagree with judge verdicts |
 | 🚢 **Ship** | *CI gates* | A PR replays the suite → a blocking green/red check (with judge-in-gate + `NO_COVERAGE`) |
-| 📈 **Insights** | *Trends* | Failure-rate, gate pass-rate, MTTR over time + per-agent **Meta-Analysis** ("Analyze") cross-metric correlations |
+| 📈 **Insights** | Production → *Trends* | Failure-rate, gate pass-rate, MTTR over time + per-agent **Meta-Analysis** ("Analyze") cross-metric correlations |
 
 Plus a **⌘K command palette** to jump anywhere.
 

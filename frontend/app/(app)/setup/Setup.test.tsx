@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 describe("Setup", () => {
-  it("offers three steps, hides secrets and never turns a sample, count or snippet into progress", async () => {
+  it("offers four steps, hides secrets and never turns a sample, count or snippet into progress", async () => {
     vi.mocked(fetch).mockResolvedValue(Response.json({
       project_id: "p1", traces: 34, failures: 3, cases: 2,
       milestones: [
@@ -30,8 +30,8 @@ describe("Setup", () => {
     const { container } = render(await SetupPage());
     expect(await screen.findByText(/Waiting for a live trace/)).toBeVisible();
     const steps = within(screen.getByRole("list", { name: "Setup steps" }));
-    expect(steps.getAllByRole("listitem")).toHaveLength(3);
-    for (const name of ["Connect your agent", "See your first live trace", "Investigate your first failure"]) {
+    expect(steps.getAllByRole("listitem")).toHaveLength(4);
+    for (const name of ["Connect your agent", "See your first live trace", "Investigate your first failure", "Block it in CI"]) {
       expect(steps.getByRole("heading", { name })).toBeVisible();
     }
     expect(screen.getByRole("link", { name: "Explore demo" })).toHaveAttribute("href", "/demo");
@@ -41,6 +41,8 @@ describe("Setup", () => {
     expect(screen.getByText(/tracely\.observe/)).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "OpenTelemetry" }));
     expect(screen.getByText(/OTEL_EXPORTER_OTLP_TRACES_ENDPOINT/)).toBeVisible();
+    // The workflow must reach the reader with GitHub's own ${{ }} intact.
+    expect(screen.getByLabelText("GitHub workflow")).toHaveTextContent("TRACELY_KEY: ${{ secrets.TRACELY_KEY }}");
     expect(screen.queryByText(/Connected|Open first trace|Failure confirmed/)).toBeNull();
     expect(fetch).toHaveBeenCalledTimes(1);
   });

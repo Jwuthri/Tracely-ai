@@ -365,7 +365,7 @@ email), which is what every row created before flows existed still uses.
 | `services/introspection_service.py` | `record(...)` / `record_async(...)` — wrap a piece of Tracely's own work so it lands as a trace. The async variant exists for the assistant: its emit is a blocking blob+ingest write that would otherwise stall the event loop mid-stream. |
 | `services/assistant_tools.py` | The ~30 tools the assistant drives the product with, each one endpoint wrapped: read traces/conversations/clusters/trends/gates, create and patch evaluators, backfill evaluations, author/import/run scenarios, promote and replay regression cases, and the deletes (gated by the system prompt, not by code). |
 | `routers/auth.py` | Auth endpoints (common `me`/`logout`/`projects` + mode-specific local/clerk routers). |
-| `routers/health.py` | Readiness probe (ClickHouse + Postgres; 503 when either is down) + `/health/queue`, the deployment's own vitals (queue depth incl. prefetched `unacked`, worker liveness, ingest freshness, beat age — always 200). |
+| `routers/health.py` | Readiness probe (ClickHouse + Postgres; 503 when either is down) + `/health/queue`, the deployment's own vitals (queue depth incl. prefetched `unacked`, worker liveness, ingest freshness, beat age — 200 unless `?strict=true`). |
 
 ## API surface (`backend/tracely/api/routers/`)
 
@@ -405,7 +405,7 @@ email), which is what every row created before flows existed still uses.
 | `GET /api/monitors/step-types` · `/inputs/schema?trigger=` · `/inputs/sample?trigger=&subject_id=` · `/subjects?trigger=` | `monitors.py` | what the editor needs: each step type's declared outputs, the chip catalog for a trigger, that catalog joined with one real subject's values, and the subjects a rule can be tested against. Declared **before** `/{monitor_id}` — a path parameter registered first swallows every literal after it. |
 | `GET /api/monitors/{id}/executions` · `POST /api/monitors/{id}/test` | `monitors.py` | the rule's runs with their per-step audit trail · run it now against a chosen subject (real side effects, the same code path the alert uses). A rule with no flow falls back to the channel behaviour: evaluate the window, or send a sample alert. |
 | `GET /api/health` | `health.py` | readiness — `200` healthy / `503` when ClickHouse or Postgres is unreachable. |
-| `GET /health/queue` | `health.py` | ops self-check on demand: `degraded` + `problems` from `domain/ops/selfcheck.py` (the same verdict the 5-min beat task logs and alerts on). Always `200` — a backlog must not make the orchestrator kill the API. |
+| `GET /health/queue` | `health.py` | ops self-check on demand: `degraded` + `problems` from `domain/ops/selfcheck.py` (the same verdict the 5-min beat task and the API's own watcher log and alert on). `200` by default — a backlog must not make the orchestrator kill the API; `?strict=true` answers `503` when degraded, for an external uptime monitor. |
 | `GET/POST/DELETE /mcp` | `mcp_server.py` | MCP (streamable HTTP): ~11 tools over traces, clusters, evaluators and trends for a coding agent. Not a router — each tool calls the endpoints above in-process over an ASGI transport, forwarding the caller's key, so there is no second implementation of anything and no DB access here. |
 
 Every read/write is scoped by `project_id`, resolved from the `Authorization: Bearer <ingest-key>` header (`auth.get_project_id`).

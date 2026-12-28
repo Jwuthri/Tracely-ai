@@ -174,7 +174,7 @@ async def import_scenario(project_id: str = Depends(get_project_id), body: dict 
     return await run_in_threadpool(work)
 
 
-@router.patch("/scenarios/{scenario_id}")
+@router.patch("/scenarios/{scenario_id}", dependencies=[Depends(require_user)])
 async def update_scenario(
     scenario_id: str, project_id: str = Depends(get_project_id), body: dict = Body(...)
 ):
@@ -184,6 +184,9 @@ async def update_scenario(
     Holds the same invariants as create, against the *resulting* row rather than the payload — a
     scenario edited down to zero turns would still run, produce nothing, and land as a SKIP that
     quietly stops protecting anything.
+
+    A signed-in user only, like DELETE: disabling or emptying a scenario loosens the gate, which a
+    key leaked from CI must not do. Creating and running scenarios stays open to the key.
     """
     def work():
         with SyncSessionLocal() as s:

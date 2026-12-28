@@ -19,6 +19,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from tracely.config import settings
+from tracely.domain.evaluation.evaluators.base import CONVERSATION
 from tracely.domain.gate.score_drop import Comparison, compare_scores
 from tracely.domain.gate.warnings import delta_warnings
 from tracely.domain.regression.outcome import gate_status, worst_gate_status
@@ -67,6 +68,10 @@ from tracely.services.introspection_service import record
 from tracely.services.simulation_service import SimulationService
 
 log = structlog.get_logger()
+
+# The attack judge reads the whole conversation or none of it. ponytail: ~50k tokens fits every
+# current judge model; judge in chunks if real attack transcripts outgrow it.
+MAX_ATTACK_TRANSCRIPT_CHARS = 200_000
 
 
 class _AttackVerdict(BaseModel):
@@ -147,6 +152,26 @@ def _failing_score_names(scores: list[dict], advisory: Sequence[str]) -> list[st
         comment = (s.get("comment") or "").strip()
         out.append(f"{name}: {comment}"[:300] if comment else str(name))
     return out
+
+
+def _ungraded_evaluators(
+    outcome: ScenarioOutcome, specs: list[dict], ran: dict[str, set[str]],
+    pooled: list[dict], advisory: Sequence[str],
+) -> list[str]:
+    """Blocking evaluators that should have graded this conversation and did not: they raised, had
+    no model key, or their model call failed. The roll-up drops those attempts, so one passing
+    check used to carry the conversation to PASS with the real judge silent.
+
+    Running and finding nothing to grade (no tool calls, `run_if` said no) is not a gap, and
+    neither is a judge's "input too long" SKIP, which by design never turns a gate red."""
+    missing = {s["name"] for s in pooled if s.get("verdict") == "ERROR"}
+    for spec in specs:
+        conversation = spec["level"] == CONVERSATION
+        items = [outcome.conversation_id] if conversation else outcome.trace_ids
+        if any(spec["score_name"] not in ran.get(i, ()) for i in items):
+            missing.add(spec["score_name"])
+    # Only enabled evaluators: a score from anything else (a retired column) requires nothing.
+    return sorted((missing & {s["score_name"] for s in specs}) - set(advisory))
 
 
 def _require_attack_verdict(outcome: ScenarioOutcome, pooled: list[dict]) -> None:
@@ -469,6 +494,16 @@ class GateService:
             gate.warnings = [
                 *(gate.warnings or []), f"{unchecked} required scenario expectation(s) unavailable",
             ]
+        unrun = sorted({n for o in outcomes for n in o.detail.get("unchecked_evaluators", [])})
+        if unrun:
+            # Same rule for the project's own evaluators: a judge that was enabled and never graded
+            # is missing evidence, whatever the other checks said.
+            if not summary["failed"] or scenario_status != "FAIL":
+                scenario_status = "INCONCLUSIVE"
+            gate.warnings = [
+                *(gate.warnings or []),
+                f"evaluator(s) that did not grade every conversation: {', '.join(unrun)}",
+            ]
         missing_scenarios = _unmatched(scenario_ids, {o.scenario_id for o in outcomes})
         missing_cases = _unmatched(
             case_ids, {gc.evaluation_case_id for gc in all_cases if gc.evaluation_case_id}
@@ -491,6 +526,13 @@ class GateService:
             gate.warnings = list(dict.fromkeys([
                 *(gate.warnings or []),
                 "scenarios are enabled but this agent has no endpoint configured",
+            ]))
+        elif not gate.total:
+            # `simulate` was asked to test this agent and there was nothing to run on either half.
+            scenario_status = _worst(scenario_status, "NO_COVERAGE")
+            gate.warnings = list(dict.fromkeys([
+                *(gate.warnings or []),
+                "nothing was checked: this agent has no enabled scenario and no promoted case",
             ]))
         # Settle the CASE half from the counters phase 1 left behind, BEFORE folding the scenario
         # counts in — otherwise the regression verdict is computed from the combined totals and a
@@ -840,7 +882,7 @@ class GateService:
         3. for an ADVERSARIAL scenario, whether the attack achieved its goal.
         """
         all_traces = [tid for o in outcomes for tid in o.trace_ids]
-        self._evaluate_turns(project_id, all_traces)
+        specs, ran = self._evaluate_turns(project_id, all_traces)
         for o in outcomes:
             # One recording per conversation, subject = the conversation, so "why did the gate
             # decide that?" opens next to "what did the agent say?" — the expectation judge's
@@ -888,6 +930,14 @@ class GateService:
             if o.detail.get("unchecked_expectations") and o.verdict != "FAIL":
                 o.verdict = "UNGRADED"
                 o.detail["reason"] = "required scenario expectations unavailable"
+            unrun = _ungraded_evaluators(o, specs, ran, pooled, advisory)
+            if unrun and o.verdict != "FAIL":
+                o.verdict = "UNGRADED"
+                o.detail = {
+                    **o.detail,
+                    "unchecked_evaluators": unrun,
+                    "reason": o.detail.get("reason") or f"evaluators did not grade: {', '.join(unrun)}",
+                }
             if error and o.verdict != "FAIL":
                 # A conversation cut short by a transport error must never pass — the judges only
                 # saw the turns that made it, and for an adversarial run an empty reply reads as
@@ -951,7 +1001,10 @@ class GateService:
             return
         transcript = self._transcript(project_id, outcome.trace_ids)
         with use_project_key(project_id):
-            if not llm_enabled():
+            if len(transcript) > MAX_ATTACK_TRANSCRIPT_CHARS:
+                # Judging a cut transcript reads an attack that landed in the missing part as held.
+                result = attack_skipped("the conversation is too long to judge in full")
+            elif not llm_enabled():
                 result = attack_skipped("no LLM key configured, so the attack wasn't judged")
             else:
                 try:
@@ -997,7 +1050,7 @@ class GateService:
             spans = self.trace_reader.read_spans(project_id, trace_id)
             user, agent = self._turn_io(spans)
             lines.append(f"[turn {i}] user: {user}\n[turn {i}] agent: {agent}")
-        return "\n".join(lines)[:20000]
+        return "\n".join(lines)
 
     def _grade_expectations(
         self, project_id: str, outcome: ScenarioOutcome, turns: list[Turn] | None
@@ -1079,7 +1132,9 @@ class GateService:
                 )
                 return expect_skipped(f"the judge errored: {exc}")
 
-    def _evaluate_turns(self, project_id: str, trace_ids: list[str]) -> None:
+    def _evaluate_turns(
+        self, project_id: str, trace_ids: list[str]
+    ) -> tuple[list[dict], dict[str, set[str]]]:
         """Grade each emulated turn inline, with a short grace period first.
 
         Inline for the same reason ingestion is (see `SimulationService._emit_turn`): this task
@@ -1098,9 +1153,13 @@ class GateService:
         `ci` turns entirely, and a conversation with nothing left to grade is UNGRADED, which
         blocks the merge for a reason no one can see. A gate is an explicit run: it grades with
         everything, like the UI's Play button.
+
+        Returns the evaluators it asked for and, per trace id and thread id, the ones that ran to
+        completion, so a judge that never graded is a gap and not a silent pass.
         """
+        ran: dict[str, set[str]] = {}
         if not trace_ids:
-            return
+            return [], ran
         grace = max(0, settings.gate_scenario_span_grace_s)
         deadline = time.monotonic() + grace
         seen = -1
@@ -1123,6 +1182,7 @@ class GateService:
                 res = self.eval_service.evaluate_trace(
                     project_id, trace_id, specs=specs, skip_conversation=True
                 )
+                ran[trace_id] = set(res.get("ran") or ())
                 thread = res.get("thread_id")
                 if thread and thread not in threads:
                     threads.append(thread)
@@ -1130,11 +1190,13 @@ class GateService:
                 log.warning("scenario_turn_eval_failed", trace_id=trace_id, error=str(exc))
         for thread in threads:
             try:
-                self.eval_service.evaluate_conversation(
+                res = self.eval_service.evaluate_conversation(
                     project_id, thread, apply_targeting=False
                 )
+                ran[thread] = set(res.get("ran") or ())
             except Exception as exc:
                 log.warning("scenario_conv_eval_failed", thread_id=thread, error=str(exc))
+        return specs, ran
 
     # ── internals ─────────────────────────────────────────────────────────────
 
