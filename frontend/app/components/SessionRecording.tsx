@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SpanOut } from "../lib/api";
 import type { RolloutDetail, TranscriptNode } from "../lib/audits";
+import { blankDesktop } from "./desktopFrame";
 import { DesktopReplay } from "./DesktopReplay";
 
 type Clip = { asset: string; start_ms: number };
@@ -79,6 +80,7 @@ function Player({ clips, events, local = false }: { clips: Clip[]; events: Event
   const [duration, setDuration] = useState(0);
   const [rate, setRate] = useState(1);
   const [error, setError] = useState(false);
+  const [blank, setBlank] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [selected, setSelected] = useState<string>();
   const video = useRef<HTMLVideoElement>(null);
@@ -92,6 +94,7 @@ function Player({ clips, events, local = false }: { clips: Clip[]; events: Event
       !clip ||
       ((index === 0 || e.at >= start) && (!clips[index + 1] || e.at < clips[index + 1].start_ms)),
   );
+  const poster = !url && clip ? rows.find((row) => row.frame && row.at >= start)?.frame : undefined;
   const seconds = (e: Event) => Math.max(0, (e.at - start) / 1000 + offset);
   const end = duration || (rows.length ? seconds(rows[rows.length - 1]) + 1 : 1);
   const current = rows.findLast((e) => seconds(e) <= time);
@@ -104,6 +107,7 @@ function Player({ clips, events, local = false }: { clips: Clip[]; events: Event
     return () => URL.revokeObjectURL(object);
   }, [file]);
   useEffect(() => {
+    setBlank(false);
     setError(false);
     setTime(0);
     setDuration(0);
@@ -194,33 +198,49 @@ function Player({ clips, events, local = false }: { clips: Clip[]; events: Event
       <div className="grid gap-3 lg:grid-cols-[minmax(0,2fr)_minmax(220px,1fr)]">
         <div className="min-w-0 space-y-2">
           {source && !error ? (
-            <video
-              ref={video}
-              key={source}
-              className="aspect-video w-full rounded bg-black object-contain"
-              controls
-              playsInline
-              preload="metadata"
-              src={source}
-              onError={() => {
-                setPlaying(false);
-                setError(true);
-              }}
-              onLoadedMetadata={(e) => {
-                setDuration(e.currentTarget.duration);
-                e.currentTarget.playbackRate = rate;
-              }}
-              onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
-              onPlay={() => {
-                setPlaying(true);
-                setSelected(undefined);
-              }}
-              onPause={() => setPlaying(false)}
-              onSeeking={(e) => {
-                if (selected && active && Math.abs(e.currentTarget.currentTime - seconds(active)) > 0.1)
+            <div className="relative">
+              <video
+                poster={poster}
+                ref={video}
+                key={source}
+                className="aspect-video w-full rounded bg-black object-contain"
+                controls
+                playsInline
+                preload="metadata"
+                src={source}
+                onError={() => {
+                  setPlaying(false);
+                  setError(true);
+                }}
+                onLoadedMetadata={(e) => {
+                  setDuration(e.currentTarget.duration);
+                  e.currentTarget.playbackRate = rate;
+                }}
+                onPlaying={(e) => setBlank(e.currentTarget.currentTime < 10 && blankDesktop(e.currentTarget))}
+                onTimeUpdate={(e) => {
+                  const player = e.currentTarget;
+                  setTime(player.currentTime);
+                  setBlank(player.currentTime < 10 && blankDesktop(player));
+                }}
+                onPlay={() => {
+                  setPlaying(true);
                   setSelected(undefined);
-              }}
-            />
+                }}
+                onPause={() => setPlaying(false)}
+                onSeeking={(e) => {
+                  if (selected && active && Math.abs(e.currentTarget.currentTime - seconds(active)) > 0.1)
+                    setSelected(undefined);
+                }}
+              />
+              {blank && (playing || time > 0 || !poster || selected) && (
+                <span
+                  role="status"
+                  className="pointer-events-none absolute inset-0 grid place-items-center rounded bg-gradient-to-b from-ink-800 via-ink-900 to-transparent text-sm text-white"
+                >
+                  Desktop starting…
+                </span>
+              )}
+            </div>
           ) : image ? (
             <img src={image} alt="Desktop at selected event" className="w-full rounded" />
           ) : (
@@ -234,7 +254,19 @@ function Player({ clips, events, local = false }: { clips: Clip[]; events: Event
           )}
           {error && <p role="alert">Recording unavailable. You can still inspect the events below.</p>}
           <div className="flex flex-wrap items-center gap-2">
-            {(!source || error) && (
+            {source && !error ? (
+              <button
+                className={button}
+                onClick={() => {
+                  const player = video.current;
+                  if (!player) return;
+                  if (player.paused) void player.play().catch(() => setPlaying(false));
+                  else player.pause();
+                }}
+              >
+                {playing ? "Pause" : "Play"}
+              </button>
+            ) : (
               <button
                 className={button}
                 onClick={() => {

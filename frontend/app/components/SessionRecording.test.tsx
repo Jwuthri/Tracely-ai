@@ -1,8 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { TraceRecording, auditEvents } from "./SessionRecording";
+import { AuditRecording, TraceRecording, auditEvents } from "./SessionRecording";
 import type { SpanOut } from "../lib/api";
-import type { TranscriptNode } from "../lib/audits";
+import type { RolloutDetail, TranscriptNode } from "../lib/audits";
 
 const asset = "b".repeat(64);
 const spans = [
@@ -65,4 +65,29 @@ it("anchors tool actions at generation completion and retains voice evidence", (
   ] as TranscriptNode[]);
   expect(events[0].audio).toBe("/api/audit-assets/" + asset);
   expect(events[2]).toMatchObject({ at: 3000, title: "click · 8, 9" });
+});
+
+it("previews the desktop before playback and keeps the original startup timing", () => {
+  const data = {
+    detail: { recordings: [{ asset, start_ms: 1000 }] },
+    transcript: {
+      nodes: [{ id: "1", role: "tool", name: "computer", ts_ns: 8e9, attachments: [{ kind: "image", asset }] }],
+    },
+  } as unknown as RolloutDetail;
+  const { container } = render(<AuditRecording data={data} />);
+  const video = container.querySelector("video")!;
+  expect(video.poster).toContain("/api/audit-assets/" + asset);
+  expect(video.currentTime).toBe(0);
+  Object.defineProperties(video, { videoWidth: { value: 1280 }, readyState: { value: 4 } });
+  const pixels = new Uint8ClampedArray(32 * 20 * 4);
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    drawImage: vi.fn(),
+    getImageData: () => ({ data: pixels }),
+  } as unknown as CanvasRenderingContext2D);
+  fireEvent.play(video);
+  fireEvent.playing(video);
+  expect(screen.getByText("Desktop starting…")).toBeInTheDocument();
+  pixels.fill(128);
+  fireEvent.timeUpdate(video, { target: { currentTime: 1.5 } });
+  expect(screen.queryByText("Desktop starting…")).toBeNull();
 });

@@ -1,5 +1,6 @@
 "use client";
 
+import { blankDesktop } from "./desktopFrame";
 import { useEffect, useRef, useState } from "react";
 
 type Props = {
@@ -19,6 +20,7 @@ function decode(data: string) {
 export function LiveStream({ session, rollout, onFallback, onReady }: Props) {
   const video = useRef<HTMLVideoElement>(null);
   const [muted, setMuted] = useState(true);
+  const [blank, setBlank] = useState(false);
   const [playing, setPlaying] = useState(false);
 
   useEffect(() => {
@@ -134,6 +136,10 @@ export function LiveStream({ session, rollout, onFallback, onReady }: Props) {
         muted={muted}
         playsInline
         className={`h-full w-full rounded-lg bg-black ${session ? "object-fill" : "object-contain"}`}
+        onTimeUpdate={(e) => {
+          const player = e.currentTarget;
+          setBlank(player.currentTime < 10 && blankDesktop(player));
+        }}
         onError={onFallback}
         onPlaying={() => {
           setPlaying(true);
@@ -143,6 +149,14 @@ export function LiveStream({ session, rollout, onFallback, onReady }: Props) {
       {!playing && !session && (
         <span className="absolute inset-0 grid place-items-center text-sm text-white">
           Connecting to desktop…
+        </span>
+      )}
+      {playing && blank && (
+        <span
+          role="status"
+          className="pointer-events-none absolute inset-0 grid place-items-center text-sm text-white"
+        >
+          Desktop starting…
         </span>
       )}
       {playing && (
