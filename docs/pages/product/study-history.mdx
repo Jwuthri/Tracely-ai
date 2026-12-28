@@ -1,0 +1,23 @@
+# Continuous testing
+
+Open **Agent reliability → Overview → Continuous testing** for a selected agent. The [interactive demo](https://tracely-ai.com/reliability/history?demo=1) includes 30 days for three fictional agents. The refund desk drops from 96% recovery on v42 to 72% on v43. Select a bar to inspect the run or switch to **Consistency**. **Simulate schedule** changes only the current example.
+
+## Compare versions
+
+The chart shows up to 30 runs from the selected study and source. Open **All runs** to inspect older results from the latest 300 saved across the agent. The comparison uses the most recent earlier result of another version with the same study, source and settings. Choose another earlier version to change the baseline. A drop is marked as a regression in percentage points. This is a descriptive comparison and does not establish statistical significance.
+
+- **Recovery** counts completed affected orders divided by all affected orders. Escalations do not count as recoveries.
+- **Consistency** counts passing comparisons among 200 variations. A policy violation can fail even if the decision stayed consistent.
+- Unknown decisions or an empty denominator leave the score unavailable. Check the status before comparing. Scores round down to whole percentages.
+
+## Schedule a study
+
+Owners and admins can select a completed versioned, scheduled Measure run with a fixed prompt. Choose the exact snapshot and a daily or weekly cadence, 1–30 runs and a budget of up to USD 2 per run. The first run is due on the next worker tick. Changing a setting clears approval.
+
+Each run uses the saved prompt, model and workspace provider key. The runner sends synthetic payment observations or refund prompts in batches of up to 20. Studies use the default settings and stay pinned to the selected measurement. Set up a new schedule when the release changes. Estimated spending includes an allowance for output, and actual charges may differ. Budget stops and invalid model responses leave the study ungraded. **Stop future runs** leaves existing results intact and cannot cancel a call already underway.
+
+## Import local results
+
+Copy the evidence object produced by the Python examples in [Chaos engineering](/product/chaos) or [Metamorphic testing](/product/metamorphic). Choose **Import SDK evidence**, supply a version label and paste the JSON. Tracely replays the decisions and saves the score summary. Only use the evidence object, without secrets or raw prompts.
+
+SDK versions are self-reported. [Release Guardian](/product/guardian) can require fresh worker results for both studies on the candidate measurement. Its minimum study score defaults to zero, which disables that check. When enabled, both latest studies must be complete, meet the threshold and have no unsafe outcomes or failed comparisons. Imported scores cannot satisfy this requirement.
