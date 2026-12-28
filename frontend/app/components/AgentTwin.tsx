@@ -2,9 +2,11 @@
 
 import Link from "next/link";
 import {useEffect,useState} from "react";
+import {TwinCalibrationPanel} from "./TwinCalibrationPanel";
+import {demoCalibration,demoComparison,type Calibration,type Comparison,type Load} from "./twinCalibration";
 import {campaign,demoProfile,presets,type Profile,type Variant} from "./twinCampaign";
 
-type Twin={agent:string;revision:number;captured:string;profile:Profile[];variants:Variant[];stress:boolean};
+type Twin={agent:string;revision:number;captured:string;profile:Profile[];variants:Variant[];stress:boolean;calibration?:Calibration;comparison?:Comparison|null;load?:Load};
 const names=["Baseline","Candidate A","Candidate B"];
 const access="Twin unavailable. Check agent selection and owner or admin access.";
 
@@ -12,13 +14,14 @@ function Simulator({initial,demo}:{initial:Twin;demo:boolean}){
   const [saved,setSaved]=useState(initial);
   const [variants,setVariants]=useState(initial.variants);
   const [stress,setStress]=useState(initial.stress);
+  const [load,setLoad]=useState<Load>(initial.load??"normal");
   const [active,choose]=useState(1);
   const [trial,pick]=useState(0);
   const [busy,setBusy]=useState(false);
   const [error,fail]=useState("");
   const current=variants[active];
-  const runs=saved.profile.length?variants.map(v=>campaign(saved.profile,v,stress)):[];
-  const dirty=JSON.stringify(variants)!==JSON.stringify(saved.variants)||stress!==saved.stress;
+  const runs=saved.profile.length?variants.map(v=>campaign(saved.profile,v,stress,saved.calibration,load)):[];
+  const dirty=JSON.stringify(variants)!==JSON.stringify(saved.variants)||stress!==saved.stress||load!==(saved.load??"normal");
   const count=saved.profile.reduce((s,p)=>s+p.count,0);
   function edit(change:Partial<Variant>){
     setVariants(variants.map((v,i)=>i===active?{...v,...change}:v));
@@ -27,7 +30,7 @@ function Simulator({initial,demo}:{initial:Twin;demo:boolean}){
     setBusy(true);fail("");
     try{
       const response=await fetch("/api/agent-twins",{method:"POST",headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({agent:saved.agent,revision:saved.revision,refresh,variants,stress})});
+        body:JSON.stringify({agent:saved.agent,revision:saved.revision,refresh,variants,stress,load})});
       const result=await response.json();
       if(!response.ok) throw Error(typeof result.detail==="string"?result.detail:access);
       setSaved(result);
@@ -41,7 +44,7 @@ function Simulator({initial,demo}:{initial:Twin;demo:boolean}){
           <h2 className="break-words font-semibold">{demo?"Demo · Support desk":saved.agent}</h2>
           <p className="text-xs text-fg-muted">{demo?"Fictional traffic · local changes only":saved.revision?
             "Revision "+saved.revision+" · captured "+new Date(saved.captured).toLocaleString()+(dirty?" · unsaved edits":""):
-            "Store workflow counts from eligible production traces among the latest 500. No original text or tool arguments."}</p>
+            "Store aggregate workflow, timing, tool error and cost statistics from eligible production traces among the latest 500. No text or tool arguments."}</p>
         </div>
         {!demo&&<div className="flex flex-wrap gap-2">
           {!!saved.revision&&<button className="btn-primary" disabled={!dirty} onClick={()=>save(false)}>Save settings</button>}
@@ -54,12 +57,25 @@ function Simulator({initial,demo}:{initial:Twin;demo:boolean}){
         <strong>{count} source traces</strong>
         {["Refund","Booking","Order","Inquiry"].map(kind=><span key={kind}>{kind} · {saved.profile.filter(p=>p.kind===kind).reduce((s,p)=>s+p.count,0)}</span>)}
       </div>}
+      {count>0&&<TwinCalibrationPanel data={saved.calibration} comparison={saved.comparison} demo={demo}/>}
     </section>
     {count>0&&<>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="font-semibold">Simulated campaign · 500 requests per configuration</h2>
-        <label className="flex items-center gap-2"><input type="checkbox" checked={stress} onChange={e=>setStress(e.target.checked)}/>Inject extra timeouts</label>
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          <label className="flex items-center gap-2">Traffic
+            <select className="input" value={load} onChange={e=>setLoad(e.target.value as Load)}>
+              <option value="normal">Normal</option>
+              <option value="spike">Traffic spike</option>
+              <option value="outage">Provider outage</option>
+            </select>
+          </label>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={stress} onChange={e=>setStress(e.target.checked)}/>Inject extra timeouts</label>
+        </div>
       </div>
+      {load!=="normal"&&<p role="status" className="text-xs text-fg-muted">{load==="spike"
+        ?"Burst assumption · 50 of 500 requests rejected. Remaining requests wait half the baseline duration in the queue."
+        :"Outage assumption · The first 100 requests time out after 5 seconds without generating model charges."}</p>}
       <div className="grid gap-3 md:grid-cols-3">
         {runs.map((run,i)=><button aria-pressed={i===active} key={i} onClick={()=>choose(i)}
           className={"card space-y-2 p-4 text-left "+(i===active?"ring-2 ring-signal":"hover:ring-1 hover:ring-line")}>
@@ -121,5 +137,5 @@ export function AgentTwin({agent,demo}:{agent:string;demo:boolean}){
   if(!demo&&!agent)return <Link href="/reliability?tab=release" className="btn-primary">Select an agent in Release</Link>;
   if(error)return <p role="alert">{access}</p>;
   if(!demo&&saved===undefined)return <p role="status">Loading twin…</p>;
-  return <Simulator demo={demo} initial={saved??{agent,revision:0,profile:demo?demoProfile:[],variants:presets,stress:false,captured:""}}/>;
+  return <Simulator demo={demo} initial={saved??{agent,revision:0,profile:demo?demoProfile:[],calibration:demo?demoCalibration:undefined,comparison:demo?demoComparison:undefined,variants:presets,stress:false,captured:""}}/>;
 }

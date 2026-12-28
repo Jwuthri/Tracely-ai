@@ -9,16 +9,32 @@ Open the [demo](https://tracely-ai.com/reliability/twins?demo=1). The first refu
 1. Select **Candidate A** and choose **Clone baseline**. Its results now match Baseline. Change **Retry instruction** to **Verify first** and compare request 1 again.
 2. Inspect request 3. The customer corrected a reference mid-conversation. Switch **Memory version** from **First** to **Latest** to use the corrected record.
 3. Select **Inject extra timeouts** to lose responses for every fourth request starting at request 2. All configurations see the same injected failures.
-4. Change **Model profile** or **Allow writes** to explore cost, latency and escalation trade-offs. The comparison updates after each change. Demo changes stay in the browser and disappear when you leave.
+4. Open **Check forecast accuracy**. The earlier baseline predicted a 2,260 ms p95. The next fictional deployment reached 2,410 ms, a 150 ms increase. The comparison stays fixed as you edit the campaign.
+5. Set **Traffic** to **Traffic spike** or **Provider outage**. Inspect the first request, then restore **Normal**.
+6. Change **Model profile** or **Allow writes** to explore cost, latency and escalation trade-offs. The comparison updates after each change. Demo changes stay in the browser and disappear when you leave.
 
 ## Use workspace traffic
 
-Owners and admins can select a registered agent in Release and choose **Create twin**. Tracely examines the latest 500 workspace traces for eligible production traces from this agent. It excludes samples, simulations and ambiguous versions. Tool-name categories classify each trace as Refund, Booking, Order or Inquiry in that priority order. The saved histogram contains category, tool count capped at five, error flag and frequency. No trace IDs, prompts, customer text, tool names or arguments enter the twin.
+Owners and admins can select a registered agent in Release and choose **Create twin**. Tracely examines the latest 500 workspace traces for eligible production traces from this agent. It excludes samples, simulations and ambiguous versions. Tool-name categories classify each trace as Refund, Booking, Order or Inquiry in that priority order. The saved histogram contains category, tool count capped at five, error flag and frequency. The twin also stores aggregate tool call and error counts, time and cost distributions, and a comparison against later traffic. No trace IDs, prompts, customer text, tool names or arguments enter the twin.
 
-**Save settings** stores the three configurations and timeout toggle for this agent. **Refresh patterns** replaces the saved histogram using recent traffic. Save edits first. An empty refresh leaves the previous snapshot intact. Changes from another session require a reload. The histogram and configurations persist with the workspace. Trial details are regenerated from those settings.
+**Save settings** stores the three configurations and both traffic controls for this agent. **Refresh patterns** replaces the saved histogram using recent traffic. Save edits first. An empty refresh leaves the previous snapshot intact. Changes from another session require a reload. The histogram and configurations persist with the workspace. Trial details are regenerated from those settings.
+
+## Check the forecast
+
+The baseline forecast assumes the last sample remains representative. **Refresh patterns** compares it with traces that started after the prior capture. When deployment tags are present, Tracely uses only the newest observed agent version for this comparison. If no tags are available, the report labels the new traffic unversioned. Refreshing without new traffic keeps the previous comparison. All scans use the latest 500 workspace traces, so a busy workspace can have incomplete coverage.
+
+- **Tool errors** counts failed tool spans over all tool spans, before the simulator caps calls. The approximate 95% Wilson interval assumes independent calls. Correlated retries can make this range too narrow. Zero calls leaves the rate unavailable.
+- **P95 latency** uses wall time from first start to last finish for traces with complete, valid timings.
+- **Mean cost** includes reported or estimated cost only for traces with prices and no unpriced model calls. Missing prices never count as zero.
+
+Timing and spend each require 20 eligible traces. A dash means there is insufficient data. The simulator substitutes the corresponding model estimate for sparse samples. The comparison measures input drift. It cannot establish whether a particular candidate would succeed or attribute changes to a deployment.
 
 ## Interpret the estimates
 
 The simulator samples the histogram proportionally. It synthesizes corrections on one in five requests and treats recorded errors as lost responses. Every request includes a memory lookup. All categories except Inquiry need write access. A duplicate or wrong record is a failure. A denied write escalates. Reliability is the fraction of requests completed correctly without escalation.
 
-The model tiers only set illustrative costs and timing. Compact assumes $0.001 and 210 ms per generation, Standard $0.004 and 410 ms, Premium $0.009 and 650 ms. Each call adds $0.0005 and 80 ms, with 500 ms extra for a lost response. Results show total cost and the 95th percentile of request latency. Production traffic supplies workflow frequencies only. These estimates do not measure real model performance or satisfy release gates.
+Standard samples 20 equally weighted buckets per metric, preserving p95 latency and average spend before rounding. Timing uses upper bucket edges, while cost uses bucket averages normalized to the observed mean. The campaign matches requests across configurations but samples timing and spend separately. It does not preserve their joint distribution or infer the cost saved by denying writes.
+
+Compact and Premium scale these values relative to Standard. Without enough observations, the tier assumptions per generation are $0.001 and 210 ms for Compact, $0.004 and 410 ms for Standard, and $0.009 and 650 ms for Premium. Each call adds $0.0005 and 80 ms, with 500 ms extra for a lost response. Calibrated runs apply retry overhead only for additional injected timeouts.
+
+**Traffic spike** assumes 50 requests rejected at capacity with 50 ms latency and no model cost. The other requests queue for half the sampled duration (one generation when timing is unavailable). **Provider outage** assumes the first 100 requests fail after five seconds with no model charges. These are stress assumptions. No synthetic campaign counts toward release gates.
