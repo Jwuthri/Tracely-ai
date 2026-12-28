@@ -26,12 +26,17 @@ it("keeps the fictional workspace isolated and updates comparison data when swit
   expect(screen.getByText("Refund error spike")).toBeVisible();
   expect(screen.getByRole("link",{name:/Minimize a failure/})).toHaveAttribute("href","/assurance/minimize?demo=1");
   choose("Test");
+  expect(screen.getByRole("link",{name:/Scenario Studio/})).toHaveAttribute("href","/assurance?tab=world&studio=1&demo=1");
   expect(screen.getByRole("link",{name:/Scenario library/})).toHaveAttribute("href","/reliability/builder?library=1&demo=1");
   expect(screen.getByRole("link",{name:/Memory lab/})).toHaveAttribute("href","/audits/memory-lab?demo=1");
   expect(screen.getByRole("link",{name:/Concurrent agents/})).toHaveAttribute("href","/assurance/concurrency?demo=1");
   choose("Release");
   expect(screen.getByRole("link",{name:/Agent digital twin/})).toHaveAttribute("href","/reliability/twins?agent=refund-desk&demo=1");
   expect(screen.getByText("3.6%")).toBeVisible();
+  fireEvent.click(screen.getByRole("button",{name:/Release evidence/}));
+  fireEvent.click(screen.getByText("Reliability science"));
+  fireEvent.change(screen.getByLabelText("Demo comparison size"),{target:{value:"200"}});
+  expect(screen.getByRole("row",{name:/Holdout/})).toHaveTextContent("Regressed");
   expect(screen.getByText("2 of 36 failed",{exact:false})).toBeVisible();
   fireEvent.change(screen.getByLabelText("Agent"),{target:{value:"travel-planner"}});
   expect(screen.getByText("travel-v9")).toBeVisible();
