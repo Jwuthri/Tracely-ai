@@ -4,7 +4,7 @@ import { CopyId } from "@/app/components/CopyId";
 import { LlmKeyPanel } from "@/app/components/LlmKeyPanel";
 import { AssistantModelPanel } from "@/app/components/AssistantModelPanel";
 import { ProjectModelsPanel } from "@/app/components/ProjectModelsPanel";
-import { getMe } from "@/app/lib/auth";
+import { getAuthMode, getMe } from "@/app/lib/auth";
 
 function mask(k: string) {
   return k.length > 12 ? `${k.slice(0, 6)}…${k.slice(-4)}` : k;
@@ -20,8 +20,7 @@ export default async function ApiKeysPage() {
       <header className="reveal">
         <div className="flex items-center gap-3"><h1 className="font-display text-[24px] font-extrabold tracking-tight">API keys</h1><DocLink path="/product/settings#api-keys" /></div>
         <p className="mt-1.5 text-[14px] text-fg-muted">
-          The keys this workspace sends traces with, and the one it runs AI features on. Treat
-          both like passwords.
+          Manage credentials for traces, Python experiments and AI features. Treat keys like passwords.
         </p>
       </header>
 
@@ -42,7 +41,7 @@ export default async function ApiKeysPage() {
         )}
       </section>
 
-      <ExperimentKeys />
+      <ExperimentKeys key={me?.project_id} dev={getAuthMode() === "dev"} />
       <LlmKeyPanel />
       <ProjectModelsPanel />
       <AssistantModelPanel />

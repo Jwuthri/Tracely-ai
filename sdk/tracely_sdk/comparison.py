@@ -81,3 +81,68 @@ def paired(left, right, *, offset=0, limit=None):
         changed=len(changes),
         changes=changes[offset : None if limit is None else offset + limit],
     )
+
+
+def insights(rows):
+    """Aggregate grades and measured values without retaining prompt content."""
+    categories = {}
+    failures = {}
+    latencies = []
+    costs = []
+    retries = 0
+    for index, r in enumerate(rows):
+        category = r.get("category") or "Uncategorized"
+        bucket = categories.setdefault(category, dict(passed=0, failed=0, ungraded=0))
+        verdict = r["verdict"]
+        bucket[{"PASS": "passed", "FAIL": "failed", "INCOMPLETE": "ungraded"}[verdict]] += 1
+        if verdict == "FAIL":
+            checks = tuple(sorted(k for k, v in r["scores"].items() if v is False))
+            cluster = failures.setdefault(
+                (category, checks),
+                dict(category=category, checks=list(checks), count=0, examples=[]),
+            )
+            cluster["count"] += 1
+            if len(cluster["examples"]) < 5:
+                cluster["examples"].append(index + 1)
+        if r.get("latency_ms") is not None:
+            latencies.append(r["latency_ms"])
+        if r.get("cost_usd") is not None:
+            costs.append(r["cost_usd"])
+        retries += r.get("attempts", 1) - 1
+    latencies.sort()
+    passed = sum(c["passed"] for c in categories.values())
+    failed = sum(c["failed"] for c in categories.values())
+    clusters = sorted(failures.values(), key=lambda c: -c["count"])
+    summary = f"{passed} passed, {failed} failed, {len(rows) - passed - failed} ungraded."
+    if clusters:
+        top = clusters[0]
+        summary += f" Most common failure in {top['category']} · {', '.join(top['checks']) or 'flagged'} ({top['count']})."
+    return dict(
+        total=len(rows),
+        pass_rate=passed / (passed + failed) if passed + failed else None,
+        passed=passed,
+        failed=failed,
+        categories=categories,
+        clusters=clusters,
+        summary=summary,
+        cost_usd=math.fsum(costs) if costs else None,
+        cost_samples=len(costs),
+        mean_cost_usd=math.fsum(costs) / len(costs) if costs else None,
+        latency_ms=sum(latencies) / len(latencies) if latencies else None,
+        p95_ms=latencies[math.ceil(0.95 * len(latencies)) - 1] if latencies else None,
+        retries=retries,
+    )
+
+
+def matched_metrics(left, right):
+    """Keep the denominator identical across quality bars and paired statistics."""
+
+    def comparable(rows, other):
+        return insights(
+            [
+                dict(row, verdict="INCOMPLETE") if peer["verdict"] == "INCOMPLETE" else row
+                for row, peer in zip(rows, other)
+            ]
+        )
+
+    return {"baseline": comparable(left, right), "candidate": comparable(right, left)}
