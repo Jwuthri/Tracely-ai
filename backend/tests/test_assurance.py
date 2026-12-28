@@ -68,3 +68,23 @@ def test_missing_and_foreign_agent(db):
     with pytest.raises(HTTPException) as exc:
         assurance.snapshot("p", "hidden", datetime.now(UTC))
     assert exc.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_production_and_staging_share_the_release_sample(monkeypatch):
+    production = dict(traces=6, failed=1, graded=3, cost=0.02, priced=4, p95=300)
+    staging = dict(traces=2, failed=0, graded=0, cost=None, priced=0, p95=220)
+    report = dict(
+        agents=[{"slug": "desk"}], agent_id="d", ref="v2", gate=None, safety={}, policy={}
+    )
+    monkeypatch.setattr(assurance, "snapshot", lambda *args: (report, ["advisory"]))
+
+    async def samples(project, agent, ref, now, excluded):
+        assert (project, agent, ref, excluded) == ("p", "d", "v2", ["advisory"])
+        return dict(prod=production, staging=staging)
+
+    monkeypatch.setattr(assurance, "environments", samples)
+    monkeypatch.setattr(assurance, "decision", lambda *args: {"status": "INSUFFICIENT_EVIDENCE"})
+    data = await assurance.report("desk", "p")
+    assert data["environments"] == {"prod": production, "staging": staging}
+    assert data["production"] == dict(traces=6, failed=1, graded=3)

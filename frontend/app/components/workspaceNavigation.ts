@@ -22,6 +22,7 @@ export const primary: Destination[] = [
 ];
 
 const production: Destination[] = [
+  { href: "/reliability", label: "Agent reliability", Icon: IconShield, keywords: "workspace readiness" },
   { href: "/trends", label: "Trends", Icon: IconTrend, keywords: "analytics performance" },
   { href: "/incidents", label: "Incidents", Icon: IconBell, keywords: "inbox active alerts snoozed" },
   { href: "/monitoring", label: "Monitoring", Icon: IconActivity, keywords: "production automation" },

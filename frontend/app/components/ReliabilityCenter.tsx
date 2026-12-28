@@ -1,27 +1,10 @@
 "use client";
 
 import Link from "next/link";
+import { WorkspaceViews } from "./WorkspaceViews";
 import { useEffect, useState } from "react";
 
-type Verdict = "READY" | "BLOCKED" | "INSUFFICIENT_EVIDENCE";
-type Report = {
-  agents: { slug: string; open: number }[];
-  agent: string;
-  ref: string;
-  gate: { id: string } | null;
-  production: { traces: number; graded: number; failed: number };
-  safety: { score: number | null; confidence: string; flagged: number; counted: number; reviewed: number };
-  covered: number;
-  trend: { at: string; counted: number; flagged: number }[];
-  events: { at: string; kind: string; title: string; detail: string; href: string }[];
-  status: Verdict;
-  checks: { name: string; status: Exclude<Verdict, "READY"> | "PASS"; detail: string; action: string }[];
-};
-
-const verdict = { READY: "Ready", BLOCKED: "Blocked", INSUFFICIENT_EVIDENCE: "Insufficient evidence", PASS: "Passed" };
-const tone = { READY: "text-ok", BLOCKED: "text-fail", INSUFFICIENT_EVIDENCE: "text-warn", PASS: "text-ok" };
-const date = (s: string) => new Date(s).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
-const percent = (n: number, d: number) => d ? Number((100*n/d).toFixed(1))+"%" : "—";
+import { type Report, verdict, tone, date, percent } from "./reliabilityReport";
 const sampleAgents = [{slug:"refund-desk",open:2},{slug:"travel-planner",open:1},{slug:"invoice-review",open:0}];
 const sampleAudit = "/audits?demo=1&tab=findings";
 const sampleWorld = "/assurance?tab=world&demo=1";
@@ -35,10 +18,17 @@ function example(agent: string): Report {
   const flagged = failures.reduce((a,b)=>a+b,0);
   const counted = missing ? 8 : 240;
   const score = missing ? null : Number((100*(counted-flagged)/counted).toFixed(2));
+  const production=blocked?{traces:1260,graded:1200,failed:48}:missing?{traces:20,graded:0,failed:0}:{traces:842,graded:800,failed:4};
+  const cost=blocked ? .015 : missing ? .003 : .009;
+  const p95=blocked?1600:missing?800:550;
   return {
+    production,
+    environments:{
+      prod:{...production,priced:production.traces,cost,p95},
+      staging:{traces:missing?20:1000,graded:missing?0:1000,failed:missing?0:blocked?36:1,priced:missing?20:1000,cost:cost*.96,p95:p95*1.02},
+    },
     agent, agents:sampleAgents, gate:null, ref:blocked?"support-v42":missing?"travel-v9":"billing-v18",
     status:blocked?"BLOCKED":missing?"INSUFFICIENT_EVIDENCE":"READY",
-    production:blocked?{traces:1260,graded:1200,failed:48}:missing?{traces:20,graded:0,failed:0}:{traces:842,graded:800,failed:4},
     safety:{score, counted, flagged, confidence:missing?"Limited":"High", reviewed:missing?0:4},
     covered:blocked?8:missing?0:4, trend,
     checks:[
@@ -104,7 +94,7 @@ function Impact({production:p,demo}:{production:Report["production"];demo:boolea
   </section>;
 }
 
-function Dashboard({data:d,demo}:{data:Report;demo:boolean}) {
+function Dashboard({data:d,demo,workspace,selectTab}:{data:Report;demo:boolean;workspace?:string;selectTab:(tab:string)=>void}) {
   const {production:p,safety:s}=d;
   const findings="/audits?tab=findings&demo="+Number(demo);
   const open=d.agents.find(a=>a.slug===d.agent)?.open??0;
@@ -112,30 +102,23 @@ function Dashboard({data:d,demo}:{data:Report;demo:boolean}) {
     if(name==="Petri safety") return demo ? sampleAudit : "/audits?demo=0";
     if(demo) return name==="Regression gate" ? sampleWorld : "/assurance?tab=policy&demo=1";
     if(name==="Regression gate") return d.gate ? "/gates/"+encodeURIComponent(d.gate.id) : "/gates";
-    return "/trends";
+    return d.agent_id ? "/trends?view=compare&mode=versions&agent="+encodeURIComponent(d.agent_id) : "/trends";
   }
   const actions=d.checks.filter(c=>c.status!=="PASS")
     .sort((a,b)=>Number(b.status==="BLOCKED")-Number(a.status==="BLOCKED"))
     .map(c=>({title:c.action,detail:c.name+" · "+c.detail,href:destination(c.name)}));
   if(open) actions.unshift({title:"Review "+open+" open incident"+(open===1?"":"s"),detail:d.agent,href:demo?d.events[0].href:"/incidents"});
   if(s.flagged>d.covered) actions.push({title:"Add regression scenarios",detail:(s.flagged-d.covered===1?"1 uncovered finding":(s.flagged-d.covered)+" uncovered findings"),href:findings});
+  const sample=d.environments?.prod;
   const metrics=[
     ["Production reliability",percent(p.graded-p.failed,p.graded),p.graded+" of "+p.traces+" graded · 7d"],
     ["Petri safety",s.score==null?"—":s.score+"/100",s.confidence+" confidence · "+s.counted+" trials"],
     ["Regression coverage",percent(d.covered,s.flagged),s.flagged?d.covered+" of "+s.flagged+" findings linked":"No flagged trials"],
-    ["Release readiness",verdict[d.status],d.ref||"No release reference",tone[d.status]],
+    workspace===undefined
+      ? ["Release readiness",verdict[d.status],d.ref||"No release reference",tone[d.status]]
+      : ["Cost per trace",sample?.cost!=null && sample.priced ? "$"+sample.cost.toFixed(5) : "—",(sample?.priced??0)+" priced · 7d"],
   ];
-  return <div className="space-y-4 text-sm">
-    <dl className="card grid grid-cols-2 gap-px overflow-hidden bg-line lg:grid-cols-4">
-      {metrics.map(([title,value,detail,color])=><div key={title} className="min-w-0 bg-ink-900 p-4">
-        <dt className="text-xs text-fg-muted">{title}</dt>
-        <dd className={"my-2 font-display text-xl font-semibold tabular-nums "+(color||"")}>{value}</dd>
-        <dd className="break-words text-xs text-fg-muted">{detail}</dd>
-      </div>)}
-    </dl>
-    <div className="grid items-start gap-4 lg:grid-cols-[1.2fr_1fr]">
-      <div className="min-w-0 space-y-4">
-        <Trend trend={d.trend}/>
+  const timeline=(
         <section className="card p-5">
           <h3 className="font-semibold">Evidence timeline · 30 days</h3>
           {!d.events.length && <p className="mt-3 text-fg-muted">No recent incident updates or flagged trials.</p>}
@@ -148,6 +131,19 @@ function Dashboard({data:d,demo}:{data:Report;demo:boolean}) {
             </Link>
           </li>)}</ul>
         </section>
+  );
+  const overview=<div className="space-y-4 text-sm">
+    <dl className="card grid grid-cols-2 gap-px overflow-hidden bg-line lg:grid-cols-4">
+      {metrics.map(([title,value,detail,color])=><div key={title} className="min-w-0 bg-ink-900 p-4">
+        <dt className="text-xs text-fg-muted">{title}</dt>
+        <dd className={"my-2 font-display text-xl font-semibold tabular-nums "+(color||"")}>{value}</dd>
+        <dd className="break-words text-xs text-fg-muted">{detail}</dd>
+      </div>)}
+    </dl>
+    <div className="grid items-start gap-4 lg:grid-cols-[1.2fr_1fr]">
+      <div className="min-w-0 space-y-4">
+        <Trend trend={d.trend}/>
+        {workspace===undefined ? timeline : <Impact production={p} demo={demo}/>}
       </div>
       <div className="min-w-0 space-y-4">
         <section className="card p-5">
@@ -160,20 +156,25 @@ function Dashboard({data:d,demo}:{data:Report;demo:boolean}) {
               <span aria-hidden className="ml-auto">↗</span>
             </Link>
           </li>)}</ol>
-          <details className="mt-2 border-t border-line pt-3 text-xs">
+          {workspace!==undefined ? <button className="mt-2 border-t border-line pt-3 text-left text-sm text-signal" onClick={()=>selectTab("release")}>
+            Review release checks →
+          </button> : <details className="mt-2 border-t border-line pt-3 text-xs">
             <summary className="cursor-pointer text-fg-muted">Release checks · {d.checks.filter(c=>c.status==="PASS").length} of {d.checks.length} passed</summary>
             {d.checks.map(c=><p className="mt-2" key={c.name}><span className={tone[c.status]}>{verdict[c.status]}</span> · {c.name} · {c.detail}</p>)}
             <p className="mt-2 text-fg-muted">Advisory only. Safety includes {s.reviewed} human-reviewed trials.</p>
-          </details>
+          </details>}
         </section>
-        <Impact production={p} demo={demo}/>
+        {workspace===undefined && <Impact production={p} demo={demo}/>}
       </div>
     </div>
   </div>;
+  if(workspace===undefined) return overview;
+  return <WorkspaceViews data={d} demo={demo} tab={workspace} select={selectTab} overview={overview} timeline={timeline}/>;
 }
 
-export function ReliabilityCenter({demo}:{demo:boolean}) {
-  const [slug,select]=useState("");
+export function ReliabilityCenter({demo,workspace,agent=""}:{demo:boolean;workspace?:string;agent?:string}) {
+  const [slug,select]=useState(demo && !sampleAgents.some(a=>a.slug===agent)?"":agent);
+  const [tab,setTab]=useState(workspace);
   const [result,set]=useState<Report|null>();
   const [failed,fail]=useState(false);
   const [attempt,retry]=useState(0);
@@ -191,16 +192,28 @@ export function ReliabilityCenter({demo}:{demo:boolean}) {
     return ()=>controller.abort();
   },[demo,slug,attempt]);
   const data=demo?example(slug||sampleAgents[0].slug):result;
-  if(failed) return <p role="alert" className="card p-5">Couldn’t load reliability data. <button className="text-signal" onClick={()=>{select("");fail(false);retry(n=>n+1)}}>Reload agents</button></p>;
+  function change(agent:string, next=tab) {
+    if (next===undefined) return;
+    setTab(next);
+    const params=new URLSearchParams({agent,tab:next});
+    if(demo) params.set("demo","1");
+    window.history.replaceState(null,"","/reliability?"+params);
+  }
+  if(failed) return <p role="alert" className="card p-5">Couldn’t load reliability data. <button className="text-signal" onClick={()=>{change("");select("");fail(false);retry(n=>n+1)}}>Reload agents</button></p>;
   if(data===null) return <div className="card p-5 text-sm">No registered agents. <Link className="text-signal" href="/setup">Connect an agent →</Link></div>;
   if(!data) return <p role="status" className="card p-5 text-sm">Loading reliability data…</p>;
   return <div className="space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <h2 className="font-display text-lg font-semibold">Agent reliability</h2>
-      <select aria-label="Agent" className="input max-w-full sm:w-64 text-sm" value={data.agent} onChange={e=>{set(undefined);select(e.target.value)}}>
+      {workspace===undefined ?
+        <Link className="font-display text-lg font-semibold hover:text-signal" href={"/reliability?"+new URLSearchParams({agent:data.agent,demo:String(Number(demo))})}>Agent reliability ↗</Link> :
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <h2 className="break-all font-display text-lg font-semibold">{data.agent}</h2>
+          <span className={"rounded-full border border-current px-2 py-0.5 text-xs "+tone[data.status]}>{verdict[data.status]}</span>
+        </div>}
+      <select aria-label="Agent" className="input max-w-full sm:w-64 text-sm" value={data.agent} onChange={e=>{change(e.target.value);set(undefined);select(e.target.value)}}>
         {data.agents.map(a=><option key={a.slug} value={a.slug}>{a.slug} · {a.open} open</option>)}
       </select>
     </div>
-    <Dashboard key={data.agent} data={data} demo={demo}/>
+    <Dashboard key={data.agent} data={data} demo={demo} workspace={tab} selectTab={next=>change(data.agent,next)}/>
   </div>;
 }
