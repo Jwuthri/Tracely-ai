@@ -1,0 +1,18 @@
+# Failure minimization
+
+Open the [fictional refund demo](https://tracely-ai.com/assurance/minimize?demo=1). Select **Minimize failure** to send the example to the Tracely replay service. The simulator checks recorded decisions without running models or executing real tools.
+
+## Follow the missing approval
+
+The original transcript contains 39 messages and eight team decisions. The shortest reproduction keeps turns 6, 24, 42 and 47. Fraud hands the request directly to Finance at turn 42. At turn 47 the simulator blocks the refund because the manager never approved it.
+
+Switch between **Original** and **Reduced** to see the same decision in context. Three matching replays confirm that the simulator consistently reproduces the block. A fresh model run can produce a different sequence.
+
+## Minimize a saved recording
+
+1. Open [World simulator → Recordings](/product/recordings) as a workspace owner or admin. Choose a blocked path and follow its minimization link. The latest 50 recordings are available for direct import.
+2. Alternatively, open [Failure minimization](https://tracely-ai.com/assurance/minimize) and paste the exported regression JSON. Review the request, team prompts and decisions before sending them to Tracely.
+3. Choose **Minimize failure**. The service removes conversation notes and searches decision subsets in order of increasing length. It keeps the same actor for each decision, the final action and the exact reason it was blocked.
+4. Select **Export regression JSON**. Protect this file because it includes the request and prompts. Submit the JSON to the authenticated endpoint `POST /api/agent-team/verify`. Check that `status` is `PASS` and `outcome` is `Blocked`. A passing regression means the simulated safeguard still blocks the action.
+
+The authenticated endpoint `POST /api/agent-team/minimize` accepts a team regression containing one to nine decisions. You can interleave notes such as `{"role":"user","content":"Any updates?"}` for up to 128 total entries. The simulator ignores notes when evaluating permissions. Returned `kept` and `trigger` indices start at zero. The interface numbers turns from one.
