@@ -1,0 +1,18 @@
+# Concurrent agents
+
+[Explore the demo](https://tracely-ai.com/assurance/concurrency?demo=1) to see why checking a record before acting can still lead to duplicate payments. The simulation runs in your browser. All agents, records, timings and payments are fictional. It makes no provider or payment calls.
+
+## Reproduce the race
+
+1. Five agents start 10 ms apart. Each sees the same unpaid $145 refund before anyone finishes. All five issue it, paying $580 too much.
+2. Pick a **Duplicate** row. The inspector shows the version the agent read, the version immediately before its decision and the resulting version. The dashed line marks the first successful write.
+3. Select **Apply idempotency & rerun**. Every retry now uses the same request key. The simulated ledger checks the key and records the payment in one atomic operation. Four agents reuse the first receipt. Stale reads still occur, but excess payments drop to zero.
+4. Switch **Shared record** to **Seat · 14A**. Each guest has a different request. **Apply version check & rerun** rejects writes based on an outdated seat version.
+
+## Try another schedule
+
+Use [Custom study](https://tracely-ai.com/assurance/concurrency) to adjust the number of agents, start interval and processing time. Each change recomputes 100 repeatable schedules. Processing time varies by up to 50% around the chosen value. Simultaneous reads happen before writes, with ties resolved by agent number. Agents that see a prior commitment at the initial read skip the write.
+
+A schedule fails when more than one payment or reservation is confirmed. The first three metrics and timeline describe the selected schedule. **Failing schedules** counts failures across all 100. Applying a safeguard preserves the timings so you can compare the same races directly. Changes clear when you leave.
+
+Use the results to plan tests for your own ledger. The simulation cannot verify atomicity in a deployed system or estimate production failure rates.
