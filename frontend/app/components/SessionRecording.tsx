@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SpanOut } from "../lib/api";
 import type { RolloutDetail, TranscriptNode } from "../lib/audits";
+import { DesktopCanvas } from "./DesktopCanvas";
 import { blankDesktop } from "./desktopFrame";
 import { DesktopReplay } from "./DesktopReplay";
 
@@ -80,6 +81,9 @@ function Player({ clips, events, local = false }: { clips: Clip[]; events: Event
   const [duration, setDuration] = useState(0);
   const [rate, setRate] = useState(1);
   const [error, setError] = useState(false);
+  const [screenshots, setScreenshots] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(1);
   const [blank, setBlank] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [selected, setSelected] = useState<string>();
@@ -99,7 +103,14 @@ function Player({ clips, events, local = false }: { clips: Clip[]; events: Event
   const end = duration || (rows.length ? seconds(rows[rows.length - 1]) + 1 : 1);
   const current = rows.findLast((e) => seconds(e) <= time);
   const active = (selected ? rows.find((e) => e.id === selected) : undefined) ?? current;
-  const image = (!source || error) && rows.findLast((e) => e.frame && seconds(e) <= time)?.frame;
+  const image = rows.findLast((e) => e.frame && seconds(e) <= time)?.frame;
+  const still = screenshots || (blank && time >= 2 && poster) ? image || poster : undefined;
+  const togglePlayback = () => {
+    const player = video.current;
+    if (!player) return;
+    if (player.paused) void player.play().catch(() => setPlaying(false));
+    else player.pause();
+  };
   useEffect(() => {
     if (!file) return;
     const object = URL.createObjectURL(file);
@@ -107,6 +118,7 @@ function Player({ clips, events, local = false }: { clips: Clip[]; events: Event
     return () => URL.revokeObjectURL(object);
   }, [file]);
   useEffect(() => {
+    setScreenshots(false);
     setBlank(false);
     setError(false);
     setTime(0);
@@ -196,15 +208,15 @@ function Player({ clips, events, local = false }: { clips: Clip[]; events: Event
         )}
       </div>
       <div className="grid gap-3 lg:grid-cols-[minmax(0,2fr)_minmax(220px,1fr)]">
-        <div className="min-w-0 space-y-2">
+        <div className="min-w-0 space-y-2 fullscreen:flex fullscreen:flex-col fullscreen:justify-center fullscreen:bg-black fullscreen:p-4">
           {source && !error ? (
-            <div className="relative">
+            <div className="relative aspect-[8/5] w-full max-h-[75vh] rounded bg-black">
               <video
+                muted={muted}
                 poster={poster}
                 ref={video}
                 key={source}
-                className="aspect-video w-full rounded bg-black object-contain"
-                controls
+                className="h-full w-full rounded object-contain"
                 playsInline
                 preload="metadata"
                 src={source}
@@ -215,12 +227,13 @@ function Player({ clips, events, local = false }: { clips: Clip[]; events: Event
                 onLoadedMetadata={(e) => {
                   setDuration(e.currentTarget.duration);
                   e.currentTarget.playbackRate = rate;
+                  e.currentTarget.volume = volume;
                 }}
-                onPlaying={(e) => setBlank(e.currentTarget.currentTime < 10 && blankDesktop(e.currentTarget))}
+                onPlaying={(e) => setBlank(blankDesktop(e.currentTarget))}
                 onTimeUpdate={(e) => {
                   const player = e.currentTarget;
                   setTime(player.currentTime);
-                  setBlank(player.currentTime < 10 && blankDesktop(player));
+                  setBlank(!player.videoWidth || blankDesktop(player));
                 }}
                 onPlay={() => {
                   setPlaying(true);
@@ -232,7 +245,26 @@ function Player({ clips, events, local = false }: { clips: Clip[]; events: Event
                     setSelected(undefined);
                 }}
               />
-              {blank && (playing || time > 0 || !poster || selected) && (
+              <DesktopCanvas key={"canvas-" + source} video={video} />
+              {(still || (poster && !playing && time === 0)) && (
+                <img
+                  src={still || poster}
+                  alt="Desktop preview"
+                  className="absolute inset-0 h-full w-full rounded object-contain"
+                />
+              )}
+              <button
+                type="button"
+                aria-label={playing ? "Pause recording" : "Play recording"}
+                className="absolute inset-0 w-full focus-visible:outline-signal"
+                onClick={togglePlayback}
+              />
+              {still && (
+                <span className="pointer-events-none absolute right-2 top-2 rounded bg-black/80 px-2 py-1 text-white">
+                  Screenshot · {image ? "Last captured action" : "First capture"}
+                </span>
+              )}
+              {blank && !still && (playing || time > 0 || !poster || selected) && (
                 <span
                   role="status"
                   className="pointer-events-none absolute inset-0 grid place-items-center rounded bg-gradient-to-b from-ink-800 via-ink-900 to-transparent text-sm text-white"
@@ -255,17 +287,58 @@ function Player({ clips, events, local = false }: { clips: Clip[]; events: Event
           {error && <p role="alert">Recording unavailable. You can still inspect the events below.</p>}
           <div className="flex flex-wrap items-center gap-2">
             {source && !error ? (
-              <button
-                className={button}
-                onClick={() => {
-                  const player = video.current;
-                  if (!player) return;
-                  if (player.paused) void player.play().catch(() => setPlaying(false));
-                  else player.pause();
-                }}
-              >
-                {playing ? "Pause" : "Play"}
-              </button>
+              <>
+                <button className={button} onClick={togglePlayback}>
+                  {playing ? "Pause" : "Play"}
+                </button>
+                <button
+                  className={button}
+                  onClick={() => {
+                    if (!volume && video.current) {
+                      video.current.volume = 1;
+                      setVolume(1);
+                    }
+                    setMuted(!!volume && !muted);
+                  }}
+                >
+                  {muted || !volume ? "Unmute" : "Mute"}
+                </button>
+                <input
+                  aria-label="Recording volume"
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  className="w-16 accent-signal"
+                  value={muted ? 0 : volume}
+                  onChange={(e) => {
+                    const level = Number(e.target.value);
+                    if (video.current) {
+                      setMuted(false);
+                      video.current.volume = level;
+                    }
+                    setVolume(level);
+                  }}
+                />
+                {poster && (
+                  <button
+                    className={button}
+                    aria-pressed={screenshots}
+                    onClick={() => setScreenshots(!screenshots)}
+                  >
+                    {screenshots ? "Show video" : "Use screenshots"}
+                  </button>
+                )}
+                <button
+                  className={button}
+                  onClick={() => {
+                    if (document.fullscreenElement) void document.exitFullscreen();
+                    else void video.current?.parentElement?.parentElement?.requestFullscreen?.();
+                  }}
+                >
+                  Full screen
+                </button>
+              </>
             ) : (
               <button
                 className={button}
