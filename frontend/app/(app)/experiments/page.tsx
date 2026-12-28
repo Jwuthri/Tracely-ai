@@ -13,6 +13,7 @@ export default async function ExperimentsPage() {
         description="Follow Python evaluations, audits and CI gates as they run."
       >
         <div className="flex flex-wrap gap-2">
+          <Link href="/experiments/shadow" className="btn-ghost">Shadow</Link>
           <Link href="/datasets" className="btn-ghost">Datasets</Link>
           <Link href="/audits?tab=audits" className="btn-ghost">
             Saved audits

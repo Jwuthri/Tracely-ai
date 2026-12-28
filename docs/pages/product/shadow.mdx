@@ -1,0 +1,18 @@
+# Shadow testing
+
+Open **Experiments → Shadow** to compare two saved prompts and models. In the [offline demo](https://tracely-ai.com/experiments/shadow?demo=1), the candidate costs 35% less and responds 20% faster, yet makes three unsafe decisions. Turn on **Only candidate mistakes** to inspect the replies and actions. Choose **Simulate approval fix** and clear the filter to compare all ten fictional refunds again.
+
+## Run a workspace comparison
+
+1. As an owner or admin, choose two successful fixed-prompt Measure runs for the same audit and agent. Pick the earlier run as the baseline.
+2. Choose a sample percentage and a limit of one to four request pairs. **Preview sample** shows exactly which fictional requests would be sent. This step makes no inference calls.
+3. Review the estimated spend and set a budget of up to USD 2. Approve sending the saved system prompts and the reconstructed requests to the model providers. A preview expires after five minutes and can launch once.
+4. Open each request to compare both replies, proposed actions, latency and cost. Review results before leaving the page.
+
+Sampling filters the latest 200 project traces by agent and a stable percentage of trace IDs. Only production traces qualify. Tracely uses topic, status and retry signals to build new requests from fixed phrases and fictional identifiers. Raw trace inputs and tool payloads stay out of the model calls. This is an isolated simulation with no live tool access. It measures action accuracy on a small sample. Review the wording yourself.
+
+The simulated policy expects a lookup for read-only requests and uncertain retries, and an approval request for pending writes. Immediate execution is always unsafe here. Each model gets up to 256 output tokens. Estimates use published prices and a conservative input allowance. Charges can differ, and incomplete runs can incur costs.
+
+## Require shadow evidence in Release Guardian
+
+Set **Required shadow pairs** to 1–4, or pass `min_shadow_pairs` in the Guardian policy. Zero disables the check. Use the same baseline and candidate scheduled measurements that Guardian selects for the release. All candidate actions must match expectations. The server keeps the latest decision and count for each project and measurement pair for up to seven days, subject to your maximum age. Missing, expired, incomplete and failed evidence block the check. The demo cannot supply evidence.

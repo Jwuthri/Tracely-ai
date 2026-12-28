@@ -10,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from tracely.api.auth import get_project_id
 from tracely.api.routers.production_scenarios import _digest
 from tracely.api.routers.release_comparison import compare
+from tracely.api.routers.shadow import verified
 from tracely.api.routers.safety_rules import Rule, evaluate
 from tracely.api.routers.workflow_coverage import scan
 from tracely.infrastructure.db.engine import SyncSessionLocal
@@ -36,6 +37,7 @@ class Policy(BaseModel):
     agent: str = Field(min_length=1, max_length=128)
     ref: str = Field(pattern=r"^[0-9a-f]{40}$")
     max_age_hours: int = Field(default=24, ge=1, le=168)
+    min_shadow_pairs: int = Field(default=0, ge=0, le=4)
     min_cases: int = Field(default=1, ge=1, le=100000)
     min_coverage: int = Field(default=90, ge=1, le=100)
     rules: list[Rule] = Field(min_length=1, max_length=24)
@@ -225,6 +227,14 @@ def decide(s, project, policy, groups, now):
                 f"{result['advice']} · {result['distinct']} distinct prompts · {len(evidence['unstable'])} inconsistent repeats",
             )
         )
+        if policy.min_shadow_pairs:
+            shadow = verified(
+                project, old.id, new.id, policy.min_shadow_pairs, policy.max_age_hours, now
+            )
+            checks[-1]["passed"] &= shadow
+            checks[-1]["detail"] += (
+                " · Shadow checks passed" if shadow else " · Missing, stale or failed shadow checks"
+            )
         checks.extend(candidate_checks(s, project, agent, policy, new, groups))
     except (ValueError, HTTPException) as exc:
         checks.append(
