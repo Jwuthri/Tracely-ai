@@ -37,6 +37,8 @@ from tracely.infrastructure.db.models import (
     CaseReplay,
     ClusterMember,
     ConsensusVote,
+    StudySchedule,
+    StudyResult,
     TeamRecording,
     ConversationAgent,
     CostRecovery,
@@ -2120,6 +2122,10 @@ def project_data_delete(s: Session, project_id: str) -> dict[str, int]:
          delete(AuditScanResult).where(AuditScanResult.project_id == project_id))
     wipe("audit_scans", delete(AuditScan).where(AuditScan.project_id == project_id))
     wipe("near_misses", delete(NearMiss).where(NearMiss.project_id == project_id))
+    from tracely.infrastructure.db.twins import Twin
+    wipe("study_schedules", delete(StudySchedule).where(StudySchedule.project_id == project_id))
+    wipe("study_results", delete(StudyResult).where(StudyResult.project_id == project_id))
+    wipe("agent_twins", delete(Twin).where(Twin.project_id == project_id))
     wipe("team_recordings", delete(TeamRecording).where(TeamRecording.project_id == project_id))
     wipe("consensus_votes", delete(ConsensusVote).where(ConsensusVote.project_id == project_id))
     wipe("audit_reviews", delete(AuditReview).where(AuditReview.project_id == project_id))

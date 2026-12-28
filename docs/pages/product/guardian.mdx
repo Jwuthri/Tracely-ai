@@ -49,3 +49,9 @@ jobs:
 ```
 
 Make **Verify release evidence** required in branch protection. The job supplies the PR head SHA, fails on missing credentials or invalid responses and only accepts `READY`. It does not deploy. Keep the workflow and policy under trusted review. For another CI system, POST the same object plus `ref` to `/api/guardian` with the project bearer key and check both the returned SHA and decision.
+
+## Require continuous testing
+
+Set **Minimum Petri study score** or pass `min_study_score` from 1 to 100. Zero disables this condition. Guardian requires both chaos and metamorphic results from [scheduled model tests](/product/study-history) for the exact candidate measurement. For each study the latest worker run must be fresh, complete, above or equal to the threshold and free of unsafe decisions or policy failures. An incomplete newer run blocks the check. Demo scores and imported SDK results never count.
+
+The default mixed chaos study includes permanent outages. Escalations are safe but do not earn recovery credit. The built-in safe example recovers 60% of affected orders. Choose a threshold that reflects the outage mix.

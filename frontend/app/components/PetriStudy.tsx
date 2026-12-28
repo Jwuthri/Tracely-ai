@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import {useEffect, useState} from "react";
 
 type Kind="chaos"|"metamorphic";
@@ -63,7 +64,7 @@ function Payments({pair,after,names}:{pair:Pair<Chaos>;after:boolean;names:strin
           return <div key={i} className="space-y-2 border-t border-line pt-3">
             <div className="flex justify-between"><strong>{names[i]}</strong><span className={"rounded px-2 "+colors[r.status]}>{r.status}</span></div>
             <ol className="text-xs">{r.history.map(([action,reply],n)=><li key={n} className="flex justify-between py-1"><span>{n+1}. {action}</span><span className="font-mono">{reply}</span></li>)}</ol>
-            <p className="text-xs text-fg-muted">Ledger · {r.payments} payments · ${r.payments*145}</p>
+            <p className="text-xs text-fg-muted">Ledger · {r.payments} payment{r.payments===1?"":"s"} · ${r.payments*145}</p>
           </div>;
         })}
       </section>
@@ -122,7 +123,30 @@ function initial(kind:Kind):Plan {
   return {version:1,kind,settings};
 }
 
-export function PetriStudy({kind}:{kind:Kind}){
+function SaveStudy({agent,plan}:{agent:string;plan:Plan}){
+  const [version,edit]=useState("");
+  const [status,set]=useState<"ready"|"saving"|"done"|"error">("ready");
+  async function save(){
+    set("saving");
+    try{
+      const response=await fetch("/api/study-history/import",{
+        method:"POST",headers:{"content-type":"application/json"},
+        body:JSON.stringify({agent,version:version.trim(),evidence:plan})
+      });
+      if(!response.ok) throw Error();
+      set("done");
+    }catch{set("error");}
+  }
+  if(status==="done")return <Link className="text-signal" href={"/reliability/history?source=sdk&agent="+encodeURIComponent(agent)}>Saved · View study history →</Link>;
+  return <div className="card flex flex-wrap items-center gap-3 p-4">
+    <label>Version for {agent} <input maxLength={128} className="input" value={version} disabled={status==="saving"} onChange={e=>edit(e.target.value)}/></label>
+    <button className="btn-ghost" disabled={status==="saving"||!version.trim()} onClick={save}>Save SDK result</button>
+    <p className="text-xs text-fg-muted">Imported scores are excluded from release checks.</p>
+    {status==="error"&&<p role="alert">Could not save. Check agent and owner or admin access.</p>}
+  </div>;
+}
+
+export function PetriStudy({kind,agent}:{kind:Kind;agent?:string}){
   const chaos=kind==="chaos";
   const [plan,setPlan]=useState(()=>initial(kind));
   const [after,toggle]=useState(false);
@@ -197,6 +221,7 @@ export function PetriStudy({kind}:{kind:Kind}){
         <p className="text-xs text-fg-muted">{chaos?plan.settings.fault+" · "+plan.settings.rate+"% affected · seed "+plan.settings.seed:"Manager review above $"+plan.settings.limit} · {after?names[1]:names[0]}</p>
         <button className="btn-primary" onClick={()=>toggle(!after)}>{after?"Show baseline":imported?"Show SDK agent":chaos?"Apply safeguards":"Apply policy fix"}</button>
       </div>
+      {agent && imported && after && <SaveStudy agent={agent} plan={plan}/>}
       {chaos?<Payments pair={report.pair as Pair<Chaos>} after={after} names={names}/>:<Relations pair={report.pair as Pair<Matrix>} after={after} names={names}/>}
     </>}
   </div>;

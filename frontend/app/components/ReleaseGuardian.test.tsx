@@ -43,3 +43,13 @@ it("rejects a mismatched successful response",async()=>{
   expect(await screen.findByRole("alert")).toHaveTextContent("mismatched");
   expect(screen.queryByText("READY")).toBeNull();
 });
+
+it("honors an optional Petri study threshold independently of coverage",()=>{
+  render(<ReleaseGuardian demo/>);
+  fireEvent.click(screen.getByRole("button",{name:"Show passing release"}));
+  const input=screen.getByLabelText(/Minimum Petri study score/);
+  fireEvent.change(input,{target:{value:"99"}});
+  expect(screen.getByText("BLOCKED")).toBeVisible();
+  fireEvent.change(input,{target:{value:"0"}});
+  expect(screen.getByText("READY")).toBeVisible();
+});

@@ -51,3 +51,33 @@ it("inspects a changed rule and handles SDK evidence without sending unrelated d
   expect(fetch.mock.calls[1][1].body).not.toContain("private");
   expect(screen.queryByText(/Decision must change/)).toBeNull();
 });
+
+it("opens all four workflow tools with the selected agent and demo context",()=>{
+  render(<ReliabilityCenter workspace="overview" demo/>);
+  for(const [view,name,page] of [
+    ["Overview","Continuous testing","history"],["Investigate","Counterfactual analysis","causes"],
+    ["Test","Scenario builder","builder"],["Release","Agent digital twin","twins"]
+  ]){
+    fireEvent.click(screen.getByRole("button",{name:view}));
+    expect(screen.getByRole("link",{name:new RegExp(name)})).toHaveAttribute("href","/reliability/"+page+"?agent=refund-desk&demo=1");
+  }
+});
+
+it("saves only explicitly labeled SDK results to the selected agent",async()=>{
+  const fetch=vi.fn(async (_url:string,_opts:RequestInit)=>Response.json({baseline,candidate}));
+  vi.stubGlobal("fetch",fetch);
+  render(<PetriStudy kind="chaos" agent="shop"/>);
+  await screen.findByText("Apply safeguards");
+  expect(screen.queryByText("Save SDK result")).toBeNull();
+  fireEvent.click(screen.getByText("Test your own agent"));
+  const evidence={kind:"chaos",version:1,answers:Array(100).fill("escalate"),settings:{rate:60,fault:"Mixed",seed:42}};
+  fireEvent.change(screen.getByLabelText("SDK evidence"),{target:{value:JSON.stringify(evidence)}});
+  fireEvent.click(screen.getByText("Replay decisions"));
+  const save=await screen.findByText("Save SDK result");
+  expect(save).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Version for shop"),{target:{value:"v42"}});
+  fireEvent.click(save);
+  expect(await screen.findByText(/Saved · View study history/)).toHaveAttribute("href","/reliability/history?source=sdk&agent=shop");
+  expect(fetch.mock.calls[2][0]).toBe("/api/study-history/import");
+  expect(JSON.parse(String(fetch.mock.calls[2][1].body))).toEqual({agent:"shop",version:"v42",evidence});
+});

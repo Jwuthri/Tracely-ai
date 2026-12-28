@@ -60,6 +60,7 @@ function Release({data,demo}:{data:Report;demo:boolean}) {
         <p className="mt-2 text-xs text-fg-muted">Staging includes only the selected release. Rates use graded traces and costs use priced traces.</p>
       </section>
       <Resources title="Validate a candidate" demo={demo} links={[
+        ["Agent digital twin","Simulate a release against saved workflows.","/reliability/twins?agent="+encodeURIComponent(data.agent)],
         ["Release Guardian","Check a commit against your release policy.","/gates?guardian=1"],
         ["Shadow testing","Compare two measured releases on matched requests.","/experiments/shadow"],
         ...(!demo && data.agent_id ? [["Compare versions","Explore this agent’s historical performance.","/trends?view=compare&mode=versions&agent="+encodeURIComponent(data.agent_id)] as Destination] : []),
@@ -82,11 +83,17 @@ export function WorkspaceViews({data,demo,tab,select,overview,timeline}:{
         {t[0].toUpperCase()+t.slice(1)}
       </button>)}
     </nav>
-    {view==="overview"?overview:<div className="grid items-start gap-4 lg:grid-cols-2">
+    {view==="overview"?<>
+      <Link className="card flex flex-wrap items-center justify-between gap-2 p-4 hover:text-signal" href={"/reliability/history?agent="+encodeURIComponent(data.agent)+(demo?"&demo=1":"")}>
+        <strong>Continuous testing →</strong><span className="text-xs text-fg-muted">Compare versions · Recovery and consistency trends · Schedules</span>
+      </Link>
+      {overview}
+    </>:<div className="grid items-start gap-4 lg:grid-cols-2">
       {view==="investigate" && <>
         {timeline}
         <Resources title="Trace a failure" demo={demo} links={[
           ...(!demo && data.agent_id ? [["Failed traces",failed+" failed production traces in 7 days. Browse failures across environments.","/traces?grade=FAIL&range=7d&agent="+encodeURIComponent(data.agent_id)] as Destination] : []),
+          ["Counterfactual analysis","Compare changes to one decision at a time.","/reliability/causes?agent="+encodeURIComponent(data.agent)],
           ["Incident investigator","Follow trace evidence and test a proposed fix.","/findings?tab=investigate"],
           ["Minimize a failure","Reduce a failing sequence to a smaller example.","/assurance/minimize"],
           ["World simulator","Inspect agent handoffs in Recordings.","/assurance?tab=world"],
@@ -94,6 +101,7 @@ export function WorkspaceViews({data,demo,tab,select,overview,timeline}:{
       </>}
       {view==="test" && <>
         <Resources title="Petri testing" demo={demo} links={[
+          ["Scenario builder","Design and simulate a branching workflow.","/reliability/builder?agent="+encodeURIComponent(data.agent)],
           ["Chaos engineering","Inject payment failures and compare recovery policies.","/reliability/chaos?agent="+encodeURIComponent(data.agent)],
           ["Metamorphic testing","Check equivalent requests and approval boundaries.","/reliability/metamorphic?agent="+encodeURIComponent(data.agent)],
           ["Adaptive campaigns","Explore follow-up scenarios around a failure.","/assurance?tab=adaptive"],
