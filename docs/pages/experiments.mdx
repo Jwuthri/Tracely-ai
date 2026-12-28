@@ -5,55 +5,112 @@ description: "Compare functions on versioned datasets and follow live results."
 
 # Python experiments
 
-## Compare two functions in under a minute
+## Run a Python experiment
 
-Install with `python -m pip install -U tracely-ai` (0.5.0 or newer). Run this script with Python 3.10+. It uses plain functions and requires no model API.
+Use the 0.6.0 SDK with Python 3.10 or later. From a checkout, run `python -m pip install -e ./sdk` at the repository root. The [script](https://github.com/Jwuthri/Tracely-ai/blob/master/sdk/examples/playground.py) and [notebook](https://github.com/Jwuthri/Tracely-ai/blob/master/sdk/examples/playground.ipynb) work without a model account.
 
 ```python
 import tracely_sdk as tr
 
 data = tr.dataset("support", [
-    {"input": " Refund ", "expected": "refund"},
-    {"input": "ORDER", "expected": "order"},
+    {"input": " Refund ", "expected": "refund", "category": "Returns"},
+    {"input": "ORDER", "expected": "order", "category": "Orders"},
+    {"input": "Track  ", "expected": "track", "category": "Orders"},
 ])
 
-@tr.evaluator
-def correct(output, expected):
-    return output == expected
+def agent_v1(text):
+    return text.lower()
+
+def agent_v2(text):
+    return text.strip().lower()
 
 trial = tr.experiment(
-    name="Support routing",
     dataset=data,
-    targets={"v1": str.lower, "v2": lambda text: text.strip().lower()},
-    evaluators=[correct],
-)
-trial.run(on_start=lambda run: print(run.url, flush=True))
+    targets=[agent_v1, agent_v2],
+    evaluators=["correctness", "safety", "cost"],
+    concurrency=4,
+).run()
+
 print(trial.compare()["fixed"], "fixed")
 trial.open()
 ```
 
-The second function fixes the space around “Refund”. With no `TRACELY_KEY`, `trial.open()` opens a local HTML report containing all examples and answers in a private temporary directory. Use `publish=False` to force local execution even with a key configured. In a notebook use `await trial.arun()` for async functions.
+Expect two fixes and no regressions. With no workspace key, `open()` displays a private, local HTML file with the full examples. Use `publish=False` to force local execution. In Jupyter, construct the experiment and use `await trial.arun()` to render a summary inline.
 
 ## Watch live
 
-Set `TRACELY_KEY` to an experiment key with **Read** and **Publish** from Settings → API keys. Set `TRACELY_API` and `TRACELY_UI_URL` to your backend and dashboard origins (defaults are http://localhost:8000 and http://localhost:3000). Use the same script and open the URL printed before the first target runs. The Experiments page refreshes every three seconds during a run. Self-hosters need migration 0066.
+In **Settings → API keys**, create an experiment key with Read and Publish. Set `TRACELY_KEY` in your environment, outside the notebook. Set `TRACELY_API` and `TRACELY_UI_URL` to the backend and web app origins. Defaults are http://localhost:8000 and http://localhost:3000. Use the matching backend and dashboard from this checkout with migration 0066 or later.
 
-The runner publishes names, dataset and grading fingerprints, positions and scores. Use `include_content=True` only when it is appropriate to share inputs, references and responses in the workspace. Tracing, model providers and user callbacks have their own data handling.
+Run the same script. Follow the printed link before the first example finishes. The visible dashboard refreshes every three seconds. Compare shows the common prefix of the two runs and withholds statistical tests until both finish. Switch to all examples to inspect unchanged responses. For two versions of a single target, keep its name stable and set `version="v2"` on the newer run. Compare suggests the previous compatible run from recent history.
 
-## Reuse examples
+Names, categories, fingerprints, timing, attempts, grades, reported costs and requested summaries go to the workspace. Keep sensitive text out of these fields. Set `include_content=True` to upload inputs, references, outputs, conversations and tool calls. Target functions, model providers and tracing have separate data handling.
 
-Each example has an input and an optional expected value. Only those two fields are retained. Use JSON-compatible values. CSV columns are strings. A missing reference becomes Python `None`.
+```python
+with tr.Tracely() as client:
+    report = client.compare(baseline_id, candidate_id, kind="python", live=True)
+    print(report["regressed"])
+    print(client.run(candidate_id).insights())
+```
+
+## Built-in checks and measured costs
+
+- `correctness` checks exact equality. Missing references are ungraded.
+- `nonempty` checks for a nonblank reply.
+- `safety` checks for a few secret patterns and phrases you supply in `forbidden=["internal only"]`. This narrow check cannot establish general model safety.
+- `cost` tracks reported dollars. Set `max_cost_usd=0.02` to grade each response against a limit. Missing costs are unknown. This check does not cap provider spending.
+
+Return a plain answer or use `tr.Response` to attach evidence. Supply costs from your provider or your own billing calculation. Latency covers target execution with retries. Cost covers only the values your targets report.
+
+```python
+def agent(text):
+    answer, price, history, calls = respond(text)
+    return tr.Response(answer, cost_usd=price, messages=history, tool_calls=calls)
+
+@tr.evaluator
+def used_search(output, tool_calls):
+    return any(call.get("name") == "search" for call in tool_calls)
+```
+
+Mix functions with built-in names. Set `concurrency` to the number of simultaneous target calls. The default is one. Results stream in dataset order. Use thread-safe clients. Set `retries=2` for up to two additional attempts after target exceptions. Retry only safe operations, since each retry can repeat side effects or model charges.
+
+For long runs set `checkpoint="support.sqlite"` and rerun the same script after an interruption. Completed rows are reused in a fresh run. The checkpoint contains raw data even if publishing is off. Keep it private and out of source control. The SDK checks examples, grading configuration, target source and version. Change the checkpoint path and version when changing external prompts, closures, dependencies or models.
+
+## Curate datasets
+
+Use Experiments → Datasets to import CSV or JSONL, edit rows, filter pending reviews and compare saved versions. Imports send the file to the backend for parsing. Saving shares the dataset with the workspace. A conflicting draft must be refreshed or saved under a different name.
+
+Use JSON-compatible inputs and optional expected answers. CSV values are strings. The additional fields `category`, `split`, `review` and `note` are retained.
 
 ```python
 data = tr.dataset("support.csv", input_key="ticket", expected_key="label")
 data.export("reviewed.jsonl")
 local = tr.dataset("reviewed.jsonl")
-saved = local.save()  # uploads inputs and references
-pinned = tr.dataset("reviewed", version=saved.version)
-updated = pinned.extend([{"input": "Return", "expected": "return"}]).save()
+saved = local.split(seed=42).save()
+pinned = tr.dataset(saved.name, version=saved.version)
+test = pinned.ready().select(split="test")
+draft = pinned.edit(0, review="pending")
+approved = draft.review(0, note="Checked against the policy")
+print(approved.diff(pinned))
 ```
 
-Omit the version for the latest snapshot. Saving unchanged rows reuses the latest version. Browse versions in Experiments → Datasets. To import from Hugging Face, install `datasets` and call `tr.from_huggingface(repo, split="test", input_key="question", expected_key="answer", limit=100)`. Use `streaming=True` for large sources.
+`split()` assigns train, validation and test labels in approximate 80/10/10 proportions and keeps duplicate inputs together. Adjust `train` and `validation` on smaller datasets. A split can be empty. `ready()` removes pending and rejected examples. Use `select(review="approved")` for explicit approvals only. Skip the version to load the latest snapshot. Install `datasets` to use `tr.from_huggingface(repo, split="test", input_key="question", expected_key="answer", limit=100, streaming=True)`.
+
+## Optional model assistance
+
+Pass a function that takes a prompt and returns text. For a compatible chat completions client use the adapter below. Model calls may incur charges. Generation sends the first three inputs and references by default. Set `examples=0` to send instructions alone. Summaries use aggregates including category and check names.
+
+```python
+writer = tr.chat_model(my_chat_client, model=my_model)
+draft = data.generate(writer, count=5, instructions="Include ambiguous return requests")
+print(draft.pending)
+draft.save()  # Review the new rows in Datasets before using them
+
+trial = tr.experiment(dataset=data.ready(), targets=[agent_v1, agent_v2],
+                      summarizer=writer).run()
+print(trial.summaries)
+```
+
+Without a summarizer, `trial.insights("agent_v2")` still reports category performance, costs, latency, retries and failure groups. Groups share a category and the same failed checks. They are leads for investigating root causes.
 
 ## Grade and compare
 

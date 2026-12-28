@@ -163,7 +163,9 @@ class Tracely:
     def list_datasets(self):
         return self.request("GET", "/api/datasets")
 
-    def compare(self, baseline: str, candidate: str, *, kind: str = "audit") -> dict:
+    def compare(
+        self, baseline: str, candidate: str, *, kind: str = "audit", live: bool = False
+    ) -> dict:
         if kind == "audit":
             return self.request(
                 "GET",
@@ -172,14 +174,17 @@ class Tracely:
             )
         if kind == "python":
             path = f"/api/experiments/{segment(candidate)}/compare"
-            report = self.request("GET", path, params={"baseline": baseline})
+            params = {"baseline": baseline, "live": live}
+            report = self.request("GET", path, params=params)
             while len(report["changes"]) < report["changed"]:
                 page = self.request(
-                    "GET", path, params={"baseline": baseline, "offset": len(report["changes"])}
+                    "GET", path, params={**params, "offset": len(report["changes"])}
                 )
                 if not page["changes"]:
                     raise RuntimeError("Incomplete comparison")
-                report["changes"].extend(page["changes"])
+                report["changes"].extend(
+                    page["changes"][: report["changed"] - len(report["changes"])]
+                )
             return report
         left, right = (self.run(rid, kind) for rid in (baseline, candidate))
         return {
@@ -208,6 +213,13 @@ class Run:
     @property
     def status(self) -> str:
         return (self.data or {}).get("status", "RUNNING")
+
+    def insights(self):
+        if self.kind != "python":
+            raise ValueError("Select a Python experiment")
+        return self.client.request("GET", self.path, params={"metrics": True, "limit": 1})[
+            "metrics"
+        ]
 
     def refresh(self) -> Run:
         self.data = self.client.request("GET", self.path)

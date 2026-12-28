@@ -32,6 +32,7 @@ export type Experiment = {
     dataset_digest?: string;
     grading_digest?: string;
     baseline_id?: string;
+    summary?: string;
   };
 };
 export function Live() {
@@ -73,17 +74,12 @@ data = tr.dataset("support", [
     {"input": "ORDER", "expected": "order"},
 ])
 
-@tr.evaluator
-def correct(output, expected):
-    return output == expected
-
 trial = tr.experiment(
-    name="Support routing",
     dataset=data,
     targets={"v1": str.lower, "v2": lambda text: text.strip().lower()},
-    evaluators=[correct],
-)
-trial.run(on_start=lambda run: print(run.url, flush=True))
+    evaluators=["correctness", "safety"],
+    concurrency=4,
+).run()
 print(trial.compare()["fixed"], "fixed")
 trial.open()`;
 
@@ -105,7 +101,7 @@ export function ExperimentList({ runs }: { runs: Experiment[] }) {
         <summary className="cursor-pointer font-medium text-signal">Run from Python</summary>
         <div className="mt-4 space-y-3 text-fg-muted">
           <p>
-            Install <code>tracely-ai</code>. Set <code>TRACELY_API</code> to the backend,{" "}
+            Use <code>tracely-ai</code> 0.6.0 or later. Set <code>TRACELY_API</code> to the backend,{" "}
             <code>TRACELY_UI_URL</code> to this app and <code>TRACELY_KEY</code> to a{" "}
             <Link className="text-signal" href="/settings/api-keys">
               key with read and publish access
@@ -113,8 +109,8 @@ export function ExperimentList({ runs }: { runs: Experiment[] }) {
             .
           </p>
           <p>
-            The example runs on your machine and reports grades here. Input and output text stay local by
-            default.
+            The example runs on your machine and reports grades, category labels and timing here. Conversation
+            text stays local by default.
           </p>
           <PythonCode code={starter} />
         </div>

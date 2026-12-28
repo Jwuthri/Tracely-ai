@@ -1,3 +1,4 @@
+import { Insights, Events, money, type Evidence, type Metrics } from "@/app/components/ExperimentInsights";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getAuditRun, getGate, getJson } from "@/app/lib/api";
@@ -11,7 +12,7 @@ import {
 } from "@/app/components/ExperimentTools";
 import { ReleaseComparison } from "@/app/components/ReleaseComparison";
 
-type Row = {
+type Row = Evidence & {
   title: string;
   verdict: string;
   url?: string;
@@ -20,8 +21,11 @@ type Row = {
   expected?: string;
   scores?: Record<string, boolean | null>;
 };
-type Local = Experiment & { results: Row[]; passed: number; failed: number };
+type Local = Experiment & { metrics: Metrics; results: Row[]; passed: number; failed: number };
 type Detail = {
+  created?: string;
+  metrics?: Metrics;
+  summary?: string;
   title: string;
   status: string;
   rows: Row[];
@@ -78,17 +82,25 @@ async function read(kind: Kind, id: string, page: number, failures: boolean): Pr
     };
   }
   const r = await getJson<Local>(
-    "/api/experiments/" + encodeURIComponent(id) + "?offset=" + (page - 1) * 100 + "&failures=" + failures
+    "/api/experiments/" +
+      encodeURIComponent(id) +
+      "?metrics=true&offset=" +
+      (page - 1) * 100 +
+      "&failures=" +
+      failures
   );
   return {
-    title: r.name,
+    title: r.name + (r.config?.version ? " · " + r.config.version : ""),
     status: r.status,
     done: r.done,
     total: r.total,
     passed: r.passed,
     failed: r.failed,
     config: r.config,
+    created: r.created_at || undefined,
     rows: r.results,
+    metrics: r.metrics,
+    summary: r.config?.summary,
   };
 }
 
@@ -98,7 +110,7 @@ export default async function Results({
   searchParams,
 }: {
   params: Promise<{ kind: string; id: string }>;
-  searchParams: Promise<{ tab?: string; page?: string; baseline?: string }>;
+  searchParams: Promise<{ tab?: string; page?: string; baseline?: string; all?: string }>;
 }) {
   const { kind, id } = await params;
   if ((kind !== "audit" && kind !== "python" && kind !== "gate") || !/^[-\w]+$/.test(id)) notFound();
@@ -115,6 +127,7 @@ export default async function Results({
     ["Flagged", r.failed],
     ["Other completed", Math.max(0, r.done - graded)],
   ];
+  if (r.metrics?.cost_usd != null) metrics.push(["Reported cost", money(r.metrics.cost_usd)]);
   if (r.spend != null) metrics.push(["Spend", formatUsd(r.spend)]);
   return (
     <div className="space-y-5 text-sm">
@@ -175,11 +188,23 @@ export default async function Results({
         <pre className="card overflow-auto p-4 text-xs">{JSON.stringify(r.config, null, 2)}</pre>
       ) : tab === "Compare" ? (
         <>
-          <Comparison id={id} kind={kind} page={page} current={r} baseline={query.baseline} />
+          <Comparison
+            id={id}
+            kind={kind}
+            page={page}
+            current={r}
+            baseline={query.baseline}
+            all={query.all === "1"}
+          />
           {kind === "audit" && <ReleaseComparison />}
         </>
       ) : (
         <>
+          {r.metrics && (
+            <section className="card p-4">
+              <Insights data={r.metrics} url={url} summary={r.summary} />
+            </section>
+          )}
           {kind === "audit" && !!r.failed && (
             <Link href={"/findings?run=" + id} className="inline-block text-signal">
               Review findings and propose defences →
@@ -187,7 +212,11 @@ export default async function Results({
           )}
           <section className="card divide-y divide-line">
             {rows.map((row, i) => (
-              <div className="p-4" key={i}>
+              <div
+                className="p-4 scroll-mt-24 target:bg-ink-700"
+                key={i}
+                id={row.position != null ? "example-" + (row.position + 1) : undefined}
+              >
                 <div className="flex items-center justify-between gap-4">
                   {row.url ? (
                     <Link className="min-w-0 break-words text-signal" href={row.url}>
@@ -209,6 +238,7 @@ export default async function Results({
                     {row.verdict}
                   </span>
                 </div>
+                <Events row={row} />
                 {row.scores && (
                   <p className="mt-1 break-words text-xs text-fg-muted">
                     {Object.entries(row.scores)
@@ -260,7 +290,9 @@ async function Comparison({
   current,
   page,
   baseline,
+  all,
 }: {
+  all: boolean;
   kind: Kind;
   id: string;
   current: Detail;
@@ -271,14 +303,23 @@ async function Comparison({
     (x) => x.kind === kind && x.id !== id
   );
   const config = kind === "python" ? (current.config as Experiment["config"]) : undefined;
-  const before = runs.find((x) => x.id === (baseline || config?.baseline_id));
+  const prior = runs.find(
+    (x) =>
+      x.status === "DONE" &&
+      x.config?.target === config?.target &&
+      config?.dataset_digest &&
+      x.config?.dataset_digest === config.dataset_digest &&
+      x.config?.grading_digest === config.grading_digest &&
+      (x.created_at || "") < (current.created || "")
+  );
+  const before = runs.find((x) => x.id === (baseline || config?.baseline_id || prior?.id));
   const compatible =
     config?.dataset_digest &&
     config.grading_digest &&
     config.dataset_digest === before?.config?.dataset_digest &&
     config.grading_digest === before?.config?.grading_digest &&
     current.total === before?.total;
-  const ready = before?.status === "DONE" && current.status === "DONE";
+
   return (
     <section className="card space-y-4 p-4">
       <form className="flex flex-wrap gap-2">
@@ -293,22 +334,26 @@ async function Comparison({
           <option value="">Choose a baseline</option>
           {runs.map((x) => (
             <option key={x.id} value={x.id}>
-              {x.name} · {x.created_at?.slice(0, 10)} · {x.id.slice(0, 8)}
+              {x.name}
+              {x.config?.version ? " · " + x.config.version : ""} · {x.created_at?.slice(0, 10)} ·{" "}
+              {x.id.slice(0, 8)}
             </option>
           ))}
         </select>
         <button className="btn-primary">Compare</button>
       </form>
       {before && compatible ? (
-        ready ? (
-          <Matched id={id} baseline={before} page={page} candidate={current.title} />
-        ) : (
-          <p className="text-fg-muted">
-            {current.status === "RUNNING" || before.status === "RUNNING"
-              ? "Waiting for both runs to finish…"
-              : "Comparison needs two completed runs."}
-          </p>
-        )
+        <>
+          {before.status === "RUNNING" && current.status !== "RUNNING" && <Live />}
+          <Matched
+            id={id}
+            baseline={before}
+            page={page}
+            candidate={current.title}
+            all={all}
+            summary={current.summary}
+          />
+        </>
       ) : before ? (
         <>
           <p>
@@ -329,6 +374,8 @@ async function Comparison({
 
 type Rate = { rate: number | null; interval: number[] | null };
 type MatchedReport = {
+  complete: boolean;
+  metrics: { baseline: Metrics; candidate: Metrics };
   graded: number;
   ungraded: number;
   fixed: number;
@@ -349,22 +396,34 @@ async function Matched({
   baseline,
   candidate,
   page,
+  all,
+  summary,
 }: {
+  all: boolean;
+  summary?: string;
   id: string;
   baseline: Experiment;
   candidate: string;
   page: number;
 }) {
   const offset = (page - 1) * 50;
-  const query = "?baseline=" + encodeURIComponent(baseline.id);
+  const query = "?live=true&all_examples=" + all + "&baseline=" + encodeURIComponent(baseline.id);
   const r = await getJson<MatchedReport>("/api/experiments/" + id + "/compare" + query + "&offset=" + offset);
-  const link = "?tab=compare&baseline=" + encodeURIComponent(baseline.id) + "&page=";
+  const base = "?tab=compare&baseline=" + encodeURIComponent(baseline.id);
+  const link = base + (all ? "&all=1" : "") + "&page=";
+  const total = all ? r.metrics.candidate.total : r.changed;
   return (
     <>
+      {!r.complete && (
+        <p className="text-warn">
+          Provisional · {r.metrics.candidate.total} matched examples. Statistical tests appear when both runs
+          finish.
+        </p>
+      )}
       <div className="grid gap-3 sm:grid-cols-2">
         {(
           [
-            [baseline.name, r.baseline],
+            [baseline.name + (baseline.config?.version ? " · " + baseline.config.version : ""), r.baseline],
             [candidate, r.candidate],
           ] as const
         ).map(([name, score], index) => (
@@ -402,6 +461,12 @@ async function Matched({
           Ungraded pairs are excluded.
         </p>
       )}
+      <Insights
+        data={r.metrics.candidate}
+        baseline={r.metrics.baseline}
+        url={"/experiments/python/" + id}
+        summary={summary}
+      />
       <details>
         <summary className="cursor-pointer text-signal">Breakdown by evaluator</summary>
         {Object.entries(r.evaluators).map(([name, v]) => (
@@ -410,8 +475,15 @@ async function Matched({
           </p>
         ))}
       </details>
-      <h2 className="font-semibold">Changed examples · {r.changed}</h2>
-      {r.changed > 0 && !r.changes[0]?.baseline.input && !r.changes[0]?.candidate.input && (
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="font-semibold">
+          {all ? "All examples" : "Changed examples"} · {total}
+        </h2>
+        <Link className="text-signal" href={base + (all ? "" : "&all=1")}>
+          {all ? "Show changes only" : "Compare all examples"}
+        </Link>
+      </div>
+      {total > 0 && !r.changes[0]?.baseline.input && !r.changes[0]?.candidate.input && (
         <p className="text-fg-muted">
           Text stays local by default. Use <code>include_content=True</code> to share reviewed examples on
           your next run.
@@ -443,6 +515,7 @@ async function Matched({
                   {i ? "Candidate" : "Baseline"} · {row.verdict}
                 </p>
                 <p className="mt-2 whitespace-pre-wrap break-words">{row.output}</p>
+                <Events row={row} />
                 {x.evaluators.map((e) => (
                   <p key={e} className="mt-1 text-xs">
                     {e} · {row.scores?.[e] == null ? "Ungraded" : row.scores[e] ? "Pass" : "Fail"}
@@ -455,7 +528,7 @@ async function Matched({
       ))}
       <div className="flex gap-4 text-signal">
         {page > 1 && <Link href={link + (page - 1)}>← Previous</Link>}
-        {r.changed > offset + 50 && <Link href={link + (page + 1)}>Next →</Link>}
+        {total > offset + 50 && <Link href={link + (page + 1)}>Next →</Link>}
       </div>
     </>
   );

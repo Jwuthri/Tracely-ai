@@ -1,10 +1,21 @@
+import { DatasetEditor } from "@/app/components/DatasetEditor";
 import Link from "next/link";
 import { getJson } from "@/app/lib/api";
 import { PageHeader } from "@/app/components/PageHeader";
 import { PythonCode } from "@/app/components/ExperimentTools";
 
 type Version = { name: string; version: number; size: number; created_at: string; digest: string };
-type Snapshot = Version & { rows: { input: unknown; expected: unknown }[] };
+type Snapshot = Version & {
+  pending?: number;
+  rows: {
+    input: unknown;
+    expected: unknown;
+    category?: string;
+    split?: string;
+    review?: string;
+    note?: string;
+  }[];
+};
 function url(v: Version, page = 1) {
   return "/datasets?" + new URLSearchParams({ name: v.name, version: String(v.version), page: String(page) });
 }
@@ -37,13 +48,15 @@ export default async function Datasets({
   return (
     <div className="space-y-5 text-sm">
       <PageHeader
-        title="Datasets" docs="/experiments"
+        title="Datasets"
+        docs="/experiments"
         description="Pin the same examples across model, prompt and agent changes."
       >
         <Link className="btn-ghost" href="/experiments">
           Experiments →
         </Link>
       </PageHeader>
+      <DatasetEditor key={selected?.digest || "empty"} />
       <details className="card p-4" open={!selected || undefined}>
         <summary className="cursor-pointer text-signal">Save a dataset from Python</summary>
         <p className="my-3 text-fg-muted">
@@ -75,14 +88,15 @@ print(saved.version)`}
               </Link>
             ))}
           </nav>
-          <section className="card min-w-0 divide-y divide-line">
+          <section className="card min-w-0 divide-y divide-line group/editor">
             <header className="space-y-3 p-4">
               <h2 className="break-words text-lg font-semibold">
                 {selected.name} · v{selected.version}
               </h2>
               <p className="text-xs text-fg-muted">
-                {selected.size} examples · Saved {selected.created_at.slice(0, 10)} ·{" "}
-                {selected.digest.slice(0, 12)}
+                {selected.size} examples{" "}
+                {snapshot.pending ? "· " + snapshot.pending + " pending review " : ""}· Saved{" "}
+                {selected.created_at.slice(0, 10)} · {selected.digest.slice(0, 12)}
               </p>
               <div className="flex flex-wrap gap-2">
                 {versions
@@ -97,14 +111,28 @@ print(saved.version)`}
                     </Link>
                   ))}
               </div>
-              <PythonCode
-                code={`import tracely_sdk as tr\ndata = tr.dataset(${JSON.stringify(
-                  selected.name
-                )}, version=${selected.version})`}
+              <DatasetEditor
+                key={selected.name + selected.version}
+                source={selected.name}
+                version={selected.version}
+                latest={names.find((v) => v.name === selected.name)!.version}
               />
+              <div className="group-has-[form]/editor:hidden">
+                <PythonCode
+                  code={`import tracely_sdk as tr\ndata = tr.dataset(${JSON.stringify(
+                    selected.name
+                  )}, version=${selected.version})
+# Use data.ready() to exclude pending and rejected rows`}
+                />
+              </div>
             </header>
             {snapshot.rows.map((row, i) => (
-              <div key={i} className="grid gap-3 p-4 sm:grid-cols-2">
+              <div key={i} className="grid gap-3 p-4 sm:grid-cols-2 group-has-[form]/editor:hidden">
+                {(row.category || row.split || row.review || row.note) && (
+                  <p className="text-xs text-signal break-words sm:col-span-2">
+                    {[row.category, row.split, row.review, row.note].filter(Boolean).join(" · ")}
+                  </p>
+                )}
                 {[row.input, row.expected].map((value, j) => (
                   <div key={j} className="min-w-0">
                     <p className="mb-1 text-xs text-fg-muted">
@@ -115,7 +143,7 @@ print(saved.version)`}
                 ))}
               </div>
             ))}
-            <footer className="flex gap-4 p-4 text-signal">
+            <footer className="flex gap-4 p-4 text-signal group-has-[form]/editor:hidden">
               {page > 1 && <Link href={url(selected, page - 1)}>← Previous</Link>}
               {page * 20 < selected.size && <Link href={url(selected, page + 1)}>Next →</Link>}
             </footer>

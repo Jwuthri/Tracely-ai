@@ -50,10 +50,12 @@ from opentelemetry.trace import Span, Status, StatusCode
 
 from tracely_sdk.client import AsyncTracely, Tracely
 from tracely_sdk.datasets import Dataset, dataset, from_huggingface, from_traces
+from tracely_sdk.runner import Response, chat_model
 from tracely_sdk.experiments import Experiment, evaluator, experiment
 from tracely_sdk.export import download_export, export_conversations, remember_connection
 
 __all__ = [
+    "Response", "chat_model",
     "Dataset", "dataset", "from_huggingface", "from_traces", "Experiment", "experiment", "evaluator",
     "Tracely", "AsyncTracely",
     "init",

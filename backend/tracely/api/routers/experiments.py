@@ -1,5 +1,8 @@
 """Shared experiment index, SDK discovery and incremental, opt-in local results."""
 
+import csv
+import io
+import json
 import secrets
 import time
 from typing import Annotated, Literal
@@ -9,7 +12,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
-from tracely_sdk.comparison import fingerprint, paired, canonical
+from tracely_sdk.comparison import fingerprint, paired, canonical, insights, matched_metrics
+from tracely_sdk.datasets import dataset, differences, validate_example
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tracely.api.auth import get_principal, get_project_id, require_user
@@ -133,6 +137,13 @@ class Result(BaseModel):
     input: str = Field(default="", max_length=20000)
     output: str = Field(default="", max_length=20000)
     expected: str = Field(default="", max_length=20000)
+    latency_ms: float | None = Field(None, ge=0, allow_inf_nan=False)
+    cost_usd: float | None = Field(None, ge=0, allow_inf_nan=False)
+    attempts: int = Field(1, ge=1, le=100)
+    category: str = Field("", max_length=100)
+    summary: str | None = Field(None, min_length=1, max_length=5000)
+    messages: list[dict] = Field(default_factory=list, max_length=500)
+    tool_calls: list[dict] = Field(default_factory=list, max_length=500)
     scores: dict[ShortName, bool | None] = Field(default_factory=dict, max_length=100)
 
 
@@ -186,8 +197,12 @@ async def append(
     run = await find(db, caller.project_id, rid, True)
     if run.status != "RUNNING" or body.position != run.done:
         raise HTTPException(409, "Expected the next position on a running experiment.")
-    if not run.config["include_content"] and (body.input or body.output or body.expected):
+    if not run.config["include_content"] and (
+        body.input or body.output or body.expected or body.messages or body.tool_calls
+    ):
         raise HTTPException(422, "Content upload is off for this run.")
+    if len(canonical([body.messages, body.tool_calls])) > 100000:
+        raise HTTPException(413, "Conversation and tool data exceed 100 KB.")
     if run.config.get("grading_digest") and (
         not body.scores or set(body.scores) != set(run.config["evaluators"])
     ):
@@ -197,7 +212,15 @@ async def append(
         expected = "FAIL" if False in scores else "INCOMPLETE" if None in scores else "PASS"
         if expected != body.verdict:
             raise HTTPException(422, "Verdict disagrees with evaluator scores.")
-    db.add(PythonResult(run_id=rid, position=body.position, result=body.model_dump()))
+    if body.summary is not None:
+        if run.done + 1 != run.total:
+            raise HTTPException(422, "Provide a summary with the final example.")
+        run.config = {**run.config, "summary": body.summary}
+    db.add(
+        PythonResult(
+            run_id=rid, position=body.position, result=body.model_dump(exclude={"summary"})
+        )
+    )
     run.done += 1
     run.failed += int(body.verdict == "FAIL")
     run.passed += int(body.verdict == "PASS")
@@ -218,11 +241,32 @@ async def stop(rid: str, caller: Principal = Depends(require_user), db: AsyncSes
     return result
 
 
+async def grades(db, rid, count):
+    r = PythonResult
+    result = await db.execute(
+        select(
+            r.result["verdict"].as_string(),
+            r.result["scores"],
+            r.result["category"].as_string(),
+            r.result["cost_usd"].as_float(),
+            r.result["latency_ms"].as_float(),
+            r.result["attempts"].as_integer(),
+        )
+        .where(r.run_id == rid, r.position < count)
+        .order_by(r.position)
+    )
+    return [
+        dict(verdict=v, scores=s, category=c, cost_usd=price, latency_ms=ms, attempts=n or 1)
+        for v, s, c, price, ms, n in result
+    ]
+
+
 @router.get("/experiments/{rid}")
 async def detail(
     rid: str,
     offset: int = 0,
     failures: bool = False,
+    metrics: bool = False,
     limit: int = 100,
     project: str = Depends(get_project_id),
     db: AsyncSession = DB,
@@ -239,7 +283,10 @@ async def detail(
         .offset(max(offset, 0))
         .limit(max(1, min(limit, 200)))
     )
-    return {**snapshot(run), "results": list(rows)}
+    data = {**snapshot(run), "results": list(rows)}
+    if metrics:
+        data["metrics"] = insights(await grades(db, rid, run.done))
+    return data
 
 
 @router.get("/experiments")
@@ -303,7 +350,49 @@ async def index(project: str = Depends(get_project_id), db: AsyncSession = DB):
     return sorted(rows, key=lambda r: r["created_at"].timestamp(), reverse=True)
 
 
+class ImportFile(BaseModel):
+    format: Literal["csv", "jsonl"]
+    content: str = Field(max_length=10000000)
+    input_key: str = "input"
+    expected_key: str = "expected"
+
+
+@router.post("/datasets/preview")
+def preview_import(body: ImportFile, caller: Principal = Depends(require_user)):
+    source = io.StringIO(body.content.lstrip("\ufeff"), newline="")
+    try:
+        records = (
+            csv.DictReader(source, strict=True)
+            if body.format == "csv"
+            else (json.loads(line) for line in source if line.strip())
+        )
+        return dataset(
+            "preview", records, input_key=body.input_key, expected_key=body.expected_key
+        ).rows
+    except (ValueError, TypeError, csv.Error) as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.get("/datasets/diff")
+async def compare_versions(
+    name: str,
+    before: int,
+    after: int,
+    offset: int = 0,
+    caller: Principal = Depends(require_user),
+    db: AsyncSession = DB,
+):
+    a = await db.get(D, (caller.project_id, name, before))
+    b = await db.get(D, (caller.project_id, name, after))
+    if not a or not b:
+        raise HTTPException(404, "Dataset version not found.")
+    changes = differences(a.rows, b.rows)
+    start = max(0, offset)
+    return {"total": len(changes), "changes": changes[start : start + 20]}
+
+
 class Snapshot(BaseModel):
+    base_version: int | None = Field(None, ge=0)
     name: ShortName
     rows: list[dict] = Field(min_length=1, max_length=100000)
 
@@ -316,12 +405,13 @@ metadata_columns = (D.name, D.version, D.digest, D.size, D.created_at)
 async def save_dataset(
     body: Snapshot, caller: Principal = Depends(require_user), db: AsyncSession = DB
 ):
-    if (
-        not body.name.strip()
-        or body.name.strip() != body.name
-        or any(set(r) != {"input", "expected"} for r in body.rows)
-    ):
+    if not body.name.strip() or body.name.strip() != body.name:
         raise HTTPException(422, "Include a dataset name and rows with input and expected.")
+    try:
+        for row in body.rows:
+            validate_example(row)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
     if len(canonical(body.rows)) > 10_000_000:
         raise HTTPException(413, "Split this snapshot into datasets under 10 MB.")
     digest = fingerprint(body.rows)
@@ -335,6 +425,8 @@ async def save_dataset(
     ).first()
     if latest and latest.digest == digest:
         return dict(version=latest.version, digest=digest)
+    if body.base_version is not None and body.base_version != (latest.version if latest else 0):
+        raise HTTPException(409, "A newer version exists. Reload it or save under a new name.")
     version = latest.version + 1 if latest else 1
     db.add(
         D(
@@ -397,6 +489,7 @@ async def dataset_snapshot(
         digest=row.digest,
         size=row.size,
         rows=row.rows[start : start + max(1, limit)],
+        pending=sum(r.get("review") == "pending" for r in row.rows),
     )
 
 
@@ -405,12 +498,14 @@ async def compare_runs(
     rid: str,
     baseline: str,
     offset: int = 0,
+    live: bool = False,
+    all_examples: bool = False,
     caller: Principal = Depends(require_user),
     db: AsyncSession = DB,
 ):
     a = await find(db, caller.project_id, baseline)
     b = await find(db, caller.project_id, rid)
-    if a.status != "DONE" or b.status != "DONE":
+    if not live and (a.status != "DONE" or b.status != "DONE"):
         raise HTTPException(409, "Both runs must be complete.")
     if a.total != b.total or any(
         not a.config.get(k) or a.config[k] != b.config.get(k)
@@ -419,15 +514,20 @@ async def compare_runs(
         raise HTTPException(422, "Use identical ordered examples and evaluator versions.")
     r = PythonResult
 
-    async def grades(run):
-        result = await db.execute(
-            select(r.result["verdict"].as_string(), r.result["scores"])
-            .where(r.run_id == run.id)
-            .order_by(r.position)
-        )
-        return [dict(verdict=v, scores=s) for v, s in result]
-
-    report = paired(await grades(a), await grades(b), offset=max(0, offset), limit=50)
+    count = min(a.done, b.done)
+    left, right = await grades(db, a.id, count), await grades(db, b.id, count)
+    report = paired(left, right, offset=max(0, offset), limit=50)
+    report["metrics"] = matched_metrics(left, right)
+    report["complete"] = a.status == b.status == "DONE"
+    if not report["complete"]:
+        report["p_value"] = None
+        for k in ("baseline", "candidate"):
+            report[k]["interval"] = None
+    if all_examples:
+        report["changes"] = [
+            dict(position=i, change="paired", evaluators=list(left[i]["scores"]))
+            for i in range(max(0, offset), min(count, max(0, offset) + 50))
+        ]
     changes = report["changes"]
     if changes:
         for key, run in (("baseline", a), ("candidate", b)):

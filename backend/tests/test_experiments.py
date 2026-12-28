@@ -181,3 +181,67 @@ async def test_sdk_end_to_end_and_operation_parity(client, make_workspace, table
                 sdk.compare(run.id, right.id, kind="python")
 
     await asyncio.to_thread(run)
+
+
+async def test_editor_snapshots_and_live_metrics(client, make_workspace, tables):
+    _, user, _ = await make_workspace("support", "tkp", "s@example.org")
+    _, other, _ = await make_workspace("other", "tko", "o@example.org")
+    headers = bearer(tokens.issue_session(user.id))
+    outside = bearer(tokens.issue_session(other.id))
+
+    async def post(path, **body):
+        return await client.post("/api/" + path, json=body, headers=headers)
+
+    preview = await post(
+        "datasets/preview",
+        format="csv",
+        content='input,expected,category\n"say, hello",hello,chat\nbye,bye,chat',
+    )
+    rows = preview.json()
+    assert rows[0]["input"] == "say, hello"
+    first = (await post("datasets", name="Test", rows=rows, base_version=0)).json()
+    rows[0].update(note="Check", review="pending", split="validation")
+    assert (await post("datasets", name="Test", rows=rows, base_version=1)).json()["version"] == 2
+    rows[0]["review"] = "approved"
+    assert (await post("datasets", name="Test", rows=rows, base_version=1)).status_code == 409
+    diff = "/api/datasets/diff?name=Test&before=1&after=2"
+    assert (await client.get(diff, headers=headers)).json()["changes"][0]["kind"] == "edited"
+    assert (await client.get(diff, headers=outside)).status_code == 404
+    plan = dict(
+        name="paired",
+        dataset="Test",
+        dataset_version=1,
+        total=2,
+        evaluators=["exact"],
+        dataset_digest=first["digest"],
+        grading_digest="0" * 64,
+    )
+    a, b = [(await post("experiments", **plan)).json()["id"] for _ in range(2)]
+    pa, pb = [f"experiments/{rid}/results" for rid in (a, b)]
+    sample = dict(
+        title="Test",
+        position=0,
+        latency_ms=14.0,
+        cost_usd=0.01,
+        category="chat",
+        scores={"exact": True},
+        verdict="PASS",
+    )
+    assert (await post(pa, **sample, messages=[{"content": "private"}])).status_code == 422
+    assert (await post(pa, **sample, tool_calls=[{"args": "secret"}])).status_code == 422
+    assert (await post(pa, **sample)).status_code == 200
+    assert (
+        await post(pb, **dict(sample, scores={"exact": False}, verdict="FAIL"))
+    ).status_code == 200
+    url = f"/api/experiments/{b}/compare?baseline={a}"
+    assert (await client.get(url, headers=headers)).status_code == 409
+    live = (await client.get(url + "&live=true", headers=headers)).json()
+    assert live["regressed"] == 1 and live["p_value"] is None and not live["complete"]
+    assert live["metrics"]["candidate"]["clusters"][0]["examples"] == [1]
+    for path in (pa, pb):
+        assert (await post(path, **dict(sample, position=1, summary="Reviewed"))).status_code == 200
+    done = (await client.get(url + "&all_examples=true", headers=headers)).json()
+    assert done["complete"] and len(done["changes"]) == 2 and done["changed"] == 1
+    detail = (await client.get(f"/api/experiments/{b}?metrics=true", headers=headers)).json()
+    assert detail["metrics"]["cost_usd"] == 0.02 and detail["config"]["summary"] == "Reviewed"
+    assert (await client.get(url + "&live=true", headers=outside)).status_code == 404
