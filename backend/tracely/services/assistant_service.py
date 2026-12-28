@@ -40,7 +40,7 @@ from tracely.infrastructure.blob import s3
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.llm import provider
-from tracely.services import assistant_tools
+from tracely.services import assistant_tools, reliability_copilot
 from tracely.services.introspection_service import record_async
 
 log = structlog.get_logger(__name__)
@@ -265,6 +265,8 @@ ALWAYS_TOOLS = ["search_traces"]
 
 def always_tools(path: str) -> list[str]:
     """On the alert editor, drawing is the point — the picker must not be able to drop it."""
+    if path == reliability_copilot.PATH:
+        return ["study_history", "inspect_failure"]
     return ALWAYS_TOOLS + (["draft_alert"] if path.startswith("/settings/alerts/") else [])
 
 
@@ -402,6 +404,15 @@ async def answer_stream(
         await run_in_threadpool(_save_messages, project_id, user_id, chat_id, used, existing_title)
     proposed: list[dict] = []
     refused = ""
+    copilot = path == reliability_copilot.PATH
+    if copilot:
+        agent = str((context or {}).get("agent") or "")
+        context = await reliability_copilot.evidence(headers or {}, agent)
+        if context is None:
+            yield {"type": "error", "detail": "Cannot verify the selected agent. Refresh the report."}
+            return
+        failures = context["recent_failures_across_environments"]
+        yield {"type": "evidence", "failures": failures}
     with key_scope as on_our_credit:
         enabled = provider.llm_enabled()
         if enabled and on_our_credit:
@@ -414,12 +425,16 @@ async def answer_stream(
                 previous.pop("pending", None)  # stored without it below, as it already is
             images = await run_in_threadpool(_image_blocks, project_id, attachments)
             prompt = [{"type": "text", "text": text}, *images] if images else text
+            tools = (
+                reliability_copilot.tools(headers or {}, agent, failures or [])
+                if copilot else assistant_tools.build_tools(
+                    headers or {}, path=path, confirmed=confirmed, proposed=proposed,
+                    spoken=spoken)
+            )
             stream = provider.stream_agent(
                 prompt,
-                tools=assistant_tools.build_tools(
-                    headers or {}, path=path, confirmed=confirmed, proposed=proposed,
-                    spoken=spoken),
-                system_prompt=SYSTEM,
+                tools=tools,
+                system_prompt=reliability_copilot.SYSTEM if copilot else SYSTEM,
                 model=model,
                 temperature=0.3,
                 reasoning_effort=settings.assistant_reasoning_effort,

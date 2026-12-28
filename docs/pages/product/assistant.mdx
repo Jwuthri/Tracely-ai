@@ -27,6 +27,14 @@ It shows what it's reading as it works, and **Stop** cancels. You can attach ima
   **It acts as you.** The assistant can only see and change what your account can. It asks before it starts anything that spends money on an audit. It uses your workspace's [OpenRouter key](/product/settings#openrouter-key) if there is one, and otherwise runs on Tracely's.
 </Callout>
 
+## Reliability Copilot
+
+Open **Agent reliability → Overview → Reliability Copilot**. In the [interactive demo](https://tracely-ai.com/reliability?demo=1&agent=refund-desk), choose **What changed?** to compare the two latest five-day Petri windows. Select **Suggest regression tests → Review regression → Simulate approval** to try the approval flow. All demo replies are scripted and stay in the browser.
+
+In your workspace, type a question or select a starter, edit it and press **Ask AI**. Each turn refreshes the selected agent's report, including its release checks, production grades, incident timeline and Petri trial counts. Your assistant model can inspect failure scores and span summaries, and compare recent study results when you have access. Review the cited evidence before acting. Changing trial mixes can affect rates, and a trend alone cannot establish a cause.
+
+The assistant uses the existing chat budget and history. Its tools here are read-only. The panel can show up to three failures for the selected agent from the latest 200 workspace traces across environments. These examples may fall outside the production reporting window. Follow a trace link to inspect the original, then choose **Review regression**. Only **Approve and save** creates a permanent case and may run paid judges. Check its status after validation, since a draft does not gate releases.
+
 ## Search
 
 Press **⌘K** to search conversations, clusters, cases and gates, or to jump to any page.
