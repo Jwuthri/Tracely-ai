@@ -12,6 +12,8 @@ export function LlmKeyPanel() {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [verified, setVerified] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
@@ -20,6 +22,40 @@ export function LlmKeyPanel() {
       .then((d) => setStatus(d?.configured ? "set" : "unset"))
       .catch(() => setStatus("unset"));
   }, []);
+
+  async function testKey() {
+    setTesting(true);
+    setVerified(false);
+    setErr(null);
+    try {
+      const response = await fetch("/api/project/llm-key/test", { method: "POST" });
+      const result = await response.json();
+      if (!response.ok) throw new Error();
+      switch (result.status) {
+        case "valid":
+          setVerified(true);
+          break;
+        case "invalid":
+          setErr("OpenRouter rejected this key. Check that it’s active or replace it.");
+          break;
+        case "limited":
+          setErr("OpenRouter is rate limiting key checks. Try again shortly.");
+          break;
+        case "missing":
+          setStatus("unset");
+          break;
+        case "unreadable":
+          setErr("The saved key could not be decrypted. Contact your workspace administrator.");
+          break;
+        default:
+          setErr("OpenRouter couldn’t verify the key right now. Try again later.");
+      }
+    } catch {
+      setErr("Couldn’t run the key test. Please try again.");
+    } finally {
+      setTesting(false);
+    }
+  }
 
   async function save() {
     if (!value.trim()) return;
@@ -47,6 +83,7 @@ export function LlmKeyPanel() {
   }
 
   async function remove() {
+    setVerified(false);
     setBusy(true);
     setErr(null);
     try {
@@ -88,15 +125,26 @@ export function LlmKeyPanel() {
               A workspace key is configured
             </span>
             <button
-              onClick={() => setEditing(true)}
-              disabled={busy}
+              onClick={testKey}
+              disabled={busy || testing}
+              className="rounded-lg border border-signal/40 bg-signal/10 px-3.5 py-2 text-[13px] font-medium text-signal transition-colors hover:bg-signal/20 disabled:opacity-50"
+            >
+              {testing ? "Testing…" : "Test API key"}
+            </button>
+            <button
+              onClick={() => {
+                setVerified(false);
+                setErr(null);
+                setEditing(true);
+              }}
+              disabled={busy || testing}
               className="rounded-lg border border-line bg-ink-800 px-3.5 py-2 text-[13px] font-medium text-fg transition-colors hover:border-line-bright disabled:cursor-not-allowed disabled:opacity-40"
             >
               Replace
             </button>
             <button
               onClick={remove}
-              disabled={busy}
+              disabled={busy || testing}
               className="rounded-lg border border-fail/40 bg-fail/15 px-3.5 py-2 text-[13px] font-medium text-fail transition-colors hover:bg-fail/25 disabled:cursor-not-allowed disabled:opacity-40"
             >
               {busy ? "Removing…" : "Remove"}
@@ -137,6 +185,9 @@ export function LlmKeyPanel() {
           </div>
         )}
 
+        {verified && (
+          <p role="status" className="text-[13px] text-ok">OpenRouter accepted the saved API key.</p>
+        )}
         {err && (
           <p role="alert" className="text-[12.5px] text-fail">
             {err}

@@ -392,6 +392,21 @@ async def get_llm_key(project_id: str = Depends(get_project_id)) -> OpenRouterKe
     return OpenRouterKeyOut(configured=await run_in_threadpool(work))
 
 
+@router.post("/project/llm-key/test", dependencies=[Depends(require_user)])
+def check_llm_key(project_id: str = Depends(get_project_id)) -> dict[str, str]:
+    """Check the current workspace credential without changing it or using a server key."""
+    with SyncSessionLocal() as s:
+        project = repo.project_get(s, project_id)
+        token = project and project.openrouter_api_key_encrypted
+    if not token:
+        return {"status": "missing"}
+    key = provider.decrypt_secret(token)
+    if not key:
+        return {"status": "unreadable"}
+    code = provider.openrouter_key_status(key)
+    return {"status": {200: "valid", 401: "invalid", 429: "limited"}.get(code, "unavailable")}
+
+
 @router.put("/project/llm-key", response_model=OpenRouterKeyOut, dependencies=[Depends(require_user)])
 async def set_llm_key(
     body: OpenRouterKeyIn, project_id: str = Depends(get_project_id)

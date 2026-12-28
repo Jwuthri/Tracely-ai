@@ -272,6 +272,11 @@ def encrypt_project_key(plain: str) -> str:
 def openrouter_key_rejected(key: str) -> bool:
     """True only when OpenRouter itself answers 401 for `key`. An outage or any other status is
     not evidence against the key, so it never blocks saving one."""
+    return openrouter_key_status(key) == 401
+
+
+def openrouter_key_status(key: str) -> int | None:
+    """Check authentication without invoking a model or returning provider data."""
     import httpx
 
     try:
@@ -282,8 +287,8 @@ def openrouter_key_rejected(key: str) -> bool:
         )
     except (httpx.HTTPError, UnicodeEncodeError) as exc:
         log.warning("openrouter_key_check_failed", error=type(exc).__name__)
-        return False
-    return resp.status_code == 401
+        return None
+    return resp.status_code
 
 
 def _decrypt_project_key(token: str) -> str | None:
