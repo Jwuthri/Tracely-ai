@@ -269,7 +269,8 @@ There is no automatic backup of Tracely's own data. Enable them in your provider
 - **Postgres** → service → *Backups* → toggle daily snapshots; pick a retention window (7-30 days).
 - **ClickHouse** → service → *Backups* → same. ClickHouse snapshots include `events` and `scores`;
   point-in-time recovery isn't available, so daily is the granularity.
-- Redis is **not** backup-critical (it holds the Celery queue; a queue replay = retry, not data loss).
+- Redis is **not** backup-critical: it holds the queue, and every trace body is in S3 before it is
+  queued. If the queue is ever lost, see *After an outage* in 5b.
 - MinIO/S3 → enable versioning on the `tracely-events` bucket; OTLP blobs are immutable, so the
   cost is just one extra version per write.
 
@@ -361,6 +362,23 @@ generous — a page nobody trusts is worse than no page):
 | deep queue, worker still finishing | draining but deep; capacity warning, not an outage |
 | `stalled` or `unknown` ingestion | inspect the worker, Redis and span store |
 | `beat_age_s` > 3h | scheduler dead — monitors stopped (the API's check still runs) |
+
+### After an outage
+
+Nothing to do, normally. While Postgres, Redis or the blob store is down, `/v1/traces` answers
+**503**, which exporters resend for as long as their own retry window allows. A batch that was
+already accepted is retried by the worker, at most 5 minutes apart, for about three days.
+
+If the queue itself was lost (Redis flushed) or an outage lasted longer, find the saved bodies whose
+spans are missing and queue them again:
+
+```bash
+python -m tracely.services.reingest --since 2026-11-08           # count them
+python -m tracely.services.reingest --since 2026-11-08 --apply   # queue them
+```
+
+Bodies already stored, and traces past their workspace's retention, are skipped. A conversation someone deleted since then comes back, because its
+raw body is kept, so keep `--since` close to the outage.
 
 **Sentry** (optional, `SENTRY_DSN`) now initializes in the worker as well as the API — set it on
 both services. Exceptions inside tasks used to vanish into worker logs, which is exactly where

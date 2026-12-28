@@ -5,6 +5,7 @@ nothing is queued unless the blob is durable). The worker reads it back.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import datetime
 
 import boto3
@@ -26,7 +27,11 @@ def _s3():
             region_name=settings.s3_region,
             aws_access_key_id=settings.s3_access_key_id,
             aws_secret_access_key=settings.s3_secret_access_key,
-            config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+            # botocore waits 60 s per connect attempt by default. An unreachable store would hold
+            # every ingest thread long after the exporter had given up on its request.
+            config=Config(
+                signature_version="s3v4", s3={"addressing_style": "path"}, connect_timeout=5
+            ),
         )
     return _client
 
@@ -130,6 +135,16 @@ def project_ids_in_storage() -> set[str]:
                 if name and not (sub == "" and name in ("fixtures", "cases")):
                     found.add(name)
     return found
+
+
+def otlp_blob_keys(project_id: str, since: datetime) -> Iterator[str]:
+    """Keys of one project's raw OTLP bodies written at or after `since`."""
+    for page in _s3().get_paginator("list_objects_v2").paginate(
+        Bucket=settings.s3_bucket, Prefix=f"{settings.s3_event_prefix}{project_id}/otlp/"
+    ):
+        for o in page.get("Contents", []):
+            if o["LastModified"] >= since:
+                yield o["Key"]
 
 
 def delete_otlp_blobs(project_id: str, before: datetime) -> int:

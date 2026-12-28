@@ -182,6 +182,12 @@ async def _unhandled_error_handler(request: Request, exc: Exception) -> JSONResp
         error=str(exc),
         exc_info=exc,
     )
+    if request.url.path == "/v1/traces":
+        # Postgres, Redis or the blob store is down, so the batch was not accepted. OTLP exporters
+        # resend on 503 and, by the spec, throw the batch away on 500.
+        return JSONResponse(
+            status_code=503, content={"detail": "temporarily unavailable"}, headers={"Retry-After": "5"}
+        )
     return JSONResponse(status_code=500, content={"detail": "internal server error"})
 
 

@@ -12,6 +12,7 @@ from tracely.config import settings
 from tracely.infrastructure.db import repositories
 from tracely.infrastructure.queue import eval_debounce
 from tracely.infrastructure.queue.celery_app import celery_app
+from tracely.otel import OtlpDecodeError
 from tracely.services import quota_service
 from tracely.services.evaluation_service import EvaluationService
 from tracely.services.failure_intel_service import FailureIntelService
@@ -46,7 +47,19 @@ def _close_llm_client(**_kw) -> None:
     close_chat_client()
 
 
-@celery_app.task(name="tracely.ingest_otlp_blob", bind=True, max_retries=6, default_retry_delay=5)
+# The exporter was already told this batch is safe, so an outage may delay it but never drop it:
+# 5 s doubling to 5 min, for about three days. Past that, `services/reingest.py` finds it again.
+_INGEST_RETRY_CAP_S = 300
+_INGEST_MAX_RETRIES = 3 * 24 * 3600 // _INGEST_RETRY_CAP_S
+
+
+def _ingest_hopeless(exc: Exception) -> bool:
+    """No retry can help: the body cannot be decoded, or it is gone (a wipe, or its retention)."""
+    code = (getattr(exc, "response", None) or {}).get("Error", {}).get("Code")
+    return isinstance(exc, OtlpDecodeError) or code == "NoSuchKey"
+
+
+@celery_app.task(name="tracely.ingest_otlp_blob", bind=True, max_retries=_INGEST_MAX_RETRIES)
 def ingest_otlp_blob(self, project_id: str, key: str, content_type: str) -> dict:
     try:
         result = IngestionService().process_blob(project_id, key, content_type)
@@ -71,8 +84,11 @@ def ingest_otlp_blob(self, project_id: str, key: str, content_type: str) -> dict
             eval_debounce.bump(project_id, _CONV_KEY.format(thread=thread_id))
     except Exception as exc:  # transient failures -> retry with backoff
         record_worker_error(project_id)
-        log.warning("ingest_failed", key=key, error=str(exc))
-        raise self.retry(exc=exc)
+        log.warning("ingest_failed", key=key, attempt=self.request.retries, error=str(exc))
+        if _ingest_hopeless(exc):
+            raise
+        delay = min(_INGEST_RETRY_CAP_S, 5 * 2 ** min(self.request.retries, 6))
+        raise self.retry(exc=exc, countdown=delay)
 
     # Hosted-cloud quota: count this batch's never-seen traces into the project's month. AFTER
     # (and outside) the try above on purpose — `record_ingested_traces` swallows its own

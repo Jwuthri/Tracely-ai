@@ -27,19 +27,27 @@ delete_expired = _store.delete_expired
 log = structlog.get_logger()
 
 
+def plan_windows() -> dict[str, int]:
+    """`{project: days its plan keeps}`; a workspace its plan never sweeps is absent."""
+    if not settings.billing_enabled:
+        return {}
+    with SyncSessionLocal() as s:
+        plans = project_plans(s)
+    windows = {
+        pid: retention_days_for(plan, settings.free_retention_days, settings.pro_retention_days)
+        for pid, plan in plans
+    }
+    return {pid: days for pid, days in windows.items() if days}
+
+
 def enforce() -> dict:
     """Sweep every workspace past its plan's retention window. Returns `{swept, spans}`."""
     if not settings.billing_enabled:
         return {"swept": 0, "spans": 0, "skipped": "billing_disabled"}
 
-    with SyncSessionLocal() as s:
-        plans = project_plans(s)
-
     by_days: dict[int, list[str]] = defaultdict(list)
-    for project_id, plan in plans:
-        days = retention_days_for(plan, settings.free_retention_days, settings.pro_retention_days)
-        if days:
-            by_days[days].append(project_id)
+    for project_id, days in plan_windows().items():
+        by_days[days].append(project_id)
 
     swept = spans = 0
     for days, project_ids in sorted(by_days.items()):
