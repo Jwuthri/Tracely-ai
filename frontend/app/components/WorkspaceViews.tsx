@@ -1,3 +1,4 @@
+import { ReleaseScience } from "./ReleaseComparison";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { type Cohort, type Report, verdict, tone, percent } from "./reliabilityReport";
@@ -59,6 +60,7 @@ function Release({data,demo}:{data:Report;demo:boolean}) {
         </table>
         <p className="mt-2 text-xs text-fg-muted">Staging includes only the selected release. Rates use graded traces and costs use priced traces.</p>
       </section>
+      <ReleaseScience demo={demo} version={data.ref} agent={data.agent}/>
       <Resources title="Validate a candidate" demo={demo} links={[
         ["Agent digital twin","Model spikes and outages with production timing, cost and tool errors.","/reliability/twins?agent="+encodeURIComponent(data.agent)],
         ["Release Guardian","Check a commit against your release policy.","/gates?guardian=1"],

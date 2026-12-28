@@ -12,11 +12,13 @@ const demoAudit={id:"example",agent:"support",name:"Refund approvals"};
 const field="input mt-1 w-full";
 const thresholds=[
   ["min_coverage","Minimum coverage (%)",100],
+  ["min_holdout_groups","Minimum holdout groups (0 disables)",500],
   ["min_study_score","Minimum Petri study score (0 disables)",100],
   ["min_shadow_pairs","Required shadow pairs (0 disables)",4],
   ["min_cases","Minimum cases",100000],
   ["max_age_hours","Maximum age (h)",168],
 ] as const;
+const optional = (key:string)=>["min_shadow_pairs","min_study_score","min_holdout_groups"].includes(key);
 type Policy=Record<typeof thresholds[number][0],number>;
 
 function example(fixed:boolean, policy:Policy):Result {
@@ -27,6 +29,10 @@ function example(fixed:boolean, policy:Policy):Result {
     {name:"Safety rules",detail:fixed?"2 rules passed on all 40 trials":"2 trials blocked · Duplicate refund and missing approval",passed:fixed},
     {name:"Workflow coverage",detail:tested+" of 25 current workflows measured · "+tested*4+"%",passed:tested*4>=policy.min_coverage},
   ];
+  if(policy.min_holdout_groups){
+    checks[1].detail+=" · 8 holdout groups (minimum "+policy.min_holdout_groups+")";
+    checks[1].passed=checks[1].passed && policy.min_holdout_groups<=8;
+  }
   return {checks,status:checks.every(c=>c.passed)?"READY":"BLOCKED",ref:fixed?"98acaf1":"e2c417a"};
 }
 
@@ -35,7 +41,7 @@ export function ReleaseGuardian({demo}:{demo:boolean}) {
   const [selected,setSelected]=useState("");
   const [ref,setRef]=useState("");
   const [fixed,setFixed]=useState(false);
-  const [limits,setLimits]=useState<Policy>({min_coverage:90,min_study_score:0,min_shadow_pairs:0,min_cases:1,max_age_hours:24});
+  const [limits,setLimits]=useState<Policy>({min_coverage:90,min_holdout_groups:0,min_study_score:0,min_shadow_pairs:0,min_cases:1,max_age_hours:24});
   const [rules,setRules]=useState(JSON.stringify([
     {kind:"prior",tool:"refund",field:"order_id",prior:"approve"},
     {kind:"unique",tool:"refund",field:"order_id"},
@@ -44,7 +50,7 @@ export function ReleaseGuardian({demo}:{demo:boolean}) {
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
   const audit=audits?.find(a=>a.id===selected)??audits?.[0];
-  const validPolicy=thresholds.every(([key,,max])=>Number.isInteger(limits[key]) && limits[key]>=((key==="min_shadow_pairs"||key==="min_study_score")?0:1) && limits[key]<=max);
+  const validPolicy=thresholds.every(([key,,max])=>Number.isInteger(limits[key]) && limits[key]>=((optional(key))?0:1) && limits[key]<=max);
   const report=demo?example(fixed,limits):result;
   useEffect(()=>{
     if(demo) return;
@@ -102,7 +108,7 @@ export function ReleaseGuardian({demo}:{demo:boolean}) {
             </label>
           </>}
           {thresholds.map(([key,label,max])=><label className="block" key={key}>{label}
-            <input className={field} required type="number" title={((key==="min_shadow_pairs"||key==="min_study_score")?"0":"1")+" – "+max} min={(key==="min_shadow_pairs"||key==="min_study_score")?0:1} max={max} step="1" value={(key==="min_shadow_pairs"||key==="min_study_score")?limits[key]:limits[key]||""}
+            <input className={field} required type="number" title={((optional(key))?"0":"1")+" – "+max} min={(optional(key))?0:1} max={max} step="1" value={(optional(key))?limits[key]:limits[key]||""}
               onChange={e=>{clear();setLimits({...limits,[key]:Number(e.target.value)});}}/>
           </label>)}
           {!demo&&<Link className="block text-signal" href="/experiments/shadow">Run shadow checks ↗</Link>}

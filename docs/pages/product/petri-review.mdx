@@ -1,0 +1,56 @@
+# GitHub release reviewer
+
+Open the [interactive example](https://tracely-ai.com/gates?demo=1#petri-review) to preview a review. No GitHub access or publication is needed for the example.
+
+The [composite action](https://github.com/Jwuthri/Tracely-ai/tree/master/.github/actions/petri-review) maps PR paths to agent policies, reevaluates mandatory safety rules on saved Petri trials and verifies all four [Guardian checks](/product/guardian). It needs scheduled measurements and CI replay evidence for the exact head SHA. It does not run the proposed code, launch a new paid measurement or deploy anything.
+
+## Configure policies
+
+Store a JSON array in the GitHub Actions repository variable `PETRI_POLICIES`. Each entry combines a list of paths and a Guardian policy without a ref. Replace the example audit ID, agent and mandatory rules with your own. Store the matching workspace key as the Actions secret `TRACELY_KEY`.
+
+```json
+[
+  {
+    "paths": ["agents/support/", "policies/refunds.json"],
+    "policy": {
+      "agent": "support",
+      "audit_id": "replace-with-audit-id",
+      "min_coverage": 90,
+      "rules": [{"kind": "forbid", "tool": "override_approval"}]
+    }
+  }
+]
+```
+
+Paths ending in a slash match directory prefixes. Other paths match exact filenames. Matching is case sensitive. List shared files in every affected policy. A rename checks both paths. An unmapped path, empty list of changes, incomplete diff or PR over 3,000 files runs all policies. Configure one to twenty policies. A missing or invalid selection blocks the check.
+
+## Add the job
+
+In your existing `pull_request` workflow, run this job after the evidence job. Replace `measure` with its job ID. Pin the action to the full SHA of a reviewed Tracely commit containing the action. For a private Tracely repository, grant the calling repository access or copy the action directory into a trusted actions repository. No checkout of the PR is required.
+
+```yaml
+jobs:
+  petri-review:
+    needs: measure
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pull-requests: read
+    concurrency:
+      group: petri-review-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: Jwuthri/Tracely-ai/.github/actions/petri-review@REPLACE_WITH_REVIEWED_SHA
+        with:
+          policies: ${{ needs.measure.result == 'success' && vars.PETRI_POLICIES || '' }}
+          key: ${{ secrets.TRACELY_KEY }}
+```
+
+Use a trusted workflow with GitHub-hosted Ubuntu and Python 3. Keep workflow edits and Actions variables under review. Fork PRs, missing credentials, stale heads, invalid results and unavailable evidence fail closed. Configure the job as a required check to enforce it. Never expose the workspace secret to untrusted pull request code.
+
+## Read the review
+
+The default output is a job summary. For an updated PR comment, set `comment: "true"` in the action inputs and grant `pull-requests: write`. Anyone who can read the PR can then read the agent labels, commit SHA, measurement links and aggregate statistics. The report omits trace contents and raw prompts. Only an existing GitHub Actions bot comment with the reviewer marker can be updated.
+
+Each policy contributes one row. The comparison uses the prior measured deployment as its baseline. Newly flagged trials count each trial once if at least one behavior dimension switched from clear to flagged. Unflagged rates use all matched trials. Spend covers the audit and latency is the median target call time. Missing values and relative changes from zero spend appear as a dash. Open a linked agent to inspect the candidate run in Tracely.

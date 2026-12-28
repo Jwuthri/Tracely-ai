@@ -29,6 +29,7 @@ export default {
   "memory-lab": "Memory integrations",
   recordings: "Flight recorder",
   guardian: "Release Guardian",
+  "petri-review": "GitHub release reviewer",
   "agent-team": "Executable agent teams",
   "memory-tests": "Memory tests",
   incidents: "Incident investigator",

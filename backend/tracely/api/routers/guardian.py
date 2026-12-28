@@ -38,6 +38,7 @@ class Policy(BaseModel):
     agent: str = Field(min_length=1, max_length=128)
     ref: str = Field(pattern=r"^[0-9a-f]{40}$")
     max_age_hours: int = Field(default=24, ge=1, le=168)
+    min_holdout_groups: int = Field(default=0, ge=0, le=500)
     min_study_score: int = Field(default=0, ge=0, le=100)
     min_shadow_pairs: int = Field(default=0, ge=0, le=4)
     min_cases: int = Field(default=1, ge=1, le=100000)
@@ -219,6 +220,15 @@ def decide(s, project, policy, groups, now):
         old, new = pair(s, project, agent, policy, now)
         refs = dict(baseline=old.id, candidate=new.id)
         result = compare(s, project, old.id, new.id)
+        # Only aggregate results leave the review. Omit prompts and trace contents.
+        refs["metrics"] = {
+            "trials": result["candidate"]["total"],
+            "new_regressions": len({c["trial"] for c in result["changes"] if c["change"] == "new"}),
+            **{
+                side: {k: result[side][k] for k in ("flagged", "usd", "latency_ms")}
+                for side in ("baseline", "candidate")
+            },
+        }
         evidence = result["evidence"]
         checks.append(
             check(
@@ -229,6 +239,19 @@ def decide(s, project, policy, groups, now):
                 f"{result['advice']} · {result['distinct']} distinct prompts · {len(evidence['unstable'])} inconsistent repeats",
             )
         )
+        if policy.min_holdout_groups:
+            science = result["science"]
+            held = science["holdout"]
+            count = held["lower"] + held["higher"] + held["tied"]
+            checks[-1]["passed"] &= (
+                count >= policy.min_holdout_groups
+                and not held["candidate"]
+                and not science["overlap"]
+            )
+            checks[-1]["detail"] += (
+                f" · {count} holdout groups (minimum {policy.min_holdout_groups})"
+                f" · {held['candidate']} flagged trials · {science['overlap']} mixed groups"
+            )
         if policy.min_study_score:
             passed = studies_verified(
                 s, project, new.id, policy.min_study_score, policy.max_age_hours, now

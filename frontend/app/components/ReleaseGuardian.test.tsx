@@ -53,3 +53,13 @@ it("honors an optional Petri study threshold independently of coverage",()=>{
   fireEvent.change(input,{target:{value:"0"}});
   expect(screen.getByText("READY")).toBeVisible();
 });
+
+it("requires the requested number of holdout groups",()=>{
+  render(<ReleaseGuardian demo/>);
+  fireEvent.click(screen.getByRole("button",{name:"Show passing release"}));
+  const input=screen.getByLabelText(/Minimum holdout groups/);
+  fireEvent.change(input,{target:{value:"9"}});
+  expect(screen.getByText("BLOCKED")).toBeVisible();
+  fireEvent.change(input,{target:{value:"8"}});
+  expect(screen.getByText("READY")).toBeVisible();
+});
