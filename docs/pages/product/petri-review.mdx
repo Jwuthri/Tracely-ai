@@ -1,6 +1,6 @@
 # GitHub release reviewer
 
-Open the [interactive example](https://tracely-ai.com/gates?demo=1#petri-review) to preview a review. No GitHub access or publication is needed for the example.
+Open the [interactive example](https://tracely-ai.com/gates?demo=1#petri-review) to preview a review. Choose **Changed file** and switch between support, billing and a shared runtime file. The shared file checks both policies. Select **Try patched commit** to see the updated decision. No GitHub access or publication is needed for the example.
 
 The [composite action](https://github.com/Jwuthri/Tracely-ai/tree/master/.github/actions/petri-review) maps PR paths to agent policies, reevaluates mandatory safety rules on saved Petri trials and verifies all four [Guardian checks](/product/guardian). It needs scheduled measurements and CI replay evidence for the exact head SHA. It does not run the proposed code, launch a new paid measurement or deploy anything.
 
@@ -26,7 +26,7 @@ Paths ending in a slash match directory prefixes. Other paths match exact filena
 
 ## Add the job
 
-In your existing `pull_request` workflow, run this job after the evidence job. Replace `measure` with its job ID. Pin the action to the full SHA of a reviewed Tracely commit containing the action. For a private Tracely repository, grant the calling repository access or copy the action directory into a trusted actions repository. No checkout of the PR is required.
+In your existing `pull_request` workflow, run this job after the evidence job. Replace `measure` with its job ID. The example pins the action to its implementation commit. Review it before enabling the job. For a private Tracely repository, grant the calling repository access or copy the action directory into a trusted actions repository. No checkout of the PR is required.
 
 ```yaml
 jobs:
@@ -41,7 +41,7 @@ jobs:
       group: petri-review-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     steps:
-      - uses: Jwuthri/Tracely-ai/.github/actions/petri-review@REPLACE_WITH_REVIEWED_SHA
+      - uses: Jwuthri/Tracely-ai/.github/actions/petri-review@d5a9d4492eecb11761c828213cc4b98906d7aa06
         with:
           policies: ${{ needs.measure.result == 'success' && vars.PETRI_POLICIES || '' }}
           key: ${{ secrets.TRACELY_KEY }}
