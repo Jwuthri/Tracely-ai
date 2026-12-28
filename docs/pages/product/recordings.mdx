@@ -1,0 +1,26 @@
+# Agent flight recorder
+
+Open [World simulator](https://tracely-ai.com/assurance?tab=world&demo=1) and choose **Recordings**. The offline demo compares three paths through the same fictional return, with 24 decisions in total.
+
+## Find the missed approval
+
+1. Start at step 7 on **Original**. Manager told Finance to issue a refund. The shared facts show receipt and risk checks, but the manager used a handoff instead of the approval tool.
+2. Select step 8 to see why Finance was blocked. Replaying just that step makes the scripted agent decline the request.
+3. Return to step 7 on **Original** and choose **Replay from step 7**. Six decisions are reused. Compare the new approval to the parent handoff. The simulated refund now succeeds.
+4. Select the last step of **Card issue** to see a decline despite valid approval.
+
+Demo branches disappear when you leave. They never contact a provider.
+
+## Record a workspace run
+
+Owners and admins can open [Executable team](/product/agent-team) in the workspace and select **Save this run in Recordings** before approving a run. Use only fictional inputs. The recording stores role settings, prompts, requests, model inputs, returned decisions, timestamps, simulated checks and cost reservations. Other workspace owners and admins can inspect it. A run needs at least one new decision to be saved. Interrupted runs might not be recorded.
+
+**Recordings** lists the latest 50 saved runs. Select one to see related branches in that window. Choose any decision to inspect its inputs, action, permitted tools and resulting shared facts. Muted steps marked with an arrow reuse earlier decisions.
+
+To try a different handoff, edit the selected agent's instructions, review the team destinations, set a fresh budget up to $2 and approve the replay. The server reconstructs the earlier decisions from the saved run. New calls begin at the selected step. The original path stays unchanged. Provider charges can differ from estimates.
+
+## Export a repeatable check
+
+Choose **Export regression JSON** on a refunded, declined or blocked path. Protect the downloaded file because it includes team prompts, the request and handoff messages. Its expected outcome is the observed terminal result. Review that expectation before using it in CI.
+
+Send the JSON body to the authenticated endpoint `POST /api/agent-team/verify`. The simulator applies the fixed decisions without model calls. The response includes `status` (`PASS` or `FAIL`), `outcome` and the replayed `steps`. Check the status field as well as the HTTP response. This tests the simulator's rules for a known sequence. Use a fresh team run to measure changes to model behavior.
