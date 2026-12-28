@@ -330,3 +330,33 @@ def test_saving_a_dead_key_is_a_400_and_stores_nothing(monkeypatch):
     with pytest.raises(HTTPException) as exc:
         asyncio.run(admin.set_llm_key(admin.OpenRouterKeyIn(api_key="sk-or-dead"), project_id="p"))
     assert exc.value.status_code == 400
+
+
+@pytest.mark.parametrize(
+    "code, status",
+    [(200, "valid"), (401, "invalid"), (429, "limited"), (503, "unavailable"), (None, "unavailable")],
+)
+def test_saved_key_check(monkeypatch, code, status):
+    from contextlib import nullcontext
+
+    import httpx
+
+    from tracely.api.routers import admin
+
+    monkeypatch.setattr(admin, "SyncSessionLocal", nullcontext)
+    project = types.SimpleNamespace(openrouter_api_key_encrypted="encrypted")
+    monkeypatch.setattr(repo_module, "project_get", lambda db, pid: project if pid == "mine" else None)
+    monkeypatch.setattr(provider, "decrypt_secret", lambda token: "workspace-only")
+
+    def get(url, headers, timeout):
+        assert url.endswith("/key")
+        assert headers == {"Authorization": "Bearer workspace-only"}
+        if code is None:
+            raise httpx.ConnectError("offline")
+        return httpx.Response(code, json={"private": "provider response"})
+
+    monkeypatch.setattr(httpx, "get", get)
+    assert admin.check_llm_key("mine") == {"status": status}
+    assert admin.check_llm_key("other") == {"status": "missing"}
+    monkeypatch.setattr(provider, "decrypt_secret", lambda token: None)
+    assert admin.check_llm_key("mine") == {"status": "unreadable"}
