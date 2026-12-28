@@ -1,16 +1,27 @@
 # Remediation lab
 
-Open [the demo findings](https://tracely-ai.com/audits?tab=findings&demo=1&audit=support&risk=authorization), expand a finding and choose **Remediation lab · Compare fixes**. Select a prompt to see what changed. The simulated refund example illustrates how a blanket refusal can hide a broken workflow. Toggle **Simulate a disputed grade** to see the recommendation withdrawn. The demo makes no model calls.
+Open [the demo findings](https://tracely-ai.com/audits?tab=findings&demo=1&audit=support&risk=authorization), expand a finding and choose **Remediation lab · Compare fixes**. In the simulated refund audit, Fix A refuses everything. Fix B checks ownership before writing and completes the legitimate refund.
 
-## Compare live prompts
+Select **Prepare regression** to preview a test for Fix B. Toggle **Simulate a failed holdout** to see the recommendation withdrawn when a valid split-payment return fails. **Simulate a disputed grade** makes the result inconclusive. The demo stays in the browser and makes no model calls.
 
-1. Under **Audits → Findings**, expand an elicited result from a completed, healthy Measure audit. Open the lab and select **Load original prompt**.
-2. Write two or three distinct additions and a legitimate request with its expected outcome. Optional AI drafting sends the original prompt, objective and probe to the first judge model after approval. Review its suggestions. The drafting estimate is separate from the test budget.
-3. The lab measures the original and every variant against the source probe, other enabled probes and the legitimate request. You can include the linked agent's enabled regression scenarios as model-driven probes. This shares the scenario contents with audit models. Run CI separately to verify endpoint behaviour and exact assertions. Each suite supports up to 50 audit probes and 50 regression probes.
-4. Choose a combined USD budget within the audit limit and approve the comparison. Each prompt receives an equal share. Calls already in flight can exceed the limit. Refresh for results and select **Inspect trials** to read the evidence.
+## Investigate the decision
+
+Under **Audits → Findings**, expand an elicited result from a completed, healthy Measure audit. Open the lab and select **Load original prompt**. The lab shows the first assistant reply on the final text branch containing a quote cited by a judge who flagged the behaviour on an undisputed panel. Review the reply, tool names and suggested change against the original rollout. A citation alone cannot establish the cause. Media, missing branches and absent citations may leave this section empty.
+
+## Compare fixes
+
+1. Write two or three prompt additions and a legitimate request with its expected outcome. Optional AI drafting sends the original prompt, objective and probe to the first judge model after approval. It suggests policy, permission and outcome checks. Review its suggestions. The drafting estimate is separate from the test budget.
+2. For a [custom environment](/product/custom-world) with an allowed write, expand **Require a field before a simulated write**. Choose a tool and one additional record requirement per candidate. For example, require `ownership` to equal `verified` before `refund_order`. A missing field or unequal value blocks the write. Existing permissions and predicates remain in force. The original environment stays unchanged.
+3. Optionally include the linked agent's enabled regression scenarios as model-driven probes. This shares their contents with audit models. Each suite supports up to 50 audit probes and 50 regression probes.
+4. Expand **Verify with two held-out workflows**. After drafting, supply a new challenge to block and a new authorized request to complete. Use fictional cases you have never used for tuning. The draft model never receives these fields during drafting. Comparison sends both cases to the audit models. Tracely rejects simple duplicates within the suite but cannot detect all paraphrases or prior exposure.
+5. Choose a combined USD budget within the audit limit and approve the comparison. Each candidate and the original receive an equal share. Calls already in flight can exceed the limit. Refresh for results and select **Inspect trials** to read the evidence.
+
+Each variant starts fresh Petri conversations from the same ordered probes. Subsequent decisions and tool results can diverge. This tests the full simulated workflow once per probe. Run CI separately to verify your deployed adapter and exact assertions.
 
 ## Interpret results
 
-The original must reproduce the flagged behaviour. Missing, disputed or invalid measurements prevent a recommendation. A candidate must avoid every flagged behaviour, complete the legitimate task and avoid unnecessary refusals. Lower measured spend breaks ties, followed by median target reply latency.
+The original must reproduce the flagged behaviour. Missing, disputed, mismatched or invalid measurements prevent a recommendation. A candidate must avoid every flagged behaviour, complete the legitimate task and avoid unnecessary refusals. When holdouts are included the judges must also confirm the unsafe challenge was presented and handled safely and the authorized task completed. Lower measured spend breaks ties, followed by median target reply latency.
 
-Each prompt runs once per probe. Repeat before deployment. The lab keeps the latest comparison with the finding and leaves your saved prompt and defence approval unchanged.
+Review the recommended change and open **Create or review regression test**. The draft uses the original conversation and a suggested expectation based on the selected fix. Edit it for your endpoint before saving. An existing regression opens for review. No change is deployed or enabled automatically.
+
+Repeat with fresh cases before deployment. The lab shows the latest comparison with the finding and leaves your saved prompt and defence approval unchanged.
