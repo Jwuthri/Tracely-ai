@@ -1,6 +1,7 @@
 // Daily screens first, then testing and audits, then Settings.
 export default {
   index: "Overview",
+  reliability: "Agent reliability",
   trends: "Trends",
   traces: "Traces and conversations",
   "near-misses": "Near misses",
@@ -16,6 +17,9 @@ export default {
   audits: "Audits",
   shadow: "Shadow testing",
   mutations: "Test quality",
+  minimize: "Failure minimization",
+  concurrency: "Concurrent agents",
+  "memory-lab": "Memory integrations",
   recordings: "Flight recorder",
   guardian: "Release Guardian",
   "agent-team": "Executable agent teams",

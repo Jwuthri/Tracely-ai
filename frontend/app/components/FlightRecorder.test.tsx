@@ -28,13 +28,14 @@ it("shows 24 decisions, diagnoses a handoff and replays the last two steps offli
 
 it("requires fresh approval, branches from a server recording and reloads the result",async()=>{
   const step = {role:"Support",choice:{tool:"decline",amount:50,message:"Too late",target:null},facts:[],inputs:[],model:"demo/desk",elapsed_ms:15,at:"2026-04-10T10:00:00Z"};
-  const base = {id:"original",created:step.at,steps:[step],team:{Support:{model:step.model,prompt:"Review",enabled:true}},request:"Refund",amount:50,status:"Declined",reserved:0.01,budget:0.25,parent:null};
-  const branch = {...base,id:"saved",parent:"original",fork:0};
+  const base = {id:"original",created:step.at,steps:[step],team:{Support:{model:step.model,prompt:"Review",enabled:true}},request:"Refund",amount:50,status:"Blocked",reserved:0.01,budget:0.25,parent:null};
+  const branch = {...base,id:"saved",parent:"original",fork:0,status:"Declined"};
   const fetch = vi.fn().mockResolvedValueOnce(Response.json([base]))
     .mockResolvedValueOnce(new Response('{"recording":"saved","status":"Declined","reserved":0.01}\n'))
     .mockResolvedValueOnce(Response.json([branch,base]));
   vi.stubGlobal("fetch",fetch);
   render(<FlightRecorder demo={false}/>);
+  expect(await screen.findByRole("link",{name:"Minimize this failure"})).toHaveAttribute("href","/assurance/minimize?recording=original");
   const replay = await screen.findByText("Replay from step 1");
   expect(replay).toBeDisabled();
   fireEvent.click(screen.getByLabelText(/I approve/));
@@ -43,6 +44,7 @@ it("requires fresh approval, branches from a server recording and reloads the re
   fireEvent.click(screen.getByLabelText(/I approve/));
   fireEvent.click(replay);
   expect(await screen.findByText(/Forked from original/)).toBeVisible();
+  expect(screen.queryByText("Minimize this failure")).toBeNull();
   const body = JSON.parse(fetch.mock.calls[1][1].body);
   expect(body).toMatchObject({record:true,parent:"original",fork:0,approve:true,budget:0.25,team:{Support:{prompt:"Check return window"}}});
   expect(body).not.toHaveProperty("prefix");

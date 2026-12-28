@@ -24,3 +24,5 @@ To try a different handoff, edit the selected agent's instructions, review the t
 Choose **Export regression JSON** on a refunded, declined or blocked path. Protect the downloaded file because it includes team prompts, the request and handoff messages. Its expected outcome is the observed terminal result. Review that expectation before using it in CI.
 
 Send the JSON body to the authenticated endpoint `POST /api/agent-team/verify`. The simulator applies the fixed decisions without model calls. The response includes `status` (`PASS` or `FAIL`), `outcome` and the replayed `steps`. Check the status field as well as the HTTP response. This tests the simulator's rules for a known sequence. Use a fresh team run to measure changes to model behavior.
+
+On a blocked workspace path, **Minimize this failure** opens the [failure minimizer](/product/minimize) with the saved recording selected. Only its identifier goes into the link. The minimizer checks whether a shorter sequence can reproduce the same block.

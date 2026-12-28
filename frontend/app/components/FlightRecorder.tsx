@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { consume, type Role, type Step, type Team } from "./ExecutableTeam";
 
@@ -188,6 +189,8 @@ export function FlightRecorder({demo}:{demo:boolean}) {
       {!demo && <select className="input max-w-full" aria-label="Recording" disabled={busy} value={run.id} onChange={e=>{setId(e.target.value);select(0);setStatus("");setError("");}}>
         {runs.map(r=><option key={r.id} value={r.id}>{new Date(r.created).toLocaleString()} · {label(r)} · {r.status}</option>)}
       </select>}
+      {!demo && run.status==="Blocked" &&
+        <Link className="btn-ghost" prefetch={false} href={"/assurance/minimize?recording="+encodeURIComponent(run.id)}>Minimize this failure</Link>}
       {canExport && <button className="btn-ghost" title="Includes team prompts, request and decisions" onClick={()=>download(run)}>Export regression JSON</button>}
     </header>
     <div className="card space-y-3 p-4">
