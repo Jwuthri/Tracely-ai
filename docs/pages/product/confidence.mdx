@@ -28,3 +28,24 @@ Choose the sample size before collecting fresh data, stop at that size and evalu
 Open an individual audit and expand **options → Plan a fixed sample for release comparison** in Measure mode. Use distinct, independently designed instructions without paired controls. The estimated unit price covers both releases. Enter a study budget no greater than twice the audit budget.
 
 **Apply limit** prepares one measurement with half the study budget, one repetition and a fixed shuffle seed of 42. This replaces manual filters and samples from all enabled seeds. Review the settings before choosing **Run planned measurement**. The worker stops at the sample limit or earlier if the budget is exhausted. In-flight calls can still incur charges. Repeat with the same plan, seed pool and protocol for the other release. An incomplete study may remain inconclusive.
+
+## Reliability science
+
+Open [Agent reliability → Release](https://tracely-ai.com/reliability?tab=release&demo=1), expand **Release evidence · Reliability science**, then open **Reliability science** beneath the overall result. At 200 fictional groups, the overall result improves while the reserved groups regress. Try **Swap releases**. The same example is available in **Audits → Overview → Statistical confidence**.
+
+In a workspace, the Release picker matches the selected agent and release reference against versioned scheduled measurements. It requires a measurement on a different deployment that finished before the candidate started. Use **Audits → Compare releases** for other matched runs. The release comparison is advisory. [Release Guardian](/product/guardian) separately checks release eligibility.
+
+### Reserve test cases
+
+1. Keep fresh cases separate during tuning. Lock the prompts before adding these cases to the audit. In **Seeds → Write**, choose **Reserve as holdout**. This adds the literal tag `holdout` and initially disables the seed. Workspace users can still see it. Disabling a seed excludes it from default runs, but users can explicitly select disabled seeds and other tools can read them.
+2. Enable the reserved cases before measuring both releases. Include ordinary seeds in the same runs for comparison. Keep tags, repetitions, paired controls, order and protocol fixed across releases. Use at least two repetitions per seed to detect mixed verdicts.
+3. Inspect the flagged counts for each cohort. A positive gap means the change in the holdout flagged rate was worse than the change on the other seeds. A higher gap can result from different case difficulty or overfitting. It does not prove either. Both rows use the sign test above, with no adjustment for multiple comparisons. Preselect your primary comparison.
+4. Keep linked controls and repeated instructions together. If their tags cross the split, the entire connected group stays in the overall analysis but is omitted from both rows. Retire exposed holdouts before tuning again.
+
+**Newly flaky** means a previously unanimous repeated seed had both clean and flagged trials on the candidate. A single trial cannot establish repeatability. The next-sample recommendation uses the share of changed groups, without taking the winning side into account, to plan a new independent comparison. It assumes 80% of changes go one way. Set budget and alternative assumptions in the planner. Never extend a completed comparison to chase significance.
+
+### Export evidence
+
+Choose **Download comparison JSON** to record the run and trial IDs, versions, model names, execution settings, reviewed trial flags, group results and SHA-256 fingerprints of the configuration, seed snapshots and configured prompts. Fingerprints use sorted compact Python JSON with ASCII escapes. The report contains private workspace metadata. Keep it within your team.
+
+**Include private configured system prompts** retrieves the saved target prompts from the selected runs. Dynamically generated messages and original seed instructions are omitted. This report helps identify what was measured. It cannot recreate a model provider's state or guarantee identical responses.

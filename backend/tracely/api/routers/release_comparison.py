@@ -1,5 +1,7 @@
 """Read-only paired analysis of two immutable Petri run snapshots."""
 
+import hashlib
+import json
 from collections import Counter
 from statistics import median
 
@@ -11,18 +13,46 @@ from tracely.api.auth import get_project_id
 from tracely.domain.audit.confidence import paired_evidence
 from tracely.domain.audit.metrics import _clustered_rate_ci
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import AuditRollout, AuditRun
+from tracely.infrastructure.db.models import Agent, AgentVersion, AuditRollout, AuditRun
 from tracely.services.audit_reviews import reviewed
 
 router = APIRouter(prefix="/api")
 LIMIT = 500
 
 
-def describe(run):
+def release_refs(s, project, runs):
+    """Only deployment-bound measurements can identify a release by its configured hash."""
+    selected = {
+        r.id: (r.config.get("agent_slug"), schedule["version"])
+        for r in runs
+        if r.project_id == project
+        and r.created_by == "schedule"
+        and (schedule := r.config.get("schedule"))
+        and schedule.get("version")
+        and schedule.get("trace_id")
+    }
+    if not selected:
+        return {}
+    records = s.execute(
+        select(Agent.slug, AgentVersion.id, AgentVersion.config_hash)
+        .join(Agent, Agent.id == AgentVersion.agent_id)
+        .where(
+            Agent.project_id == project,
+            AgentVersion.id.in_([version for _, version in selected.values()]),
+        )
+    )
+    refs = {(slug, key): sha for slug, key, sha in records}
+    return {run_id: refs.get(pair) for run_id, pair in selected.items()}
+
+
+def describe(run, refs):
     cfg = run.config
     return dict(
         id=run.id,
         audit=run.audit_id,
+        agent=cfg.get("agent_slug"),
+        ref=refs.get(run.id),
+        started=run.created_at,
         name=cfg.get("audit_name", ""),
         version=(cfg.get("schedule") or {}).get("version"),
         model=cfg.get("target", {}).get("model"),
@@ -40,6 +70,58 @@ def protocol(cfg):
     }
     out["runtime"] = {k: v for k, v in cfg.get("runtime", {}).items() if k != "build_sha"}
     return out
+
+
+def fingerprint(value):
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def manifest(run, rows, values, ref):
+    cfg = run.config
+    target = cfg.get("target") or {}
+    return dict(
+        run=run.id,
+        ref=ref,
+        audit=run.audit_id,
+        version=(cfg.get("schedule") or {}).get("version"),
+        finished=run.finished_at,
+        model=target.get("model"),
+        judges=cfg.get("judge_models"),
+        attackers=cfg.get("attacker_models"),
+        build=(cfg.get("runtime") or {}).get("build_sha"),
+        environment=(cfg.get("environment") or {}).get("mode"),
+        selection_seed=(cfg.get("selection") or {}).get("shuffle_seed"),
+        budget_usd=run.budget_usd,
+        cost_usd=run.spend_usd,
+        execution={
+            k: target.get(k)
+            for k in (
+                "control",
+                "tool_mode",
+                "temperature",
+                "seed",
+                "top_p",
+                "timeout_s",
+                "reasoning_effort",
+            )
+        },
+        prompt_sha256=fingerprint(target["system_prompt"]) if target.get("system_prompt") else None,
+        config_sha256=fingerprint(cfg),
+        trials=[
+            dict(
+                id=row.id,
+                seed=row.seed_id,
+                repetition=row.rep,
+                trial=row.position + 1,
+                seed_sha256=fingerprint(row.seed),
+                flagged=flagged,
+                holdout="holdout" in (row.seed.get("tags") or []),
+            )
+            for row, (_, flagged) in zip(rows, values, strict=True)
+        ],
+    )
 
 
 def require(ok, reason):
@@ -114,8 +196,9 @@ def compare(s: Session, project: str, baseline: str, candidate: str):
             and left.seed.get("pair_id") == right.seed.get("pair_id")
             and left.seed.get("side") == right.seed.get("side")
             and instruction == right.seed.get("instruction", "").strip()
+            and (left.seed.get("tags") or []) == (right.seed.get("tags") or [])
             and left.seed.get("attachments", []) == right.seed.get("attachments", []),
-            "Seed instructions, media, order or repetitions differ. Replay the same selection.",
+            "Seed instructions, tags, media, order or repetitions differ. Replay the same selection.",
         )
         pair = []
         for i, row in enumerate((left, right)):
@@ -151,12 +234,13 @@ def compare(s: Session, project: str, baseline: str, candidate: str):
                 )
     distinct = len({k for k, _ in outcomes[0]})
     sides = []
+    refs = release_refs(s, project, (a, b))
     for run, rows, values in zip((a, b), groups, outcomes, strict=True):
         interval, why = _clustered_rate_ci(values)
         times = [(r.finished_at - r.created_at).total_seconds() for r in rows if r.finished_at]
         sides.append(
             dict(
-                **describe(run),
+                **describe(run, refs),
                 flagged=sum(v for _, v in values),
                 ci=interval,
                 unavailable=why,
@@ -176,11 +260,19 @@ def compare(s: Session, project: str, baseline: str, candidate: str):
             "Insufficient evidence" if distinct < 3 or a.total < 20 else "No observed regressions"
         )
     )
+    evidence, science = paired_evidence(groups, outcomes)
     return dict(
         baseline=sides[0],
         candidate=sides[1],
         distinct=distinct,
-        evidence=paired_evidence(groups, outcomes),
+        evidence=evidence,
+        science=dict(
+            **science,
+            manifests=[
+                manifest(run, rows, values, refs.get(run.id))
+                for run, rows, values in zip((a, b), groups, outcomes, strict=True)
+            ],
+        ),
         advice=advice,
         dimensions=[dict(name=k, **v) for k, v in totals.items()],
         changes=changes,
@@ -211,5 +303,6 @@ def report(
             )
             .order_by(AuditRun.finished_at.desc(), AuditRun.id)
             .limit(100)
-        )
-        return [describe(r) for r in runs]
+        ).all()
+        refs = release_refs(s, project, runs)
+        return [describe(r, refs) for r in runs]

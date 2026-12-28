@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { formatUsd } from "@/app/lib/audits";
+import { ReliabilityScience, exampleScience } from "./ReliabilityScience";
 import { plan, signTest } from "@/app/lib/pairedConfidence";
 
 const percent=(x:number)=>Number((x*100).toFixed(1))+"%";
@@ -87,10 +88,16 @@ export function StudyPlanner({unit,trialsPerGroup=1,runOptions}:{
   </div>;
 }
 
-function Example() {
+export function ScienceExample() {
   const [n,setN]=useState(20);
   const [reverse,setReverse]=useState(false);
   const a=n/5, b=n/20;
+  const evidence={
+    lower:reverse?b:a,higher:reverse?a:b,tied:n-a-b,repeated:n,
+    unstable:Array.from({length:n/10},(_,i)=>({
+      trial:i*2+1,total:2,baseline:1,candidate:1,left:"demo-a"+i,right:"demo-b"+i,
+    })),
+  };
   return <div className="space-y-3">
     <div className="flex flex-wrap items-center gap-2">
       <span className="mr-auto text-xs text-fg-muted">Simulated refund checks · two trials per group on each release</span>
@@ -100,7 +107,8 @@ function Example() {
       <button type="button" className="btn-ghost" onClick={()=>setReverse(!reverse)}>Swap releases</button>
     </div>
     <p>{reverse?"10% → 25%":"25% → 10%"} flagged · {n/10} groups had mixed repeat verdicts on both releases.</p>
-    <Direction counts={{lower:reverse?b:a,higher:reverse?a:b,tied:n-a-b}}/>
+    <Direction counts={evidence}/>
+    <ReliabilityScience science={exampleScience(n,reverse)} evidence={evidence} demo/>
   </div>;
 }
 
@@ -108,7 +116,7 @@ export function StatisticalConfidence({demo,unit}:{demo:boolean;unit:number}) {
   return <details className="rounded-xl border border-line p-3" id="confidence">
     <summary className="cursor-pointer font-semibold">Statistical confidence <span className="ml-2 text-xs font-normal text-fg-muted">{demo?"Explore a sample comparison":"Plan sample size and budget"}</span></summary>
     <div className="mt-4 space-y-4">
-      {demo?<Example/>:<p className="text-xs text-fg-muted">Open Compare releases below for measured results and inconsistent repeats. This planner starts with double the latest measured cost per trial.</p>}
+      {demo?<ScienceExample/>:<p className="text-xs text-fg-muted">Open Compare releases below for measured results and inconsistent repeats. This planner starts with double the latest measured cost per trial.</p>}
       <StudyPlanner unit={demo ? .08 : unit} trialsPerGroup={demo ? 2 : 1}/>
     </div>
   </details>;
