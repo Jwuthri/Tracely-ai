@@ -1,4 +1,5 @@
 import { WorkflowCoverage } from "@/app/components/WorkflowCoverage";
+import { MutationTesting } from "@/app/components/MutationTesting";
 import Link from "next/link";
 import { PageHeader } from "@/app/components/PageHeader";
 import { PolicyStudio } from "@/app/components/PolicyStudio";
@@ -10,6 +11,7 @@ export const metadata = { title: "Assurance" };
 const tabs = [
   { id: "reliability", name: "Command center", docs: "assurance", Content: ReliabilityCenter },
   { id: "coverage", name: "Coverage", docs: "workflow-coverage", Content: WorkflowCoverage },
+  { id: "quality", name: "Test quality", docs: "mutations", Content: MutationTesting },
   { id: "adaptive", name: "Adaptive testing", docs: "intelligent-adaptive", Content: IntelligentAdaptive },
   { id: "world", name: "World simulator", docs: "world", Content: WorldSimulator },
   { id: "policy", name: "Policy studio", docs: "policy-studio", Content: PolicyStudio },

@@ -29,7 +29,7 @@ The simulator checks the original amount on every step. Handoff text cannot gran
 - Use only fictional data. The selected provider receives the assigned role's prompt, request, order, permissions, shared facts and handoff history.
 - Each approved run or replay has a fresh budget up to $2 and at most nine decisions including reused steps. Before each provider call the runner checks an estimate based on prompt size, catalog pricing and a 384-token output limit. Unknown prices and insufficient remaining budget stop the run. Estimates can differ from provider bills. Stopping a stream cannot undo an in-flight charge.
 - Select a decision and edit a prompt to try a different response. Approve the new spend and replay from that agent. The server reconstructs simulated state from the earlier choices and checks them against current permissions. If they no longer fit, start again from Support.
-- Decisions stay in the current view and clear when you leave. Replays are interactive experiments using browser-supplied history. They are unsuitable for release evidence. For recorded checks, use [Safety rules](/product/safety-rules) on completed Petri trials.
+- By default decisions clear when you leave and replays use browser-supplied history. Select **Save this run in Recordings** before running to store prompts, inputs and decisions for workspace owners and admins. [Recordings](/product/recordings) lets them branch using server-stored history. These runs are interactive experiments. They are unsuitable for release evidence. For recorded checks, use [Safety rules](/product/safety-rules) on completed Petri trials.
 
 ## Connect a sandbox decision service
 

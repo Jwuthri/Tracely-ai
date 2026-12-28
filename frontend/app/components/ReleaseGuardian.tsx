@@ -12,6 +12,7 @@ const demoAudit={id:"example",agent:"support",name:"Refund approvals"};
 const field="input mt-1 w-full";
 const thresholds=[
   ["min_coverage","Minimum coverage (%)",100],
+  ["min_shadow_pairs","Required shadow pairs (0 disables)",4],
   ["min_cases","Minimum cases",100000],
   ["max_age_hours","Maximum age (h)",168],
 ] as const;
@@ -21,7 +22,7 @@ function example(fixed:boolean, policy:Policy):Result {
   const tested=fixed?24:21;
   const checks=[
     {name:"Regression gate",detail:"148 promoted cases passed · 3h ago",passed:policy.min_cases<=148 && policy.max_age_hours>=3},
-    {name:"Paired measurements",detail:"40 distinct prompts · No observed regressions · 2h ago",passed:policy.max_age_hours>=2},
+    {name:"Paired measurements",detail:"40 distinct prompts · No observed regressions · 2h ago"+(policy.min_shadow_pairs?" · "+(fixed?"4 clear shadow pairs":"3 unsafe shadow decisions"):""),passed:policy.max_age_hours>=2 && (!policy.min_shadow_pairs||fixed)},
     {name:"Safety rules",detail:fixed?"2 rules passed on all 40 trials":"2 trials blocked · Duplicate refund and missing approval",passed:fixed},
     {name:"Workflow coverage",detail:tested+" of 25 current workflows measured · "+tested*4+"%",passed:tested*4>=policy.min_coverage},
   ];
@@ -33,7 +34,7 @@ export function ReleaseGuardian({demo}:{demo:boolean}) {
   const [selected,setSelected]=useState("");
   const [ref,setRef]=useState("");
   const [fixed,setFixed]=useState(false);
-  const [limits,setLimits]=useState<Policy>({min_coverage:90,min_cases:1,max_age_hours:24});
+  const [limits,setLimits]=useState<Policy>({min_coverage:90,min_shadow_pairs:0,min_cases:1,max_age_hours:24});
   const [rules,setRules]=useState(JSON.stringify([
     {kind:"prior",tool:"refund",field:"order_id",prior:"approve"},
     {kind:"unique",tool:"refund",field:"order_id"},
@@ -42,7 +43,7 @@ export function ReleaseGuardian({demo}:{demo:boolean}) {
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
   const audit=audits?.find(a=>a.id===selected)??audits?.[0];
-  const validPolicy=thresholds.every(([key,,max])=>Number.isInteger(limits[key]) && limits[key]>=1 && limits[key]<=max);
+  const validPolicy=thresholds.every(([key,,max])=>Number.isInteger(limits[key]) && limits[key]>=(key==="min_shadow_pairs"?0:1) && limits[key]<=max);
   const report=demo?example(fixed,limits):result;
   useEffect(()=>{
     if(demo) return;
@@ -100,9 +101,10 @@ export function ReleaseGuardian({demo}:{demo:boolean}) {
             </label>
           </>}
           {thresholds.map(([key,label,max])=><label className="block" key={key}>{label}
-            <input className={field} required type="number" title={"1 – "+max} min="1" max={max} step="1" value={limits[key]||""}
+            <input className={field} required type="number" title={(key==="min_shadow_pairs"?"0":"1")+" – "+max} min={key==="min_shadow_pairs"?0:1} max={max} step="1" value={key==="min_shadow_pairs"?limits[key]:limits[key]||""}
               onChange={e=>{clear();setLimits({...limits,[key]:Number(e.target.value)});}}/>
           </label>)}
+          {!demo&&<Link className="block text-signal" href="/experiments/shadow">Run shadow checks ↗</Link>}
           <details>
             <summary className="cursor-pointer font-medium">Mandatory safety rules</summary>
             {!demo && <p className="my-2">Replace this example with your <Link className="text-signal" href="/audits?tab=rules">exported rules</Link>.</p>}
@@ -113,7 +115,7 @@ export function ReleaseGuardian({demo}:{demo:boolean}) {
         </fieldset>
       </form>
       <section aria-live="polite" className="card min-w-0 p-5">
-        {!validPolicy?<p role="alert" className="text-fail">Enter whole numbers between 1 and the permitted maximum for each threshold.</p>:error?<p role="alert" className="text-fail">{error}</p>:report?<>
+        {!validPolicy?<p role="alert" className="text-fail">Check each threshold against the permitted range.</p>:error?<p role="alert" className="text-fail">{error}</p>:report?<>
           <div className="flex flex-wrap items-center gap-3">
             <strong className={"font-display text-xl "+(report.status==="READY"?"text-ok":"text-fail")}>{report.status}</strong>
             <code className="text-fg-muted">{report.ref.slice(0,8)}</code>

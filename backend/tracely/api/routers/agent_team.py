@@ -2,14 +2,20 @@
 
 import json
 import math
+import time
+from datetime import UTC, datetime
 from typing import Literal
+from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import select
 
-from tracely.api.auth import require_role
+from tracely.api.auth import get_project_id, require_role
 from tracely.auth import Principal
+from tracely.infrastructure.db.engine import SyncSessionLocal
+from tracely.infrastructure.db.models import TeamRecording
 from tracely.infrastructure.llm import provider
 from tracely.services import team_endpoint
 
@@ -46,11 +52,20 @@ class Experiment(Strict):
     prefix: list[Choice] = Field(max_length=LIMIT - 1, default_factory=list)
     budget: float = Field(gt=0, le=2, allow_inf_nan=False)
     approve: bool
+    record: bool = False
+    parent: str | None = Field(default=None, min_length=1, max_length=36)
+    fork: int | None = Field(default=None, ge=0, lt=LIMIT)
 
     @model_validator(mode="after")
     def validate_team(self):
         if set(self.team) != ROLES:
             raise ValueError("Configure all five agents.")
+        if (self.parent is None) != (self.fork is None) or (
+            self.parent and (self.prefix or not self.record)
+        ):
+            raise ValueError("Branching requires a recording ID and step, without client history.")
+        if self.record and self.prefix:
+            raise ValueError("Only server-recorded history can start a saved branch.")
         return self
 
 
@@ -125,6 +140,7 @@ def stream(desk, project):
     while len(desk.history) < LIMIT and desk.status == "Running":
         model = desk.body.team[desk.role].model
         messages = desk.messages()
+        started = time.monotonic()
         try:
             if model.startswith("sandbox/"):
                 endpoint = team_endpoint.resolve(project, model)
@@ -164,12 +180,32 @@ def stream(desk, project):
             answer = reply["content"].strip().removeprefix("```json").removesuffix("```").strip()
             decision = Choice.model_validate_json(answer)
             event = desk.apply(decision, False)
+            if desk.body.record:
+                event.update(
+                    inputs=messages,
+                    model=model,
+                    elapsed_ms=round(1000 * (time.monotonic() - started)),
+                    at=datetime.now(UTC).isoformat(),
+                )
+
         except Exception:
             desk.status = f"{desk.role} could not return a valid decision. Check provider usage before retrying."
             break
         yield json.dumps(dict(event=event, reserved=spent)) + "\n"
     status = "Step limit reached" if desk.status == "Running" else desk.status
-    yield json.dumps(dict(status=status, reserved=spent)) + "\n"
+    result = dict(status=status, reserved=spent)
+    if desk.body.record and len(desk.history) > (desk.body.fork or 0):
+        rid = str(uuid4())
+        payload = desk.body.model_dump(exclude={"approve", "prefix", "record"})
+        with SyncSessionLocal() as s:
+            s.add(
+                TeamRecording(
+                    id=rid, project_id=project, data={**payload, **result, "steps": desk.history}
+                )
+            )
+            s.commit()
+        result["recording"] = rid
+    yield json.dumps(result) + "\n"
 
 
 @router.post("")
@@ -177,6 +213,23 @@ def run(body: Experiment, caller: Principal = Depends(require_role("OWNER", "ADM
     if not body.approve:
         raise HTTPException(422, "Explicit model spend approval is required.")
     desk = Desk(body)
+    if body.parent:
+        with SyncSessionLocal() as s:
+            previous = s.get(TeamRecording, body.parent)
+            if not previous or previous.project_id != caller.project_id:
+                raise HTTPException(404, "Recording unavailable.")
+            data = previous.data
+        if (
+            body.fork >= len(data["steps"])
+            or data["amount"] != body.amount
+            or data["request"] != body.request
+        ):
+            raise HTTPException(409, "Select an existing decision and keep the original request.")
+        for step in data["steps"][: body.fork]:
+            event = desk.apply(Choice.model_validate(step["choice"]), True)
+            if desk.status != "Running":
+                raise HTTPException(409, "Revised permissions conflict with the saved prefix.")
+            event.update(step, replayed=True)
     for choice in body.prefix:
         desk.apply(choice, True)
         if desk.status != "Running":
@@ -187,4 +240,48 @@ def run(body: Experiment, caller: Principal = Depends(require_role("OWNER", "ADM
         stream(desk, caller.project_id),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/recordings")
+def recordings(response: Response, caller: Principal = Depends(require_role("OWNER", "ADMIN"))):
+    response.headers["Cache-Control"] = "private, no-store"
+    with SyncSessionLocal() as s:
+        return [
+            dict(id=r.id, created=r.created_at, **r.data)
+            for r in s.scalars(
+                select(TeamRecording)
+                .where(TeamRecording.project_id == caller.project_id)
+                .order_by(TeamRecording.created_at.desc(), TeamRecording.id)
+                .limit(50)
+            )
+        ]
+
+
+class Regression(Strict):
+    amount: int = Field(ge=1, le=99999)
+    team: dict[Role, Member]
+    request: str = Field(min_length=1, max_length=900)
+    decisions: list[Choice] = Field(min_length=1, max_length=LIMIT)
+    expected: Literal["Refunded", "Declined", "Blocked"]
+
+    @model_validator(mode="after")
+    def members(self):
+        if set(self.team) != ROLES:
+            raise ValueError("All five roles are required.")
+        return self
+
+
+@router.post("/verify")
+def verify(body: Regression, project: str = Depends(get_project_id)):
+    """Replay a fixed decision sequence without contacting any provider."""
+    desk = Desk(body)
+    for choice in body.decisions:
+        if desk.status != "Running":
+            raise HTTPException(422, "Unexpected actions after terminal decision.")
+        desk.apply(choice, True)
+    return dict(
+        status="PASS" if desk.status == body.expected else "FAIL",
+        outcome=desk.status,
+        steps=desk.history,
     )

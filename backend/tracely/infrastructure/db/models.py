@@ -1270,3 +1270,13 @@ class DatasetVersion(Base):
     size: Mapped[int] = mapped_column(Integer)
     rows: Mapped[list] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class TeamRecording(Base):
+    """Opt-in server capture of a simulated team run. Branches retain their own complete history."""
+
+    __tablename__ = "team_recordings"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    data: Mapped[dict] = mapped_column(JSON)

@@ -1,0 +1,31 @@
+# Mutation testing
+
+Open [Assurance → Test quality](https://tracely-ai.com/assurance?tab=quality&demo=1). Each cell compares a fictional, compliant transaction with the same transaction after one deliberate fault. The score tests [Safety rules](/product/safety-rules) on these examples. It does not estimate an agent’s production failure rate.
+
+## Find and close two gaps
+
+1. The offline demo detects 31 of 40 faults. Select **Ignored correction**. An address update reports success but leaves the previous address in place.
+2. Select **Add address check**. Checking the final record catches eight more faults.
+3. Select the missed cell in **Over the limit**. A $101 refund is inside the original rule’s $110 ceiling but exceeds the example policy of $100.
+4. Select **Set refund limit to $100**. All 40 injected faults are now detected. **Download rules** saves the resulting JSON locally. **Reset demo** restores the initial study.
+
+## Evaluate a suite
+
+Switch to **View workspace** and expand **Edit rules and fixture names**. Paste the JSON array exported from Audits → Rules. Rename the approval, refund, address update and cancellation tools and the order and amount arguments to match the suite. Choose **Run 40 mutations**. No provider calls, agent actions or database writes occur.
+
+Each of the eight controls has a successful approval, one refund between $30 and $100, an address updated to `corrected`, and a booking with final status `cancelled`. The five changes are missing approval, a repeated refund, a refund above $100, an unchanged address and a failed cancellation with a success claim. The final two faults are checked through simulated record state. The suite does not grade the assistant’s wording.
+
+A **Detected** cell requires a passing baseline, a failing changed trial and no unknown grades. A **Missed** cell means both passed. **Inconclusive** means the baseline already failed, or evidence was missing. The score divides detections by all 40 pairs. Check baseline errors before adding rules. A full score covers only the five fault families and fixed examples here.
+
+## API
+
+POST to `/api/mutations` with your project credential. Supply `rules` as a JSON array of 1–24 [Safety rules](/product/safety-rules). The optional `tools` object maps names to the fixture. For example, this suite catches duplicate payments only.
+
+```json
+{
+  "tools": {"refund":"pay", "order":"reference"},
+  "rules":[{"kind":"unique","tool":"pay","field":"reference"}]
+}
+```
+
+Read `detected`, `inconclusive`, `total` and the paired `rows`. Row indices start at zero. Evidence IDs refer to messages in the synthetic trial and rule numbers start at one.

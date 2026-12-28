@@ -25,6 +25,8 @@ from tracely.api.routers import (
     guardian,
     memory_tests,
     agent_team,
+    mutations,
+    shadow,
     safety_rules,
     release_comparison,
     near_misses,
@@ -200,6 +202,8 @@ app.include_router(incident_investigator.router)
 app.include_router(guardian.router)
 app.include_router(memory_tests.router)
 app.include_router(agent_team.router)
+app.include_router(mutations.router)
+app.include_router(shadow.router)
 app.include_router(safety_rules.router)
 app.include_router(release_comparison.router)
 app.include_router(near_misses.router)

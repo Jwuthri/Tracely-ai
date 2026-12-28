@@ -200,3 +200,11 @@ def test_block(db, issue, monkeypatch):
         )
     db.commit()
     assert g.decide(db, "p", body, GROUPS, NOW)["status"] == "BLOCKED"
+
+
+def test_shadow_required_for_exact_pair(db, monkeypatch):
+    policy = POLICY.model_copy(update={"min_shadow_pairs": 2})
+    monkeypatch.setattr(g, "verified", lambda *args: False)
+    assert g.decide(db, "p", policy, GROUPS, NOW)["status"] == "BLOCKED"
+    monkeypatch.setattr(g, "verified", lambda *args: args == ("p", "old", "new", 2, 24, NOW))
+    assert g.decide(db, "p", policy, GROUPS, NOW)["status"] == "READY"

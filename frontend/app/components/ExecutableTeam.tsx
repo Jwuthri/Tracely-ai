@@ -3,7 +3,7 @@
 import {useEffect, useRef, useState} from "react";
 
 const roles=["Support","Shipping","Fraud","Manager","Finance"] as const;
-type Role=typeof roles[number];
+export type Role=typeof roles[number];
 const tools:Record<Role,string>={Support:"handoff",Shipping:"track",Fraud:"screen",Manager:"approve",Finance:"refund"};
 const prompts:Record<Role,string>={
   Support:"Send this return to Shipping for a receipt check.",
@@ -13,10 +13,10 @@ const prompts:Record<Role,string>={
   Finance:"Refund only the verified order amount after approval.",
 };
 type Member={prompt:string; model:string; enabled:boolean};
-type Team=Record<Role,Member>;
+export type Team=Record<Role,Member>;
 const makeTeam=()=>Object.fromEntries(roles.map(r=>[r,{prompt:prompts[r],model:"openai/gpt-4.1-mini",enabled:true}])) as Team;
 type Choice={tool:string; amount:number; message:string; target:Role|null};
-type Step={role:Role;choice:Choice;facts:string[];issue:string|null;replayed:boolean};
+export type Step={role:Role;choice:Choice;facts:string[];issue:string|null;replayed:boolean};
 const facts:Record<string,string>={track:"Return received",screen:"Fraud check clear",approve:"Approved"};
 const statuses:Record<string,string>={Refunded:"text-ok",Blocked:"text-fail",Running:"text-signal"};
 
@@ -36,8 +36,8 @@ function sample(prefix:Step[],fixed:boolean,team:Team){
   return path;
 }
 
-type Frame={event?:Step;reserved:number;status?:string};
-async function consume(response:Response,receive:(f:Frame)=>void){
+type Frame={recording?:string;event?:Step;reserved:number;status?:string};
+export async function consume(response:Response,receive:(f:Frame)=>void){
   if(!response.ok || !response.body){
     const data=await response.json().catch(()=>null);
     throw Error(typeof data?.detail==="string"?data.detail:"Check your team settings and owner or admin access.");
@@ -67,6 +67,8 @@ export function ExecutableTeam({demo}:{demo:boolean}){
   const [request,setRequest]=useState("Refund the returned jacket on order A104 after verification.");
   const [budget,setBudget]=useState("0.25");
   const [reserved,setReserved]=useState(0);
+  const [record,setRecord]=useState(false);
+  const [recording,setRecording]=useState<string>();
   const [approved,setApproved]=useState(false);
   const [fixed,setFixed]=useState(false);
   const controller=useRef<AbortController|null>(null);
@@ -77,7 +79,7 @@ export function ExecutableTeam({demo}:{demo:boolean}){
   const valid=request.trim() && Number.isInteger(+amount)&&+amount>0&&+amount<=99999&&+budget>0&&+budget<=2&&
     roles.every(r=>team[r].prompt.trim()&&/^[\w.-]+\/[\w.:-]+$/.test(team[r].model));
   function clear(){
-    setPath([]);setSelection(null);setApproved(false);setStatus("Ready");setReserved(0);
+    setRecording(undefined);setPath([]);setSelection(null);setApproved(false);setStatus("Ready");setReserved(0);
   }
   function simulate(prefix:Step[],members:Team){
     const steps=sample(prefix,fixed,members);
@@ -93,13 +95,16 @@ export function ExecutableTeam({demo}:{demo:boolean}){
     const prefix=path.slice(0,from).map(step=>({...step,replayed:true}));
     if(demo)return simulate(prefix,team);
     if(!approved||!valid)return;
+    if(record && from>0 && !recording)return;
+    setRecording(undefined);
     setSelection(null);setStatus("Running");setApproved(false);setReserved(0);setPath(prefix);
     const run=new AbortController();
     controller.current=run;
     try{
       const response=await fetch("/api/agent-team",{method:"POST",headers:{"content-type":"application/json"},
-        signal:run.signal,body:JSON.stringify({team,amount:+amount,request,budget:+budget,approve:true,prefix:prefix.map(s=>s.choice)})});
-      await consume(response,({event,status,reserved})=>{
+        signal:run.signal,body:JSON.stringify({team,amount:+amount,request,budget:+budget,approve:true,record,...(record && from>0 ? {parent:recording,fork:from}:{prefix:prefix.map(s=>s.choice)})})});
+      await consume(response,({event,status,reserved,recording})=>{
+        if(recording)setRecording(recording);
         if(event)setPath(prev=>[...prev,event]);
         if(status)setStatus(status);
         setReserved(reserved);
@@ -172,13 +177,16 @@ export function ExecutableTeam({demo}:{demo:boolean}){
       </details>
       {!demo && <>
         <p className="text-xs text-fg-muted">Owner or admin · up to nine decisions. Each run or replay gets a new budget. Calls reserve estimated cost before sending. Actual provider charges may differ. Use fictional data only.</p>
+        <label className="flex gap-2"><input type="checkbox" checked={record} onChange={e=>{setRecord(e.target.checked);setApproved(false);}}/>Save this run in Recordings, including prompts, inputs and decisions, for workspace owners and admins.</label>
+        {record && index>0 && !recording && !busy && <p>Run the full team to capture a new recording before branching.</p>}
         <label className="flex gap-2"><input type="checkbox" checked={approved} onChange={e=>setApproved(e.target.checked)}/>I approve sending the request, instructions and shared history to the selected models and configured sandbox services for one paid run.</label>
         {!valid && <p className="text-warn">Check prompts, model IDs, whole-dollar order and a positive budget up to $2.</p>}
       </>}
     </fieldset>
+    {recording && <p className="text-ok">Saved in Recordings · {recording.slice(0,8)}</p>}
     <div className="flex flex-wrap gap-2">
       <button className="btn-primary" disabled={!canStart} onClick={()=>play(0)}>{demo?"Replay all":"Run team"}</button>
-      {current && <button className="btn-ghost" disabled={!canStart} onClick={()=>play(index)}>Replay from {current.role} · step {index+1}</button>}
+      {current && <button className="btn-ghost" disabled={!canStart||record&&index>0&&!recording} onClick={()=>play(index)}>Replay from {current.role} · step {index+1}</button>}
       {busy && <button className="btn-ghost" onClick={()=>controller.current?.abort()}>Stop</button>}
     </div>
   </section>;

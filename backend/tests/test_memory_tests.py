@@ -62,3 +62,62 @@ def test_invalid_transcripts():
     ):
         with pytest.raises(ValidationError):
             run(*study)
+
+
+def test_autonomous_rounds(monkeypatch):
+    import json
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from tracely.api.routers import memory_tests as api
+
+    monkeypatch.setattr(api.provider, "use_project_key", lambda project: nullcontext())
+    monkeypatch.setattr(api.provider, "llm_enabled", lambda: True)
+    monkeypatch.setattr(api.provider, "model_pricing", lambda m: (1, 1))
+    calls = []
+
+    def ask(messages, **kw):
+        data = json.loads(messages[1]["content"])
+        assert all(
+            e["day"] <= data["queries"][0]["day"] and "reply" not in e for e in data["history"]
+        )
+        calls.append(data)
+        return {"content": json.dumps(["UNKNOWN"] * len(data["queries"]))}
+
+    monkeypatch.setattr(api.provider, "run_chat", ask)
+    caller = SimpleNamespace(project_id="test")
+
+    def run(**overrides):
+        return api.simulate(
+            api.Simulation(
+                **dict(dict(model="test/agent", days=90, approve=True, budget=1), **overrides)
+            ),
+            caller,
+        )
+
+    for days in (7, 30, 90):
+        study = api.generate(days)
+        assert study.events[-1].day == days
+        assert len(set(e.account for e in study.events)) == 10
+        assert [c["category"] for c in api.evaluate(study, "p")["checks"]][::10] == [
+            "Recall",
+            "Correction",
+            "Isolation",
+            "Deletion",
+            "Expiry",
+        ]
+    with pytest.raises(HTTPException):
+        run(approve=False)
+    with pytest.raises(HTTPException):
+        run(replay=[0])
+    assert run(budget=0.00001)["report"]["status"] == "UNKNOWN"
+    assert not calls
+    report = run()["report"]
+    assert len(calls) == 5
+    assert report["status"] == "FAIL"
+    assert sum(c["status"] == "PASS" for c in report["checks"]) == 30
+    replay = run(replay=[20], model="test/alternative")
+    assert len(calls) == 6 and len(calls[-1]["queries"]) == 1
+    assert len(replay["report"]["checks"]) == 1
+    monkeypatch.setattr(api.provider, "run_chat", lambda *args, **kwargs: {"content": "[]"})
+    assert run()["report"]["status"] == "UNKNOWN"
