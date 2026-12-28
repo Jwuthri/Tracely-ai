@@ -184,7 +184,7 @@ def delete_project_blobs(
     prefixes = [f"{base}{project_id}/"]
     if traces_only:
         prefixes = [f"{base}{project_id}/otlp/"] + [
-            audit_blob_key(project_id, f"{kind}/") for kind in ("rollouts", "recordings", "snapshots")
+            audit_blob_key(project_id, f"{kind}/") for kind in ("rollouts", "recordings", "snapshots", "frames")
         ]
     return (
         sum(_delete_prefix(p, before) for p in prefixes)
@@ -200,3 +200,36 @@ def open_recording(project_id: str, asset: str, byte_range: str = "") -> dict:
         Bucket=settings.s3_bucket, Key=audit_blob_key(project_id, f"recordings/{asset}"),
         **({"Range": byte_range} if byte_range else {}),
     )
+
+
+def replay_objects(project_id: str) -> Iterator[dict]:
+    root = audit_blob_key(project_id, "")
+    client = _s3()
+    for folder in ("recordings", "frames", "assets"):
+        for page in client.get_paginator("list_objects_v2").paginate(
+            Bucket=settings.s3_bucket, Prefix=root + folder + "/"
+        ):
+            for obj in page.get("Contents", []):
+                yield {**obj, "path": obj["Key"][len(root):]}
+
+
+def delete_replay_object(project_id: str, obj: dict) -> bool:
+    """Recheck the exact version from the listing before removing a media object."""
+    from botocore.exceptions import ClientError
+
+    key = obj["Key"]
+    if not any(key.startswith(audit_blob_key(project_id, f"{kind}/")) for kind in ("frames", "recordings")):
+        raise ValueError("Not replay media")
+    client = _s3()
+    try:
+        meta = client.head_object(Bucket=settings.s3_bucket, Key=key)
+        # HEAD uses whole HTTP seconds, while MinIO lists fractional seconds.
+        listed = obj["LastModified"]
+        if meta["LastModified"] not in (listed, listed.replace(microsecond=0)) or meta["ETag"] != obj["ETag"]:
+            return False
+        client.delete_object(Bucket=settings.s3_bucket, Key=key, IfMatch=obj["ETag"])
+    except ClientError as exc:
+        if exc.response["ResponseMetadata"]["HTTPStatusCode"] in (404, 412):
+            return False
+        raise
+    return True

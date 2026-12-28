@@ -17,6 +17,7 @@ class DesktopRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     op: Literal["start", "input", "stop", "observe", "stream"]
+    frame: bool = True
     after: int = Field(-1, ge=-1, le=999999999)
     generation: str | None = Field(None, pattern="^[a-f0-9]{24}$")
     rollout: str | None = Field(None, min_length=1, max_length=80)

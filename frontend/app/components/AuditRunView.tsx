@@ -571,7 +571,7 @@ function Node({ node, abandoned }: { node: TranscriptNode; abandoned: boolean })
           <span key={a.asset} className="mt-2 block">
             {a.kind === "image" ? (
               // eslint-disable-next-line @next/next/no-img-element -- a private, hash-addressed file behind our own proxy
-              <img src={`/api/audit-assets/${a.asset}`} alt={a.text || a.name} className="max-h-72 rounded-md border border-line" />
+              <img loading="lazy" src={`/api/audit-assets/${a.asset}`} alt={a.text || a.name} className="max-h-72 rounded-md border border-line" />
             ) : (
               <>
                 <audio controls preload="none" src={`/api/audit-assets/${a.asset}`} className="h-9 w-full max-w-md" />

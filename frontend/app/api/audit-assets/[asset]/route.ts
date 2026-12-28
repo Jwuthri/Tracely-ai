@@ -15,7 +15,7 @@ export async function GET(_req: NextRequest, ctx: Ctx) {
   return new NextResponse(r.body, {
     headers: {
       "content-type": r.headers.get("content-type") ?? "application/octet-stream",
-      "cache-control": "private, max-age=31536000, immutable",
+      "cache-control": "private, no-store",
       "x-content-type-options": "nosniff",
     },
   });

@@ -794,3 +794,10 @@ def desktop_task(project: str, user: str | None, command: dict) -> dict:
     from tracely.services.desktop_service import desktop_request
 
     return desktop_request(project, user, command)
+
+
+@celery_app.task(name="tracely.expire_replays")
+def expire_replays_task() -> dict:
+    from tracely.services.replay_storage import sweep
+
+    return sweep()

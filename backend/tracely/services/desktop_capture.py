@@ -46,14 +46,15 @@ def capture():
 
 
 def encode(archive: bool, start_number: int = 0):
-    # Encode once. Only opted-in rollouts retain an archive after the box is gone.
+    # Keep the live display sharp. Archive only a low-rate, half-size second stream.
     output = (
         "[f=hls:hls_segment_type=fmp4:hls_time=0.6:hls_list_size=8:"
         f"start_number={start_number}:"
         "hls_flags=delete_segments+temp_file+independent_segments]live.m3u8"
     )
     if archive:
-        output += "|[f=mp4:movflags=+faststart]desktop.mp4"
+        output = output.replace("[f=hls:", "[select=0,1:f=hls:")
+        output += "|[select=2,1:f=mp4:movflags=+faststart]desktop.mp4"
     with subprocess.Popen(
         [
             "ffmpeg",
@@ -88,6 +89,7 @@ def encode(archive: bool, start_number: int = 0):
             "0:v",
             "-map",
             "1:a",
+            *(["-map", "0:v"] if archive else []),
             "-flags",
             "+global_header",
             "-tune",
@@ -110,6 +112,24 @@ def encode(archive: bool, start_number: int = 0):
             "yuv420p",
             "-g",
             "6",
+            *(
+                [
+                    "-filter:v:1",
+                    "fps=5,scale=640:400",
+                    "-crf:v:1",
+                    "32",
+                    "-g:v:1",
+                    "25",
+                    "-threads:v:1",
+                    "1",
+                    "-maxrate:v:1",
+                    "450k",
+                    "-bufsize:v:1",
+                    "900k",
+                ]
+                if archive
+                else []
+            ),
             "-c:a",
             "aac",
             "-b:a",

@@ -125,6 +125,7 @@ class Project(Base):
     # used for every LLM eval call instead of the server-wide OPENROUTER_API_KEY. NULL = server key.
     openrouter_api_key_encrypted: Mapped[str | None] = mapped_column(String(512), nullable=True)
     # NULL leaves inactivity warnings disabled, including on existing workspaces.
+    replay_retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     ingestion_warning_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     monthly_budget_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
     model_rates: Mapped[dict | None] = mapped_column(JSON, nullable=True)

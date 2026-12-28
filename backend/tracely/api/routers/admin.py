@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from typing import Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException
@@ -446,3 +447,25 @@ async def clear_llm_key(project_id: str = Depends(get_project_id)) -> OpenRouter
     await run_in_threadpool(work)
     provider.invalidate_project_key(project_id)
     return OpenRouterKeyOut(configured=False)
+
+
+class ReplayRetention(BaseModel):
+    days: Literal[7, 30, 90] | None
+
+
+@router.get("/project/replay-storage", dependencies=[Depends(require_user)])
+def replay_storage(project_id: str = Depends(get_project_id)):
+    from tracely.services.replay_storage import inventory
+
+    return inventory(project_id)
+
+
+@router.put("/project/replay-storage")
+def set_replay_retention(body: ReplayRetention, principal: Principal = Depends(require_role("OWNER", "ADMIN"))):
+    with SyncSessionLocal() as db:
+        project = repo.project_get(db, principal.project_id)
+        if not project:
+            raise HTTPException(404, "Workspace not found")
+        project.replay_retention_days = body.days
+        db.commit()
+    return {"retention_days": body.days}

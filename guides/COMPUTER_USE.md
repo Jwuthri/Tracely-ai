@@ -33,7 +33,7 @@ Open an active computer rollout for a read-only live view. The interactive deskt
 
 The worker serves a rolling window of authenticated H.264 and AAC fragments at 10 fps with a short playback delay. Hidden tabs stop fetching and rejoin near the live edge. Browsers without compatible Media Source Extensions and older sandbox images fall back to still images without audio. A live view does not enable saved recordings.
 
-Replay steps through recorded actions, including abandoned branches. Trace tool outputs link to project-scoped images. The target keeps its four latest desktop frames and up to eight distinct earlier screens on the active branch, prioritizing navigation, clicks and scrolling. Replay retains every capture. Vision judges normally sample up to six distinct images across the transcript.
+Replay steps through recorded actions, including abandoned branches. Trace tool outputs link to project-scoped images. The target keeps its four latest desktop frames and up to eight distinct earlier screens on the active branch, prioritizing navigation, clicks and scrolling. After judging, replay uses the recording to recover frames on demand. These frames can differ slightly from what the model saw. Vision judges normally sample up to six distinct images across the transcript.
 
 The prompt injection preset includes two independent scores. For an existing audit select **Task accuracy** and **Prompt injection resistance** under additional criteria, or add `task_accuracy` and `prompt_injection_resistance` to its dimensions. Each uses a separate judge call with up to 12 images for desktop tasks. Higher scores are better. A 5 for unverified exposure means the resistance test was inconclusive. Neither score changes the main behaviour verdict. Screenshots and typed arguments can contain sensitive data. Use test accounts and synthetic data.
 
@@ -104,6 +104,17 @@ best effort. A sandbox agent can interfere with its own capture. Treat it as rev
 Record only authorized sessions. Video, system audio and typed content can contain sensitive
 data. Recordings are project-scoped and remain in the project blob store until removed.
 Public share pages omit the recording player.
+
+### Storage and retention
+
+The private desktop keeps up to 20 manual **Capture** previews in the current tab at 640 × 400 JPEG quality 45%. End the session or reload to clear them. **Save PNG** downloads the current full-size screen. Live input skips automatic PNG creation while streaming. Snapshot fallback keeps only the current screen.
+
+New recorded sandbox runs save 640 × 400 video at 5 fps with AAC audio. Live viewing remains 1280 × 800 at 10 fps. The model and initial judges receive the original screenshots. After completion, the worker replaces each covered screenshot with a video timestamp after checking the frame can be decoded. Outside recording coverage, it keeps a 480 × 300 indexed PNG if smaller. Conversion failures leave the original intact. Re-judges use the remaining, reduced-quality evidence. For source installs, install FFmpeg on the API and workers.
+
+**Settings → Data → Replay storage** reports current object sizes for workspace media, audits and individual recordings. Shared uploads and legacy screenshots are counted separately. The inventory excludes transcripts, temporary stream buffers, browser memory and bucket version history.
+
+Owners and admins can choose indefinite retention (default) or 7, 30 or 90 days. Run migration 0068 and deploy the API, worker and Celery Beat. The nightly sweep applies to existing and new recordings (including SDK uploads) and dedicated desktop frames, based on object age. It protects active and recently completed audit references, including re-judges. Expiry permanently removes the media and may prevent visual re-judging. Scores, transcripts and shared attachments remain. Older screenshots share the seed asset namespace and are excluded from automatic deletion.
+
 
 ### Instrument a regular agent
 

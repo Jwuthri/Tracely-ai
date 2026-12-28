@@ -96,6 +96,10 @@ celery_app.conf.update(
         },
         # The Postgres span store's 90-day horizon (ClickHouse's table TTL did this itself; on
         # ClickHouse the task is a no-op). Every deployment, billing or not.
+        "tracely.expire_replays-nightly": {
+            "task": "tracely.expire_replays",
+            "schedule": crontab(hour="4", minute="37"),
+        },
         "tracely.expire_spans-nightly": {
             "task": "tracely.expire_spans",
             "schedule": crontab(hour="4", minute="57"),

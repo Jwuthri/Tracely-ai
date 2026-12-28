@@ -127,11 +127,15 @@ def desktop_request(project: str, user: str | None, command: dict) -> dict:
                     cache.set(key, json.dumps(machine.record), ex=settings.sandbox_lifetime_s)
                 try:
                     result = machine.computer(
-                        {"action": "screenshot"} if start else command["input"], machine.home
+                        {"action": "screenshot"} if start else command["input"],
+                        machine.home,
+                        capture=start or command.get("frame", True),
                     )
                 except SandboxGone:
                     cache.delete(key)
                     return {"error": "Desktop expired. Start a new session.", "expired": True}
+                if not result.file and result.status == "success" and not start:
+                    return {"ok": True}
                 if not result.file:
                     if start:
                         machine.destroy()

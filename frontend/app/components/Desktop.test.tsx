@@ -35,3 +35,24 @@ it("follows computer captures and lets users review earlier actions", () => {
   fireEvent.change(screen.getByLabelText("Desktop frame"), { target: { value: "0" } });
   expect(screen.getByAltText("click")).toHaveAttribute("src", "/api/audit-assets/0");
 });
+
+it("only adds explicitly captured screens to the history", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ session: "abc", png: "png", network: "none" }) }));
+  vi.stubGlobal("Image", class { async decode() {} });
+  const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+  const encode = vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/jpeg;base64,abc");
+  try {
+    render(<Desktop available network />);
+    fireEvent.click(screen.getByText("Start desktop"));
+    const image = await screen.findByAltText("Sandbox screen");
+    fireEvent.keyDown(image, {key:"x"});
+    await waitFor(()=>expect(screen.getByText("End session")).toBeEnabled());
+    expect(screen.queryByLabelText("Manual captures")).toBeNull();
+    fireEvent.click(screen.getByText("Capture"));
+    expect(await screen.findByText("Capture 1")).toBeInTheDocument();
+    expect(encode).toHaveBeenCalledWith("image/jpeg", 0.45);
+  } finally {
+    context.mockRestore();
+    encode.mockRestore();
+  }
+});

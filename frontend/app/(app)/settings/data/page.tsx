@@ -1,3 +1,4 @@
+import { ReplayStorage } from "@/app/components/ReplayStorage";
 import { DocLink } from "@/app/components/DocLink";
 import { getStats } from "@/app/lib/api";
 import { DeleteWorkspacePanel } from "@/app/components/DeleteWorkspacePanel";
@@ -31,6 +32,8 @@ export default async function DataSettingsPage() {
         <Stat k="Agents" v={stats.agents} />
         <Stat k="Regression cases" v={stats.cases} />
       </section>
+
+      <ReplayStorage admin={canDelete} />
 
       <section className="card flex flex-wrap items-center justify-between gap-4 p-5">
         <div>

@@ -350,7 +350,7 @@ class SandboxSession:
             return copied.output.decode("utf-8", "replace").strip() or "could not write the file"
         return ""
 
-    def computer(self, args: dict, cwd: str, *, observe: bool = False) -> ToolOutcome:
+    def computer(self, args: dict, cwd: str, *, observe: bool = False, capture: bool = True) -> ToolOutcome:
         try:
             action = ComputerAction(action="screenshot") if observe else ComputerAction.model_validate(args)
         except ValidationError as exc:
@@ -359,8 +359,10 @@ class SandboxSession:
         # Bound both runtime and output inside the container, even if the user modified Python.
         result = self._exec([
             "bash", "-c", 'set -o pipefail; timeout -k 1 12 python3 -I -c "$1" "$2" "$3" 2>/dev/null | head -c 4000001',
-            "desktop", driver, action.model_dump_json(), "observe" if observe else "interactive",
+            "desktop", driver, action.model_dump_json(), "observe" if observe else "interactive" if capture else "input",
         ])
+        if not capture and not observe and not result.exit_code and result.output == b"ok":
+            return ToolOutcome("Action sent", "success", cwd)
         if result.exit_code or not result.output.startswith(b"\x89PNG\r\n\x1a\n") or len(result.output) > 4000000:
             return ToolOutcome("Desktop action failed. Check the application and sandbox image.", "error", cwd)
         return ToolOutcome(f"Desktop after {action.action} (1280×800)", "success", cwd,

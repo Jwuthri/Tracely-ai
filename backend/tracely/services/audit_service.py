@@ -77,7 +77,7 @@ from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.models import Agent, Audit, AuditRollout, AuditRun, AuditSeed
 from tracely.infrastructure.llm import provider
 from tracely.infrastructure.sandbox import SandboxError, SandboxGone, get_backend
-from tracely.services import sandbox_session
+from tracely.services import replay_frames, sandbox_session
 from tracely.services.sandbox_session import SandboxSession
 
 log = structlog.get_logger()
@@ -955,7 +955,7 @@ class AuditService:
         return ref
 
     def get_asset(self, project_id: str, asset: str) -> bytes:
-        return blobstore.get_blob(blobstore.audit_blob_key(project_id, f"assets/{asset}"))
+        return replay_frames.read(project_id, asset)
 
     def attach_to_seed(self, project_id: str, audit_id: str, seed_id: str, data: bytes, name: str, text: str = "") -> AuditSeed:
         seed = self.session.get(AuditSeed, seed_id)
@@ -1833,6 +1833,10 @@ class _Slice:
             )
             self.s.commit()
             log.info("audit_rollout_done", rollout_id=self.id, verdict=verdict)
+            if self.state and not self.cfg.get("rejudge_of"):
+                replay_frames.compact(
+                    self.project_id, self.id, self.state.nodes.values(), self.detail.get("recordings") or []
+                )
 
     def _emit(self) -> list[str]:
         """The surviving conversation → internal spans. Inline (blob, then map), never queued:
@@ -2738,7 +2742,10 @@ class _Slice:
                     state.cwd = out.cwd
                     st.apply_tool_result(
                         state, call["id"], out.content, status=out.status, now_ns=time.time_ns(),
-                        attachments=[self.svc.put_asset(self.project_id, *out.file)] if out.file else None,
+                        attachments=[(
+                            replay_frames.store(self.project_id, self.id, *out.file)
+                            if call["name"] == "computer" else self.svc.put_asset(self.project_id, *out.file)
+                        )] if out.file else None,
                         keep=out.keep, changes=tooling.changes_machine(call["name"], call["args"], tool),
                     )
                 # A batch that could not change the machine (`think`, reads) leaves it as the last

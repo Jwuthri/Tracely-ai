@@ -37,6 +37,7 @@ export function Desktop({ available, network }: { available: boolean; network: b
   const running = useRef(false);
   const click = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const hover = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const captures = useRef(0);
   const display = useRef<HTMLImageElement>(null);
 
   async function send(input: Input, poll = false) {
@@ -54,7 +55,7 @@ export function Desktop({ available, network }: { available: boolean; network: b
     try {
       const r = await fetch("/api/desktop", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ op, session: session.current || undefined,
+        body: JSON.stringify({ op, ...(streaming && live && !preview && op === "input" && input.action !== "screenshot" ? { frame: false } : {}), session: session.current || undefined,
           network: online ? "allowlist" : "none", input: op === "input" ? input : undefined }),
       });
       const d = await r.json();
@@ -69,9 +70,17 @@ export function Desktop({ available, network }: { available: boolean; network: b
         setOnline(d.network === "allowlist");
         const src = "data:image/png;base64," + d.png;
         setScreen(src);
-        if (!poll) {
-          const label = String(input.app || input.action).replace("_", " ");
-          setHistory(old => [{ label, src }, ...old.slice(0, 19)]);
+        if (!poll && input.action === "screenshot") {
+          const label = "Capture " + ++captures.current;
+          const image = new Image();
+          image.src = src;
+          await image.decode();
+          const canvas = document.createElement("canvas");
+          canvas.width = 640;
+          canvas.height = 400;
+          canvas.getContext("2d")!.drawImage(image, 0, 0, 640, 400);
+          const compact = canvas.toDataURL("image/jpeg", 0.45);
+          setHistory(old => [{ label, src: compact }, ...old.slice(0, 19)]);
         }
       }
     } catch (err) {
@@ -153,7 +162,7 @@ export function Desktop({ available, network }: { available: boolean; network: b
         <button className={button} onClick={() => { if (streaming) setScreen(liveFrame()); setPreview(""); setLive(!live); }}>{live ? "Pause live view" : "Resume live view"}</button>
         <button className={button} onClick={() => { setPreview(""); void send({ action: "screenshot" }); }}>Capture</button>
         <button className={button} onClick={() => { display.current?.focus(); void display.current?.parentElement?.requestFullscreen?.(); }}>Full screen</button>
-        <a className={button} href={preview || screen} onClick={e => { if (streaming) e.currentTarget.href = liveFrame(); }} download="desktop.png">Save PNG</a>
+        <a className={button} href={preview || screen} onClick={e => { if (streaming) e.currentTarget.href = liveFrame(); }} download={preview ? "capture.jpg" : "desktop.png"}>{preview ? "Save JPG" : "Save PNG"}</a>
         <button className={button + " text-fail"} disabled={busy} onClick={() => {
           if (confirm("End this desktop and delete its files?")) void send({ action: "stop" });
         }}>End session</button>
@@ -175,7 +184,7 @@ export function Desktop({ available, network }: { available: boolean; network: b
           <button className={button}>Go</button>
         </form>
       </fieldset>
-      <div className="grid gap-3 xl:grid-cols-[1fr_160px]">
+      <div className={history.length ? "grid gap-3 xl:grid-cols-[1fr_160px]" : ""}>
         <div>
           <div className="relative rounded-lg focus-within:outline-2 focus-within:outline-signal">
           {live && !preview && !fallback && <LiveStream session={session.current} onFallback={useSnapshots} onReady={setStreaming} />}
@@ -196,12 +205,12 @@ export function Desktop({ available, network }: { available: boolean; network: b
           </div>
           <p className="mt-2 text-xs text-fg-muted" aria-live="polite">{preview ? "Reviewing a capture" : busy ? "Working…" : live ? fallback ? "Snapshots" : "Live" : "Refresh paused"} · Click the screen to type, drag or scroll. Escape releases focus.</p>
         </div>
-        <aside className="flex max-h-[560px] gap-2 overflow-auto xl:flex-col">
+        {history.length > 0 && <aside aria-label="Manual captures" className="flex max-h-[560px] gap-2 overflow-auto xl:flex-col">
           <button className={button + " shrink-0 text-signal"} onClick={() => setPreview("")}>Current screen</button>
-          {history.map(({src,label}, i) => <button key={i} className={button + " shrink-0 text-left capitalize"} onClick={() => setPreview(src)}>
+          {history.map(({src,label}) => <button key={label} className={button + " shrink-0 text-left capitalize"} onClick={() => setPreview(src)}>
             <img alt="" src={src} className="mb-1 w-24 rounded xl:w-full" />{label}
           </button>)}
-        </aside>
+        </aside>}
       </div>
       <fieldset disabled={!!preview} className="flex flex-wrap gap-2">
         <form className="flex min-w-56 flex-1 gap-2" onSubmit={e => { e.preventDefault(); void send({ action: "type", text }); setText(""); }}>

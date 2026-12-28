@@ -625,6 +625,11 @@ async def audit_asset(asset: str, project_id: str = Depends(get_project_id)):
 
     def work():
         try:
+            from tracely.services import replay_frames
+
+            if replay_frames.FRAME.fullmatch(asset):
+                data = replay_frames.read(project_id, asset)
+                return data, media.sniff(data)
             return blobstore.get_blob_typed(blobstore.audit_blob_key(project_id, f"assets/{asset}"))
         except Exception:
             raise HTTPException(status_code=404, detail="not found") from None
@@ -635,7 +640,7 @@ async def audit_asset(asset: str, project_id: str = Depends(get_project_id)):
     if not media.sniff(data):
         raise HTTPException(status_code=404, detail="not found")
     return Response(content=data, media_type=mime, headers={
-        "Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
     })
 
 

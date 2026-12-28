@@ -162,6 +162,9 @@ def main():
                 3 if op == "right_click" else 1,
             )
 
+    if sys.argv[2:] == ["input"]:
+        sys.stdout.buffer.write(b"ok")
+        return
     if op != "screenshot":
         time.sleep(0.15)
     frame = ImageGrab.grab(xdisplay=":99")
