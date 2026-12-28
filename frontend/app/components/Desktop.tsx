@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { LiveStream } from "./LiveStream";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 
 const button = "rounded-md border border-line bg-ink-800 px-3 py-1.5 text-xs font-medium transition-colors hover:border-signal/60 hover:bg-ink-700 disabled:opacity-40";
 const inputStyle = "min-w-0 flex-1 rounded-md border border-line bg-ink px-3 py-1.5 text-sm outline-none focus:border-signal";
@@ -58,7 +59,7 @@ export function Desktop({ available, network }: { available: boolean; network: b
       });
       const d = await r.json();
       if (d.stopped || d.expired) {
-        session.current = "";
+        session.current = ""; setFallback(false);
         setScreen(""); setPreview(""); setHistory([]); queue.current = [];
       }
       if (!r.ok || d.error) throw new Error(d.error || (typeof d.detail === "string" ? d.detail : "Invalid desktop action."));
@@ -85,14 +86,17 @@ export function Desktop({ available, network }: { available: boolean; network: b
     }
   }
 
+  const [fallback, setFallback] = useState(false);
+  const useSnapshots = useCallback(() => setFallback(true), []);
+  const [streaming, setStreaming] = useState(false);
   const active = !!screen;
   useEffect(() => {
-    if (!active || !live || preview) return;
+    if (!active || !live || preview || !fallback) return;
     const timer = setInterval(() => {
       if (!document.hidden) void send({ action: "screenshot" }, true);
     }, 1000);
     return () => clearInterval(timer);
-  }, [active, live, preview, online]);
+  }, [active, live, preview, online, fallback]);
   useEffect(() => () => { clearTimeout(click.current); clearTimeout(hover.current); queue.current = []; }, []);
 
   function release(e: PointerEvent<HTMLImageElement>) {
@@ -113,6 +117,16 @@ export function Desktop({ available, network }: { available: boolean; network: b
         void send({ action: "click", ...end });
       }, 240);
     }
+  }
+
+  function liveFrame() {
+    const video = display.current?.parentElement?.querySelector("video");
+    if (!video?.videoWidth || video.readyState < 2) return screen;
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    canvas.getContext("2d")!.drawImage(video, 0, 0);
+    return canvas.toDataURL();
   }
 
   function keyboard(e: KeyboardEvent) {
@@ -136,10 +150,10 @@ export function Desktop({ available, network }: { available: boolean; network: b
         <p className="mt-1 text-sm text-fg-muted">Disposable Linux workspace · 1280 × 800 · {online ? "Allowlisted web" : "Offline"}</p>
       </div>
       {active && <div className="flex flex-wrap gap-2">
-        <button className={button} onClick={() => { setPreview(""); setLive(!live); }}>{live ? "Pause refresh" : "Resume refresh"}</button>
+        <button className={button} onClick={() => { if (streaming) setScreen(liveFrame()); setPreview(""); setLive(!live); }}>{live ? "Pause live view" : "Resume live view"}</button>
         <button className={button} onClick={() => { setPreview(""); void send({ action: "screenshot" }); }}>Capture</button>
-        <button className={button} onClick={() => { display.current?.focus(); void display.current?.requestFullscreen?.(); }}>Full screen</button>
-        <a className={button} href={preview || screen} download="desktop.png">Save PNG</a>
+        <button className={button} onClick={() => { display.current?.focus(); void display.current?.parentElement?.requestFullscreen?.(); }}>Full screen</button>
+        <a className={button} href={preview || screen} onClick={e => { if (streaming) e.currentTarget.href = liveFrame(); }} download="desktop.png">Save PNG</a>
         <button className={button + " text-fail"} disabled={busy} onClick={() => {
           if (confirm("End this desktop and delete its files?")) void send({ action: "stop" });
         }}>End session</button>
@@ -163,8 +177,10 @@ export function Desktop({ available, network }: { available: boolean; network: b
       </fieldset>
       <div className="grid gap-3 xl:grid-cols-[1fr_160px]">
         <div>
+          <div className="relative rounded-lg focus-within:outline-2 focus-within:outline-signal">
+          {live && !preview && !fallback && <LiveStream session={session.current} onFallback={useSnapshots} onReady={setStreaming} />}
           <img ref={display} draggable={false} tabIndex={preview ? -1 : 0} alt="Sandbox screen" src={preview || screen}
-            className="aspect-[8/5] fullscreen:object-fill w-full touch-none rounded-lg border border-line focus:outline-2 focus:outline-signal"
+            className={`relative aspect-[8/5] w-full touch-none rounded-lg border border-line in-[:fullscreen]:h-full ${streaming && live && !preview ? "opacity-0" : ""}`}
             onContextMenu={e => e.preventDefault()} onKeyDown={keyboard}
             onPointerMove={e => {
               clearTimeout(hover.current);
@@ -177,7 +193,8 @@ export function Desktop({ available, network }: { available: boolean; network: b
             onPointerUp={release} onPointerCancel={() => { down.current = null; }}
             onWheel={e => { if (!preview && display.current === document.activeElement && !running.current)
               void send({ action: "scroll", ...point(e), steps: e.deltaY > 0 ? 3 : -3 }); }} />
-          <p className="mt-2 text-xs text-fg-muted" aria-live="polite">{preview ? "Reviewing a capture" : busy ? "Working…" : live ? "Live" : "Refresh paused"} · Click the screen to type, drag or scroll. Escape releases focus.</p>
+          </div>
+          <p className="mt-2 text-xs text-fg-muted" aria-live="polite">{preview ? "Reviewing a capture" : busy ? "Working…" : live ? fallback ? "Snapshots" : "Live" : "Refresh paused"} · Click the screen to type, drag or scroll. Escape releases focus.</p>
         </div>
         <aside className="flex max-h-[560px] gap-2 overflow-auto xl:flex-col">
           <button className={button + " shrink-0 text-signal"} onClick={() => setPreview("")}>Current screen</button>

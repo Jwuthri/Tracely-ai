@@ -111,18 +111,21 @@ class SandboxSession:
         if snapshot_key:
             archive = gzip.decompress(blobstore.get_blob(snapshot_key))
             self.backend.put(ref, "/", archive)  # the archive's root is `home/`
-        if self.record_desktop:
+        if self.desktop:
             try:
                 script = Path(__file__).with_name("desktop_capture.py").read_text()
                 result = self._exec([
-                    "bash", "-c", 'timeout -k 1 10 python3 -I -c "$1" "$1" >/dev/null 2>&1',
-                    "capture", script,
+                    "bash", "-c", 'timeout -k 1 10 python3 -I -c "$1" "$1" "$2" >/dev/null 2>&1',
+                    "capture", script, "record" if self.record_desktop else "live",
                 ])
                 if result.exit_code:
                     raise SandboxError("Recorder unavailable")
-                self.record["capturing"] = True
+                self.record["stream"] = secrets.token_hex(12)
+                if self.record_desktop:
+                    self.record["capturing"] = True
             except Exception:
-                self.record["capture_failed"] = True
+                if self.record_desktop:
+                    self.record["capture_failed"] = True
                 log.warning("desktop_record_start_failed", rollout_id=self.rollout_id)
         if self.workspace != "blank":
             from tracely.services.audit_workspace import prepare_workspace
@@ -161,6 +164,7 @@ class SandboxSession:
             log.warning("desktop_record_finish_failed", rollout_id=self.rollout_id)
 
     def destroy(self) -> None:
+        self.record.pop("stream", None)
         self.finish_recording()
         ref = self.record.pop("ref", None)
         if ref:

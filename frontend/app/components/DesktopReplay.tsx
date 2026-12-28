@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { LiveStream } from "./LiveStream";
+import { useCallback, useEffect, useState } from "react";
 import type { TranscriptNode } from "@/app/lib/audits";
 
 export function DesktopReplay({ nodes, live }: { nodes: TranscriptNode[]; live: boolean }) {
@@ -44,10 +45,12 @@ export function DesktopReplay({ nodes, live }: { nodes: TranscriptNode[]; live: 
 
 export function LiveDesktop({ rollout, auto = false }: { rollout: string; auto?: boolean }) {
   const [src, setSrc] = useState("");
+  const [fallback, setFallback] = useState(false);
+  const useSnapshots = useCallback(() => setFallback(true), []);
   const [watch, setWatch] = useState(auto);
   const [error, setError] = useState("");
   useEffect(() => {
-    if (!watch) return;
+    if (!watch || !fallback) return;
     let stop = false;
     let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
@@ -70,7 +73,11 @@ export function LiveDesktop({ rollout, auto = false }: { rollout: string; auto?:
     }
     void refresh();
     return () => { stop = true; clearTimeout(timer); };
-  }, [rollout, watch, auto]);
+  }, [rollout, watch, auto, fallback]);
+  if (watch && !fallback) return <>
+    {!auto && <button className="text-xs text-signal" onClick={() => setWatch(false)}>Close live view</button>}
+    <LiveStream rollout={rollout} onFallback={useSnapshots} />
+  </>;
   if (auto) return src ? <img className="h-full w-full object-contain" alt="Live desktop" src={src} /> : <span>{error || "Connecting to desktop…"}</span>;
   return <div className="space-y-2 text-xs">
     <button className="text-signal hover:underline" onClick={() => setWatch(!watch)}>{watch ? "Close live view" : "Watch desktop live"}</button>

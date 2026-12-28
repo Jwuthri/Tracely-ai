@@ -16,7 +16,9 @@ router = APIRouter(prefix="/api")
 class DesktopRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    op: Literal["start", "input", "stop", "observe"]
+    op: Literal["start", "input", "stop", "observe", "stream"]
+    after: int = Field(-1, ge=-1, le=999999999)
+    generation: str | None = Field(None, pattern="^[a-f0-9]{24}$")
     rollout: str | None = Field(None, min_length=1, max_length=80)
     network: Literal["none", "allowlist"] = "none"
     session: str | None = Field(None, pattern="^[a-f0-9]{32}$")
@@ -31,6 +33,8 @@ def desktop(body: DesktopRequest, response: Response, principal: Principal = Dep
         raise HTTPException(503, "Enable the Docker sandbox and build its desktop image first.")
     if body.network == "allowlist" and not settings.sandbox_egress_network:
         raise HTTPException(400, "Allowlisted networking is unavailable.")
+    if body.op == "stream" and (bool(body.rollout) == bool(body.session) or body.input):
+        raise HTTPException(422, "Stream requires exactly one desktop or rollout and no input.")
     if body.op == "observe" and (not body.rollout or body.input):
         raise HTTPException(422, "Observation requires a rollout and accepts no input.")
     if (body.op == "input" and not body.input) or (

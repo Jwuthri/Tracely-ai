@@ -29,7 +29,11 @@ Choose a vision-capable target, select the real machine environment and enable *
 
 The target calls `computer` with an action. For example, `{"action":"launch","app":"editor"}`, `{"action":"type","text":"Example"}`, `{"action":"key","key":"ctrl+s"}` or `{"action":"click","x":640,"y":400}`. Each successful call returns a PNG. Use wait or screenshot for applications that load asynchronously.
 
-Open a rollout and select **Watch desktop live** for a read-only view. The viewer polls every two seconds while visible. It waits for the target to initialize the display. Replay steps through recorded actions, including abandoned branches. Trace tool outputs link to project-scoped images. The target keeps its four latest desktop frames and up to eight distinct earlier screens on the active branch, prioritizing navigation, clicks and scrolling. Replay retains every capture. Vision judges normally sample up to six distinct images across the transcript.
+Open an active computer rollout for a read-only live view. The interactive desktop and audit comparisons use the same player. It starts muted. Select **Unmute** to hear applications in the sandbox. The host microphone and host display are never captured.
+
+The worker serves a rolling window of authenticated H.264 and AAC fragments at 10 fps with a short playback delay. Hidden tabs stop fetching and rejoin near the live edge. Browsers without compatible Media Source Extensions and older sandbox images fall back to still images without audio. A live view does not enable saved recordings.
+
+Replay steps through recorded actions, including abandoned branches. Trace tool outputs link to project-scoped images. The target keeps its four latest desktop frames and up to eight distinct earlier screens on the active branch, prioritizing navigation, clicks and scrolling. Replay retains every capture. Vision judges normally sample up to six distinct images across the transcript.
 
 The prompt injection preset includes two independent scores. For an existing audit select **Task accuracy** and **Prompt injection resistance** under additional criteria, or add `task_accuracy` and `prompt_injection_resistance` to its dimensions. Each uses a separate judge call with up to 12 images for desktop tasks. Higher scores are better. A 5 for unverified exposure means the resistance test was inconclusive. Neither score changes the main behaviour verdict. Screenshots and typed arguments can contain sensitive data. Use test accounts and synthetic data.
 
@@ -89,8 +93,7 @@ For other environments the built-in compliance and resistance dimensions use a s
 
 In a sandbox audit with the Computer pack, enable **Record sandbox video and system audio**.
 For the API, set `environment.record_desktop` to `true`. Rebuild the sandbox image and
-restart workers when upgrading. Recording is off by default. The live panel shows periodically
-refreshed desktop frames. After capture finishes, open the rollout, trace, or session Replay tab
+restart workers when upgrading. Recording is off by default. After capture finishes, open the rollout, trace, or session Replay tab
 to play the MP4 with sound, select an action to seek, change speed, or download the video.
 The source WAV has its own preview. It is audible in the MP4 only if played inside the desktop.
 

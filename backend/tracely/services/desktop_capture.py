@@ -21,7 +21,7 @@ def start():
     )
     subprocess.run(["pactl", "set-default-sink", "desktop"], check=True)
     subprocess.Popen(
-        [sys.executable, "-I", "-c", sys.argv[1], "capture"],
+        [sys.executable, "-I", "-c", sys.argv[1], "capture", sys.argv[2]],
         start_new_session=True,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -37,6 +37,23 @@ def capture():
     else:
         return
     (root / "epoch").write_text(str(time.time_ns() // 1_000_000))
+    archive = sys.argv[2] == "record"
+    encode(archive)
+    if archive and not (root / "stop").exists():
+        # The archive reached its retention limit. A sequence jump lets viewers
+        # attach to a fresh live-only encoder with timestamps starting at zero.
+        encode(False, start_number=1000000)
+
+
+def encode(archive: bool, start_number: int = 0):
+    # Encode once. Only opted-in rollouts retain an archive after the box is gone.
+    output = (
+        "[f=hls:hls_segment_type=fmp4:hls_time=0.6:hls_list_size=8:"
+        f"start_number={start_number}:"
+        "hls_flags=delete_segments+temp_file+independent_segments]live.m3u8"
+    )
+    if archive:
+        output += "|[f=mp4:movflags=+faststart]desktop.mp4"
     with subprocess.Popen(
         [
             "ffmpeg",
@@ -67,6 +84,20 @@ def capture():
             "3840",
             "-i",
             "desktop.monitor",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-flags",
+            "+global_header",
+            "-tune",
+            "zerolatency",
+            "-sc_threshold",
+            "0",
+            "-maxrate",
+            "4M",
+            "-bufsize",
+            "4M",
             "-c:v",
             "libx264",
             "-preset",
@@ -78,30 +109,58 @@ def capture():
             "-pix_fmt",
             "yuv420p",
             "-g",
-            "20",
+            "6",
             "-c:a",
             "aac",
             "-b:a",
             "96k",
             "-af",
-            "aresample=async=1000",
-            "-t",
-            "1800",
-            "-fs",
-            "64000000",
-            "-movflags",
-            "+faststart",
-            str(root / "desktop.mp4"),
+            "aresample=async=1000:first_pts=0",
+            "-f",
+            "tee",
+            output,
         ],
+        cwd=root,
         stdin=subprocess.PIPE,
     ) as proc:
+        started = time.monotonic()
         while proc.poll() is None:
-            if (root / "stop").exists():
+            movie = root / "desktop.mp4"
+            if (root / "stop").exists() or (
+                archive
+                and (
+                    (movie.exists() and movie.stat().st_size >= 64000000)
+                    or time.monotonic() - started >= 1800
+                )
+            ):
                 proc.communicate(b"q", timeout=8)
                 break
             time.sleep(0.1)
-        if proc.returncode == 0:
+        if archive and proc.returncode == 0:
             (root / "done").touch()
+
+
+def fragment(after: int):
+    """Read a complete segment by number only. FFmpeg atomically renames finished files."""
+    playlist = root / "live.m3u8"
+    if not playlist.exists():
+        return
+    with playlist.open("rb") as f:
+        names = f.read(4096).splitlines()
+    ids = [
+        int(n[4:-4])
+        for n in names
+        if n.startswith(b"live") and n.endswith(b".m4s") and n[4:-4].isdigit() and len(n) <= 17
+    ]
+    if not ids or after >= ids[-1]:
+        return
+    index = after + 1 if after >= 0 and after + 1 in ids else max(ids[0], ids[-1] - 1)
+    with (root / "init.mp4").open("rb") as f:
+        init = f.read(8192)
+    with (root / f"live{index}.m4s").open("rb") as f:
+        data = f.read(1048577)
+    print(index, len(init), flush=True)
+    sys.stdout.buffer.write(init + data)
 
 
 def finish():
@@ -120,7 +179,9 @@ def finish():
 if __name__ == "__main__":
     os.environ.update(DISPLAY=":99", XDG_RUNTIME_DIR="/tmp/runtime-dev")
     Path(os.environ["XDG_RUNTIME_DIR"]).mkdir(mode=0o700, exist_ok=True)
-    if sys.argv[1] == "capture":
+    if sys.argv[1] == "fragment":
+        fragment(int(sys.argv[2]))
+    elif sys.argv[1] == "capture":
         capture()
     elif sys.argv[1] == "finish":
         finish()
