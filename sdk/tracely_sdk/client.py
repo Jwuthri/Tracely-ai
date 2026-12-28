@@ -92,6 +92,18 @@ class Tracely:
     def close(self):
         self._http.close()
 
+    def attach_replay(self, span: Any, mp4: bytes, *, start_ms: int) -> str:
+        """Upload an authorized recording and bind its start (Unix ms) to an open span."""
+        if start_ms <= 0 or len(mp4) > 64 * 1024 * 1024 or mp4[4:8] != b"ftyp":
+            raise ValueError("Expected an MP4 up to 64 MiB and a positive Unix start time in ms")
+        result = self.request(
+            "POST", "/api/replay-media", content=mp4, headers={"Content-Type": "video/mp4"}
+        )
+        asset = result["asset"]
+        span.set_attribute("tracely.metadata.replay_asset", asset)
+        span.set_attribute("tracely.metadata.replay_start_ms", start_ms)
+        return asset
+
     @staticmethod
     def _path(path: str) -> str:
         if (

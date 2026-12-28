@@ -109,3 +109,63 @@ def test_saved_audit_lookup_and_named_local_inputs():
         c.datasets["refunds"] = [{"input": "x"}]
         c.evaluators["quality"] = lambda x, y, z: y == "X"
         assert c.evals.run("run", "refunds", str.upper, ["quality"]).status == "DONE"
+
+
+def test_attach_replay_sends_binary_once_and_writes_only_metadata():
+    from types import SimpleNamespace
+
+    captured = {}
+    span = SimpleNamespace(set_attribute=captured.__setitem__)
+    data = bytes(4) + b"ftypisom" + bytes(12) + b"moovmdat"
+
+    def handle(req):
+        assert req.url.path == "/api/replay-media" and req.content == data
+        assert req.headers["content-type"] == "video/mp4"
+        return httpx.Response(200, json={"asset": "b" * 64})
+
+    with Tracely("example", transport=httpx.MockTransport(handle)) as client:
+        with pytest.raises(ValueError):
+            client.attach_replay(span, b"bad", start_ms=1)
+        client.attach_replay(span, data, start_ms=1700000000000)
+    assert captured == {"tracely.metadata.replay_asset": "b" * 64,
+                        "tracely.metadata.replay_start_ms": 1700000000000}
+
+
+def test_record_desktop_selects_explicit_outputs_and_finalizes_on_error(monkeypatch):
+    import subprocess
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from tracely_sdk.replay import record_desktop
+
+    seen = []
+
+    class Process:
+        returncode = None
+        stdin = None
+
+        def __init__(self, args, stdin):
+            assert ":99" in args and "desktop.monitor" in args
+            self.path = Path(args[-1])
+
+        def wait(self, timeout=None):
+            if self.returncode is None:
+                raise subprocess.TimeoutExpired("ffmpeg", timeout)
+
+        def communicate(self, data, timeout):
+            assert data == b"q"
+            self.path.write_bytes(b"recording")
+            self.returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(subprocess, "Popen", Process)
+    client = SimpleNamespace(attach_replay=lambda span, data, start_ms: seen.append((span, data)))
+    with pytest.raises(ValueError, match="output monitor"):
+        with record_desktop(client, "agent", display=":99", monitor="default"):
+            pass
+    with pytest.raises(RuntimeError, match="agent failed"):
+        with record_desktop(client, "agent", display=":99", monitor="desktop.monitor"):
+            raise RuntimeError("agent failed")
+    assert seen == [("agent", b"recording")]

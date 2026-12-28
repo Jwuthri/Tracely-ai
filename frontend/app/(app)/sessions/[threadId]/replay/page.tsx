@@ -1,3 +1,4 @@
+import { TraceRecording } from "@/app/components/SessionRecording";
 import { ConversationHeader, ConversationTabs, EvalsPill } from "@/app/components/ConversationChrome";
 import { ConversationStage } from "@/app/components/replay/ConversationStage";
 import { loadConversation } from "@/app/lib/conversation";
@@ -14,6 +15,7 @@ export default async function ReplayPage({ params }: { params: Promise<{ threadI
         agentRef={agentRef} firstInput={turns[0]?.input ?? ""} />
       <ConversationTabs threadId={thread} active="replay" spans={spans}
         right={<EvalsPill threadId={thread} verdict={verdict} />} />
+      <TraceRecording spans={turns.flatMap(t => t.spans)} expanded />
       <ConversationStage threadId={thread} />
     </div>
   );

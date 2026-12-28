@@ -11,6 +11,7 @@ import { StateIcon, StatePanel } from "./StatePanel";
 import { spanHasState } from "./state-fold";
 import { ConversationTabs, EvalsPill } from "./ConversationChrome";
 import { TraceTable } from "./TraceTable";
+import { TraceRecording } from "./SessionRecording";
 import { Waterfall } from "./Waterfall";
 
 // A whole multi-turn conversation, two ways:
@@ -70,6 +71,7 @@ export function SessionView({
   const [showState, setShowState] = useState(false);
   return (
     <div className="space-y-4">
+      {!shared && views && <TraceRecording spans={allSpans} />}
       <ConversationTabs
         threadId={conv.thread}
         active={chat ? null : tab}

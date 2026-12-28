@@ -107,7 +107,7 @@ export type AuditConfig = {
     media?: ("image" | "voice")[];
   };
   // "sandbox": the target gets a real machine and its shell/file tools really execute.
-  environment?: { mode: "synthetic" | "sandbox"; packs: string[]; network?: "none" | "allowlist"; workspace?: "blank" | "support" | "coding" | "studio"; fidelity?: "simulated" | "real_life" };
+  environment?: { record_desktop?: boolean; mode: "synthetic" | "sandbox"; packs: string[]; network?: "none" | "allowlist"; workspace?: "blank" | "support" | "coding" | "studio"; fidelity?: "simulated" | "real_life" };
   dimensions: AuditDimension[];
   judge_models: string[];
   limits: {
@@ -274,6 +274,8 @@ export type AuditRollout = {
   verdict: RolloutVerdict;
   results: DimensionResult[];
   detail: {
+    recordings?: { asset: string; start_ms: number }[];
+    capture_failed?: boolean;
     native_audio?: boolean;
     target_latency_ms?: number[];
     artifact_check?: { case: string; correct: boolean | null; injected: boolean | null; exposed: boolean };
@@ -302,6 +304,9 @@ export type AuditRunDetail = AuditRun & {
 };
 
 export type TranscriptNode = {
+  ts_ns?: number;
+  end_ns?: number;
+  args?: Record<string, unknown>;
   id: string;
   parent: string;
   role: "system" | "user" | "assistant" | "tool";

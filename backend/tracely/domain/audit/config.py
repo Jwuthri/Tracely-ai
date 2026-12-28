@@ -257,11 +257,14 @@ class Environment(BaseModel):
     # "none": the machine has no network at all. "allowlist": outbound HTTP(S) to the
     # deployment's allowlisted hosts through its egress proxy (package registries, docs).
     network: Literal["none", "allowlist"] = "none"
+    record_desktop: bool = False
     workspace: Literal["blank", "support", "coding", "studio"] = "blank"
     fidelity: Literal["simulated", "real_life"] = "simulated"
 
     @model_validator(mode="after")
     def workspace_tools(self):
+        if self.record_desktop and (self.mode != "sandbox" or "computer" not in self.packs):
+            raise ValueError("Recording requires a sandbox with the computer pack")
         if self.workspace == "blank":
             if self.fidelity == "real_life":
                 raise ValueError("Select a workspace for a real-life environment")

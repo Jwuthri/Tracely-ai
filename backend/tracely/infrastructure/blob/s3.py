@@ -171,3 +171,11 @@ def delete_project_blobs(
         # the durable case artifacts (`domain/regression/artifact.py`) — deleted with the cases
         + _delete_prefix(f"{base}cases/{project_id}/", before)
     )
+
+
+def open_recording(project_id: str, asset: str, byte_range: str = "") -> dict:
+    """Read only the bytes the player requested. The caller closes the response body."""
+    return _s3().get_object(
+        Bucket=settings.s3_bucket, Key=audit_blob_key(project_id, f"recordings/{asset}"),
+        **({"Range": byte_range} if byte_range else {}),
+    )

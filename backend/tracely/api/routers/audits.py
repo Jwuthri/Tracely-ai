@@ -1218,3 +1218,52 @@ async def get_rollout(rollout_id: str, project_id: str = Depends(get_project_id)
     if out is None:
         raise HTTPException(status_code=404, detail="rollout not found")
     return out
+
+
+@router.post("/replay-media")
+async def upload_recording(request: Request, project_id: str = Depends(get_project_id)):
+    """Upload an MP4 from an instrumented client. Attach the returned hash to the trace."""
+    from tracely.services import replay_media
+
+    if request.headers.get("content-type", "").split(";")[0] != "video/mp4":
+        raise HTTPException(415, "Expected video/mp4")
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > replay_media.MAX_BYTES:
+            raise HTTPException(413, "Recording exceeds 64 MiB")
+        data.extend(chunk)
+    try:
+        return {"asset": await run_in_threadpool(replay_media.store, project_id, bytes(data))}
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.get("/replay-media/{asset}")
+def replay_media(asset: str, request: Request, project_id: str = Depends(get_project_id)):
+    from botocore.exceptions import ClientError
+    from fastapi.responses import StreamingResponse
+
+    if not _SHA256.fullmatch(asset):
+        raise HTTPException(404, "Recording not found")
+    byte_range = request.headers.get("range", "")
+    if byte_range and not re.fullmatch(r"bytes=(?:[0-9]{1,15}-[0-9]{0,15}|-[0-9]{1,15})", byte_range):
+        raise HTTPException(416, "Only a single byte range is supported")
+    try:
+        obj = blobstore.open_recording(project_id, asset, byte_range)
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] == "InvalidRange":
+            raise HTTPException(416, "Invalid range") from None
+        raise HTTPException(404, "Recording not found") from None
+
+    def chunks():
+        try:
+            yield from obj["Body"].iter_chunks(chunk_size=256 * 1024)
+        finally:
+            obj["Body"].close()
+
+    return StreamingResponse(chunks(), status_code=206 if byte_range else 200, media_type="video/mp4", headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Accept-Ranges": "bytes", "Content-Length": str(obj["ContentLength"]),
+        **({"Content-Range": obj["ContentRange"]} if byte_range else {}),
+    })

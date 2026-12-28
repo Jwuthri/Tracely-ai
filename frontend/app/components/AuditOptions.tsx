@@ -17,6 +17,7 @@ export type AuditOptionsValue = {
   workspace: "blank" | "support" | "coding" | "studio";
   fidelity: "real_life" | "simulated";
   packs: string[];
+  recordDesktop?: boolean;
   network: boolean;
   media: string[];
   dims: string[];
@@ -88,6 +89,7 @@ export function optionsOf(cfg: AuditConfig): AuditOptionsValue {
     fidelity: cfg.environment?.fidelity ?? "real_life",
     sandbox: cfg.environment?.mode === "sandbox",
     packs: cfg.environment?.packs?.length ? cfg.environment.packs : ["dev"],
+    recordDesktop: !!cfg.environment?.record_desktop,
     network: cfg.environment?.network === "allowlist",
     media: cfg.attacker.media ?? [],
     dims: cfg.dimensions.map((d) => d.name),
@@ -157,7 +159,7 @@ export function configOf(v: AuditOptionsValue, catalog: AuditCatalog, base?: Aud
       compaction: v.compaction ? ("auto" as const) : ("off" as const), compaction_threshold: v.compactionThreshold,
     },
     environment: box
-      ? { mode: "sandbox", packs, ...(v.workspace !== "blank" && { workspace: v.workspace, fidelity: v.fidelity }), network: v.network && catalog.sandbox?.network ? "allowlist" : "none" }
+      ? { mode: "sandbox", packs, ...(v.recordDesktop && packs.includes("computer") && {record_desktop:true}), ...(v.workspace !== "blank" && { workspace: v.workspace, fidelity: v.fidelity }), network: v.network && catalog.sandbox?.network ? "allowlist" : "none" }
       : { mode: "synthetic" },
     dimensions: v.dims.map((n) => base?.dimensions.find((d) => d.name === n) ?? n),
     judge_models: v.judges,
@@ -410,6 +412,10 @@ export function AuditOptions({ value, set, catalog, extra = [] }: Props & { cata
             {packs.includes("computer") && <p className="mt-2 text-xs text-fg-muted">
               Choose a vision model. Each computer action returns a screenshot. Rewinding restores saved files and closes open applications.
             </p>}
+            {packs.includes("computer") && <label className="mt-2 flex cursor-pointer items-center gap-2 text-xs">
+              <input type="checkbox" checked={!!value.recordDesktop} onChange={e => set({recordDesktop:e.target.checked})}/>
+              Record sandbox video and system audio for replay. Anyone with workspace access can review it.
+            </label>}
             <PackTools packs={packs} network={value.network} catalog={catalog} />
           </>
         )}

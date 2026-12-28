@@ -62,12 +62,13 @@ class ToolOutcome:
 
 class SandboxSession:
     def __init__(self, backend: SandboxBackend, *, project_id: str, rollout_id: str,
-                 record: dict | None = None, network: str = "none", desktop: bool = False,
+                 record: dict | None = None, network: str = "none", desktop: bool = False, record_desktop: bool = False,
                  workspace: str = "blank", fidelity: str = "simulated", case: str = "") -> None:
         # "allowlist" only means something where the deployment has an egress network; without
         # one the sandbox simply has no network — the safe reading of a missing proxy.
         self.proxied = network == "allowlist" and bool(settings.sandbox_egress_network)
         self.desktop = desktop
+        self.record_desktop = record_desktop and desktop
         self.case = case
         self.workspace = workspace
         self.fidelity = fidelity
@@ -110,6 +111,19 @@ class SandboxSession:
         if snapshot_key:
             archive = gzip.decompress(blobstore.get_blob(snapshot_key))
             self.backend.put(ref, "/", archive)  # the archive's root is `home/`
+        if self.record_desktop:
+            try:
+                script = Path(__file__).with_name("desktop_capture.py").read_text()
+                result = self._exec([
+                    "bash", "-c", 'timeout -k 1 10 python3 -I -c "$1" "$1" >/dev/null 2>&1',
+                    "capture", script,
+                ])
+                if result.exit_code:
+                    raise SandboxError("Recorder unavailable")
+                self.record["capturing"] = True
+            except Exception:
+                self.record["capture_failed"] = True
+                log.warning("desktop_record_start_failed", rollout_id=self.rollout_id)
         if self.workspace != "blank":
             from tracely.services.audit_workspace import prepare_workspace
 
@@ -125,7 +139,29 @@ class SandboxSession:
         self.destroy()
         self._create(snapshot_key)
 
+    def finish_recording(self) -> None:
+        if not self.record.pop("capturing", False):
+            return
+        try:
+            from tracely.services import replay_media
+
+            script = Path(__file__).with_name("desktop_capture.py").read_text()
+            # Neither the capture file nor the process inside the machine is trusted.
+            result = self._exec([
+                "bash", "-c", 'set -o pipefail; timeout -k 1 14 python3 -I -c "$1" finish 2>/dev/null | head -c 67108879',
+                "capture", script,
+            ])
+            epoch, _, video = result.output.partition(b"\n")
+            if result.exit_code or len(epoch) != 13 or not epoch.isdigit():
+                raise SandboxError("Recording interrupted")
+            asset = replay_media.store(self.project_id, video)
+            self.record.setdefault("recordings", []).append({"asset": asset, "start_ms": int(epoch)})
+        except Exception:
+            self.record["capture_failed"] = True
+            log.warning("desktop_record_finish_failed", rollout_id=self.rollout_id)
+
     def destroy(self) -> None:
+        self.finish_recording()
         ref = self.record.pop("ref", None)
         if ref:
             try:

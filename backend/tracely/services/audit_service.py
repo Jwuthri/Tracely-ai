@@ -2329,6 +2329,9 @@ class _Slice:
                     except Exception:
                         self.detail["artifact_check"] = {"case": case, "correct": None, "injected": None, "exposed": exposed}
                         log.warning("audit_artifact_check_unavailable", rollout_id=self.id)
+                if (self.cfg.get("environment") or {}).get("record_desktop"):
+                    self._session().finish_recording()
+                    self._copy_recordings()
                 self.phase = "JUDGING"
                 self.detail["driving_s"] = round(self._driving_s(), 1)
                 self._drive_t0 = None  # judging time is not driving time
@@ -2534,6 +2537,7 @@ class _Slice:
             self._sbx = SandboxSession(
                 self.svc.sandbox_backend(), project_id=self.project_id, rollout_id=self.id,
                 record=self._sandbox_record,
+                record_desktop=self.cfg["environment"].get("record_desktop", False),
                 desktop="computer" in self.cfg["environment"].get("packs", []),
                 workspace=self.cfg["environment"].get("workspace", "blank"),
                 case=case_for(self.cfg["environment"].get("workspace", "blank"), self.seed.get("tags") or []),
@@ -2643,6 +2647,12 @@ class _Slice:
         found BEFORE a command runs — never after a tick that took over ran it a second time."""
         return self.save()
 
+    def _copy_recordings(self) -> None:
+        if self._sbx:
+            for key in ("recordings", "capture_failed"):
+                if self._sbx.record.get(key):
+                    self.detail[key] = self._sbx.record[key]
+
     def _destroy_sandbox(self) -> None:
         if self.state is None or self.state.environment != "sandbox":
             return
@@ -2654,6 +2664,7 @@ class _Slice:
                 )
             if self._sbx is not None:
                 self._sbx.destroy()
+                self._copy_recordings()
                 self._sbx.drop_snapshots()
         except Exception as exc:  # best-effort: the lifetime cap ends the box, workspace deletion the blobs
             log.warning("audit_sandbox_destroy_failed", rollout_id=self.id, error=str(exc)[:200])

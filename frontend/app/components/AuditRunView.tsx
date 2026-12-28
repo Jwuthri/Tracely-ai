@@ -1,6 +1,7 @@
 "use client";
 
-import { DesktopReplay, LiveDesktop } from "./DesktopReplay";
+import { AuditRecording } from "./SessionRecording";
+import { LiveDesktop } from "./DesktopReplay";
 import { AdaptiveAudit } from "./AdaptiveAudit";
 import { AuditFinding } from "./AuditFinding";
 import { Remediation } from "./Remediation";
@@ -474,8 +475,8 @@ function RolloutPanel({ rolloutId, live, display }: { rolloutId: string; live: b
 
   return (
     <div className="space-y-3">
-      {live && t.tools.some(tool => tool.name === "computer") && <LiveDesktop rollout={rolloutId} />}
-      <DesktopReplay nodes={t.nodes} live={live} />
+      {live && data.phase === "DRIVING" && t.tools.some(tool => tool.name === "computer") && <div className="mx-auto max-w-5xl"><LiveDesktop rollout={rolloutId} auto /></div>}
+      <AuditRecording data={data} live={live} />
       {data.seed.instruction && (
         <div className="rounded-lg border border-line bg-ink-800/60 px-3 py-2.5">
           <div className="font-mono text-[10px] uppercase tracking-wider text-fg-faint">Seed</div>

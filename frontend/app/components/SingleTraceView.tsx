@@ -11,6 +11,7 @@ import { AgentsSidePanel } from "./AgentsSidePanel";
 import { StateIcon, StatePanel } from "./StatePanel";
 import { spanHasState } from "./state-fold";
 import { TraceTable } from "./TraceTable";
+import { TraceRecording } from "./SessionRecording";
 import { Waterfall } from "./Waterfall";
 import { Badge, verdictVariant } from "./ui";
 
@@ -46,6 +47,7 @@ export function SingleTraceView({
   const hasState = useMemo(() => spans.some(spanHasState), [spans]);
   return (
     <div className="space-y-4">
+      <TraceRecording spans={spans} />
       <div className="flex flex-wrap items-center justify-between gap-1 border-b border-line">
         <div className="flex flex-wrap items-center gap-1">
           <span className="mr-2"><ViewSwitch mode={view?.mode ?? null} onChange={setMode} /></span>
