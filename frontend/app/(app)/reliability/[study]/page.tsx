@@ -18,6 +18,6 @@ export default async function StudyPage({params,searchParams}:{
       description={study==="chaos"?"Compare how two policies handle the same 100 simulated payments.":"Compare 20 refund requests against 200 variations. Check consistency and approval rules separately."}>
       <Link className="btn-ghost" href={"/reliability?"+back}>← Agent tests</Link>
     </PageHeader>
-    <PetriStudy key={study} kind={study}/>
+    <PetriStudy key={JSON.stringify([study,agent,demo])} kind={study} agent={demo==="1"?undefined:agent}/>
   </div>;
 }

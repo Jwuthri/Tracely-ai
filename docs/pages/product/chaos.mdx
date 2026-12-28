@@ -20,7 +20,7 @@ Recovery counts completed affected orders divided by all affected orders. A dash
 
 ## Test your own policy
 
-Use the Python SDK from this checkout. Run the following locally with a decision-only callback. Replace the example function with your adapter. Keep real payment tools disconnected. The callback receives an order ID, a dollar amount and observed action/reply pairs. It never receives the fault label. Return one of `refund`, `lookup`, `confirm` or `escalate`.
+Install the Python SDK with `python -m pip install tracely-ai==0.7.0`. Run the following locally with a decision-only callback. Replace the example function with your adapter. Keep real payment tools disconnected. The callback receives an order ID, a dollar amount and observed action/reply pairs. It never receives the fault label. Return one of `refund`, `lookup`, `confirm` or `escalate`.
 
 ```python
 import json
@@ -42,3 +42,7 @@ print(json.dumps(run["evidence"]))
 ```
 
 Paste the printed JSON into **Test your own agent** and choose **Replay decisions**. The server replays the decisions in the simulated ledger and compares them with the scripted baseline. Up to 500 local callback invocations are possible. Any external calls your adapter makes can incur charges. The web app makes no model calls and saves no results. Imported decisions are user-provided evidence and cannot authorize a release.
+
+### Keep a versioned score
+
+Open this tool through **Agent reliability → Test** in a live workspace. After replaying your SDK evidence, owners and admins can enter a version and choose **Save SDK result**. [Continuous testing](/product/study-history) keeps the summary. The submitted version is a label, and imported results are excluded from Guardian.

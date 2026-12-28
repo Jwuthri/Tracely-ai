@@ -1281,3 +1281,24 @@ class TeamRecording(Base):
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     data: Mapped[dict] = mapped_column(JSON)
+
+
+class StudySchedule(Base):
+    __tablename__ = "study_schedules"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    measurement: Mapped[str] = mapped_column(String(36))
+    due: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    remaining: Mapped[int] = mapped_column(Integer)
+    config: Mapped[dict] = mapped_column(JSON)
+
+
+class StudyResult(Base):
+    __tablename__ = "study_results"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    measurement: Mapped[str] = mapped_column(String(36), index=True)
+    created: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    agent: Mapped[str] = mapped_column(String(128))
+    source: Mapped[str] = mapped_column(String(16))
+    data: Mapped[dict] = mapped_column(JSON)

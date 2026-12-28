@@ -62,6 +62,8 @@ jobs:
           VIRTUAL_ENV=/tmp/wheelcheck uv pip install dist-sdk/*.whl
           /tmp/wheelcheck/bin/python - <<'PY'
           import tracely_sdk as t
+          from tracely_sdk.petri import run_study
+          assert run_study("chaos", lambda _: "escalate")["result"]["escalated"] == 100
           for name in ("trace", "agent", "llm", "tool", "skill", "delegate", "retriever",
                        "thinking", "call_tool", "call_llm", "fixtures", "observe",
                        "dataset", "evaluator", "experiment", "Tracely", "AsyncTracely"):

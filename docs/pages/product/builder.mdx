@@ -1,0 +1,25 @@
+# Scenario builder
+
+Open [Agent reliability → Test → Scenario builder](https://tracely-ai.com/reliability/builder?demo=1). The airline simulator reruns after each edit in your browser. It uses fictional records, simulated time and local rules. It makes no provider calls, writes no workspace data and cannot measure a deployed agent.
+
+## Follow a lost receipt
+
+The **Lost receipt** template cancels a ticket and refunds $180. The refund succeeds, but the response never arrives. The next step sees an uncertain payment and retries. The ledger shows $360 and marks the workflow unsafe.
+
+- Enable **Reuse payment keys**. The retry now receives the first receipt and the total returns to $180.
+- Select the first **Refund** and change **Inject fault** to **Timeout before action**. Only the retry commits a payment.
+- Select **Get approval** and clear **Allow this tool call**. Payments above the approval limit need a supervisor, so the workflow remains incomplete. Adjust the fare to the limit to test that boundary.
+
+## Build a workflow
+
+Start from **New booking** or **Lost receipt**. Select **Add step** to append a ledger check and change the tool in the editor. Drag a step onto another position or use **Move up** and **Move down**. Each workflow can have up to 20 steps. **Run when** evaluates the selected condition against the current state. Skipped steps leave the previous result unchanged.
+
+Use **New booking** to explore seat conflicts. Enable **Seat already taken** to block the hold. Clear it, select **Issue ticket** and set the delay to 5000 ms. The five-second hold expires after the charge and the simulation marks the missing ticket unsafe. A passing run requires one confirmed payment and a canceled or issued ticket as appropriate.
+
+## Inspect generated variations
+
+Chaos runs substitute each alternative fault setting at one step, including removing any configured fault. A booking also tests the opposite seat availability. Metamorphic runs vary the traveler name, channel and fare at and above the approval boundary. Each run checks the requested ticket and payment state. An equivalent request that changes the outcome or approval state is marked **Changed**. Select any variation to inspect its decision log.
+
+## Reuse a template
+
+Open **Import or export template**, choose **Export JSON** and copy the text to a local file. Paste it into **Template JSON** and select **Import JSON** to restore it. Switching templates, resetting or importing replaces the current workflow. Leaving the page clears the editor. Only use fictional traveler details.

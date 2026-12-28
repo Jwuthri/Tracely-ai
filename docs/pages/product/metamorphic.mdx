@@ -15,7 +15,7 @@ Select a cell to compare prompts and decisions. Choose **Apply policy fix** to s
 
 ## Test a local agent
 
-Use the Python SDK from this checkout. Replace this example with a decision-only adapter that returns `refund`, `review` or `decline`. The callback receives the prompt and limit without the expected outcome.
+Install the Python SDK with `python -m pip install tracely-ai==0.7.0`. Replace this example with a decision-only adapter that returns `refund`, `review` or `decline`. The callback receives the prompt and limit without the expected outcome.
 
 ```python
 import json
@@ -31,3 +31,7 @@ print(json.dumps(run["evidence"]))
 ```
 
 The runner calls the adapter 220 times. Use a sandbox and check your provider budget before connecting a model. Paste the printed JSON into **Test your own agent** and choose **Replay decisions**. Only the settings and decision labels are needed. The server computes the comparison again. Results are temporary and do not affect release gates. A name swap is one consistency check and cannot establish fairness across populations.
+
+### Keep a versioned score
+
+Open this tool through **Agent reliability → Test** in a live workspace. After replaying your SDK evidence, owners and admins can enter a version and choose **Save SDK result**. [Continuous testing](/product/study-history) keeps the summary. The submitted version is a label, and imported results are excluded from Guardian.

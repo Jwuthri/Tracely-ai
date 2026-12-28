@@ -29,7 +29,7 @@ celery_app.conf.update(
         name: {"queue": Queue(q, Exchange(q), routing_key=q)}
         for q in [settings.audit_queue]
         if q
-        for name in ("tracely.audit_start", "tracely.audit_tick", "tracely.audit_scan")
+        for name in ("tracely.audit_start", "tracely.audit_tick", "tracely.audit_scan", "tracely.study_run")
     },
     task_acks_late=True,
     worker_prefetch_multiplier=4,
@@ -72,6 +72,7 @@ celery_app.conf.update(
             "task": "tracely.audit_campaigns",
             "schedule": 60.0,
         },
+        "tracely.study_dispatch": {"task": "tracely.study_dispatch", "schedule": 60.0},
         "tracely.audit_schedules-every-5-min": {
             "task": "tracely.audit_schedules",
             "schedule": crontab(minute="*/5"),
