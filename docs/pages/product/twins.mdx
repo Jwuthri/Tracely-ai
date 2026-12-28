@@ -1,0 +1,24 @@
+# Agent digital twin
+
+Open **Agent reliability → Release → Agent digital twin**. Unlike the [single-trace replay](/product/traces#simulate-a-trace-with-a-digital-twin), this campaign compares three editable configurations across 500 matched fictional requests. It makes no model or tool calls.
+
+## Try the support desk
+
+Open the [demo](https://tracely-ai.com/reliability/twins?demo=1). The first refund commits, but the receipt never arrives. Baseline retries and creates a duplicate. Candidate A checks the ledger before retrying. Candidate B lacks write permission, so it escalates the request.
+
+1. Select **Candidate A** and choose **Clone baseline**. Its results now match Baseline. Change **Retry instruction** to **Verify first** and compare request 1 again.
+2. Inspect request 3. The customer corrected a reference mid-conversation. Switch **Memory version** from **First** to **Latest** to use the corrected record.
+3. Select **Inject extra timeouts** to lose responses for every fourth request starting at request 2. All configurations see the same injected failures.
+4. Change **Model profile** or **Allow writes** to explore cost, latency and escalation trade-offs. The comparison updates after each change. Demo changes stay in the browser and disappear when you leave.
+
+## Use workspace traffic
+
+Owners and admins can select a registered agent in Release and choose **Create twin**. Tracely examines the latest 500 workspace traces for eligible production traces from this agent. It excludes samples, simulations and ambiguous versions. Tool-name categories classify each trace as Refund, Booking, Order or Inquiry in that priority order. The saved histogram contains category, tool count capped at five, error flag and frequency. No trace IDs, prompts, customer text, tool names or arguments enter the twin.
+
+**Save settings** stores the three configurations and timeout toggle for this agent. **Refresh patterns** replaces the saved histogram using recent traffic. Save edits first. An empty refresh leaves the previous snapshot intact. Changes from another session require a reload. The histogram and configurations persist with the workspace. Trial details are regenerated from those settings.
+
+## Interpret the estimates
+
+The simulator samples the histogram proportionally. It synthesizes corrections on one in five requests and treats recorded errors as lost responses. Every request includes a memory lookup. All categories except Inquiry need write access. A duplicate or wrong record is a failure. A denied write escalates. Reliability is the fraction of requests completed correctly without escalation.
+
+The model tiers only set illustrative costs and timing. Compact assumes $0.001 and 210 ms per generation, Standard $0.004 and 410 ms, Premium $0.009 and 650 ms. Each call adds $0.0005 and 80 ms, with 500 ms extra for a lost response. Results show total cost and the 95th percentile of request latency. Production traffic supplies workflow frequencies only. These estimates do not measure real model performance or satisfy release gates.

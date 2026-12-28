@@ -6,6 +6,7 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 import tracely.infrastructure.db.models  # noqa: F401  (register tables on Base.metadata)
+import tracely.infrastructure.db.twins  # noqa: F401
 from tracely.config import settings
 from tracely.infrastructure.db.base import Base
 
