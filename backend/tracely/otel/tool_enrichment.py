@@ -52,13 +52,22 @@ def _extract_tool_calls(output_str: str) -> list[dict[str, Any]]:
     for m in msgs:
         if not isinstance(m, dict):
             continue
-        # Anthropic-style content blocks: `{"type":"tool_use","name":…,"input":{…}}`.
+        # Anthropic (`tool_use` + `input`) and Gemini (`function_call` + `args`) content blocks.
         for block in m.get("content") if isinstance(m.get("content"), list) else []:
-            if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name"):
+            if not isinstance(block, dict) or not block.get("name"):
+                continue
+            btype = block.get("type")
+            if btype == "tool_use":
                 out.append({
                     "id": block.get("id"),
                     "name": str(block["name"]),
                     "args": block.get("input"),
+                })
+            elif btype == "function_call":
+                out.append({
+                    "id": block.get("id"),
+                    "name": str(block["name"]),
+                    "args": block.get("args"),
                 })
         for tc in m.get("tool_calls") or []:
             if not isinstance(tc, dict):

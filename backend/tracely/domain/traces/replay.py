@@ -154,7 +154,11 @@ def _called_names(message: dict) -> list[str]:
             names.append(name)
     content = message.get("content")
     for block in content if isinstance(content, list) else []:
-        if not isinstance(block, dict) or block.get("type") not in ("tool_use", "tool_call"):
+        if not isinstance(block, dict) or block.get("type") not in (
+            "tool_use",
+            "tool_call",
+            "function_call",
+        ):
             continue
         name = block.get("name")
         if isinstance(name, str) and name and name not in names:
