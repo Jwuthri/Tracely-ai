@@ -133,5 +133,8 @@ async def report(agent: str = Query("", max_length=128), project: str = Depends(
     result = decision(data["gate"], data["safety"], data["policy"], samples)
     prod = samples.get("prod", {})
     return dict(
-        **data, **result, production={k: prod.get(k, 0) for k in ("graded", "failed", "traces")}
+        **data,
+        **result,
+        environments=samples,
+        production={k: prod.get(k, 0) for k in ("graded", "failed", "traces")},
     )

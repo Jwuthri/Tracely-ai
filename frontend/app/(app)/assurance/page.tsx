@@ -34,6 +34,10 @@ export default async function Assurance({searchParams}: {searchParams: Promise<{
     {demo && <aside className="rounded-xl border border-signal/25 bg-signal/5 px-4 py-3 text-[13px]">
       <strong className="mr-2 text-signal">Demo</strong>Fictional data. Changes stay here and reset when you leave. No model calls or charges.
     </aside>}
+    {selected.id === "world" && <div className="flex flex-wrap gap-2">
+      <Link className="btn-ghost" href={"/assurance/concurrency?demo="+Number(demo)}>Concurrent agents</Link>
+      <Link className="btn-ghost" href={"/assurance/minimize?demo="+Number(demo)}>Minimize a failure</Link>
+    </div>}
     <selected.Content key={selected.id + Number(demo)} demo={demo} />
   </div>;
 }

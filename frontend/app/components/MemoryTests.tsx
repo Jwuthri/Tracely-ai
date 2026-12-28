@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 
 type Session = {
@@ -212,7 +213,7 @@ function Autonomous({demo}:{demo:boolean}){
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div><h2 className="font-semibold">Ten fictional customers</h2>
           <p className="text-xs text-fg-muted">50 exact-answer probes · {days-1}-day retention · {demo?"Simulated locally":"Generated history only"}</p></div>
-        <div className="flex gap-1">{[7,30,90].map(n=><button key={n} className={days===n?"btn-primary":"btn-ghost"}
+        <div className="flex flex-wrap gap-1">{[7,30,90].map(n=><button key={n} className={days===n?"btn-primary":"btn-ghost"}
           aria-pressed={days===n} disabled={busy} onClick={()=>reset(n)}>{n} days</button>)}</div>
       </div>
       {!demo&&<fieldset disabled={busy} className="space-y-3">
@@ -266,6 +267,7 @@ export function MemoryTests({demo}:{demo:boolean}){
     <div className="flex flex-wrap gap-1">
       <button aria-pressed={!auto} onClick={()=>setAuto(false)} className={!auto?"btn-primary":"btn-ghost"}>Transcript checks</button>
       <button aria-pressed={auto} onClick={()=>setAuto(true)} className={auto?"btn-primary":"btn-ghost"}>Autonomous study</button>
+      <Link className="btn-ghost" href={"/audits/memory-lab?demo="+Number(demo)}>Memory integrations</Link>
     </div>
     <div hidden={auto}><Transcript demo={demo}/></div>
     <div hidden={!auto}><Autonomous demo={demo}/></div>

@@ -100,7 +100,8 @@ describe("Workspace search", () => {
 
   it.each([
     ["dashboard", "/overview"],
-    ["reliability", "/assurance"],
+    ["reliability", "/reliability"],
+    ["command center", "/assurance"],
     ["policy", "/assurance?tab=policy"],
     ["world", "/assurance?tab=world"],
     ["adaptive", "/assurance?tab=adaptive"],

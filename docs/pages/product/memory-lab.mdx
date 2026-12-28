@@ -1,0 +1,43 @@
+# Memory lab
+
+Open [the demo](https://tracely-ai.com/audits/memory-lab?demo=1) or choose **Memory integrations** in Audits → Memory. This experiment checks the records returned by a store. It makes no model calls and cannot establish how an agent would use the retrieved information.
+
+## Investigate an account leak
+
+The demo simulates 25 customers over 90 days. It starts with two different retrieval policies. The baseline gets 42 of 125 reads right. The candidate gets all 125 right on this fixture.
+
+1. Inspect the selected day 30 cell. Customer C01 received C05's address because five customers shared a key.
+2. Choose the first cell on day 60. C01's locker survived deletion. Sticky lockers keep the first value and ignore subsequent changes.
+3. Change the baseline to **Account keys + fresh writes**. Both policies now return the same records. Demo changes stay in your browser.
+
+## Run against a store
+
+Workspace owners and admins can select **View workspace**, pick SQLite or Redis for each side and choose **Compare stores**. Each SQLite database lives in memory for one comparison side. Redis uses a fresh random hash in Tracely's configured Redis, with reads, writes, expiry and cleanup in one transaction. The web app accepts no external credentials or destinations. Results clear when you leave.
+
+Compare two stores with the same policy to check consistency. Compare two policies on one store to isolate the effect of key choice or writes. Shared addresses and sticky lockers inject deliberate faults in the adapter. A failing score under those policies is expected.
+
+Each checkpoint queries all 25 accounts. On day 1 everyone saves a locker. Odd-numbered accounts correct theirs on day 15. Everyone saves an address on day 30 and deletes their locker on day 60. On day 90 only even-numbered accounts add a new locker. A match requires the expected value, owner and original write day, or an empty result after deletion. Days are simulated and do not test wall-clock expiry.
+
+## Bring a test adapter
+
+From a Tracely backend checkout, import the study function in Python. Pass a callable that uses a disposable test store, processes operations in order and returns exactly one result for each read. A record is a dictionary with the original `account`, `value` and `day`. Return `None` for a missing record. This example uses a dictionary you can replace with an isolated client.
+
+```python
+from tracely.services.memory_lab import study
+
+def adapter(operations):
+    store = {}
+    for op in operations:
+        key = (op.account, op.field)
+        if op.action == "put":
+            store[key] = dict(account=op.account, value=op.value, day=op.day)
+        elif op.action == "delete":
+            store.pop(key, None)
+        else:
+            yield store.get(key)
+
+rows = study(adapter)
+print([row for row in rows if row["result"] != "Match"])
+```
+
+Run custom adapters locally. The hosted interface only runs the two built-in adapters.

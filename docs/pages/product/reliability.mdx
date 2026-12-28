@@ -1,0 +1,18 @@
+# Agent reliability
+
+Open **Production → Agent reliability** or use workspace search. Select an agent and switch between Overview, Investigate, Test and Release. After a selection, the address bar includes the agent and view so teammates with access can reopen the same report.
+
+## Explore the demo
+
+Start with the [refund desk](https://tracely-ai.com/reliability?demo=1). It passes 96% of graded production traces, yet two failed regression cases block the release. Select **Investigate** to find the refund spike, then **Minimize a failure** to practice reducing a failing example. The demo tools each use their own fictional examples.
+
+Open **Release** and change agents. The travel planner has no production grades, so its release lacks evidence. The invoice reviewer passes all five checks. Demo data stays separate from your project.
+
+## Use workspace evidence
+
+- **Overview** prioritizes open incidents, release blockers, evidence gaps and uncovered findings. Production reliability uses graded traces from the last seven days. Cost per trace averages priced traces. The impact calculator uses your own estimated loss per failed trace.
+- **Investigate** lists recent incident updates and flagged Petri runs. The failed traces link filters by agent and grade across environments.
+- **Test** shows outstanding regression coverage and opens Petri campaigns, concurrency tests, memory tests and regression tools. Select the relevant suite or example inside each tool.
+- **Release** compares the last seven days of production with staging traces tagged for the release reference. Missing samples appear as dashes. The regression gate covers the release and Petri safety covers the agent’s 30-day history. The recommendation is advisory. Use [Release Guardian](/product/guardian) for a separate commit check.
+
+The workspace reads the same evidence as the [Assurance command center](/product/assurance). Opening a report does not start an audit or approve a deployment.

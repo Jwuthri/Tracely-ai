@@ -1,0 +1,50 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import Reliability from "./page";
+
+afterEach(()=>{
+  vi.unstubAllGlobals();
+  window.history.replaceState(null,"","/");
+});
+
+const choose=(name:string)=>fireEvent.click(screen.getByRole("button",{name}));
+
+it("keeps the fictional workspace isolated and updates comparison data when switching agents", async()=>{
+  const fetch=vi.fn();
+  vi.stubGlobal("fetch",fetch);
+  render(await Reliability({searchParams:Promise.resolve({demo:"1"})}));
+  expect(screen.getByText("96%")).toBeVisible();
+  expect(screen.getByText("$0.01500")).toBeVisible();
+  choose("Investigate");
+  expect(screen.getByText("Refund error spike")).toBeVisible();
+  expect(screen.getByRole("link",{name:/Minimize a failure/})).toHaveAttribute("href","/assurance/minimize?demo=1");
+  choose("Test");
+  expect(screen.getByRole("link",{name:/Memory lab/})).toHaveAttribute("href","/audits/memory-lab?demo=1");
+  expect(screen.getByRole("link",{name:/Concurrent agents/})).toHaveAttribute("href","/assurance/concurrency?demo=1");
+  choose("Release");
+  expect(screen.getByText("3.6%")).toBeVisible();
+  expect(screen.getByText("2 of 36 failed",{exact:false})).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Agent"),{target:{value:"travel-planner"}});
+  expect(screen.getByText("travel-v9")).toBeVisible();
+  expect(screen.queryByText("support-v42")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Agent"),{target:{value:"invoice-review"}});
+  expect(screen.getByText(/5\/5 passed/)).toBeVisible();
+  expect(screen.getByRole("link",{name:/Release Guardian/})).toHaveAttribute("href","/gates?guardian=1&demo=1");
+  expect(window.location.search).toContain("agent=invoice-review&tab=release&demo=1");
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("scopes live trace and version links by ID and does not present missing staging data as zero",async()=>{
+  const fetch=vi.fn().mockResolvedValue(Response.json({
+    agent:"support desk",agent_id:"a&b",agents:[{slug:"support desk",open:0}],
+    production:{traces:1,graded:0,failed:0},safety:{counted:0,flagged:0,score:null,reviewed:0},
+    covered:0,events:[],checks:[],trend:[],status:"INSUFFICIENT_EVIDENCE",ref:"",
+  }));
+  vi.stubGlobal("fetch",fetch);
+  render(await Reliability({searchParams:Promise.resolve({agent:"support desk",tab:"investigate"})}));
+  expect(await screen.findByRole("link",{name:/Failed traces/})).toHaveAttribute("href","/traces?grade=FAIL&range=7d&agent=a%26b");
+  choose("Release");
+  expect(screen.getByRole("link",{name:/Compare versions/})).toHaveAttribute("href","/trends?view=compare&mode=versions&agent=a%26b");
+  expect(screen.getAllByRole("cell").every(td=>td.textContent==="—")).toBe(true);
+  expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/assurance?agent=support+desk",expect.anything());
+});
