@@ -12,7 +12,7 @@ export const faults = {
   after_commit: "Lost response after commit",
   stale: "Return old state after commit",
 };
-const key = (k: unknown): k is string => typeof k === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(k);
+export const key = (k: unknown): k is string => typeof k === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(k);
 const object = (v: unknown) => !!v && typeof v === "object" && !Array.isArray(v);
 const row = (r: Row) =>
   object(r) &&
@@ -42,6 +42,7 @@ export function validate(f: Fixture) {
     const r = f.rules[t.name];
     if (
       !key(t.name) ||
+      typeof (t.description ?? "") !== "string" ||
       !Object.hasOwn(f.rules, t.name) ||
       !r ||
       !key(r.key) ||
@@ -60,8 +61,11 @@ export function validate(f: Fixture) {
 
 // Read schema declarations only. Never resolve references or copy server URLs.
 export function imported(raw: string): Fixture {
-  if (raw.length > 100000 || /"\$ref"\s*:/.test(raw)) throw Error("Use inline schemas under 100 KB.");
-  const data = JSON.parse(raw);
+  if (raw.length > 100000) throw Error("Use inline schemas under 100 KB.");
+  const data = JSON.parse(raw, (name, value) => {
+    if (name === "$ref") throw Error("Use inline schemas under 100 KB.");
+    return value;
+  });
   const list = data.paths
     ? Object.values<Record<string, any>>(data.paths).flatMap((path) =>
         Object.entries(path)
@@ -90,15 +94,16 @@ export function imported(raw: string): Fixture {
             };
           }),
       )
-    : (data.tools ?? (Array.isArray(data) ? data : [data]));
-  const tools: Tool[] = list.map((item: { function?: Tool } & Tool) => {
+    : (data.result?.tools ?? data.tools ?? (Array.isArray(data) ? data : [data]));
+  if (!Array.isArray(list)) throw Error("Expected a list of tool declarations.");
+  const tools: Tool[] = list.map((item: { function?: Tool; inputSchema?: Tool["parameters"] } & Tool) => {
     const { name, description = "", parameters } = item.function ?? item;
-    return { name, description, parameters };
+    return { name, description, parameters: parameters ?? item.inputSchema };
   });
   const rules = Object.fromEntries(
     tools.map((t) => {
       const field = Object.keys(t.parameters?.properties ?? {}).find(
-        (k) => t.parameters.properties[k].type === "string",
+        (k) => key(k) && t.parameters.properties[k]?.type === "string",
       );
       if (!key(t.name) || !field)
         throw Error("Each tool needs a name or operationId and a string ID parameter.");

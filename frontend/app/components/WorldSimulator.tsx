@@ -236,8 +236,8 @@ function Simulation({ demo }: {demo:boolean}) {
   </div>;
 }
 
-export function WorldSimulator({demo}: {demo: boolean}) {
-  const [mode, setMode] = useState("Support desk");
+export function WorldSimulator({demo, studio=false}: {demo: boolean; studio?:boolean}) {
+  const [mode, setMode] = useState(studio ? "Custom environment" : "Support desk");
   return <div className="space-y-4">
     <div className="flex flex-wrap gap-2">
       {["Support desk", "Custom environment", "Multi-agent", "Executable team", "Recordings"].map(name =>

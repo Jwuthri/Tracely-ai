@@ -1,6 +1,6 @@
-# Custom environments
+# Scenario Studio
 
-Open [Assurance → World simulator](https://tracely-ai.com/assurance?tab=world&demo=1) and select **Custom environment**. The browser starts with a booking and two calls. Replay is local and free. Use fictional data throughout.
+Open [Scenario Studio](https://tracely-ai.com/assurance?tab=world&studio=1&demo=1) from the scenario builder or choose **Assurance → World simulator → Custom environment**. The browser starts with a booking and two calls. Replay is local and free. Use fictional data throughout.
 
 ## Try an uncertain outcome
 
@@ -9,11 +9,25 @@ Open [Assurance → World simulator](https://tracely-ai.com/assurance?tab=world&
 3. Select **Return old state after commit**. The call reports a booked reservation while the lookup shows a cancellation. Add another cancellation step to see its precondition fail.
 4. Clear **Allow** to test denied access. Every edit replays up to 20 steps from the starting records.
 
+## Model a business rule
+
+Select an **Environment template** and choose **Load environment**. This replaces the tools, records, replay and auditor instruction. Try Payments for a missing refund receipt, E-commerce for stale stock, Customer support for a blocked ticket closure, Healthcare scheduling for a reservation timeout or SaaS administration for uncertain access revocation.
+
+1. Load **Payments** and expand **Edit rule · refund_payment**. Change the required `approved` value to `no`. The original payment no longer meets the precondition.
+2. Expand **Manage records and tools** and change `PAY_84` to match your new rule. The refund commits again. Change the **Set** fields or disable the tool to see how replay changes.
+3. Add another record and enter its ID in an action to test another starting state. New tools start denied and accept a string `record_id`. Edit their rules before allowing access.
+
+## Generate a scenario from traffic
+
+Expand **Generate from production workflows** and choose **Scan recent workflows** in your workspace. Choose **Generate scenario** beside a pattern to replace the current draft. The demo offers two fictional examples without reading any workspace data.
+
+The [production scanner](/product/production-scenarios) supplies aggregate signals. The studio selects a fictional payment, order, booking or support environment and adjusts the auditor instruction. A tool failure becomes a lost response and a runtime error becomes a timeout. These are hypotheses to test. The generated fixture contains no original trace IDs, payloads or tool arguments. Review it before creating an audit.
+
 ## Bring your own tools
 
-Expand **Edit records & rules or import schemas**. Import local JSON under 100 KB with OpenAI tool definitions or inline OpenAPI operations. OpenAPI support covers GET, POST, PUT, PATCH and DELETE with an `operationId`, path and query parameters and JSON object bodies. Inline referenced schemas before importing. No endpoint is contacted.
+Expand **Edit records & rules or import schemas**. Import local JSON under 100 KB with OpenAI tool definitions, MCP tool declarations or inline OpenAPI operations. A local MCP export can contain a single tool, a list, a `tools` array or a JSON-RPC `result.tools` response. Each tool needs an `inputSchema` with at least one string property. The import reads declarations only and does not connect to an MCP server. OpenAPI support covers GET, POST, PUT, PATCH and DELETE with an `operationId`, path and query parameters and JSON object bodies. Inline referenced schemas before importing. No endpoint is contacted.
 
-Import replaces the draft. Tools start denied, with the first string parameter selected for record lookup. Edit the JSON to adjust this mapping and replace sample data. Choose **Apply fixture**.
+Import replaces the draft. Tools start denied, with the first string parameter selected for record lookup. Select **Edit rule → Lookup parameter** to change the ID mapping. You can also edit the JSON and choose **Apply fixture**. Check imported descriptions and remove any secrets before saving or running an audit.
 
 Each tool needs one matching rule. Here is a cancellation rule.
 
