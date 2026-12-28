@@ -968,3 +968,60 @@ async def test_the_router_drains_a_turn_in_a_single_context(client, make_workspa
     assert '"type": "error"' not in r.text, r.text
     assert '"reply": "hi"' in r.text
     assert r.text.rstrip().endswith("[DONE]")
+
+
+async def test_reliability_copilot_refreshes_evidence_and_has_only_scoped_reads(db, model, monkeypatch):
+    headers = {"x-tracely-project": "p1"}
+    calls = []
+
+    async def api(sent, method, path, *ids, **kwargs):
+        assert sent == headers and method == "GET"
+        calls.append((path, ids, kwargs))
+        if path == "/api/assurance":
+            return dict(agent="travel", agent_id="a1", status="BLOCKED", agents=["irrelevant"])
+        if path == "/api/traces":
+            return [
+                {"agent_id": "a2", "eval": "FAIL", "trace_id": "unrelated"},
+                {"agent_id": "a1", "eval": "PASS", "trace_id": "ok"},
+                *[{"agent_id": "a1", "eval": "FAIL", "trace_id": f"f{i}"} for i in range(4)],
+            ]
+        if path == "/api/study-history":
+            return {"results": [
+                {"agent": "travel", "score": 42, "prompt": "secret"},
+                {"agent": "other", "score": 87},
+            ]}
+        return {"eval_verdict": "FAIL", "spans": [{"name": "reserve", "input": "secret"}], "scores": []}
+
+    monkeypatch.setattr(svc.reliability_copilot, "api_call", api)
+    frames = [f async for f in svc.answer_stream(
+        "p1", "u1", chat_id=None, headers=headers, message="Can I deploy?",
+        path="/reliability/copilot", context={"agent": "travel", "status": "READY"},
+    )]
+    assert frames[0] == {"type": "evidence", "failures": ["f0", "f1", "f2"]}
+    assert frames[-1]["type"] == "done"
+    assert calls[0] == ("/api/assurance", (), {"params": {"agent": "travel"}})
+    assert "BLOCKED" in model["prompt"] and "READY" not in model["prompt"]
+    assert "irrelevant" not in model["prompt"]
+    assert model["system_prompt"] == svc.reliability_copilot.SYSTEM
+    tools = {t.name: t for t in model["tools"]}
+    assert set(tools) == {"inspect_failure", "study_history"}
+    for tid in ["ok", "unrelated", "f3"]:
+        assert "error" in await tools["inspect_failure"].ainvoke({"trace_id": tid})
+    assert len(calls) == 2
+    trace = await tools["inspect_failure"].ainvoke({"trace_id": "f1"})
+    assert "reserve" in str(trace) and "secret" not in str(trace)
+    assert calls[-1][1] == ("f1",)
+    studies = await tools["study_history"].ainvoke({})
+    assert [s["score"] for s in studies] == [42]
+    assert "secret" not in str(studies)
+
+
+async def test_reliability_copilot_rejects_wrong_agent_before_model_call(db, model, monkeypatch):
+    async def wrong(*args, **kwargs):
+        return {"agent": "wrong", "agent_id": "a2"}
+
+    monkeypatch.setattr(svc.reliability_copilot, "api_call", wrong)
+    frame = await turn("p1", "u1", chat_id=None, message="Why?",
+                       path="/reliability/copilot", context={"agent": "travel"})
+    assert frame["type"] == "error"
+    assert not model

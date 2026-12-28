@@ -53,7 +53,7 @@ def body(**changes):
 
 async def test_create_isolated_and_edit(setup):
     result = await api.update(body(), setup)
-    api.signals.assert_awaited_once_with("p", ["private"])
+    api.signals.assert_awaited_once_with("p", ["private"], timing=True)
     assert result["profile"] == [dict(kind="Refund", tools=5, fault=True, count=1)]
     assert "private" not in str(result) and "sensitive" not in str(result)
     assert api.read("refund", setup) == result

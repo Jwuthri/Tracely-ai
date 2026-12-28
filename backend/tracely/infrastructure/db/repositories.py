@@ -197,6 +197,10 @@ def project_delete(
         if n:
             counts[key] = counts.get(key, 0) + n
 
+    # Saved workflows are workspace configuration. Incident drafts only use fictional templates.
+    from tracely.infrastructure.db.scenario_library import LibraryVersion
+    wipe("scenario_library_versions",
+         delete(LibraryVersion).where(LibraryVersion.project_id == project_id))
     wipe("usage_counters", delete(UsageCounter).where(UsageCounter.project_id == project_id))
     # AgentEndpoint carries project_id as well as agent_id; the derived wipe only clears the ones
     # reachable through an agent, so any orphan would block the project delete on its FK.

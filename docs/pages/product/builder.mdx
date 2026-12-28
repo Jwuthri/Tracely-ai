@@ -1,6 +1,21 @@
 # Scenario builder
 
-Open [Agent reliability → Test → Scenario builder](https://tracely-ai.com/reliability/builder?demo=1). The airline simulator reruns after each edit in your browser. It uses fictional records, simulated time and local rules. It makes no provider calls, writes no workspace data and cannot measure a deployed agent.
+Open [Agent reliability → Test → Scenario builder](https://tracely-ai.com/reliability/builder?demo=1). The airline simulator reruns after each edit in your browser. It uses fictional records, simulated time and local rules. Demo mode makes no provider calls and keeps edits in the current tab until reload. A local simulation cannot measure a deployed agent.
+
+## Browse the scenario library
+
+Open the [library demo](https://tracely-ai.com/reliability/builder?demo=1&library=1) to try 30 templates across customer support, payments, e-commerce, travel, SaaS and multi-agent handoffs. Every collection uses the same airline transaction simulator. A seat reservation can represent an inventory hold and issuing a ticket can represent activating a license. Handoffs are modeled as steps and approval rules. No real agent, inventory or customer account is connected.
+
+1. Select **Payments → Duplicate charge after timeout** and inspect the simulated charges.
+2. Enable **Reuse payment keys**. The total falls from $120 to $60.
+3. Reopen **Scenario library**, name the workflow and click **Save scenario**. Change the amount and choose **Save new version**. The **Saved** list keeps the earlier result available for comparison.
+4. Select **Save a copy** to start a separate history. Select individual versions for **Download suite**, or download all templates from **Templates**. Follow the [adapter and CI guide](/product/scenario-ci) to test an agent decision function.
+
+In the [workspace library](https://tracely-ai.com/reliability/builder?library=1), signed-in members can save and open versions. Share a **Version link** with a teammate in the same workspace. They can open the pinned snapshot under **Shared version**. Starting from an older revision requires **Save a copy** when a newer version exists. Saved versions are workspace configuration and survive a trace data reset. Use fictional names and no credentials.
+
+## Start from an incident
+
+Choose **Incidents** to review up to ten recently active unresolved incidents. The library checks names, summaries and triggers for payment retries, permission failures, delays and outages. **Open draft** selects a fictional workflow matching the symptom. The workflow contains no copied incident text and needs human review before saving. An unmatched signal stays unassigned. In the demo, try **Refund retry spike** to investigate a missing receipt.
 
 ## Follow a lost receipt
 
@@ -22,4 +37,4 @@ Chaos runs substitute each alternative fault setting at one step, including remo
 
 ## Reuse a template
 
-Open **Import or export template**, choose **Export JSON** and copy the text to a local file. Paste it into **Template JSON** and select **Import JSON** to restore it. Switching templates, resetting or importing replaces the current workflow. Leaving the page clears the editor. Only use fictional traveler details.
+Open **Import or export template**, choose **Export JSON** and copy the text to a local file. Paste it into **Template JSON** and select **Import JSON** to restore it. Switching templates, resetting or importing replaces the current workflow. Leaving the page clears unsaved edits. Only use fictional traveler details.

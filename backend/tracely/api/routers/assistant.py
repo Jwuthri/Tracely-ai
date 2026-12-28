@@ -9,6 +9,7 @@ and a turn that does three of those takes the better part of a minute. `POST /as
 answers `text/event-stream` (the same `data: <json>` / `[DONE]` protocol as `/evaluations/run`)
 so the widget can show the work as it happens:
 
+    {"type": "evidence", "failures": list | null}      Copilot trace sample or unavailable
     {"type": "tool",      "name": str, "args": {...}}   the agent is calling a tool
     {"type": "tool_done", "name": str, "ok": bool}      that tool came back
     {"type": "delta",     "text": str}                  a piece of the answer

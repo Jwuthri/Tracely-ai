@@ -3,6 +3,7 @@
 // see `backend/tracely/api/routers/assistant.py` for the frame protocol.
 
 export type AssistantEvent =
+  | { type: "evidence"; failures: string[] | null }
   | { type: "tool"; name: string; args: Record<string, unknown> }
   | { type: "tool_done"; name: string; ok: boolean }
   | { type: "delta"; text: string }

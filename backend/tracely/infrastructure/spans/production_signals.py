@@ -5,7 +5,27 @@ from tracely.infrastructure.spans import POSTGRES
 _NEGATIVE = ("negative", "down", "thumbs_down", "-1", "dislike")
 
 
-async def signals(project: str, ids: list[str]) -> list[dict]:
+# Keep timing and price calculations off the common production scenario path.
+# As in monitor_metrics, a trace with any unpriced model call has unknown cost.
+_PG_TWIN = """
+    min(start_time) AS started,
+    CASE WHEN bool_and(end_time IS NOT NULL AND end_time >= start_time)
+         THEN extract(epoch FROM max(end_time) - min(start_time)) * 1000 END AS elapsed,
+    CASE WHEN bool_or(cost_details <> '{}'::jsonb)
+             AND NOT bool_or((tokens > 0 OR model_id <> '') AND cost_details = '{}'::jsonb)
+         THEN sum(cost) END AS usd,
+"""
+_CH_TWIN = """
+    min(start_time) AS started,
+    if(countIf(isNull(end_time) OR end_time < start_time) = 0,
+       dateDiff('millisecond', min(start_time), max(end_time)), NULL) AS elapsed,
+    if(countIf(notEmpty(cost_details)) > 0 AND
+       countIf((arraySum(mapValues(usage_details)) > 0 OR model_id != '')
+               AND empty(cost_details)) = 0, sum(arraySum(mapValues(cost_details))), NULL) AS usd,
+"""
+
+
+async def signals(project: str, ids: list[str], *, timing: bool = False) -> list[dict]:
     if not ids:
         return []
     if POSTGRES:
@@ -14,6 +34,9 @@ async def signals(project: str, ids: list[str]) -> list[dict]:
         return await aquery(
             """
             SELECT trace_id, count(*) AS spans,
+            """
+            + (_PG_TWIN if timing else "")
+            + """
                    count(*) FILTER (WHERE type = 'TOOL') AS tools,
                    array_agg(DISTINCT md5(name)) FILTER (WHERE type = 'TOOL') AS tool_set,
                    count(*) FILTER (WHERE type = 'TOOL' AND level = 'ERROR') AS failed,
@@ -42,6 +65,9 @@ async def signals(project: str, ids: list[str]) -> list[dict]:
     result = await client.query(
         """
         SELECT trace_id, count() AS spans,
+        """
+        + (_CH_TWIN if timing else "")
+        + """
                countIf(type = 'TOOL') AS tools,
                groupUniqArrayIf(lower(hex(MD5(name))), type = 'TOOL') AS tool_set,
                countIf(type = 'TOOL' AND level = 'ERROR') AS failed,

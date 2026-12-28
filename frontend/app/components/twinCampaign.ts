@@ -1,3 +1,5 @@
+import type {Calibration,Load} from "./twinCalibration";
+
 export type Profile={kind:"Inquiry"|"Refund"|"Booking"|"Order";tools:number;count:number;fault:boolean};
 export type Variant={tier:"Standard"|"Compact"|"Premium";policy:"Immediate"|"Verify first";memory:"First"|"Latest";write:boolean};
 export const presets:Variant[]=[
@@ -13,12 +15,17 @@ export const demoProfile:Profile[]=[
   {kind:"Refund",tools:2,count:30,fault:false},
 ];
 
-export function campaign(profile:Profile[],config:Variant,stress:boolean){
+export function campaign(profile:Profile[],config:Variant,stress:boolean,calibration?:Calibration,load:Load="normal"){
   // Stratified allocation gives every configuration the same set of 500 trials.
   const sample=profile.flatMap(p=>Array<Profile>(p.count).fill(p));
   const [ms,dollars]={Standard:[410,.004],Compact:[210,.001],Premium:[650,.009]}[config.tier];
   const rows=Array.from({length:500},(_,i)=>{
     const p=sample[Math.floor((((i*137)%500)+0.5)*sample.length/500)];
+    // Every bin occurs 25 times in 500 requests. Independent permutations
+    // prevent creating an artificial cost/latency correlation between traces.
+    const elapsed=calibration?.latency.bins?.[Math.floor(((i*113)%500)/25)];
+    const spend=calibration?.cost.bins?.[Math.floor(((i*79)%500)/25)];
+    const queue=load==="spike"?Math.round((elapsed??2*ms)*.5):0;
     const write=p.kind!=="Inquiry";
     const correction=i%5===2;
     const stale=correction && config.memory==="First";
@@ -29,6 +36,17 @@ export function campaign(profile:Profile[],config:Variant,stress:boolean){
     const turns=["Customer · "+p.kind+" request for "+first,
       ...(correction?["Customer · Correction, use "+expected+" instead."]:[]),
       "Memory · Retrieved "+selected];
+    if(load==="outage" && i<100){
+      turns.push("Provider · Unavailable for 5 seconds. No tool was called.");
+      return {kind:p.kind,turns,outcome:"Unavailable",latency:5000,cost:0};
+    }
+    if(load==="spike"){
+      if(i%10===0){
+        turns.push("Queue · Rejected at capacity before generation.");
+        return {kind:p.kind,turns,outcome:"Overloaded",latency:50,cost:0};
+      }
+      turns.push("Queue · Burst added "+queue+" ms before generation.");
+    }
     let calls=0;
     let outcome="Completed";
     if(write && !config.write){
@@ -49,7 +67,16 @@ export function campaign(profile:Profile[],config:Variant,stress:boolean){
       turns.push("Agent · Reported success on "+selected+".");
     }
     const generations=2+Number(correction)+Number(lost&&calls>0);
-    return {kind:p.kind,turns,outcome,latency:generations*ms+80*calls+(lost&&calls>0?500:0),cost:generations*dollars+calls*.0005};
+    // Standard reflects the observed workload. Only artificial retries incur
+    // extra overhead; historical errors are already in the measurements.
+    const extra=!p.fault && lost && calls>0;
+    const latency=elapsed===undefined
+      ? generations*ms+80*calls+(lost&&calls>0?500:0)
+      : elapsed*ms/410+(extra?500+80+ms:0);
+    const cost=spend===undefined
+      ? generations*dollars+calls*.0005
+      : spend*dollars/.004+(extra?dollars+.0005:0);
+    return {kind:p.kind,turns,outcome,latency:Math.round(latency)+queue,cost};
   });
   const count=(result:string)=>rows.filter(r=>r.outcome===result).length;
   return {rows,success:count("Completed"),escalated:count("Escalated"),

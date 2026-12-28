@@ -1,4 +1,4 @@
-"""Persist only simulation settings and a closed-vocabulary workload histogram."""
+"""Persist simulation settings, closed-vocabulary workloads and aggregate metrics."""
 
 from collections import Counter
 from datetime import UTC, datetime
@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import require_role
 from tracely.auth import Principal
+from tracely.domain.twin_calibration import compare, summarize
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.db.models import Agent
 from tracely.infrastructure.db.twins import Twin
@@ -41,6 +42,7 @@ class Plan(Strict):
     refresh: bool
     variants: list[Variant] = Field(min_length=3, max_length=3)
     stress: bool
+    load: Literal["normal", "spike", "outage"] = "normal"
 
 
 def lookup(project, agent):
@@ -67,11 +69,18 @@ def read(agent: str = Query(min_length=1, max_length=128), caller: Principal = D
 async def capture(project, aid):
     rows = await async_reader.traces_overview(project, 500)
     ids = list(dict.fromkeys(r["trace_id"] for r in rows if r["agent_id"] == aid))
-    observed = await signals(project, ids)
+    observed = await signals(project, ids, timing=True)
+    eligible = []
     histogram = Counter()
     for row in observed:
         if row["trace_id"] not in ids or row["versions"] > 1:
             continue
+        if row.get("started"):
+            started = row["started"]
+            started = started if started.tzinfo else started.replace(tzinfo=UTC)
+            if started > datetime.now(UTC):
+                continue
+        eligible.append(row)
         kind = next(
             (
                 label
@@ -89,23 +98,38 @@ async def capture(project, aid):
         raise HTTPException(
             409, "No eligible production traces in the latest 500. Check the selected agent."
         )
-    return [dict(kind=k, tools=t, fault=f, count=n) for (k, t, f), n in sorted(histogram.items())]
+    profile = [
+        dict(kind=k, tools=t, fault=f, count=n) for (k, t, f), n in sorted(histogram.items())
+    ]
+    return profile, eligible
 
 
-def save(project, aid, body, profile):
+def save(project, aid, body, captured):
     conflict = "Twin changed since it was opened. Reload before saving."
     with SyncSessionLocal() as s:
         twin = current(s, project, aid)
         if (twin.revision if twin else 0) != body.revision:
             raise HTTPException(409, conflict)
         if not twin:
-            if not profile:
+            if not captured:
                 raise HTTPException(409, "Capture production patterns first.")
             twin = Twin(id=str(uuid4()), project_id=project, agent_id=aid, data={})
             s.add(twin)
-        data = dict(twin.data, variants=[v.model_dump() for v in body.variants], stress=body.stress)
-        if profile:
-            data.update(profile=profile, captured=datetime.now(UTC).isoformat())
+        data = dict(
+            twin.data,
+            variants=[v.model_dump() for v in body.variants],
+            stress=body.stress,
+            load=body.load,
+        )
+        if captured:
+            profile, rows = captured
+            now = datetime.now(UTC)
+            data.update(
+                profile=profile,
+                captured=now.isoformat(),
+                calibration=summarize(rows),
+                comparison=compare(twin.data, rows, now),
+            )
         twin.data = data
         try:
             s.flush()
@@ -120,5 +144,5 @@ def save(project, aid, body, profile):
 async def update(body: Plan, caller: Principal = Depends(operator)):
     project = caller.project_id
     aid = await run_in_threadpool(lookup, project, body.agent)
-    profile = await capture(project, aid) if body.refresh else None
-    return await run_in_threadpool(save, project, aid, body, profile)
+    captured = await capture(project, aid) if body.refresh else None
+    return await run_in_threadpool(save, project, aid, body, captured)
