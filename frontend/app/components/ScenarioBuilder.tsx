@@ -1,5 +1,6 @@
 "use client";
 
+import {ScenarioLibrary,type Saved} from "./ScenarioLibrary";
 import {useState} from "react";
 import {booking,cancellation,conditions,faults,readFlow,simulate,step,tools,variations,type Flow,type Step} from "./scenarioFlow";
 
@@ -58,7 +59,10 @@ function Results({flow}:{flow:Flow}){
   </section>;
 }
 
-export function ScenarioBuilder({demo}:{demo:boolean}){
+export function ScenarioBuilder({demo,library=false,pin}:{demo:boolean;library?:boolean;pin?:string}){
+  const [title,name]=useState(demo?"Lost receipt":"New booking");
+  const [base,setBase]=useState<Saved>();
+  const [saving,lock]=useState(false);
   const initial=demo?cancellation:booking;
   const [flow,change]=useState(initial);
   const [selected,select]=useState(demo?4:1);
@@ -66,7 +70,9 @@ export function ScenarioBuilder({demo}:{demo:boolean}){
   const [json,write]=useState("");
   const [message,notify]=useState("");
   const update=(fields:Partial<Flow>)=>{change({...flow,...fields});notify("");};
-  function load(template:Flow){
+  function load(template:Flow,title=template.goal==="Book"?"New booking":"Lost receipt",version?:Saved){
+    name(title);
+    setBase(version);
     change(template);
     select(template.steps[0].id);
     reset(r=>r+1);
@@ -91,6 +97,8 @@ export function ScenarioBuilder({demo}:{demo:boolean}){
   }
   const run=simulate(flow);
   return <div className="min-w-0 space-y-4 text-sm">
+    <ScenarioLibrary {...{demo,pin,flow,title,base,saving,lock,name,setBase,load}} expanded={library}/>
+    <fieldset className="min-w-0 space-y-4" disabled={saving}>
     <section className="card space-y-3 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-semibold">{demo?"Demo · ":""}Flight 208 · {flow.goal==="Book"?"Book seat 14A":"Cancel and refund"}</h2>
@@ -170,9 +178,10 @@ export function ScenarioBuilder({demo}:{demo:boolean}){
       <textarea className="input h-44 w-full font-mono text-xs" aria-label="Template JSON" spellCheck={false}
         maxLength={18000} value={json} onChange={e=>{write(e.target.value);notify("");}}/>
       <div className="flex gap-2"><button className="btn-ghost" onClick={()=>{write(JSON.stringify(flow,null,2));notify("Template ready to copy.");}}>Export JSON</button>
-        <button className="btn-ghost" onClick={()=>{try{load(readFlow(json));notify("Template imported.");}catch{notify("Invalid template. Workflow unchanged.");}}}>Import JSON</button>
+        <button className="btn-ghost" onClick={()=>{try{load(readFlow(json),"Imported scenario");notify("Template imported.");}catch{notify("Invalid template. Workflow unchanged.");}}}>Import JSON</button>
       </div>
       {message&&<p role="status">{message}</p>}
     </details>
+    </fieldset>
   </div>;
 }
