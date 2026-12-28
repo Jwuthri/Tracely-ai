@@ -1,0 +1,17 @@
+# Counterfactual analysis
+
+Open **Agent reliability → Investigate → Counterfactual analysis**. The [demo](https://tracely-ai.com/reliability/causes?demo=1) compares eight alternatives for a $145 refund blocked because Finance skipped independent approval. Each branch has three scripted pairs. Select **Tool retry** to see why two successes and one missing decision are inconclusive.
+
+## Compare saved decisions
+
+Owners and admins can choose a blocked or declined return from the latest 50 [workspace recordings](/product/recordings). Only use cases where a valid refund is the intended outcome. The comparison uses the recorded team settings, request and action sequence. It tests one applicable correction at a time, such as restoring the original amount, recording a required check or enabling a role’s tool. Each deterministic comparison has one pair. Review permissions before considering any real changes.
+
+## Try a model or prompt
+
+Expand **Compare a model or prompt**. Choose one decision and change either the model or its instructions. Inspect the request and earlier handoffs, set a combined budget up to $2 and explicitly approve the comparison. Tracely sends the request, role instructions, permissions and history to the selected providers using the workspace key. Sandbox endpoints are excluded. No real refunds or tool writes occur.
+
+The service regenerates just the selected decision in three fresh pairs, alternating between the saved configuration and the alternative. It makes up to six model calls. The recorded suffix stays fixed. Changing the route can leave the rest of a pair unscorable. An incomplete comparison can incur charges. Check usage before retrying. New settings require fresh approval.
+
+## Interpret evidence
+
+Branches rank by the fraction of pairs where the control failed and the changed path produced a validated refund. A different block or a decline is unresolved. A successful control or any unknown outcome puts the branch last as inconclusive. Scores describe only this recording. Repeated model responses may be correlated. Confirm promising changes in fresh trials before release. Results clear when you switch recordings or leave the page.
