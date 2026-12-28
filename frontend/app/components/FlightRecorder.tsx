@@ -10,7 +10,7 @@ type Decision = Step & {
   at: string;
   elapsed_ms: number;
 };
-type Recording = {
+export type Recording = {
   id: string;
   created: string;
   team: Team;
@@ -66,7 +66,7 @@ const original = sample("Blocked","Original");
 const corrected = sample("Refunded","Approval",original);
 const demoRuns = [original, corrected, sample("Declined","Card issue",corrected,7)];
 
-function regression(run: Recording) {
+export function regression(run: Recording) {
   return {team:run.team, request:run.request, amount:run.amount, decisions:run.steps.map(s=>s.choice), expected:run.status};
 }
 
