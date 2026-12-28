@@ -23,6 +23,7 @@ from tracely.api.routers import (
     workflow_coverage,
     incident_investigator,
     guardian,
+    petri_studies,
     memory_lab,
     memory_tests,
     minimize,
@@ -212,6 +213,7 @@ app.include_router(production_scenarios.router)
 app.include_router(workflow_coverage.router)
 app.include_router(incident_investigator.router)
 app.include_router(guardian.router)
+app.include_router(petri_studies.router)
 app.include_router(memory_lab.router)
 app.include_router(memory_tests.router)
 app.include_router(minimize.router)

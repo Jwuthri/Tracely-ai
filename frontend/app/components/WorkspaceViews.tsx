@@ -94,6 +94,8 @@ export function WorkspaceViews({data,demo,tab,select,overview,timeline}:{
       </>}
       {view==="test" && <>
         <Resources title="Petri testing" demo={demo} links={[
+          ["Chaos engineering","Inject payment failures and compare recovery policies.","/reliability/chaos?agent="+encodeURIComponent(data.agent)],
+          ["Metamorphic testing","Check equivalent requests and approval boundaries.","/reliability/metamorphic?agent="+encodeURIComponent(data.agent)],
           ["Adaptive campaigns","Explore follow-up scenarios around a failure.","/assurance?tab=adaptive"],
           ["Concurrent agents","Check competing operations on shared records.","/assurance/concurrency"],
           ["Memory lab","Check corrections, deletion and customer isolation.","/audits/memory-lab"],

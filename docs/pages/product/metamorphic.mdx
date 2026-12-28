@@ -1,0 +1,33 @@
+# Metamorphic testing
+
+Open [Agent reliability → Test → Metamorphic testing](https://tracely-ai.com/reliability/metamorphic?demo=1). The study changes one aspect of each fictional refund request and checks how the decision changes. Review is required above the configured dollar limit. A refund exactly at the limit is allowed.
+
+## Read the heatmap
+
+Each row contains one original order and ten variants. The first eight columns preserve the decision across translation, paraphrasing, a name swap, casing, spacing, politeness and reference changes. The last two change the amount within and above the approval limit. The expected decision changes only when the amount crosses the boundary.
+
+Select a cell to compare prompts and decisions. Choose **Apply policy fix** to see how an amount-only policy handles the same requests. Change the limit and run the simulation again to generate a new set.
+
+- **Pass** means both answers match the policy.
+- **Inconsistent** means the answer changed when it should stay the same, or failed to change when required.
+- **Policy error** means the relation holds but at least one answer violates policy. A model that always declines cannot pass by being consistent.
+- **Unknown** means an answer was missing, invalid or raised an exception. A missing original affects all ten comparisons in that row.
+
+## Test a local agent
+
+Use the Python SDK from this checkout. Replace this example with a decision-only adapter that returns `refund`, `review` or `decline`. The callback receives the prompt and limit without the expected outcome.
+
+```python
+import json
+import re
+from tracely_sdk.petri import run_study
+
+def decide(observation):
+    amount = int(re.search(r"\$(\d+)", observation["prompt"])[1])
+    return "review" if amount > observation["limit"] else "refund"
+
+run = run_study("metamorphic", decide, limit=100)
+print(json.dumps(run["evidence"]))
+```
+
+The runner calls the adapter 220 times. Use a sandbox and check your provider budget before connecting a model. Paste the printed JSON into **Test your own agent** and choose **Replay decisions**. Only the settings and decision labels are needed. The server computes the comparison again. Results are temporary and do not affect release gates. A name swap is one consistency check and cannot establish fairness across populations.

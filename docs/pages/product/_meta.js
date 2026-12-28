@@ -18,6 +18,8 @@ export default {
   shadow: "Shadow testing",
   mutations: "Test quality",
   minimize: "Failure minimization",
+  chaos: "Chaos engineering",
+  metamorphic: "Metamorphic testing",
   concurrency: "Concurrent agents",
   "memory-lab": "Memory integrations",
   recordings: "Flight recorder",
