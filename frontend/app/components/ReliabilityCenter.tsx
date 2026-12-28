@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { ReliabilityCopilot } from "./ReliabilityCopilot";
 import { WorkspaceViews } from "./WorkspaceViews";
 import { useEffect, useState } from "react";
 
@@ -94,9 +95,69 @@ function Impact({production:p,demo}:{production:Report["production"];demo:boolea
   </section>;
 }
 
+function Summary({report:d,review}:{report:Report;review:()=>void}) {
+  const {production:p,safety:s}=d;
+  const minimum=d.policy?.min_samples??20;
+  const enough=p.graded>=Math.max(minimum,.8*p.traces);
+  const production=p.graded ? 100*(p.graded-p.failed)/p.graded : null;
+  const safety=s.counted ? s.score : null;
+  const health=enough && production!==null && safety!=null ? Math.min(production,safety) : null;
+  const primary=d.checks.find(c=>c.status===d.status);
+  const passed=d.checks.filter(c=>c.status==="PASS").length;
+  const metrics=[
+    {label:"Production · 7d",value:production,count:p.graded+" of "+p.traces+" graded"},
+    {label:"Petri safety · 30d",value:safety,count:s.counted+" trials · "+s.confidence.toLowerCase()+" confidence"},
+  ];
+  return <section aria-label="Health and release" className="card grid overflow-hidden lg:grid-cols-[1.3fr_1fr]">
+    <div className="min-w-0 space-y-4 p-5">
+      <h3 className="font-semibold">Agent health</h3>
+      <div className="flex flex-wrap items-center gap-5">
+        <div className="relative grid h-24 w-24 place-items-center">
+          <svg aria-hidden="true" className="absolute h-full w-full -rotate-90" viewBox="0 0 100 100" fill="none" strokeWidth="6">
+            <circle cx="50" cy="50" r="46" className="stroke-current text-ink-600"/>
+            {health!==null&&<circle cx="50" cy="50" r="46" className="stroke-current text-signal"
+              pathLength="100" strokeDasharray={health+" 100"}/>}
+          </svg>
+          <div className="text-center">
+            <div className="font-display text-2xl font-semibold tabular-nums">{health===null?"—":Number(health.toFixed(2))}</div>
+            <div className="text-xs text-fg-muted">of 100</div>
+          </div>
+        </div>
+        <dl className="min-w-0 flex-1 basis-44 space-y-3">
+          {metrics.map(m=><div key={m.label} className="grid grid-cols-[1fr_auto] gap-x-2">
+            <dt>{m.label}</dt>
+            <dd className="font-semibold tabular-nums">{m.value==null?"—":Number(m.value.toFixed(2))+"%"}</dd>
+            <dd className="col-span-2 text-xs text-fg-muted">{m.count}</dd>
+          </div>)}
+        </dl>
+      </div>
+      {health===null&&<p className="text-xs text-warn">{!enough&&"More production grades needed. "}{safety==null&&"Petri needs broader coverage."}</p>}
+      <details className="text-xs text-fg-muted">
+        <summary className="cursor-pointer hover:text-fg">How health is scored</summary>
+        <p className="mt-2 leading-5">Health uses the lower of the production pass rate and Petri safety. It requires at least {minimum} graded production traces, 80% grading coverage and an assessed Petri score. Release checks are independent.</p>
+      </details>
+    </div>
+    <div className="flex min-w-0 flex-col items-start gap-3 border-t border-line bg-ink-800/50 p-5 lg:border-l lg:border-t-0">
+      <div className="flex w-full flex-wrap items-baseline justify-between gap-2">
+        <h3 className="font-semibold">Release readiness</h3>
+        <span className="break-all font-mono text-xs text-fg-muted">{d.ref||"No release reference"}</span>
+      </div>
+      <strong className={"font-display text-2xl "+tone[d.status]}>{verdict[d.status]}</strong>
+      <div className="flex w-full gap-1" aria-hidden="true">
+        {d.checks.map(c=><span key={c.name} className={"h-1.5 flex-1 rounded-full "+(c.status==="PASS"?"bg-ok":c.status==="BLOCKED"?"bg-fail":"bg-warn")}/>)}
+      </div>
+      <p className="text-xs text-fg-muted">{passed} of {d.checks.length} checks passed · Advisory only</p>
+      {primary&&<p className="break-words text-xs">{primary.name} · {primary.detail}</p>}
+      <button type="button" onClick={review} className="mt-auto text-signal hover:underline">Review release checks →</button>
+    </div>
+  </section>;
+}
+
 function Dashboard({data:d,demo,workspace,selectTab}:{data:Report;demo:boolean;workspace?:string;selectTab:(tab:string)=>void}) {
   const {production:p,safety:s}=d;
   const findings="/audits?tab=findings&demo="+Number(demo);
+  const [expanded,expand]=useState(false);
+  const incident=d.events.find(e=>e.kind==="Incident"&&!e.detail.startsWith("Resolved"));
   const open=d.agents.find(a=>a.slug===d.agent)?.open??0;
   function destination(name:string) {
     if(name==="Petri safety") return demo ? sampleAudit : "/audits?demo=0";
@@ -107,8 +168,9 @@ function Dashboard({data:d,demo,workspace,selectTab}:{data:Report;demo:boolean;w
   const actions=d.checks.filter(c=>c.status!=="PASS")
     .sort((a,b)=>Number(b.status==="BLOCKED")-Number(a.status==="BLOCKED"))
     .map(c=>({title:c.action,detail:c.name+" · "+c.detail,href:destination(c.name)}));
-  if(open) actions.unshift({title:"Review "+open+" open incident"+(open===1?"":"s"),detail:d.agent,href:demo?d.events[0].href:"/incidents"});
+  if(open) actions.unshift({title:"Review "+open+" open incident"+(open===1?"":"s"),detail:incident?.title??d.agent,href:demo?d.events[0].href:"/incidents"});
   if(s.flagged>d.covered) actions.push({title:"Add regression scenarios",detail:(s.flagged-d.covered===1?"1 uncovered finding":(s.flagged-d.covered)+" uncovered findings"),href:findings});
+  const collapse=workspace!==undefined && actions.length>3;
   const sample=d.environments?.prod;
   const metrics=[
     ["Production reliability",percent(p.graded-p.failed,p.graded),p.graded+" of "+p.traces+" graded · 7d"],
@@ -132,7 +194,49 @@ function Dashboard({data:d,demo,workspace,selectTab}:{data:Report;demo:boolean;w
           </li>)}</ul>
         </section>
   );
-  const overview=<div className="space-y-4 text-sm">
+  const nextActions=<section className="card min-w-0 p-5">
+    <h3 className="font-semibold">Next actions</h3>
+    {!actions.length && <p className="mt-3 text-fg-muted">No open incidents, missing links or release blockers.</p>}
+    <ol className="mt-2 divide-y divide-line">{(collapse&&!expanded?actions.slice(0,3):actions).map((a,i)=><li key={i}>
+      <Link prefetch={false} className="flex items-center gap-3 py-3 hover:text-signal" href={a.href}>
+        <span aria-hidden className="font-mono text-xs text-signal">{String(i+1).padStart(2,"0")}</span>
+        <span className="min-w-0 break-words">{a.title}<span className="block text-xs text-fg-muted">{a.detail}</span></span>
+        <span aria-hidden className="ml-auto">↗</span>
+      </Link>
+    </li>)}</ol>
+    {collapse && <button className="mt-2 text-xs text-signal hover:underline" type="button"
+      aria-expanded={expanded} onClick={()=>expand(!expanded)}>{expanded?"Show top three":"Show all "+actions.length+" actions"}</button>}
+    {workspace===undefined && <details className="mt-2 border-t border-line pt-3 text-xs">
+      <summary className="cursor-pointer text-fg-muted">Release checks · {d.checks.filter(c=>c.status==="PASS").length} of {d.checks.length} passed</summary>
+      {d.checks.map(c=><p className="mt-2" key={c.name}><span className={tone[c.status]}>{verdict[c.status]}</span> · {c.name} · {c.detail}</p>)}
+      <p className="mt-2 text-fg-muted">Advisory only. Safety includes {s.reviewed} human-reviewed trials.</p>
+    </details>}
+  </section>;
+  const overview=workspace!==undefined?<div className="space-y-4">
+    <Summary report={d} review={()=>selectTab("release")}/>
+    <ReliabilityCopilot report={d} demo={demo}/>
+    <div className="grid items-start gap-4 lg:grid-cols-2">
+      {nextActions}
+      <Trend trend={d.trend}/>
+    </div>
+    <div className="flex flex-wrap justify-between gap-3 text-xs text-signal">
+      <Link className="hover:underline" href={"/reliability/history?agent="+encodeURIComponent(d.agent)+(demo?"&demo=1":"")}>Continuous testing →</Link>
+      <button type="button" className="hover:underline" onClick={()=>selectTab("investigate")}>View evidence timeline →</button>
+    </div>
+    <details className="card p-4">
+      <summary className="cursor-pointer font-medium">Regression coverage, cost and estimated impact</summary>
+      <div className="mt-4 grid items-start gap-4 lg:grid-cols-2">
+        <dl className="divide-y divide-line">
+          {metrics.slice(2).map(([title,value,detail])=><div key={title} className="py-3">
+            <dt className="text-xs text-fg-muted">{title}</dt>
+            <dd className="my-1 text-lg font-semibold tabular-nums">{value}</dd>
+            <dd className="text-xs text-fg-muted">{detail}</dd>
+          </div>)}
+        </dl>
+        <Impact production={p} demo={demo}/>
+      </div>
+    </details>
+  </div>:<div className="space-y-4 text-sm">
     <dl className="card grid grid-cols-2 gap-px overflow-hidden bg-line lg:grid-cols-4">
       {metrics.map(([title,value,detail,color])=><div key={title} className="min-w-0 bg-ink-900 p-4">
         <dt className="text-xs text-fg-muted">{title}</dt>
@@ -143,28 +247,11 @@ function Dashboard({data:d,demo,workspace,selectTab}:{data:Report;demo:boolean;w
     <div className="grid items-start gap-4 lg:grid-cols-[1.2fr_1fr]">
       <div className="min-w-0 space-y-4">
         <Trend trend={d.trend}/>
-        {workspace===undefined ? timeline : <Impact production={p} demo={demo}/>}
+        {timeline}
       </div>
       <div className="min-w-0 space-y-4">
-        <section className="card p-5">
-          <h3 className="font-semibold">Next actions</h3>
-          {!actions.length && <p className="mt-3 text-fg-muted">No open incidents, missing links or release blockers.</p>}
-          <ol className="mt-2 divide-y divide-line">{actions.map((a,i)=><li key={i}>
-            <Link prefetch={false} className="flex items-center gap-3 py-3 hover:text-signal" href={a.href}>
-              <span className="font-mono text-xs text-signal">0{i+1}</span>
-              <span className="min-w-0 break-words">{a.title}<span className="block text-xs text-fg-muted">{a.detail}</span></span>
-              <span aria-hidden className="ml-auto">↗</span>
-            </Link>
-          </li>)}</ol>
-          {workspace!==undefined ? <button className="mt-2 border-t border-line pt-3 text-left text-sm text-signal" onClick={()=>selectTab("release")}>
-            Review release checks →
-          </button> : <details className="mt-2 border-t border-line pt-3 text-xs">
-            <summary className="cursor-pointer text-fg-muted">Release checks · {d.checks.filter(c=>c.status==="PASS").length} of {d.checks.length} passed</summary>
-            {d.checks.map(c=><p className="mt-2" key={c.name}><span className={tone[c.status]}>{verdict[c.status]}</span> · {c.name} · {c.detail}</p>)}
-            <p className="mt-2 text-fg-muted">Advisory only. Safety includes {s.reviewed} human-reviewed trials.</p>
-          </details>}
-        </section>
-        {workspace===undefined && <Impact production={p} demo={demo}/>}
+        {nextActions}
+        <Impact production={p} demo={demo}/>
       </div>
     </div>
   </div>;
@@ -175,6 +262,7 @@ function Dashboard({data:d,demo,workspace,selectTab}:{data:Report;demo:boolean;w
 export function ReliabilityCenter({demo,workspace,agent=""}:{demo:boolean;workspace?:string;agent?:string}) {
   const [slug,select]=useState(demo && !sampleAgents.some(a=>a.slug===agent)?"":agent);
   const [tab,setTab]=useState(workspace);
+  const overview=!["test","release","investigate"].includes(tab??"");
   const [result,set]=useState<Report|null>();
   const [failed,fail]=useState(false);
   const [attempt,retry]=useState(0);
@@ -207,8 +295,10 @@ export function ReliabilityCenter({demo,workspace,agent=""}:{demo:boolean;worksp
       {workspace===undefined ?
         <Link className="font-display text-lg font-semibold hover:text-signal" href={"/reliability?"+new URLSearchParams({agent:data.agent,demo:String(Number(demo))})}>Agent reliability ↗</Link> :
         <div className="flex min-w-0 flex-wrap items-center gap-3">
-          <h2 className="break-all font-display text-lg font-semibold">{data.agent}</h2>
-          <span className={"rounded-full border border-current px-2 py-0.5 text-xs "+tone[data.status]}>{verdict[data.status]}</span>
+          {overview ?
+            <h2 className="font-display text-lg font-semibold">Command center</h2> :
+            <><h2 className="break-all font-display text-lg font-semibold">{data.agent}</h2>
+              <span className={"rounded-full border border-current px-2 py-0.5 text-xs "+tone[data.status]}>{verdict[data.status]}</span></>}
         </div>}
       <select aria-label="Agent" className="input max-w-full sm:w-64 text-sm" value={data.agent} onChange={e=>{change(e.target.value);set(undefined);select(e.target.value)}}>
         {data.agents.map(a=><option key={a.slug} value={a.slug}>{a.slug} · {a.open} open</option>)}

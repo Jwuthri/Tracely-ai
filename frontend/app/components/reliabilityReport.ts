@@ -2,6 +2,7 @@ type Verdict = "READY" | "BLOCKED" | "INSUFFICIENT_EVIDENCE";
 export type Cohort = { traces:number; graded:number; failed:number; priced:number; cost:number|null; p95:number|null };
 export type Report = {
   agent_id?: string;
+  policy?: { min_samples: number };
   environments?: {prod?:Cohort; staging?:Cohort};
   agents: { slug: string; open: number }[];
   agent: string;

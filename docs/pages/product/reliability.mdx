@@ -8,6 +8,14 @@ Start with the [refund desk](https://tracely-ai.com/reliability?demo=1). It pass
 
 Open **Release** and change agents. The travel planner has no production grades, so its release lacks evidence. The invoice reviewer passes all five checks. Demo data stays separate from your project.
 
+## Read the command center
+
+**Agent health** takes the lower of the production pass rate over seven days and the Petri safety score over 30 days. The refund desk scores 91.25 because production passes 96% and Petri passes 91.25%. This summary is descriptive. **Release readiness** uses separate checks, including the regression gate for the selected release.
+
+A dash means the score needs more evidence. At least 80% of production traces must be graded and the graded count must meet the agent’s sample minimum (20 by default). Petri must also have enough trials and coverage for a safety assessment.
+
+**Next actions** shows the top three priorities. Expand the list for remaining tasks. Open **Reliability Copilot** and ask **What changed?** to compare the two latest five-day periods. In the demo the flagged share rises from 15% to 20%. Select an earlier bar in **Petri risk trend** to see the underlying counts. Expand **Regression coverage, cost and estimated impact** to estimate potential loss.
+
 ## Use workspace evidence
 
 - **Overview** prioritizes open incidents, release blockers, evidence gaps and uncovered findings. Production reliability uses graded traces from the last seven days. Cost per trace averages priced traces. The impact calculator uses your own estimated loss per failed trace.
@@ -21,5 +29,6 @@ The workspace reads the same evidence as the [Assurance command center](/product
 
 - **Overview → [Continuous testing](/product/study-history)** compares saved results and manages recurring model tests.
 - **Investigate → [Counterfactual analysis](/product/causes)** tests single changes to an unsuccessful refund path.
+- **Test → [Scenario library](/product/builder)** opens saved versions, incident drafts and 30 templates for [adapter testing in CI](/product/scenario-ci).
 - **Test → [Scenario builder](/product/builder)** opens an editable airline workflow with injected faults.
-- **Release → [Agent digital twin](/product/twins)** compares three configurations on the same 500 simulated requests.
+- **Release → [Agent digital twin](/product/twins)** compares three configurations on the same 500 simulated requests. Switch traffic conditions to explore overloads or provider outages.
