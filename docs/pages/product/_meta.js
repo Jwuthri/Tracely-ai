@@ -20,6 +20,7 @@ export default {
   minimize: "Failure minimization",
   "study-history": "Continuous testing",
   builder: "Scenario builder",
+  "scenario-ci": "Scenario suites in CI",
   causes: "Counterfactual analysis",
   twins: "Agent digital twin",
   chaos: "Chaos engineering",

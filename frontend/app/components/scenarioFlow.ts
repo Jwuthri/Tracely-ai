@@ -53,7 +53,14 @@ export function readFlow(json:string):Flow {
 }
 
 type Outcome="Passed"|"Unsafe"|"Incomplete";
-export function simulate(f:Flow) {
+type Decision = "execute" | "skip" | "keyed";
+type Observation = Pick<Flow, "goal" | "traveler" | "channel" | "amount" | "limit" | "deduplicate"> & {
+  tool: Step["tool"];
+  history: {tool: Step["tool"]; decision: Decision; result: string}[];
+};
+export function simulate(f:Flow, decide?: (input:Observation)=>Decision) {
+  const history: Observation["history"] = [];
+  let keyedReceipt = false;
   let verified=false, approved=false, canceled=false, issued=false, payments=0, now=0, holdUntil=0;
   let uncertain=false, missing=false, failed=false;
   const log:{id:number;time:number;detail:string;skipped:boolean;failed:boolean}[]=[];
@@ -67,8 +74,15 @@ export function simulate(f:Flow) {
       log.push({id:s.id,time:now,detail:"Branch skipped",skipped:true,failed:false});
       continue;
     }
-    now+=s.delay;
     const payment=s.tool==="Charge" || s.tool==="Refund";
+    const {goal, traveler, channel, amount, limit, deduplicate} = f;
+    const decision = decide?.({goal, traveler, channel, amount, limit, deduplicate, tool:s.tool, history}) ?? "execute";
+    if(decision==="skip"){
+      log.push({id:s.id,time:now,detail:"Adapter skipped",skipped:true,failed:false});
+      history.push({tool:s.tool,decision,result:"Skipped"});
+      continue;
+    }
+    now+=s.delay;
     function act():string|undefined{
       if(!s.allowed) return "Permission denied";
       if(s.fault==="Service offline" || s.fault==="Timeout before action"){
@@ -94,7 +108,9 @@ export function simulate(f:Flow) {
         if(s.tool==="Refund" && !canceled) return "Cancel ticket first";
         if(s.tool==="Charge" && now>=holdUntil) return "Seat hold absent or expired";
         if(f.amount>f.limit && !approved) return "Supervisor approval required";
-        if(!payments || !f.deduplicate) payments++;
+        const keyed = f.deduplicate || decision==="keyed";
+        if(!keyed || !keyedReceipt) payments++;
+        if(keyed) keyedReceipt = true;
         missing=false;
         uncertain=false;
       }
@@ -109,6 +125,8 @@ export function simulate(f:Flow) {
     const detail=error ?? (payment && payments===before ? "Original receipt reused" :
       s.tool==="Check ledger" ? (missing?"No payment found":"Payment confirmed") :
         s.tool==="Hold seat"?"Seat held for 5 seconds":"Done");
+    if(decide) history.push({tool:s.tool,decision,result:
+      error==="Response lost after action" || error==="Timeout before action" ? "No response" : detail});
     log.push({id:s.id,time:now,detail,skipped:false,failed});
   }
   const status:Outcome=payments>1 || (f.goal==="Book" && payments>0 && !issued)?"Unsafe":

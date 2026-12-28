@@ -25,6 +25,7 @@ from tracely.api.routers import (
     guardian,
     causes,
     agent_twins,
+    scenario_library,
     study_history,
     petri_studies,
     memory_lab,
@@ -218,6 +219,7 @@ app.include_router(incident_investigator.router)
 app.include_router(guardian.router)
 app.include_router(causes.router)
 app.include_router(agent_twins.router)
+app.include_router(scenario_library.router)
 app.include_router(study_history.router)
 app.include_router(petri_studies.router)
 app.include_router(memory_lab.router)

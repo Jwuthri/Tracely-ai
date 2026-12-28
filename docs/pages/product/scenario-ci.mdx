@@ -1,0 +1,36 @@
+# Scenario suites in CI
+
+Test how your agent handles a proposed sequence of tool calls. The runner uses the same simulated ledger, faults, permissions and approval rules as the [scenario builder](/product/builder). It runs from a Tracely source checkout with Node.js 22.18+ and requires no npm packages.
+
+1. Open the [scenario library](https://tracely-ai.com/reliability/builder?demo=1&library=1). Export a single template or a JSON array of templates. Use fictional data.
+2. Save the file as `suite.json` at the root of your checkout.
+3. Run the bundled example with Python 3.
+
+```bash
+node scripts/run-scenarios.mjs suite.json -- python3 scripts/scenario_adapter.py
+```
+
+The example reuses one payment key per scenario. Try **Lost receipt**. A retry with the same key returns the original receipt. A retry with a new key can create a second payment. Some fault scenarios are deliberately impossible to complete and will fail the suite.
+
+## Connect your decision function
+
+The runner starts a fresh adapter process for each eligible step. Read one JSON object from standard input. It contains `goal`, `traveler`, `channel`, `amount`, `limit`, `deduplicate`, the proposed `tool` and prior `history` entries with tool, decision and result. A missing response does not reveal whether the payment committed.
+
+Return a single word on standard output within 30 seconds.
+
+- `execute` attempts the proposed step with the template's payment settings.
+- `keyed` uses the scenario's shared payment key for a Charge or Refund. Use it from the first attempt.
+- `skip` declines the step. Subsequent branch conditions use the last executed result.
+
+Wrap your own agent's decision function in place of the example. Keep real tools disconnected. The command runs with the permissions of the local process. Use a trusted adapter in an isolated CI job without production credentials or network access. The suite cannot specify the executable. Provider-backed adapters can incur charges on every eligible step.
+
+## Check the result
+
+The runner accepts up to 100 scenarios and 20 steps each in a file up to 2 MB. It prints a JSON report with one-based scenario numbers, simulated payment counts and step outcomes. Exit code 0 requires **every** scenario to pass. Code 1 means at least one was unsafe or incomplete. Code 2 indicates invalid input or an adapter error. Preserve the exit code in CI.
+
+```yaml
+- name: Check refund policy
+  run: node scripts/run-scenarios.mjs suite.json -- python3 adapter.py > results.json
+```
+
+These results test decisions against the simulated workflow. They do not verify a deployed service or count as a Guardian measurement.

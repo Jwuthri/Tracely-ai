@@ -79,6 +79,8 @@ jobs:
       # Vitest unit/component tests (pure trace-table helpers + a TraceTable render guard).
       - name: Test
         run: pnpm test
+      - name: Scenario adapter CLI
+        run: node --test ../scripts/run-scenarios.test.mjs
       # `next build` type-checks (tsc) + lints + compiles — the frontend's fast feedback gate.
       # Retried: `next/font/google` downloads the three font families from fonts.gstatic.com at
       # BUILD time, and a transient fetch failure there fails the whole build with a `next/font`
