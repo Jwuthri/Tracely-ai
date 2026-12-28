@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from tracely.config import settings
 from tracely.domain.gate.score_drop import score_drops
-from tracely.infrastructure.db import models
+from tracely.infrastructure.db import models, repositories
 
 from tests.test_scenario_hardening import PROJECT, _Reader, _svc, db  # noqa: F401  (fixture)
 
@@ -252,3 +252,43 @@ def test_a_warn_only_pass_cannot_erase_the_last_complete_baseline(db, monkeypatc
     })
     strict = _svc(db, reader=reader).grade_scenarios("strict", max_score_drop=0.1)
     assert strict.status == "FAIL" and any("goal -0.40" in w for w in strict.warnings)
+
+
+_GOAL = {"name": "goal", "verdict": "PASS", "value": 0.9}
+
+
+def _run_rows(db, monkeypatch, old, turns):  # noqa: F811
+    """`old`: baseline score rows. `turns`: score rows of each turn in the current run."""
+    from datetime import datetime, timedelta, timezone
+
+    from tests.test_scenario_hardening import _scenario
+
+    monkeypatch.setattr(settings, "gate_scenario_span_grace_s", 0)
+    _scenario(db, "sc1", turns=[])
+    now = datetime.now(timezone.utc)
+    ids = [f"t-new-{i}" for i in range(len(turns))]
+    _gate(db, "old", "PASS", ["t-old"], now - timedelta(days=1))
+    _gate(db, "new", "RUNNING", ids, now)
+    reader = _Reader(scores={"t-old": old, **dict(zip(ids, turns))})
+    return _svc(db, reader=reader).grade_scenarios("new", max_score_drop=0.1)
+
+
+def test_repeated_errors_warn_once(db, monkeypatch):  # noqa: F811
+    ok = {"name": "turn_ok", "verdict": "PASS", "value": None}
+    gate = _run_rows(db, monkeypatch, [_GOAL], [[_ERROR, _ERROR, ok], [_ERROR, ok]])
+    assert gate.status == "INCONCLUSIVE"
+    assert gate.warnings == ["score drop not checked: goal errored (1 scenario)"]
+
+
+def test_a_real_drop_outranks_an_unchecked_score(db, monkeypatch):  # noqa: F811
+    tone = {"name": "tone", "verdict": "PASS", "value": 0.9}
+    gate = _run_rows(db, monkeypatch, [_GOAL, tone], [[_ERROR, {**tone, "value": 0.5}]])
+    assert gate.status == "FAIL"
+    assert any("goal errored" in w for w in gate.warnings)
+    assert any("tone -0.40" in w for w in gate.warnings)
+
+
+def test_an_advisory_evaluator_error_is_ignored(db, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(repositories, "advisory_score_names", lambda *_: ["tone"])
+    gate = _run_rows(db, monkeypatch, [_GOAL], [[_GOAL, {**_ERROR, "name": "tone"}]])
+    assert gate.status == "PASS" and not gate.warnings

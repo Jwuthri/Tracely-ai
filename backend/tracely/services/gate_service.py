@@ -418,7 +418,8 @@ class GateService:
 
         `max_score_drop` (0..1, from `tracely simulate --max-score-drop`): an evaluator whose mean
         fell at least that much vs the last green gate FAILs the run, even when every conversation
-        passed. Without it a drop past `gate_score_drop_warn` is only a warning.
+        passed. Without it a drop past `gate_score_drop_warn` is only a warning. An evaluator that
+        errored, so its drop could not be checked, makes a run with `max_score_drop` INCONCLUSIVE.
 
         `case_ids` / `scenario_ids` are the caller's explicit selection, as phase 1 got it: an id
         that did not end up graded in this run (unknown, another agent's, deleted before or while
