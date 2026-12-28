@@ -1,12 +1,13 @@
 "use client";
 
-import { Direction, StudyPlanner, type PairedEvidence } from "./StatisticalConfidence";
+import { ReliabilityScience, type Science } from "./ReliabilityScience";
+import { Direction, ScienceExample, StudyPlanner, type PairedEvidence } from "./StatisticalConfidence";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { formatUsd } from "@/app/lib/audits";
 
 type Run = {
-  id: string; audit: string; name: string; version: string | null; model: string | null;
+  agent?: string; ref?:string|null; started?:string; id: string; audit: string; name: string; version: string | null; model: string | null;
   finished: string | null; total: number; usd: number;
 };
 type Side = Run & {
@@ -16,7 +17,7 @@ type Side = Run & {
 const columns = ["new", "resolved", "persistent"] as const;
 type Change = typeof columns[number];
 type Report = {
-  evidence?: PairedEvidence;
+  science?: Science; evidence?: PairedEvidence;
   baseline: Side; candidate: Side; advice: string; distinct: number; target_changed: boolean;
   dimensions: ({ name: string } & Record<Change | "clean", number>)[];
   changes: { name: string; change: Change; left: string; right: string; trial: number }[];
@@ -24,7 +25,7 @@ type Report = {
 const path = "/api/release-comparison";
 const percentage = (value: number) => Number((value * 100).toFixed(1)) + "%";
 const href = (run: Run) => `/audits/${encodeURIComponent(run.audit)}/runs/${encodeURIComponent(run.id)}`;
-const label = (r: Run) => [r.name || r.audit, r.version, r.model, r.finished && new Date(r.finished).toLocaleString(), r.id.slice(0,8)].filter(Boolean).join(" · ");
+const label = (r: Run) => [r.name || r.audit, r.ref || r.version, r.model, r.finished && new Date(r.finished).toLocaleString(), r.id.slice(0,8)].filter(Boolean).join(" · ");
 
 function useLoad<T>(url: string) {
   const [data, setData] = useState<T>();
@@ -87,10 +88,19 @@ function Matrix({ report }: { report: Report }) {
   </div>;
 }
 
-function Results({ baseline, candidate }: {baseline: string; candidate: string}) {
+type Scope={agent:string;version:string};
+function matches(a:Run,b:Run,scope?:Scope){
+  return a.id!==b.id && a.audit===b.audit && a.total===b.total && (!scope || (
+    a.agent===scope.agent && b.agent===scope.agent && b.ref===scope.version &&
+    !!a.ref && a.ref!==scope.version && !!a.finished && !!b.started &&
+    Date.parse(a.finished)<Date.parse(b.started)
+  ));
+}
+
+function Results({ baseline, candidate, scope }: {baseline: string; candidate: string; scope?:Scope}) {
   const {data, status} = useLoad<Report>(path+"?"+new URLSearchParams({baseline,candidate}));
   if (!data) return status;
-  if (data.baseline?.id !== baseline || data.candidate?.id !== candidate) return <p role="alert">The returned runs don’t match your selection.</p>;
+  if (data.baseline?.id !== baseline || data.candidate?.id !== candidate || !matches(data.baseline,data.candidate,scope)) return <p role="alert">The returned runs don’t match your selection.</p>;
   const {baseline:a, candidate:b} = data;
   const clusters=data.evidence ? data.evidence.lower+data.evidence.higher+data.evidence.tied : a.total;
   const delta = Number(((b.flagged/b.total-a.flagged/a.total)*100).toFixed(1));
@@ -109,7 +119,7 @@ function Results({ baseline, candidate }: {baseline: string; candidate: string})
     <div className="grid gap-3 sm:grid-cols-2">
       {[a,b].map(side => <section className="min-w-0 rounded-lg border border-line p-3 tabular-nums" key={side.id}>
         <Link prefetch={false} href={href(side)} className="text-signal hover:underline">{side===a ? "Baseline" : "Candidate"} run ↗</Link>
-        <p className="my-1 break-words text-xs text-fg-muted">{side.model} · {side.version || "Unversioned snapshot"}</p>
+        <p className="my-1 break-words text-xs text-fg-muted">{side.model} · {side.ref || side.version || "Unversioned snapshot"}</p>
         <p><strong className="text-lg">{percentage(side.flagged/side.total)}</strong> · {side.flagged}/{side.total} flagged</p>
         <p className="text-xs text-fg-muted">95% interval · {side.ci ? side.ci.map(percentage).join(" – ") : side.unavailable || "Unavailable"}</p>
         <dl className="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-xs">
@@ -122,6 +132,7 @@ function Results({ baseline, candidate }: {baseline: string; candidate: string})
     <p className="text-xs text-fg-muted">Intervals resample whole seeds for each run separately. Human reviews override judge labels.</p>
     {data.evidence && <div className="space-y-3 rounded-xl border border-line p-3">
       <Direction counts={data.evidence}/>
+      {data.science && <ReliabilityScience evidence={data.evidence} science={data.science}/>}
       {data.evidence.repeated>0 && <details>
         <summary className="cursor-pointer font-medium">Mixed verdicts on {data.evidence.unstable.length} of {data.evidence.repeated} repeated seeds</summary>
         <ul className="max-h-48 divide-y divide-line overflow-auto">
@@ -141,15 +152,16 @@ function Results({ baseline, candidate }: {baseline: string; candidate: string})
   </div>;
 }
 
-function Picker() {
+function Picker({scope}:{scope?:Scope}) {
   const {data, status} = useLoad<Run[]>(path);
   const [baseline, setBaseline] = useState("");
   const [candidate, setCandidate] = useState("");
   if (!data) return status;
-  const eligible = data.filter(a => data.some(b => a.id !== b.id && a.audit === b.audit && a.total === b.total));
+  const eligible = data.filter(a => data.some(b => matches(a,b,scope)));
+  if (!eligible.length && scope) return <p>No matching earlier version for {scope.agent} → {scope.version} among the latest 100 healthy measurements. Compare two versioned runs of the same audit with identical seeds and settings.</p>;
   if (!eligible.length) return <p>Finish two healthy Measure runs on the same audit with identical seeds and repetitions. The picker checks the latest 100 runs with up to 500 trials each.</p>;
   const base = eligible.find(r => r.id === baseline);
-  const candidates = eligible.filter(r => r.audit === base?.audit && r.total === base.total && r.id !== baseline);
+  const candidates = base ? data.filter(r => matches(base,r,scope)) : [];
   const field = "mt-1 block w-full rounded-md border border-line bg-ink-800 p-2 text-fg";
   return <div className="space-y-4">
     <div className="grid gap-3 sm:grid-cols-2">
@@ -166,7 +178,7 @@ function Picker() {
         </select>
       </label>
     </div>
-    {baseline && candidate && <Results key={JSON.stringify([baseline,candidate])} baseline={baseline} candidate={candidate}/>}
+    {baseline && candidate && <Results key={JSON.stringify([baseline,candidate])} baseline={baseline} candidate={candidate} scope={scope}/>}
   </div>;
 }
 
@@ -178,5 +190,20 @@ export function ReleaseComparison() {
       <span className="text-xs text-fg-muted">Matched trials · Risk, cost and latency</span>
     </button>
     {open && <div className="mt-4"><Picker/></div>}
+  </section>;
+}
+
+
+export function ReleaseScience({demo,agent,version}:{demo:boolean;agent:string;version:string|null}){
+  const [open,toggle]=useState(false);
+  return <section className="card min-w-0 p-5">
+    <button type="button" aria-expanded={open} onClick={()=>toggle(!open)}
+      className="flex w-full items-center justify-between text-left font-semibold">
+      Release evidence · Reliability science <span aria-hidden>{open?"−":"+"}</span>
+    </button>
+    {open&&<div className="mt-3 space-y-3 text-xs">
+      {demo?<ScienceExample/>:agent&&version?<Picker key={JSON.stringify([agent,version])} scope={{agent,version}}/>:
+        <p>Select a versioned release for this agent to compare measurements.</p>}
+    </div>}
   </section>;
 }

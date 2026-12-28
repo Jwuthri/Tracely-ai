@@ -1,0 +1,23 @@
+name: Tracely Petri release review
+description: Select policies from PR paths and check paired Petri evidence for the exact head commit
+inputs:
+  policies:
+    description: JSON array of paths and Release Guardian policies
+    required: true
+  key:
+    description: Tracely workspace key
+    required: true
+  comment:
+    description: Also upsert the aggregate report as a PR comment
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Review selected Petri evidence
+      shell: bash
+      env:
+        TRACELY_KEY: ${{ inputs.key }}
+        REVIEW_POLICIES: ${{ inputs.policies }}
+        REVIEW_COMMENT: ${{ inputs.comment }}
+        GH_TOKEN: ${{ github.token }}
+      run: python3 -I "$GITHUB_ACTION_PATH/review.py"

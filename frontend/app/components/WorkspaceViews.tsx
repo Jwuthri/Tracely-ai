@@ -1,3 +1,4 @@
+import { ReleaseScience } from "./ReleaseComparison";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { type Cohort, type Report, verdict, tone, percent } from "./reliabilityReport";
@@ -66,6 +67,9 @@ function Release({data,demo}:{data:Report;demo:boolean}) {
         ...(!demo && data.agent_id ? [["Compare versions","Explore this agent’s historical performance.","/trends?view=compare&mode=versions&agent="+encodeURIComponent(data.agent_id)] as Destination] : []),
       ]}/>
     </div>
+    <div className="min-w-0 lg:col-span-2">
+      <ReleaseScience demo={demo} version={data.ref} agent={data.agent}/>
+    </div>
   </>;
 }
 
@@ -97,6 +101,7 @@ export function WorkspaceViews({data,demo,tab,select,overview,timeline}:{
       {view==="test" && <>
         <Resources title="Petri testing" demo={demo} links={[
           ["Scenario library","Open templates, saved versions and incident drafts.","/reliability/builder?library=1"],
+          ["Scenario Studio","Model custom tools and test how they handle failures.","/assurance?tab=world&studio=1"],
           ["Scenario builder","Design and simulate a branching workflow.","/reliability/builder?agent="+encodeURIComponent(data.agent)],
           ["Chaos engineering","Inject payment failures and compare recovery policies.","/reliability/chaos?agent="+encodeURIComponent(data.agent)],
           ["Metamorphic testing","Check equivalent requests and approval boundaries.","/reliability/metamorphic?agent="+encodeURIComponent(data.agent)],

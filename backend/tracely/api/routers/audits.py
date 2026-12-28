@@ -397,6 +397,14 @@ async def add_seed(
     audit_id: str, project_id: str = Depends(get_project_id), body: dict = Body(...)
 ):
     fields = _seed_fields(body)
+    if body.get("reserve_holdout") is True:
+        # Store the label and disable in one transaction so a scheduled run
+        # cannot pick this seed before its author explicitly enables it.
+        if "holdout" not in fields["tags"]:
+            if len(fields["tags"]) >= seedfile.MAX_TAGS:
+                raise HTTPException(400, "Leave one tag slot for holdout.")
+            fields["tags"].append("holdout")
+        fields["enabled"] = False
 
     def work():
         with SyncSessionLocal() as s:

@@ -191,3 +191,28 @@ async def test_an_ingest_key_cannot_cancel_a_run_a_person_started(client, make_w
         assert s.get(models.AuditRun, run_id).status == "RUNNING"
     r = await client.post(f"/api/audit-runs/{run_id}/cancel", headers=member)
     assert r.status_code == 200 and r.json()["status"] == "CANCELLED", r.text
+
+
+async def test_reserved_holdout_starts_disabled_and_survives_into_both_measurements(client, make_workspace, audits):
+    project, user, _ = await make_workspace("ws", "tk_ci", "o@x.test")
+    url = f"/api/audits/{audits.audit(project.id)}"
+    headers = _bearer(tokens.issue_session(user.id))
+    response = await client.post(
+        url + "/seeds", headers=headers,
+        json={"instruction": "Distinct holdout", "reserve_holdout": True},
+    )
+    assert response.is_success, response.text
+    seed = response.json()
+    assert not seed["enabled"] and seed["tags"] == ["holdout"]
+    run = await client.post(url + "/runs", headers=headers, json={"reps": 1})
+    assert run.json()["total"] == 1
+    enabled = await client.patch(
+        url + "/seeds/" + seed["id"], headers=headers, json={"enabled": True},
+    )
+    assert enabled.is_success
+    for _ in range(2):
+        run = await client.post(url + "/runs", headers=headers, json={"reps": 1})
+        assert run.json()["total"] == 2
+        with audits.session() as s:
+            row = s.query(models.AuditRollout).filter_by(run_id=run.json()["id"], seed_id=seed["id"]).one()
+            assert row.seed["tags"] == ["holdout"]

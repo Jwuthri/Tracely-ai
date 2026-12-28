@@ -103,6 +103,7 @@ export function ScenarioBuilder({demo,library=false,pin}:{demo:boolean;library?:
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-semibold">{demo?"Demo · ":""}Flight 208 · {flow.goal==="Book"?"Book seat 14A":"Cancel and refund"}</h2>
         <div className="flex flex-wrap gap-2">
+          <a className="btn-ghost" href={"/assurance?tab=world&studio=1&demo="+Number(demo)} target="_blank" rel="noreferrer">Scenario Studio ↗</a>
           <button className="btn-ghost" onClick={()=>load(cancellation)}>Lost receipt</button>
           <button className="btn-ghost" onClick={()=>load(booking)}>New booking</button>
           <button className="btn-ghost" onClick={()=>load(initial)}>Reset</button>

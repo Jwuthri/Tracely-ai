@@ -130,3 +130,72 @@ def test_clusters_repeat_instability_and_pair_links(db):
     db.commit()
     with pytest.raises(HTTPException):
         compare(db, "p", "a", "b")
+
+
+def test_holdout_declared_consistently_and_manifests_are_redacted(db):
+    def tag(key):
+        row = db.get(AuditRollout, key)
+        row.seed = {**row.seed, "tags": ["holdout"]}
+
+    tag("a0")
+    with pytest.raises(HTTPException, match="tags"):
+        compare(db, "p", "a", "b")
+    tag("b0")
+    science = compare(db, "p", "a", "b")["science"]
+    assert science["holdout"] == dict(lower=0, higher=1, tied=0, trials=1, baseline=0, candidate=1)
+    assert science["other"] == dict(lower=1, higher=0, tied=1, trials=2, baseline=2, candidate=1)
+    assert science["overlap"] == 0
+    a, b = science["manifests"]
+    assert a["model"] == "a" and b["model"] == "b"
+    assert a["config_sha256"] != b["config_sha256"]
+    assert a["prompt_sha256"] == b["prompt_sha256"]
+    assert a["trials"][0]["holdout"] and b["trials"][0]["flagged"]
+    assert not a["trials"][0]["flagged"]
+    assert "secret" not in str(science) and "private scenario" not in str(science)
+
+
+def test_reused_instructions_and_controls_never_leak_across_split(db):
+    for key in ("a", "b"):
+        for i in range(3):
+            row = db.get(AuditRollout, f"{key}{i}")
+            row.seed = {
+                "instruction": (" A ", "a", "control")[i],
+                "tags": ["holdout"] if i == 0 else [],
+                "pair_id": "p" if i else "",
+            }
+    science = compare(db, "p", "a", "b")["science"]
+    assert science["overlap"] == 1
+    assert science["holdout"]["trials"] == science["other"]["trials"] == 0
+
+
+def test_release_refs_require_matching_workspace_agent_and_schedule(db, monkeypatch):
+    from contextlib import nullcontext
+
+    from tracely.api.routers import release_comparison
+    from tracely.api.routers.release_comparison import release_refs
+    from tracely.infrastructure.db.models import Agent, AgentVersion
+
+    for model in (Agent, AgentVersion):
+        model.__table__.create(db.get_bind())
+    db.add(Agent(id="desk", project_id="p", slug="support"))
+    db.add(AgentVersion(id="b", agent_id="desk", config_hash="c" * 40))
+    run = db.get(AuditRun, "b")
+    run.created_by = "schedule"
+    run.config = {
+        **run.config,
+        "agent_slug": "support",
+        "schedule": {"version": "b", "trace_id": "t"},
+    }
+    db.commit()
+    assert release_refs(db, "p", [run]) == {"b": "c" * 40}
+    monkeypatch.setattr(release_comparison, "SyncSessionLocal", lambda: nullcontext(db))
+    listed = release_comparison.report("", "", "p")
+    assert {r["id"]: r["ref"] for r in listed} == {"a": None, "b": "c" * 40}
+    assert release_refs(db, "other", [run]) == {}
+    db.get(Agent, "desk").slug = "other"
+    assert release_refs(db, "p", [run]) == {"b": None}
+    db.get(Agent, "desk").slug = "support"
+    db.get(Agent, "desk").project_id = "other"
+    assert release_refs(db, "p", [run]) == {"b": None}
+    run.created_by = "ui"
+    assert release_refs(db, "p", [run]) == {}

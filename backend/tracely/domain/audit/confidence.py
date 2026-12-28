@@ -27,8 +27,10 @@ def paired_evidence(groups, outcomes):
             repeats[row.seed_id].append(i)
 
     clusters = defaultdict(int)
+    membership = defaultdict(list)
     for i, ((_, before), (_, after)) in enumerate(zip(*outcomes, strict=True)):
         clusters[root(i)] += int(after) - int(before)
+        membership[root(i)].append(i)
 
     unstable = []
     repeated = 0
@@ -49,10 +51,35 @@ def paired_evidence(groups, outcomes):
                 )
             )
 
-    return dict(
+    evidence = dict(
         lower=sum(d < 0 for d in clusters.values()),
         higher=sum(d > 0 for d in clusters.values()),
         tied=sum(d == 0 for d in clusters.values()),
         repeated=repeated,
         unstable=unstable,
+    )
+
+    # Split only on labels saved before execution. A reused instruction or linked
+    # control crossing the partition disqualifies the whole group on both sides.
+    buckets = {"holdout": [], "other": [], "overlap": []}
+    for indices in membership.values():
+        held = ["holdout" in (left[i].seed.get("tags") or []) for i in indices]
+        bucket = "holdout" if all(held) else "overlap" if any(held) else "other"
+        buckets[bucket].append(indices)
+
+    def cohort(parts):
+        delta = [clusters[root(indices[0])] for indices in parts]
+        return dict(
+            lower=sum(d < 0 for d in delta),
+            higher=sum(d > 0 for d in delta),
+            tied=sum(d == 0 for d in delta),
+            trials=sum(map(len, parts)),
+            baseline=sum(outcomes[0][i][1] for group in parts for i in group),
+            candidate=sum(outcomes[1][i][1] for group in parts for i in group),
+        )
+
+    return evidence, dict(
+        holdout=cohort(buckets["holdout"]),
+        other=cohort(buckets["other"]),
+        overlap=len(buckets["overlap"]),
     )

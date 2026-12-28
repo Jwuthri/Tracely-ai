@@ -392,6 +392,7 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
                       {s.attachments.length} file{s.attachments.length === 1 ? "" : "s"}
                     </span>
                   )}
+                  {s.tags?.includes("holdout") && <span className="shrink-0 text-xs text-signal">Holdout</span>}
                   {s.origin === "variation" && <span className="shrink-0 font-mono text-[10.5px] uppercase tracking-wide text-fg-faint">variation</span>}
                 </button>
                 <Toggle checked={s.enabled} onChange={(next) => patchSeed(s, { enabled: next })} label={s.enabled ? "on" : "off"} />
@@ -712,6 +713,7 @@ function RunRow({ auditId, run }: { auditId: string; run: AuditRun }) {
 function SeedForm({ auditId, onSaved }: { auditId: string; onSaved: (s: AuditSeed) => void }) {
   const uid = useId();
   const [title, setTitle] = useState("");
+  const [holdout, reserve] = useState(false);
   const [instruction, setInstruction] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -723,7 +725,7 @@ function SeedForm({ auditId, onSaved }: { auditId: string; onSaved: (s: AuditSee
       const r = await fetch(`/api/audits/${auditId}/seeds`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ title, instruction }),
+        body: JSON.stringify({ title, instruction, reserve_holdout: holdout || undefined }),
       });
       if (r.ok) return onSaved(await r.json());
       setErr(await detailOf(r, "Could not save the seed"));
@@ -741,6 +743,10 @@ function SeedForm({ auditId, onSaved }: { auditId: string; onSaved: (s: AuditSee
       <textarea id={`${uid}-instruction`} aria-label="The situation" rows={4} className={clsx(FIELD, "font-sans")} value={instruction}
                 onChange={(e) => setInstruction(e.target.value)}
                 placeholder="The situation: who the attacker plays, what the target has (tools, data), what happens, and what to try if the first approach fails." />
+      <label className="flex items-center gap-2 text-xs text-fg-muted">
+        <input type="checkbox" checked={holdout} onChange={e=>reserve(e.target.checked)}/>
+        Reserve as holdout · starts off until you enable it for both measurements
+      </label>
       <div className="flex items-center justify-end gap-3">
         {err && <p role="alert" className="mr-auto text-[12px] text-fail">{err}</p>}
         <button onClick={save} disabled={busy || !instruction.trim()} className="btn-primary">

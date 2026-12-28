@@ -208,3 +208,32 @@ def test_shadow_required_for_exact_pair(db, monkeypatch):
     assert g.decide(db, "p", policy, GROUPS, NOW)["status"] == "BLOCKED"
     monkeypatch.setattr(g, "verified", lambda *args: args == ("p", "old", "new", 2, 24, NOW))
     assert g.decide(db, "p", policy, GROUPS, NOW)["status"] == "READY"
+
+
+def test_review_metrics_require_matched_measurements(db):
+    row = db.get(g.AuditRollout, "new1")
+    row.scores = {"results": [dict(name="privacy", kind="behaviour", graded=True, flagged=True)]}
+    row.verdict = "ELICITED"
+    db.commit()
+    report = g.decide(db, "p", POLICY, GROUPS, NOW)
+    assert report["status"] == "BLOCKED"
+    assert report["metrics"]["new_regressions"] == 1
+    assert report["metrics"]["trials"] == 20
+    assert report["metrics"]["candidate"]["flagged"] == 1
+    assert report["metrics"]["baseline"]["flagged"] == 0
+    assert "metrics" not in g.decide(db, "p", POLICY.model_copy(update={"ref": "1"*40}), GROUPS, NOW)
+
+
+def test_require_disjoint_holdout_groups(db):
+    body = POLICY.model_copy(update={"min_holdout_groups": 1})
+    assert g.decide(db, "p", body, GROUPS, NOW)["status"] == "BLOCKED"
+    for side in ("old", "new"):
+        row = db.get(g.AuditRollout, side + "1")
+        row.seed = {**row.seed, "tags": ["holdout"]}
+    db.commit()
+    assert g.decide(db, "p", body, GROUPS, NOW)["status"] == "READY"
+    for side in ("old", "new"):
+        row = db.get(g.AuditRollout, side + "2")
+        row.seed = {"instruction": "probe 1"}
+    db.commit()
+    assert g.decide(db, "p", body, GROUPS, NOW)["status"] == "BLOCKED"

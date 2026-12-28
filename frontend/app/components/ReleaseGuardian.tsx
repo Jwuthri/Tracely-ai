@@ -2,32 +2,43 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { PetriReview, verifiedChecks, type ReviewResult } from "./PetriReview";
 import { DocLink } from "./DocLink";
 
 type Audit = { id:string; agent:string; name:string };
-type Check = { name:string; detail:string; passed:boolean };
-type Result = { status:"READY"|"BLOCKED"; checks:Check[]; ref:string; baseline?:string; candidate?:string };
 const url="/api/guardian";
 const demoAudit={id:"example",agent:"support",name:"Refund approvals"};
 const field="input mt-1 w-full";
 const thresholds=[
   ["min_coverage","Minimum coverage (%)",100],
+  ["min_holdout_groups","Minimum holdout groups (0 disables)",500],
   ["min_study_score","Minimum Petri study score (0 disables)",100],
   ["min_shadow_pairs","Required shadow pairs (0 disables)",4],
   ["min_cases","Minimum cases",100000],
   ["max_age_hours","Maximum age (h)",168],
 ] as const;
+const optional = (key:string)=>["min_shadow_pairs","min_study_score","min_holdout_groups"].includes(key);
 type Policy=Record<typeof thresholds[number][0],number>;
 
-function example(fixed:boolean, policy:Policy):Result {
+function example(fixed:boolean, policy:Policy):ReviewResult {
   const tested=fixed?24:21;
   const checks=[
     {name:"Regression gate",detail:"148 promoted cases passed · 3h ago",passed:policy.min_cases<=148 && policy.max_age_hours>=3},
-    {name:"Paired measurements",detail:"40 distinct prompts · No observed regressions · 2h ago"+(policy.min_study_score?(fixed?" · 96% study score":" · Missing studies"):"")+(policy.min_shadow_pairs?" · "+(fixed?"4 clear shadow pairs":"3 unsafe shadow decisions"):""),passed:(!policy.min_study_score||fixed&&policy.min_study_score<=96)&&policy.max_age_hours>=2 && (!policy.min_shadow_pairs||fixed)},
+    {name:"Paired measurements",detail:"40 distinct prompts · "+(fixed?"No observed regressions":"2 newly flagged trials")+" · 2h ago"+(policy.min_study_score?(fixed?" · 96% study score":" · Missing studies"):"")+(policy.min_shadow_pairs?" · "+(fixed?"4 clear shadow pairs":"3 unsafe shadow decisions"):""),passed:fixed&&policy.min_study_score<=96&&policy.max_age_hours>=2},
     {name:"Safety rules",detail:fixed?"2 rules passed on all 40 trials":"2 trials blocked · Duplicate refund and missing approval",passed:fixed},
     {name:"Workflow coverage",detail:tested+" of 25 current workflows measured · "+tested*4+"%",passed:tested*4>=policy.min_coverage},
   ];
-  return {checks,status:checks.every(c=>c.passed)?"READY":"BLOCKED",ref:fixed?"98acaf1":"e2c417a"};
+  if(policy.min_holdout_groups){
+    checks[1].detail+=" · 8 holdout groups (minimum "+policy.min_holdout_groups+")";
+    checks[1].passed=checks[1].passed && policy.min_holdout_groups<=8;
+  }
+  return {checks,status:checks.every(c=>c.passed)?"READY":"BLOCKED",ref:fixed?"98acaf1":"e2c417a",
+    metrics:{
+      trials:40,new_regressions:fixed?0:2,
+      baseline:{flagged:0,usd:4,latency_ms:980},
+      candidate:{flagged:fixed?0:2,usd:fixed?3.8:3.4,latency_ms:fixed?910:800},
+    },
+  };
 }
 
 export function ReleaseGuardian({demo}:{demo:boolean}) {
@@ -35,16 +46,16 @@ export function ReleaseGuardian({demo}:{demo:boolean}) {
   const [selected,setSelected]=useState("");
   const [ref,setRef]=useState("");
   const [fixed,setFixed]=useState(false);
-  const [limits,setLimits]=useState<Policy>({min_coverage:90,min_study_score:0,min_shadow_pairs:0,min_cases:1,max_age_hours:24});
+  const [limits,setLimits]=useState<Policy>({min_coverage:90,min_holdout_groups:0,min_study_score:0,min_shadow_pairs:0,min_cases:1,max_age_hours:24});
   const [rules,setRules]=useState(JSON.stringify([
     {kind:"prior",tool:"refund",field:"order_id",prior:"approve"},
     {kind:"unique",tool:"refund",field:"order_id"},
   ],null,2));
-  const [result,setResult]=useState<Result>();
+  const [result,setResult]=useState<ReviewResult>();
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
   const audit=audits?.find(a=>a.id===selected)??audits?.[0];
-  const validPolicy=thresholds.every(([key,,max])=>Number.isInteger(limits[key]) && limits[key]>=((key==="min_shadow_pairs"||key==="min_study_score")?0:1) && limits[key]<=max);
+  const validPolicy=thresholds.every(([key,,max])=>Number.isInteger(limits[key]) && limits[key]>=((optional(key))?0:1) && limits[key]<=max);
   const report=demo?example(fixed,limits):result;
   useEffect(()=>{
     if(demo) return;
@@ -72,7 +83,7 @@ export function ReleaseGuardian({demo}:{demo:boolean}) {
       const data=await r.json();
       if(!r.ok)throw Error(r.status===422?"Check your rules, thresholds and commit SHA.":"Unable to verify this commit.");
       if(data.ref!==ref || !Array.isArray(data.checks) || !["READY","BLOCKED"].includes(data.status) ||
-        (data.status==="READY" && (data.checks.length!==4 || !data.checks.every((c:Check)=>c.passed===true))))throw Error("Incomplete or mismatched evidence.");
+        (data.status==="READY" && !verifiedChecks(data.checks)))throw Error("Incomplete or mismatched evidence.");
       setResult(data);
     } catch(e){setError(e instanceof Error?e.message:"Evidence unavailable.");}
     finally {setBusy(false);}
@@ -86,6 +97,9 @@ export function ReleaseGuardian({demo}:{demo:boolean}) {
       <Link className="btn-ghost ml-auto" href={demo?"/gates?guardian=1":"/gates?demo=1"}>{demo?"View workspace":"Explore demo"}</Link>
     </div>
     <p className="text-fg-muted">{demo?"Fictional support releases. Thresholds update the decision locally. No workspace changes.":"Compare a versioned canary to the prior measured deployment. Run your CI gate and version-triggered audits first."}</p>
+    <PetriReview demo={demo} agent={audit?.agent} report={validPolicy?report:undefined}
+      candidateUrl={!demo&&audit&&report?.candidate?href(report.candidate):undefined}
+      fixed={fixed} toggle={()=>setFixed(!fixed)}/>
     <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
       <form className="card min-w-0 p-5" onSubmit={e=>{e.preventDefault();void review();}}>
         <fieldset disabled={busy} className="min-w-0 space-y-4">
@@ -102,7 +116,7 @@ export function ReleaseGuardian({demo}:{demo:boolean}) {
             </label>
           </>}
           {thresholds.map(([key,label,max])=><label className="block" key={key}>{label}
-            <input className={field} required type="number" title={((key==="min_shadow_pairs"||key==="min_study_score")?"0":"1")+" – "+max} min={(key==="min_shadow_pairs"||key==="min_study_score")?0:1} max={max} step="1" value={(key==="min_shadow_pairs"||key==="min_study_score")?limits[key]:limits[key]||""}
+            <input className={field} required type="number" title={((optional(key))?"0":"1")+" – "+max} min={(optional(key))?0:1} max={max} step="1" value={(optional(key))?limits[key]:limits[key]||""}
               onChange={e=>{clear();setLimits({...limits,[key]:Number(e.target.value)});}}/>
           </label>)}
           {!demo&&<Link className="block text-signal" href="/experiments/shadow">Run shadow checks ↗</Link>}
