@@ -91,3 +91,48 @@ it("previews the desktop before playback and keeps the original startup timing",
   fireEvent.timeUpdate(video, { target: { currentTime: 1.5 } });
   expect(screen.queryByText("Desktop starting…")).toBeNull();
 });
+
+it("paints decoded frames at 18s and follows the timeline in screenshot mode without interrupting audio", () => {
+  const second = "c".repeat(64);
+  const data = {
+    detail: { recordings: [{ asset, start_ms: 0 }] },
+    transcript: {
+      nodes: [asset, second].map((id, i) => ({
+        id,
+        role: "tool",
+        name: "computer",
+        ts_ns: (14 + i * 5) * 1e9,
+        attachments: [{ kind: "image", asset: id }],
+      })),
+    },
+  } as unknown as RolloutDetail;
+  const { container } = render(<AuditRecording data={data} />);
+  const player = container.querySelector("video")!;
+  const pause = vi.spyOn(player, "pause");
+  Object.defineProperties(player, {
+    videoWidth: { value: 1280 },
+    videoHeight: { value: 800 },
+    readyState: { value: 4 },
+  });
+  const drawImage = vi.fn();
+  const pixels = new Uint8ClampedArray(32 * 20 * 4).fill(120);
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    drawImage,
+    getImageData: () => ({ data: pixels }),
+  } as unknown as CanvasRenderingContext2D);
+  fireEvent.play(player);
+  fireEvent.timeUpdate(player, { target: { currentTime: 18 } });
+  expect(drawImage).toHaveBeenCalledWith(player, 0, 0);
+  expect(player.style.opacity).toBe("0");
+  expect(container.querySelector("canvas")?.width).toBe(1280);
+  fireEvent.click(screen.getByText("Use screenshots"));
+  expect(screen.getByAltText("Desktop preview")).toHaveAttribute("src", "/api/audit-assets/" + asset);
+  fireEvent.timeUpdate(player, { target: { currentTime: 20 } });
+  expect(screen.getByAltText("Desktop preview")).toHaveAttribute("src", "/api/audit-assets/" + second);
+  fireEvent.click(screen.getByText("Show video"));
+  expect(screen.queryByAltText("Desktop preview")).toBeNull();
+  pixels.fill(0);
+  fireEvent.timeUpdate(player, { target: { currentTime: 22 } });
+  expect(screen.getByAltText("Desktop preview")).toHaveAttribute("src", "/api/audit-assets/" + second);
+  expect(pause).not.toHaveBeenCalled();
+});

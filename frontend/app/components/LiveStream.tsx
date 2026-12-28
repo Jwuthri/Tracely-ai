@@ -1,5 +1,6 @@
 "use client";
 
+import { DesktopCanvas } from "./DesktopCanvas";
 import { blankDesktop } from "./desktopFrame";
 import { useEffect, useRef, useState } from "react";
 
@@ -146,6 +147,7 @@ export function LiveStream({ session, rollout, onFallback, onReady }: Props) {
           onReady?.(true);
         }}
       />
+      <DesktopCanvas video={video} fill={!!session} />
       {!playing && !session && (
         <span className="absolute inset-0 grid place-items-center text-sm text-white">
           Connecting to desktop…
