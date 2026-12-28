@@ -4,7 +4,7 @@ import Assurance from "./page";
 
 afterEach(() => vi.unstubAllGlobals());
 
-const tabs = ["reliability", "coverage", "adaptive", "world", "policy"];
+const tabs = ["reliability", "coverage", "quality", "adaptive", "world", "policy"];
 
 it.each(tabs)("keeps the %s demo isolated from workspace requests", async tab => {
   const request = vi.fn();
