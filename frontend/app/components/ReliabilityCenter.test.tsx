@@ -2,6 +2,11 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ReliabilityCenter } from "./ReliabilityCenter";
 
+function pickAgent(slug: string) {
+  fireEvent.click(screen.getByRole("combobox",{name:"Agent"}));
+  fireEvent.click(screen.getByRole("option",{name:new RegExp(slug)}));
+}
+
 afterEach(() => vi.unstubAllGlobals());
 
 it("changes agents, risk periods and impact without contacting the workspace", () => {
@@ -16,11 +21,11 @@ it("changes agents, risk periods and impact without contacting the workspace", (
   fireEvent.click(screen.getByRole("button",{name:/Dec 22/}));
   expect(screen.getByText(/6 of 40 flagged/)).toBeVisible();
   expect(screen.getByRole("link",{name:/Replay the refund/})).toHaveAttribute("href","/assurance?tab=world&demo=1");
-  fireEvent.change(screen.getByLabelText("Agent"),{target:{value:"travel-planner"}});
+  pickAgent("travel-planner");
   expect(screen.getByText(/Production grades needed/)).toBeVisible();
   expect(screen.getByText("0 of 20 graded · 7d")).toBeVisible();
   expect(screen.getAllByText("Insufficient evidence")[0]).toBeVisible();
-  fireEvent.change(screen.getByLabelText("Agent"),{target:{value:"invoice-review"}});
+  pickAgent("invoice-review");
   expect(screen.getByText("Ready")).toBeVisible();
   expect(screen.getByText("4 of 4 findings linked")).toBeVisible();
   expect(fetch).not.toHaveBeenCalled();
@@ -49,7 +54,7 @@ it("selects live agents using the workspace endpoint and rejects stale evidence"
   render(<ReliabilityCenter demo={false}/>);
   expect(await screen.findByText("90%")).toBeVisible();
   expect(screen.getByRole("link",{name:/Rerun gate/})).toHaveAttribute("href","/gates/g1");
-  fireEvent.change(screen.getByLabelText("Agent"),{target:{value:"other & new"}});
+  pickAgent("other & new");
   expect(await screen.findByRole("alert")).toBeVisible();
   expect(fetch.mock.calls[1][0]).toBe("/api/assurance?agent=other+%26+new");
   expect(screen.queryByText("90%")).toBeNull();
@@ -70,10 +75,10 @@ it("prioritizes issues, compares the two health inputs and keeps release decisio
   fireEvent.click(screen.getByText("Reliability Copilot"));
   fireEvent.click(screen.getByRole("button",{name:"What changed?"}));
   expect(screen.getByText(/\+5 percentage points/)).toBeVisible();
-  fireEvent.change(screen.getByLabelText("Agent"),{target:{value:"travel-planner"}});
+  pickAgent("travel-planner");
   expect(screen.queryByText("91.25")).toBeNull();
   expect(screen.getByText(/More production grades needed/)).toBeVisible();
-  fireEvent.change(screen.getByLabelText("Agent"),{target:{value:"invoice-review"}});
+  pickAgent("invoice-review");
   expect(screen.getByText("98.33")).toBeVisible();
   expect(screen.getByText("Ready")).toBeVisible();
   fireEvent.click(screen.getByRole("button",{name:/Review release checks/}));
