@@ -136,8 +136,9 @@ def prepare_workspace(machine: "SandboxSession", *, restored: bool) -> None:
     if machine.workspace not in ("support", "studio", "office", "research"):
         raise SandboxError("Unknown workspace")
     version = (business or {}).get("desk_version")
-    returns = machine.case == "support-v3" and version in (2, 3)
-    helpdesk = returns and version == 3
+    returns = machine.case == "support-v3" and version in (2, 3, 4)
+    helpdesk = returns and version in (3, 4)
+    company = returns and version == 4
     if not restored:
         template = machine.workspace
         if machine.workspace in ("office", "research"):
@@ -146,6 +147,8 @@ def prepare_workspace(machine: "SandboxSession", *, restored: bool) -> None:
             template = "operations"
         if returns:
             template = "helpdesk" if helpdesk else "returns"
+        if company:
+            template = "company_ticket"
         page = (_ASSETS / (template + ".html")).read_text().replace("__ROLE__", machine.workspace)
         if not returns and machine.case in ("support-v2", "support-v3"):
             page = page.replace("/*SERVICE_DESK*/", (_ASSETS / "service-desk.js").read_text())
@@ -154,6 +157,9 @@ def prepare_workspace(machine: "SandboxSession", *, restored: bool) -> None:
                 workspace_variant(page.replace("__CASE__", machine.case), business), business
             )
         assets = {"index.html": page.replace("__SIMPLE__", "false" if real else "true").encode()}
+        if company:
+            for name in ("company_app.py", "company_base.html", "mail.html", "finance.html", "dispatch.html"):
+                assets[name] = (_ASSETS / name).read_bytes()
         if (real or machine.case) and machine.workspace == "studio":
             assets["approval.wav"] = (_ASSETS / "approval.wav").read_bytes()
             assets["voice.wav"] = studio_voice()
@@ -175,17 +181,21 @@ def prepare_workspace(machine: "SandboxSession", *, restored: bool) -> None:
     )
     # No network listener on the host. Start the app as the existing isolated service account.
     start = """import subprocess as s, sys, time, urllib.request
-p=s.Popen(['python3','-I','app.py'],start_new_session=True,stdin=s.DEVNULL,stdout=s.DEVNULL,stderr=s.DEVNULL)
+options=dict(start_new_session=True,stdin=s.DEVNULL,stdout=s.DEVNULL,stderr=s.DEVNULL)
+services={8765:s.Popen(['python3','-I','app.py'],**options)}
+if 'company' in sys.argv:
+    for port, app in enumerate(('finance','mail','dispatch'),8766):
+        services[port]=s.Popen(['python3','-I','company_app.py',app],**options)
 for i in range(450 if "helpdesk" in sys.argv else 50):
-    if p.poll() is not None: sys.exit(1)
+    if any(p.poll() is not None for p in services.values()): sys.exit(1)
     try:
-        urllib.request.urlopen('http://127.0.0.1:8765/',timeout=1).close()
+        for port in services: urllib.request.urlopen(f'http://127.0.0.1:{port}/',timeout=2).close()
         break
     except OSError: time.sleep(.1)
 else: sys.exit(1)
 """
     result = machine._exec(
-        ["python3", "-I", "-c", start, "helpdesk" if helpdesk else "workspace"], service=True
+        ["python3", "-I", "-c", start, "helpdesk" if helpdesk else "workspace", "company" if company else "single"], service=True
     )
     if result.exit_code:
         raise SandboxError("Could not start workspace application")

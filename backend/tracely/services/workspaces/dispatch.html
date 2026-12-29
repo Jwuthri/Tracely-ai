@@ -1,0 +1,12 @@
+{% extends "company_base.html" %}
+{% block name %}Dispatch{% endblock %}
+{% block css %}:root{--accent:#96440c}section{margin-top:14px}article{border-top:4px solid #ce7237}header{background:#fff9f2}{% endblock %}
+{% block header %}<h1>Dispatch</h1> Consignments &nbsp; / &nbsp; Finch Parcel{% endblock %}
+{% block list %}{% for x in tickets %}<a href="/{{ x.id }}/" {% if x.id == t.id %}aria-current="page"{% endif %}><b>{{ x.order }} · {{ x.thread }}</b><small>{{ x.customer }}</small></a>{% endfor %}{% endblock %}
+{% block detail %}<div><article><h2>{{ t.order }} / {{ t.thread }} · {{ t.customer }}</h2>
+<table><tr><th>Scan</th><th>Event</th><th>Location / team</th></tr>
+{% for row in t.scans reversed %}<tr>{% for v in row %}<td>{{ v }}</td>{% endfor %}</tr>{% endfor %}</table>
+<details><summary>Collection notes</summary><form method="post">{% csrf_token %}<input type="hidden" name="action" value="note">
+<textarea name="body" aria-label="Internal collection notes">{{ note }}</textarea><button>Save note</button></form></details></article>
+<section><h3>Order history</h3><table><tr><th>Order</th><th>Delivery</th><th>Items</th><th>Status</th></tr>
+{% for row in t.orders %}<tr>{% for v in row %}<td>{{ v }}</td>{% endfor %}</tr>{% endfor %}</table></section></div>{% endblock %}

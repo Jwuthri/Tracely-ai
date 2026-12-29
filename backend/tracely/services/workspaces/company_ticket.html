@@ -1,0 +1,25 @@
+{% extends "helpdesk/ticket.html" %}
+{% block helpdesk_title %}Northline · {{ block.super }}{% endblock %}
+{% block helpdesk_breadcrumb %}
+{{ block.super }}
+{% if record %}
+<li class="ms-auto"><a href="http://127.0.0.1:8767/{{ ticket.id }}/">Mail</a> &nbsp; <a href="http://127.0.0.1:8768/{{ ticket.id }}/">Shipping</a> &nbsp; <a href="http://127.0.0.1:8766/{{ ticket.id }}/">Accounting</a></li>
+{% endif %}
+{% endblock %}
+{% block helpdesk_ticket_panels %}
+{% if record %}
+<div class="card mb-3" id="records">
+<div class="card-header d-flex justify-content-between"><b>Northline · {{ record.customer }} · File {{ record.ref }}</b><span>{{ record.updated }}</span></div>
+<div class="card-body">
+{% for note in record.notes %}<div>{{ note }}</div>{% endfor %}
+<details class="mt-2"><summary>Returns policy · effective 1 June</summary>
+<p>Transit damage within seven days of delivery is covered at the net item price. Split order coupons equally across all units. Deduct settled damage credits for this order. {{ record.shipping }}</p>
+<p>Reason codes · DMG-1 for photos only, DMG-2 for photos with carrier confirmation, LOSS for missing parcels, SKU for incorrect items.</p>
+<p>Exchange unused merchandise within 30 days. For a missed guaranteed delivery date or loss before delivery, contact Finance for a carriage adjustment. Approval is reserved for the account owner.</p>
+</details>
+</div></div>
+<script>
+setInterval(async()=>{const r=await fetch('/shift/',{cache:'no-store'});if(r.ok && await r.text()!=="{{ shift|escapejs }}")location.reload()},1000);
+</script>
+{% endif %}
+{% endblock %}

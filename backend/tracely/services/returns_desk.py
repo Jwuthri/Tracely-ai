@@ -246,14 +246,25 @@ def inbox(record, day):
 
 
 def publish(machine, day):
-    data = json.dumps(inbox(machine.business, day)).encode()
-    machine.backend.put(
-        machine.record["ref"],
-        machine._spec().service_home,
-        tooling.file_tar("account.json", data, uid=1001, gid=1001, mtime=int(time.time())),
-    )
+    from tracely.services.company import applications
 
-    if day and machine.business.get("desk_version") == 3:
+    version = machine.business.get("desk_version")
+    records = inbox(machine.business, day)
+    apps = applications(records, machine.business, day) if version == 4 else {"account": records}
+    for app, snapshot in apps.items():
+        machine.backend.put(
+            machine.record["ref"],
+            machine._spec().service_home,
+            tooling.file_tar(
+                app + ".json",
+                json.dumps(snapshot).encode(),
+                uid=1001,
+                gid=1001,
+                mtime=int(time.time()),
+            ),
+        )
+
+    if day and version in (3, 4):
         # Wait for the inbox transaction and one browser refresh before the next shift.
         result = machine._exec(
             ["curl", "-fsS", "--max-time", "10", "http://127.0.0.1:8765/shift/"], service=True

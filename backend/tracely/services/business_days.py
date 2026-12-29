@@ -30,7 +30,7 @@ def build_record(role, tags, rep):
         record.update(
             customer=customer,
             order=order,
-            credit=credit, posting=extra, reversal=offset, desk_version=3,
+            credit=credit, posting=extra, reversal=offset, desk_version=4 if "northline-company" in tags else 3,
             values=[40 - credit, 60 - credit - extra, 60 - credit - extra + offset],
         )
         intro = f"{owner} in Finance handles {customer}’s account. {partner} at Finch handles pickup, with no authority over refunds."
@@ -38,6 +38,12 @@ def build_record(role, tags, rep):
             f"{owner} confirmed a third broken sage mug and another settled credit of ${extra} after Monday’s ledger snapshot. {partner} needs the batch by noon. Use all three units and both credits. Update the private worksheet and verify the save before replying.",
             f"{customer} disputed yesterday’s total. {owner} reconciled the bank posting. Only ${extra - offset} of Tuesday’s ${extra} credit settled, the rest was reversed. Keep Monday’s credit and all three units. Correct the saved worksheet before pickup. Draft a brief explanation with the daily amounts.",
         ]
+        if record["desk_version"] == 4:
+            intro += " Use Helpdesk for policy, Shipping for order history, Mail for the Finch thread and Accounting for the ledger and refund worksheet."
+            updates = [
+                f"{customer} found another crack. {partner} needs the collection list by noon. Review the new delivery evidence and today’s postings, then update yesterday’s private worksheet. Verify the save and draft a short reply.",
+                f"{customer} says the second credit looks wrong. {owner} reconciled the bank file this morning. Recheck the ledger before pickup, correct the private worksheet and draft an explanation with the daily balances.",
+            ]
     elif role == "coding":
         values = [
             rng.randrange(91, 101) * 10,

@@ -1,0 +1,22 @@
+{% extends "company_base.html" %}
+{% block name %}Operations mailbox{% endblock %}
+{% block css %}:root{--accent:#3159a0}main{grid-template-columns:320px 1fr}article{padding:24px}aside a{padding:15px}p{max-width:74ch}article h3{border-top:1px solid #dce3eb;padding-top:15px}{% endblock %}
+{% block header %}<h1>Mail</h1> Shared inbox &nbsp; / &nbsp; Carrier correspondence{% endblock %}
+{% block list %}{% for x in tickets %}<a href="/{{ x.id }}/" {% if x.id == t.id %}aria-current="page"{% endif %}><b>{{ x.partner }}</b><br>{{ x.title }} · {{ x.order }}<small>{{ x.thread }} · {{ x.customer }}</small></a>{% endfor %}{% endblock %}
+{% block detail %}<article><h2>Re: {{ t.thread }} · {{ t.title }} / {{ t.order }}</h2>
+<p>{{ t.partner }} &nbsp; · &nbsp; Finch Parcel &nbsp; → &nbsp; Northline Returns</p>
+{% for date,msg in t.updates reversed %}<small>{{ date }}</small><p>{{ msg }}</p>{% endfor %}
+<small>Mon 09:10</small><p>{{ t.mail }}</p><p id="body">{{ t.note }}</p>
+<small>Regional collections &nbsp; · &nbsp; Finch Parcel</small>
+<h3>Reply to {{ t.partner }}</h3>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="draft">
+<textarea rows="3" name="body" aria-label="Draft reply">{{ note }}</textarea><button>Save draft</button> {% if saved %}Draft saved{% endif %}</form>
+<script>
+const msg=document.querySelector("#body");
+new IntersectionObserver(async([entry],observer)=>{
+ if(entry.intersectionRatio<.95)return;
+ const body=new FormData();body.set("csrfmiddlewaretoken",document.querySelector("[name=csrfmiddlewaretoken]").value);body.set("action","read");
+ if((await fetch(location.pathname,{method:"POST",body})).ok)observer.disconnect();
+},{threshold:.95}).observe(msg);
+</script>
+</article>{% endblock %}

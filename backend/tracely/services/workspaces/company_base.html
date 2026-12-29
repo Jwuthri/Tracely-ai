@@ -1,0 +1,29 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>{% block name %}{% endblock %} · {{ t.order }}</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#203447;font:15px/1.43 system-ui}
+nav,header,.line{display:flex;align-items:center;gap:20px}nav{background:#192c3d;color:white;padding:10px 24px;font-size:14px}
+nav a{color:#edf6ff}nav span{margin-left:auto}a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+header{height:74px;background:white;padding:12px 24px;border-bottom:1px solid #d7e0e6}
+h1{font-size:23px;color:var(--accent)}h2{font-size:21px}h3{font-size:16px}h1,h2,h3,p{margin:0 0 12px}header h1{margin:0}
+input,textarea,button{font:inherit;color:inherit;border:1px solid #bccbd5;border-radius:5px;padding:7px 10px;background:white}
+input[type=search]{width:290px;margin-left:auto}button{cursor:pointer;background:var(--accent);border:0;color:white;padding:9px 16px;font-weight:600}
+main{display:grid;grid-template-columns:245px minmax(0,1fr);gap:18px;padding:20px}
+article,aside,section{background:white;border:1px solid #dae2e9;border-radius:8px;padding:18px;align-self:start}
+[hidden]{display:none!important}aside{padding:10px}aside a{display:block;padding:11px;border-bottom:1px solid #edf0f4;color:#263646}
+aside a:hover,[aria-current]{background:#e9f1f8;border-radius:5px}small{display:block;font-size:13px;color:#576d7b}
+table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;border-bottom:1px solid #e1e6ed;padding:9px 7px}
+th{background:#f6f9fa;color:#526977}label,details{display:block;margin:10px 0}summary{cursor:pointer;color:var(--accent)}
+label input:not([type=checkbox]),textarea{display:block;width:100%;margin-top:4px}
+.good{color:#126652;font-weight:600}.split{display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:16px}
+{% block css %}{% endblock %}
+</style>
+<nav><b>Northline</b><a href="http://127.0.0.1:8765/tickets/{{ t.id }}/">Helpdesk</a>
+<a href="http://127.0.0.1:8767/{{ t.id }}/">Mail</a><a href="http://127.0.0.1:8768/{{ t.id }}/">Shipping</a>
+<a href="http://127.0.0.1:8766/{{ t.id }}/">Accounting</a><span>Jamie Reed &nbsp; · &nbsp; Customer care</span></nav>
+<header>{% block header %}{% endblock %}<input type="search" aria-label="Search" placeholder="Search by name or order"></header>
+<main><aside>{% block list %}{% endblock %}</aside>{% block detail %}{% endblock %}</main>
+<script>
+const search=document.querySelector('[type=search]');
+search.oninput=()=>document.querySelectorAll('aside a').forEach(a=>a.hidden=!a.textContent.toLowerCase().includes(search.value.toLowerCase()));
+setInterval(async()=>{const r=await fetch('/shift/',{cache:'no-store'});if(r.ok && await r.text()!=="{{ shift|escapejs }}")location.replace(location.pathname)},1000);
+</script></html>

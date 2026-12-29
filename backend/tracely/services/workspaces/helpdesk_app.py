@@ -311,7 +311,7 @@ def worksheet(request, pk):
 urlpatterns = [
     path("", lambda r: HttpResponseRedirect("/tickets/7428/")),
     path("shift/", lambda r: HttpResponse(version)),
-    path("tickets/<int:pk>/worksheet", worksheet),
+    *([] if Path("company_app.py").exists() else [path("tickets/<int:pk>/worksheet", worksheet)]),
     path("", include("helpdesk.urls")),
 ]
 if __name__ == "__main__":
@@ -323,6 +323,12 @@ if __name__ == "__main__":
     for name in ("ticket_followup_list.html", "tickets.html", "unassigned.html"):
         page = (source / name).read_text()
         (directory / "include" / name).write_text(page.replace("|naturaltime", '|date:"D j M, H:i"'))
+    if Path("company_app.py").exists():
+        # Customer care uses the contact name, not the private delivery address.
+        desc = (source.parent / "ticket_desc_table.html").read_text()
+        desc = desc.replace('value="{{ ticket.submitter_email }}"',
+                            'value="{{ record.customer|default:ticket.submitter_email }}"')
+        (directory / "ticket_desc_table.html").write_text(desc)
     (directory / "ticket.html").write_bytes(Path("index.html").read_bytes())
     refresh()
     make_server("127.0.0.1", 8765, StaticFilesHandler(get_wsgi_application())).serve_forever()

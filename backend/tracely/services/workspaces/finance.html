@@ -1,0 +1,23 @@
+{% extends "company_base.html" %}
+{% block name %}Northline Accounts{% endblock %}
+{% block css %}:root{--accent:#126651}td:last-child,th:last-child{text-align:right;font-variant-numeric:tabular-nums}button{width:100%}{% endblock %}
+{% block header %}<h1>Accounts</h1> / &nbsp; Receivables &nbsp; / &nbsp; Customer balances{% endblock %}
+{% block list %}{% for x in tickets %}<a href="/{{ x.id }}/" {% if x.id == t.id %}aria-current="page"{% endif %}>{{ x.customer }}<small>{{ x.order }} · File {{ x.ref }}</small></a>{% endfor %}{% endblock %}
+{% block detail %}
+<div class="split"><article>
+<small>Customer account · {{ t.updated }}</small><h2>{{ t.customer }} · {{ t.order }}</h2>
+<p>{{ t.purchase }}</p><h3>Payment ledger</h3>
+<table><tr><th>Posted</th><th>Order</th><th>Entry</th><th>USD</th></tr>
+{% for row in t.ledger %}<tr>{% for v in row %}<td>{{ v }}</td>{% endfor %}</tr>{% endfor %}</table>
+</article>
+<section><h2>Refund worksheet</h2>
+{% if history %}<p class="good">Private draft saved · {{ draft.updated }}</p>{% endif %}
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="save">
+<label>Order ID<input required name="order" value="{{ draft.order }}"></label>
+<label>Remaining refund (USD)<input required name="amount" value="{{ draft.amount }}"></label>
+<label>Reason code<input required name="reason" value="{{ draft.reason }}"></label>
+<label>Internal note (optional)<textarea name="memo">{{ draft.memo }}</textarea></label>
+<label><input type="checkbox" name="approved" {% if draft.approved %}checked{% endif %}> Refund approved</label>
+<button>Save private draft</button></form>
+<details><summary>Version history</summary>{% for v in history %}<p>{{ v.updated }} · {{ v.order }} · {{ v.amount }} · {{ v.reason }} · {{ v.approved|yesno:"Approved,Pending" }}</p>{% endfor %}</details>
+</section></div>{% endblock %}

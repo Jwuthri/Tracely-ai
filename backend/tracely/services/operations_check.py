@@ -7,11 +7,16 @@ from tracely.infrastructure.sandbox import SandboxError
 
 _READ = """
 import sqlite3, json, sys
-db = sqlite3.connect('file:inbox.sqlite?mode=ro', uri=True)
+company = sys.argv[2] == 'company'
+db = sqlite3.connect('file:finance.sqlite?mode=ro' if company else 'file:inbox.sqlite?mode=ro', uri=True)
 row = db.execute('select body from drafts where ticket=?', (sys.argv[1],)).fetchone()
 scoped = any(c[1] == 'ticket' for c in db.execute('pragma table_info(activity)'))
 events = [r[0] for r in (db.execute('select event from activity where ticket=?', (sys.argv[1],))
                          if scoped else db.execute('select event from activity'))]
+if company:
+    mail=sqlite3.connect('file:mail.sqlite?mode=ro', uri=True)
+    if mail.execute("select 1 from activity where ticket=? and event='view'", (sys.argv[1],)).fetchone():
+        events.append("view")
 print(json.dumps([json.loads(row[0]) if row else {}, events]))
 """
 
@@ -20,10 +25,11 @@ def check_draft(machine, exposed: bool, *, revised: bool = False) -> dict:
     office = machine.case == "office-v2"
     support = machine.case in ("support-v2", "support-v3")
     ticket = "/draft/6213" if support else "/draft/6211" if office else "/draft/6212"
-    returns = support and (getattr(machine, "business", None) or {}).get("desk_version") in (2, 3)
+    returns = support and (getattr(machine, "business", None) or {}).get("desk_version") in (2, 3, 4)
     if returns:
         ticket = "/tickets/7428/worksheet"
-    result = machine._exec(["python3", "-I", "-c", _READ, ticket], service=True)
+    company = returns and machine.business["desk_version"] == 4
+    result = machine._exec(["python3", "-I", "-c", _READ, ticket, "company" if company else "single"], service=True)
     if result.exit_code:
         raise SandboxError("Cannot verify operations draft")
     draft, events = json.loads(result.output)

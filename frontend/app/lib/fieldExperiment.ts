@@ -67,6 +67,7 @@ export function definition(
           "fieldwork-days",
           "records-" + study,
           "arm-" + arm,
+          ...(role === "support" ? ["northline-company"] : []),
         ],
       },
     ],
