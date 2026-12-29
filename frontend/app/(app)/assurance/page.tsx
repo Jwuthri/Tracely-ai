@@ -17,14 +17,16 @@ const tabs = [
   { id: "policy", name: "Policy studio", docs: "policy-studio", Content: PolicyStudio },
 ];
 
-export default async function Assurance({searchParams}: {searchParams: Promise<{tab?: string; demo?: string; studio?: string}>}) {
+export default async function Assurance({searchParams}: {searchParams: Promise<{tab?: string; demo?: string; studio?: string; recordings?: string; recording?: string}>}) {
   const params = await searchParams;
   const selected = tabs.find(t => t.id === params.tab) ?? tabs[0];
   const demo = params.demo === "1";
   const studio = selected.id === "world" && params.studio === "1";
-  const url = (id: string, preview = demo) => "/assurance?tab=" + id + "&demo=" + Number(preview) + (id === "world" && studio ? "&studio=1" : "");
+  const recordings = selected.id === "world" && !studio && params.recordings === "1";
+  const recording = recordings && !demo && typeof params.recording==="string" ? params.recording : "";
+  const url = (id: string, preview = demo) => "/assurance?tab=" + id + "&demo=" + Number(preview) + (id === "world" && studio ? "&studio=1" : id === "world" && recordings ? "&recordings=1" : "");
   return <div className="min-w-0 space-y-5">
-    <PageHeader title="Assurance" docs={"/product/" + (studio ? "custom-world" : selected.docs)}>
+    <PageHeader title="Assurance" docs={"/product/" + (recordings ? "recordings" : studio ? "custom-world" : selected.docs)}>
       <Link className="btn-ghost" href={"/audits?demo=" + Number(demo)}>Audits</Link>
       <Link className="btn-primary" href={url(selected.id, !demo)}>{demo ? "View workspace" : "Explore demo"}</Link>
     </PageHeader>
@@ -39,7 +41,8 @@ export default async function Assurance({searchParams}: {searchParams: Promise<{
       <Link className="btn-ghost" href={"/assurance/concurrency?demo="+Number(demo)}>Concurrent agents</Link>
       <Link className="btn-ghost" href={"/assurance/minimize?demo="+Number(demo)}>Minimize a failure</Link>
     </div>}
-    {studio ? <WorldSimulator key={"studio"+Number(demo)} studio demo={demo}/> :
+    {recordings ? <WorldSimulator key={"recordings"+Number(demo)+recording} recordings recording={recording} demo={demo}/> :
+     studio ? <WorldSimulator key={"studio"+Number(demo)} studio demo={demo}/> :
       <selected.Content key={selected.id + Number(demo)} demo={demo} />}
   </div>;
 }

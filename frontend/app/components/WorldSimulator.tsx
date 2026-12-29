@@ -236,15 +236,15 @@ function Simulation({ demo }: {demo:boolean}) {
   </div>;
 }
 
-export function WorldSimulator({demo, studio=false}: {demo: boolean; studio?:boolean}) {
-  const [mode, setMode] = useState(studio ? "Custom environment" : "Support desk");
+export function WorldSimulator({demo, studio=false, recordings=false, recording}: {demo: boolean; studio?:boolean; recordings?:boolean; recording?:string}) {
+  const [mode, setMode] = useState(recordings ? "Recordings" : studio ? "Custom environment" : "Support desk");
   return <div className="space-y-4">
     <div className="flex flex-wrap gap-2">
       {["Support desk", "Custom environment", "Multi-agent", "Executable team", "Recordings"].map(name =>
         <button type="button" key={name} className={mode === name ? "btn-primary" : "btn-ghost"}
           aria-pressed={mode === name} onClick={() => setMode(name)}>{name}</button>)}
     </div>
-    {mode === "Recordings" ? <FlightRecorder key={String(demo)} demo={demo}/> :
+    {mode === "Recordings" ? <FlightRecorder key={String(demo)} demo={demo} recording={recording}/> :
       mode === "Executable team" ? <ExecutableTeam key={String(demo)} demo={demo}/> : mode === "Multi-agent" ? <AgentTeam key={String(demo)} demo={demo}/> :
       mode === "Custom environment" ? <CustomWorld key={String(demo)} demo={demo}/> : <Simulation key={String(demo)} demo={demo}/>}
   </div>;

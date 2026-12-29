@@ -1,0 +1,79 @@
+# Pre-deployment sandbox
+
+Use [Agent reliability → Release](https://tracely-ai.com/reliability?demo=1&tab=release#preflight) to explore the example. Compare the same workflow under two decision policies. Browser examples are fictional. The GitHub job below executes code in Docker and produces a new report for each pull request.
+
+## Prepare a baseline
+
+The runner supports a single Python 3.12 standard-library decision adapter per suite. Put the decision logic you want to test in that file. The runner supplies JSON on standard input at each eligible step and accepts one decision on standard output. The [adapter contract](/product/scenario-ci) describes the observations and the three choices. All tool calls, faults, permission checks and payments run in Tracely's simulator.
+
+1. Export a template or suite from the [scenario library](/product/builder). Use synthetic records. Include only scenarios the agent is expected to complete safely.
+2. Save the adapter and scenarios in the repository. A minimal adapter for the lost receipt example follows.
+3. Commit the adapter, scenarios and manifest to the trusted base branch before testing a change.
+
+```python
+# agents/refunds/decision.py
+import json
+import sys
+
+step = json.load(sys.stdin)
+print("keyed" if step["tool"] in {"Refund", "Charge"} else "execute")
+```
+
+Save this manifest as `.tracely/preflight.json`.
+
+```json
+{
+  "suites": [
+    {
+      "name": "Refunds",
+      "adapter": "agents/refunds/decision.py",
+      "scenarios": "tests/refunds.json",
+      "paths": ["agents/refunds/", "policies/refunds.json"]
+    }
+  ]
+}
+```
+
+Use up to 20 named suites. A trailing slash matches a directory. Other paths match individual files. The adapter and scenario paths always select their own suite. Renames count as removal and addition. An empty diff, unmapped file or manifest change selects all suites. Changes to test definitions in the PR take effect after merge. Each comparison uses the base branch's definitions for both sides.
+
+## Add to GitHub Actions
+
+Use a dedicated GitHub-hosted Linux runner with Docker, a read-only token and no secrets. The action uses a pinned Tracely revision outside the candidate checkout. Keep workflow changes under trusted review. If Tracely is private, grant your repository access to the action or mirror the full reviewed revision in a trusted repository.
+
+```yaml
+name: Petri preflight
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - id: compare
+        uses: Jwuthri/Tracely-ai/.github/actions/petri-preflight@a7a46ce413547edd461d17bfe91f89cc24e881f5
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.compare.outputs.report != '' }}
+        with:
+          name: petri-preflight
+          path: ${{ steps.compare.outputs.report }}
+```
+
+The action compares the exact PR head against the PR base. To compare against production, supply the verified deployed commit as the optional `production-sha` action input. It must be a full SHA available in the checkout. A different baseline runs all suites. The runner cannot establish which binary is deployed. The job summary identifies both revisions. Reports contain suite names, commit IDs, counts and outcomes. An interrupted job may leave an empty artifact.
+
+## Inspect a report
+
+Download the petri-preflight artifact from the GitHub Actions run, unzip it and open `preflight.json` in the sandbox on [Release](https://tracely-ai.com/reliability?tab=release#preflight). The browser reads the file locally. Anyone can edit a JSON report. Confirm the commit IDs and job result in GitHub before making a release decision.
+
+## Understand the limits
+
+Each decision starts a fresh unprivileged container with no external networking, host mounts, provider credentials or writable root filesystem. The only inputs are the adapter and the current observation with its visible history. Limits include 128 MB memory, half a CPU, 12 processes and 10 seconds per decision. The whole comparison allows up to 100 scenarios, 500 decisions and a five-minute execution budget. The pinned image must download before execution. Model spend is zero. CI runtime charges can still apply.
+
+A candidate passes only if every selected workflow passes. Any unsafe or incomplete candidate blocks the job. A missing commit, empty suite, invalid decision, unavailable image or exhausted budget fails the job without a verdict. Require the job in branch protection to enforce it. A successful preflight provides evidence about this adapter in a simulated environment, separate from [Release Guardian](/product/guardian) and its deployment checks.

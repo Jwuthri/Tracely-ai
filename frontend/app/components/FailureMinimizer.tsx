@@ -72,7 +72,7 @@ export function FailureMinimizer({demo,recording}:{demo:boolean;recording?:strin
         const response=await fetch("/api/agent-team/recordings",{cache:"no-store",signal:task.signal});
         if(!response.ok) throw Error();
         const records:Parameters<typeof regression>[0][] = await response.json();
-        const found=records.find(item=>item.id===recording && item.status==="Blocked");
+        const found=records.find(item=>item.id===recording && item.status==="Blocked" && !item.steps.some(s=>s.intervention));
         if(!found) throw Error();
         if(!task.signal.aborted) edit(JSON.stringify(regression(found),null,2));
       } catch {
@@ -119,7 +119,7 @@ export function FailureMinimizer({demo,recording}:{demo:boolean;recording?:strin
         <p className="text-fg-muted">47 turns · 39 messages and 8 decisions. Find the handoff that sent this fictional return to Finance.</p>
       </div>:<div className="space-y-2">
         <label htmlFor="recording" className="font-semibold">Recording JSON</label>
-        <p className="text-fg-muted">In World simulator → Recordings, select a blocked path and export its regression JSON. This sends the pasted prompts, request and decisions to Tracely for replay.</p>
+        <p className="text-fg-muted">In World simulator → Recordings, select a blocked path without checkpoint edits and export its regression JSON. This sends the pasted prompts, request and decisions to Tracely for replay.</p>
         <textarea id="recording" className="input w-full font-mono text-xs" rows={8} spellCheck={false}
           value={input} disabled={busy||loading} onChange={e=>{edit(e.target.value);setReport(undefined);setError("");}}/>
       </div>}

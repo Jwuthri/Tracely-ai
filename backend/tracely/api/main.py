@@ -23,6 +23,8 @@ from tracely.api.routers import (
     workflow_coverage,
     incident_investigator,
     guardian,
+    tool_contracts,
+    judge_monitor,
     causes,
     agent_twins,
     scenario_library,
@@ -217,6 +219,8 @@ app.include_router(production_scenarios.router)
 app.include_router(workflow_coverage.router)
 app.include_router(incident_investigator.router)
 app.include_router(guardian.router)
+app.include_router(tool_contracts.router)
+app.include_router(judge_monitor.router)
 app.include_router(causes.router)
 app.include_router(agent_twins.router)
 app.include_router(scenario_library.router)

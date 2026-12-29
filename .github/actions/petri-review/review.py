@@ -1,5 +1,6 @@
 """Python standard library only. No checkout, model calls or executable policy fields."""
 
+import base64
 import json
 import math
 import os
@@ -141,6 +142,62 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def contract_file(github, sha, path):
+    # Read the exact tracked blob. The Contents API may follow symlinks.
+    tree = github(f"git/commits/{sha}")["tree"]["sha"]
+    parts = path.split("/")
+    for i, part in enumerate(parts):
+        listing = github(f"git/trees/{tree}")
+        if listing.get("truncated"):
+            raise ValueError("Incomplete tree")
+        item = next(row for row in listing["tree"] if row["path"] == part)
+        if i < len(parts) - 1:
+            if item["type"] != "tree":
+                raise ValueError("Expected directory")
+            tree = item["sha"]
+    if item["mode"] not in ("100644", "100755") or not 0 < item["size"] <= 100000:
+        raise ValueError("Expected plain JSON file")
+    blob = github(f"git/blobs/{item['sha']}")
+    if blob["encoding"] != "base64":
+        raise ValueError("Invalid contract encoding")
+    return base64.b64decode(blob["content"]).decode()
+
+
+def check_contracts(github, token, paths, base, head):
+    if not isinstance(paths, list) or len(paths) > 5:
+        raise ValueError("Expected up to five contracts")
+    ok = True
+    lines = []
+    for i, path in enumerate(paths, 1):
+        if not re.fullmatch(
+            r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+){0,7}\.json", path
+        ) or ".." in path.split("/"):
+            raise ValueError("Invalid contract path")
+        try:
+            payload = {
+                "baseline": contract_file(github, base, path),
+                "candidate": contract_file(github, head, path),
+            }
+            result = request(
+                "https://api.tracely-ai.com/api/tool-contracts", token, payload, "POST"
+            )
+            rows = result["changes"]
+            if not isinstance(rows, list) or not all(
+                type(result[k]) is int and result[k] > 0 for k in ("baseline", "candidate")
+            ):
+                raise ValueError("Invalid contract result")
+            blocked = sum(row["blocking"] is not False for row in rows)
+            if result["blocking"] is not bool(blocked):
+                raise ValueError("Inconsistent contract result")
+            ok = ok and not blocked
+            message = f"{blocked} blocking, {len(rows) - blocked} advisory"
+        except (OSError, ValueError, KeyError, TypeError, StopIteration):
+            ok = False
+            message = "Unavailable (blocked)"
+        lines.append(f"- Contract {i} — {message}")
+    return ok, "\n### Tool contracts\n\n" + "\n".join(lines) + "\n" if lines else ""
+
+
 def main():
     env = os.environ
     if env["GITHUB_EVENT_NAME"] != "pull_request":
@@ -180,6 +237,17 @@ def main():
             data = {}
         results.append((policy, data))
     ok, report = render(results, sha)
+    compatible, summary = check_contracts(
+        github,
+        env["TRACELY_KEY"],
+        json.loads(env.get("REVIEW_CONTRACTS", "[]")),
+        pr["base"]["sha"],
+        sha,
+    )
+    report += summary
+    if not compatible:
+        ok = False
+        report = report.replace("**READY**", "**BLOCKED**", 1)
     if current()["base"]["sha"] != pr["base"]["sha"]:
         raise ValueError("Base changed")
     with open(env["GITHUB_STEP_SUMMARY"], "a") as out:
