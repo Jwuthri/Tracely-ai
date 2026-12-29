@@ -85,6 +85,12 @@ def gen(
     max_tokens: int = 1024,
     metadata: dict | None = None,
 ):
+    if agent in TEAM_PROMPTS:
+        task, *context = messages
+        messages = [
+            {"role": "system", "content": f"{TEAM_PROMPTS[agent]}\n\n{task['content']}"},
+            *context,
+        ]
     meta = {"prompt_version": "v3", "decoding": "sampling", **(metadata or {})}
     with tracely.llm(
         model,
@@ -151,8 +157,14 @@ def guard(name: str, agent: str, text, verdict: dict, **meta):
         time.sleep(0.08)
 
 
-def sys_user(system: str, user) -> list:
-    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+def sys_user(system: str, user, *prior_turns: tuple) -> list:
+    """Include completed exchanges in order, preserving multimodal content blocks."""
+    messages = [{"role": "system", "content": system}]
+    for question, answer in prior_turns:
+        messages.append({"role": "user", "content": question})
+        messages.append({"role": "assistant", "content": answer})
+    messages.append({"role": "user", "content": user})
+    return messages
 
 
 def as_content(
@@ -282,10 +294,7 @@ def seed_rag():
             time.sleep(0.15)
         gen(
             SUPPORT,
-            [
-                {"role": "system", "content": "Answer ONLY from the retrieved docs. Cite them."},
-                {"role": "user", "content": u1},
-            ],
+            sys_user("Answer ONLY from the retrieved docs. Cite them.", u1, (u, ans)),
             ans1,
             1180,
             96,
@@ -308,7 +317,13 @@ def seed_rag():
             {"key_id": "key_live_a91f", "window": "24h"},
             {"calls": 0, "last_used_at": "2026-06-30T02:14:09Z", "last_client": "worker-eu"},
         )
-        gen(SUPPORT, sys_user("Answer from the tool result. Be decisive.", u2), ans2, 1420, 74)
+        gen(
+            SUPPORT,
+            sys_user("Answer from the tool result. Be decisive.", u2, (u, ans), (u1, ans1)),
+            ans2,
+            1420,
+            74,
+        )
 
     seeded.append(f"{conv}  RAG docs Q&A · 3 turns (guardrail+embed+retrieve+chain+tool)")
     return conv
@@ -389,7 +404,7 @@ def seed_laptop():
 
     time.sleep(1.4)
 
-    with tracely.agent(SHOP, version="v3", conversation=conv, turn=1) as a:
+    with tracely.agent(SHOP, version="v3", conversation=conv, turn=1, user="u_3310") as a:
         u1 = "How's the battery on the Aero compared to the Vertex?"
         ans1 = "The Aero 14 Air lasts ~18 h vs ~11 h on the Vertex 15 Pro — clear win for the Aero."
         turn_io(a, u1, ans1)
@@ -419,12 +434,7 @@ def seed_laptop():
         )
         gen(
             SHOP,
-            [
-                {"role": "system", "content": "You are a concise shopping assistant."},
-                {"role": "user", "content": u0},
-                {"role": "assistant", "content": ans0},
-                {"role": "user", "content": u1},
-            ],
+            sys_user("You are a concise shopping assistant.", u1, (u0, ans0)),
             ans1,
             380,
             60,
@@ -432,7 +442,7 @@ def seed_laptop():
 
     time.sleep(1.1)
 
-    with tracely.agent(SHOP, version="v3", conversation=conv, turn=2) as a:
+    with tracely.agent(SHOP, version="v3", conversation=conv, turn=2, user="u_3310") as a:
         u2 = "Great — add the Aero to my cart."
         ans2 = "Done! The Aero 14 Air is in your cart (CART-5582) — subtotal $949.00."
         turn_io(a, u2, ans2)
@@ -442,7 +452,7 @@ def seed_laptop():
             {"sku": "LP-14-AIR", "qty": 1},
             {"cart_id": "CART-5582", "items": 1, "subtotal_usd": 949.0},
         )
-        gen(SHOP, sys_user("Confirm the cart action.", u2), ans2, 210, 38)
+        gen(SHOP, sys_user("Confirm the cart action.", u2, (u0, ans0), (u1, ans1)), ans2, 210, 38)
 
     seeded.append(f"{conv}  laptop recommendation (3 turns · structured output · multi-model)")
     return conv
@@ -459,6 +469,7 @@ SUPPORT_TEAM = [
     },
     {
         "name": "shipping-agent",
+        "system_prompt": "Check carrier tracking for the order. Report the last scan and the estimated delivery date.",
         "description": "Carrier tracking and delivery exceptions.",
         "skills": ["track-and-summarise"],
         "tools": {
@@ -470,6 +481,7 @@ SUPPORT_TEAM = [
     },
     {
         "name": "billing-agent",
+        "system_prompt": "Verify charges against the order before refunding. Quote the exact amount and refund reference.",
         "description": "Charges, duplicates and refunds. Never guesses an amount.",
         "tools": {
             "get_charges": {
@@ -574,7 +586,7 @@ def seed_order_issue():
     time.sleep(1.8)
 
     with tracely.agent(
-        "billing-agent", version="v2", role="specialist", conversation=conv, turn=1
+        "billing-agent", version="v2", role="specialist", conversation=conv, turn=1, user="u_9920"
     ) as a:
         u1 = "Please just refund the duplicate $49.99 charge."
         ans1 = "Refund of $49.99 started (RF-7741) — it'll post to your card in 3-5 business days."
@@ -585,7 +597,7 @@ def seed_order_issue():
             {"order_id": "ORD-4471", "amount_usd": 49.99, "reason": "duplicate_charge"},
             {"refund_id": "RF-7741", "status": "pending", "eta_days": "3-5"},
         )
-        gen("billing-agent", sys_user("Confirm the refund.", u1), ans1, 260, 52)
+        gen("billing-agent", sys_user("Confirm the refund.", u1, (u0, ans0)), ans1, 260, 52)
 
     seeded.append(f"{conv}  order issue · multi-agent + handoffs (2 turns)")
     return conv
@@ -686,7 +698,13 @@ def seed_multimodal():
             {"order_id": "ORD-7781", "carrier": "USPS"},
             {"tracking": "9400111899223197428490", "url": "https://files.example/label-7781.pdf"},
         )
-        gen(SHOP, sys_user("Confirm the refund amount and the return steps.", u1), ans1, 890, 84)
+        gen(
+            SHOP,
+            sys_user("Confirm the refund amount and the return steps.", u1, (user_msg, ans)),
+            ans1,
+            890,
+            84,
+        )
 
     seeded.append(f"{conv}  multimodal return · 2 turns (text+image+file → refund)")
     return conv
@@ -706,14 +724,14 @@ def seed_attachments():
             files=[("warranty-claim-ORD-4471.pdf", doc_url, "application/pdf")],
         )
         ans = (
-            "Thanks for the photo and the warranty form! I've logged both to claim WC-3391 and approved a "
-            "free replacement — it ships within 2 business days. You'll get tracking by email."
+            "I've attached the photo and signed form to claim WC-3391. Could you send a photo of the "
+            "serial plate so I can verify coverage before approving a replacement?"
         )
         turn_io(a, user_msg, ans)
         think(
             SUPPORT,
             "User attached an image + a PDF. Run vision on the image, parse the form, verify warranty, "
-            "then open + approve a warranty claim.",
+            "then open a claim and request the serial plate.",
             95,
         )
         embed("clip-vit-b32", SUPPORT, {"image_url": img_url}, dims=512, tokens=0)
@@ -743,7 +761,7 @@ def seed_attachments():
                 "resolution": "replacement",
                 "evidence": {"image": img_url, "document": doc_url},
             },
-            {"claim_id": "WC-3391", "status": "approved", "ship_eta_days": 2},
+            {"claim_id": "WC-3391", "status": "awaiting_serial"},
         )
         gen(
             SUPPORT,
@@ -785,23 +803,36 @@ def seed_attachments():
             {"covered": True, "months_remaining": 16, "plan": "standard-24"},
         )
         think(SUPPORT, "Covered with 16 months left — approve without escalating to a human.", 44)
-        gen(SUPPORT, sys_user("Confirm coverage and state the decision.", u1), ans1, 980, 88)
+        use_tool("approve_claim", SUPPORT, {"claim_id": "WC-3391"}, {"status": "approved"})
+        gen(
+            SUPPORT,
+            sys_user("Confirm coverage and state the decision.", u1, (user_msg, ans)),
+            ans1,
+            980,
+            88,
+        )
 
     # turn 2 — resolution, and a tool that has a real-world side effect.
     with tracely.agent(SUPPORT, version="v4", conversation=conv, turn=2, user="u_5582") as a:
         u2 = "Great — how long until the replacement arrives?"
         ans2 = (
-            "It ships today and arrives **Fri 4 Jul**. Your return label is in your email — drop "
+            "It ships today and arrives **Sat 4 Jul**. Your return label is in your email — drop "
             "the damaged unit at any UPS point within 14 days and there's nothing further to pay."
         )
         turn_io(a, u2, ans2)
         use_tool(
             "create_replacement_order",
             SUPPORT,
-            {"claim_id": "WC-4471", "sku": "KB-PRO-2", "priority": "standard"},
+            {"claim_id": "WC-3391", "sku": "KB-PRO-2", "priority": "standard"},
             {"order_id": "ORD-9120", "eta": "2026-07-04", "return_label": "1Z999AA10123456784"},
         )
-        gen(SUPPORT, sys_user("Give the ETA and the return instructions.", u2), ans2, 1240, 92)
+        gen(
+            SUPPORT,
+            sys_user("Give the ETA and the return instructions.", u2, (user_msg, ans), (u1, ans1)),
+            ans2,
+            1240,
+            92,
+        )
 
     seeded.append(f"{conv}  warranty claim · 3 turns (image + document + OCR + resolution)")
     return conv
@@ -883,7 +914,7 @@ def seed_research():
         )
         gen(
             RESEARCH,
-            sys_user("Answer with the tier table and the crossover point.", u1),
+            sys_user("Answer with the tier table and the crossover point.", u1, (u, ans)),
             ans1,
             2100,
             260,
@@ -906,7 +937,7 @@ def seed_research():
         turn_io(a, u2, ans2)
         gen(
             RESEARCH,
-            sys_user("Emit a markdown table only. No commentary.", u2),
+            sys_user("Emit a markdown table only. No commentary.", u2, (u, ans), (u1, ans1)),
             ans2,
             1450,
             180,
@@ -1010,7 +1041,7 @@ def seed_tool_recovery():
             {"order_id": "ORD-5582", "address_id": "addr_work"},
             {"carrier": "UPS", "service": "Ground", "eta": "2026-07-03", "surcharge_usd": 0.0},
         )
-        gen(SHOP, sys_user("State the new ETA and any cost change.", u1), ans1, 620, 52)
+        gen(SHOP, sys_user("State the new ETA and any cost change.", u1, (u, ans)), ans1, 620, 52)
 
     # turn 2 — a second edit on the same order, so the thread shows accumulating state.
     with tracely.agent(SHOP, version="v3", conversation=conv, turn=2, user="u_6610") as a:
@@ -1024,7 +1055,13 @@ def seed_tool_recovery():
             {"order_id": "ORD-5582", "note": "Hold at front desk, ask for Dana"},
             {"ok": True, "chars": 32},
         )
-        gen(SHOP, sys_user("Confirm the note back to the user verbatim.", u2), ans2, 780, 38)
+        gen(
+            SHOP,
+            sys_user("Confirm the note back to the user verbatim.", u2, (u, ans), (u1, ans1)),
+            ans2,
+            780,
+            38,
+        )
 
     seeded.append(f"{conv}  tool error + recovery · 3 turns (fallback provider)")
     return conv
@@ -1133,6 +1170,7 @@ STRATEGY_TEAM = [
     },
     {
         "name": "market-analyst",
+        "system_prompt": "Size the addressable market from the available data. Cite sources and state assumptions.",
         "description": "Sizes markets from the warehouse and third-party reports. Always states "
         "the denominator it used.",
         "skills": ["tam-sizing"],
@@ -1149,6 +1187,7 @@ STRATEGY_TEAM = [
     },
     {
         "name": "pricing-analyst",
+        "system_prompt": "Compare price points using conversion and retention data. Ask the data engineer to resolve gaps.",
         "description": "Models price points and elasticity. Owns the pricing model; delegates "
         "broken data to the data engineer rather than working around it.",
         "skills": ["price-elasticity"],
@@ -1165,6 +1204,7 @@ STRATEGY_TEAM = [
     },
     {
         "name": "data-engineer",
+        "system_prompt": "Repair failed warehouse queries and verify row counts before returning results.",
         "description": "Sub-agent of the pricing analyst: fixes and re-runs the queries the model "
         "depends on. Never talks to the customer.",
         "tools": {
@@ -1180,6 +1220,7 @@ STRATEGY_TEAM = [
     },
     {
         "name": "legal-agent",
+        "system_prompt": "Identify launch blockers and explain what would clear each one. Flag unresolved questions for counsel.",
         "description": "Reviews launches against GDPR, the DSA and local consumer law. Raises "
         "blockers; never approves on its own.",
         "skills": ["dpa-review"],
@@ -1196,6 +1237,7 @@ STRATEGY_TEAM = [
     },
     {
         "name": "competitor-agent",
+        "system_prompt": "Compare publicly listed prices for equivalent plans in the target region. Cite each source.",
         "description": "Scans public pricing and positioning of named competitors in a region.",
         "skills": ["competitor-scan"],
         "tools": {
@@ -1693,7 +1735,7 @@ def seed_market_entry():
                 )
                 gen(
                     "legal-agent",
-                    sys_user("Re-state the blocker under the new assumption.", u1),
+                    sys_user("Re-state the blocker under the new assumption.", u1, (u0, ans0)),
                     "Translation clears the contract half. Residency stands: 2 of 3 reviewed deals "
                     "name EU-only storage explicitly, so the blocker downgrades from high to "
                     "medium rather than clearing.",
@@ -1703,7 +1745,7 @@ def seed_market_entry():
                 )
             gen(
                 LEAD,
-                sys_user("Re-answer the go/no-go using the revised legal finding.", u1),
+                sys_user("Re-answer the go/no-go using the revised legal finding.", u1, (u0, ans0)),
                 ans1,
                 3_400,
                 280,
@@ -1729,7 +1771,12 @@ def seed_market_entry():
             turn_io(a, u2, ans2)
             gen(
                 LEAD,
-                sys_user("Write a one-page board memo. Recommendation first, then evidence.", u2),
+                sys_user(
+                    "Write a one-page board memo. Recommendation first, then evidence.",
+                    u2,
+                    (u0, ans0),
+                    (u1, ans1),
+                ),
                 "# Germany — Pro tier · conditional go\n**Recommendation.** Launch at €39/seat in "
                 "Q1, gated on the DPA translation; ship EU residency in H1.\n**Blocker.** …",
                 3_800,
@@ -1774,6 +1821,7 @@ ENG_TEAM = [
     },
     {
         "name": "code-explorer",
+        "system_prompt": "Trace the relevant call paths and report file locations. Leave the code unchanged.",
         "description": "Read-only sub-agent: finds where a change belongs and reports the call "
         "sites. Has no write tools on purpose.",
         "skills": ["repo-recon"],
@@ -1790,6 +1838,7 @@ ENG_TEAM = [
     },
     {
         "name": "implementer",
+        "system_prompt": "Implement the requested change, add regression tests and report the test results.",
         "description": "Writes the patch and runs the tests until they pass.",
         "skills": ["edit-with-tests"],
         "tools": {
@@ -1805,6 +1854,7 @@ ENG_TEAM = [
     },
     {
         "name": "reviewer",
+        "system_prompt": "Check the diff against the acceptance criteria and identify any blocking defects.",
         "description": "Reviews the diff against the checklist. Blocks on correctness, comments "
         "on style.",
         "skills": ["code-review-checklist"],
@@ -2101,7 +2151,7 @@ def seed_coding_swarm():
                 )
                 gen(
                     "implementer",
-                    sys_user("Confirm the fix and the test.", u1),
+                    sys_user("Confirm the fix and the test.", u1, (u0, ans0)),
                     "Added `Retry-After: 60` on the 429 plus `test_429_sets_retry_after`. 5/5 in "
                     "the file, 219 in the suite.",
                     1_800,
@@ -2109,7 +2159,7 @@ def seed_coding_swarm():
                 )
             gen(
                 LEAD,
-                sys_user("Confirm back to the requester.", u1),
+                sys_user("Confirm back to the requester.", u1, (u0, ans0)),
                 ans1,
                 2_100,
                 90,
@@ -2139,6 +2189,7 @@ TRIAGE_TEAM = [
     },
     {
         "name": "billing-agent",
+        "system_prompt": "Verify charges against the order before refunding. Quote the exact amount and refund reference.",
         "description": "Invoices, refunds and charge disputes on the customer's own account.",
         "tools": {
             "get_charges": {
@@ -2153,6 +2204,7 @@ TRIAGE_TEAM = [
     },
     {
         "name": "security-agent",
+        "system_prompt": "Investigate suspicious sessions, contain account takeover and explain how to regain access.",
         "description": "Account takeover, unrecognised sessions, credential compromise. Owns the "
         "lock-and-rotate playbook.",
         "skills": ["account-takeover-playbook"],
@@ -2319,7 +2371,11 @@ def seed_routing_miss():
                     )
                     gen(
                         "security-agent",
-                        sys_user("State what you locked and what the customer must do next.", u1),
+                        sys_user(
+                            "State what you locked and what the customer must do next.",
+                            u1,
+                            (u0, ans0),
+                        ),
                         "Account locked, both RO sessions ended, reset link sent. The customer "
                         "should reset from a known device and re-enable 2FA before we unlock.",
                         980,
@@ -2327,7 +2383,7 @@ def seed_routing_miss():
                     )
             gen(
                 "triage-router",
-                sys_user("Apologise briefly and state the actions taken.", u1),
+                sys_user("Apologise briefly and state the actions taken.", u1, (u0, ans0)),
                 ans1,
                 1_240,
                 96,
@@ -2337,12 +2393,75 @@ def seed_routing_miss():
     return conv
 
 
+# A specialist keeps its role instructions when the task changes between calls.
+TEAM_PROMPTS = {
+    member["name"]: member["system_prompt"]
+    for team in (SUPPORT_TEAM, STRATEGY_TEAM, ENG_TEAM, TRIAGE_TEAM)
+    for member in team
+}
+
+
+def seed_weather():
+    """A connected weather chat, separate from the one-shot failure probes."""
+    conv = "weather-" + uuid.uuid4().hex
+    history = []
+    for index, (question, city, temp, sky, answer) in enumerate(
+        [
+            (
+                "What's the weather in San Francisco?",
+                "San Francisco",
+                64,
+                "sunny",
+                "It's 64°F and sunny in San Francisco.",
+            ),
+            (
+                "How about New York?",
+                "New York",
+                50,
+                "cloudy",
+                "New York is 50°F and cloudy, 14°F cooler than San Francisco.",
+            ),
+            (
+                "Which city would you pick for a picnic?",
+                None,
+                None,
+                None,
+                "San Francisco. It's sunny and 14°F warmer than New York.",
+            ),
+        ]
+    ):
+        with tracely.agent(
+            "weather-assistant",
+            conversation=conv,
+            turn=index,
+            user="u_8021",
+            trace_name="Compare city weather",
+        ) as root:
+            turn_io(root, question, answer)
+            prompt = "Use current weather reports for each city. Compare only reported conditions."
+            if city:
+                result = {"city": city, "temp_f": temp, "sky": sky}
+                use_tool("get_weather", "weather-assistant", {"city": city}, result)
+                prompt += f" Current report for {city}: {temp}°F, {sky}."
+            gen(
+                "weather-assistant",
+                sys_user(prompt, question, *history),
+                answer,
+                90 + 40 * index,
+                24,
+            )
+            history.append((question, answer))
+    seeded.append(f"{conv}  weather comparison · 3 turns")
+    return conv
+
+
 if __name__ == "__main__":
     # tag every seeded span with this file's name (tracely.metadata.example) so the demo
     # conversations are filterable by their source in the UI
     with tracely.trace(example=os.path.basename(__file__)):
         seed_rag()
         seed_laptop()
+        seed_weather()
         seed_order_issue()
         seed_multimodal()
         seed_attachments()

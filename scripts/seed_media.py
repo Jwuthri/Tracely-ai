@@ -11,6 +11,7 @@ spans of those runs follow the recording's clock, so clicking an action seeks to
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import random
 import secrets
@@ -99,9 +100,17 @@ class Run(Trace):
         }
         self.record("GENERATION", model, self.agent, prompt, reply, ms=ms, attrs=attrs)
 
-    def tool(self, name: str, args: dict, result: object, ms: int) -> None:
-        call = {"gen_ai.tool.name": name, "gen_ai.tool.call.id": "call_" + secrets.token_hex(5)}
-        self.record("TOOL", name, self.agent, args, result, ms=ms, attrs=call)
+    def tool(self, request: dict, result: object, ms: int) -> dict:
+        tool_call = request["tool_calls"][0]
+        function = tool_call["function"]
+        name = function["name"]
+        attrs = {"gen_ai.tool.name": name, "gen_ai.tool.call.id": tool_call["id"]}
+        self.record(
+            "TOOL", name, self.agent, json.loads(function["arguments"]), result, ms=ms, attrs=attrs
+        )
+        # Keep the full media on the tool span and carry its text description into later calls.
+        content = result[:1] if isinstance(result, list) else text(result)
+        return {"role": "tool", "tool_call_id": tool_call["id"], "name": name, "content": content}
 
 
 def call(name: str, args: dict, words: str = "") -> dict:
@@ -109,7 +118,9 @@ def call(name: str, args: dict, words: str = "") -> dict:
     return {
         "role": "assistant",
         "content": words,
-        "tool_calls": [{"id": "call_1", "type": "function", "function": function}],
+        "tool_calls": [
+            {"id": "call_" + secrets.token_hex(5), "type": "function", "function": function}
+        ],
     }
 
 
@@ -136,16 +147,20 @@ def image_run(start: int) -> list[Span]:
         "total": 187.88,
         "alcohol": 48.00,
     }
+    system = {
+        "role": "system",
+        "content": "Check receipt items against the expense policy. Explain exclusions.",
+    }
     first = Run(start, agent, thread, "image")
     with first.root(ask, answer, "Check a dinner receipt"):
-        first.model(model, [ask], call("check_policy", lines), 2100, (1240, 74))
-        first.tool(
-            "check_policy",
-            lines,
+        request = call("check_policy", lines)
+        first.model(model, [system, ask], request, 2100, (1240, 74))
+        result = first.tool(
+            request,
             {"claimable": 133.88, "excluded": ["alcohol"], "per_head": 44.63, "limit": 45},
             90,
         )
-        first.model(model, [ask, message("tool", "claimable: 133.88")], answer, 1300, (1390, 62))
+        first.model(model, [system, ask, request, result], answer, 1300, (1390, 62))
 
     follow = message("user", "Mark the line I can't claim so I can send it to finance.")
     marked = image("receipt-flagged.jpg")
@@ -153,10 +168,11 @@ def image_run(start: int) -> list[Span]:
     edit = {"line": "1 Rioja Reserva", "note": "Alcohol: not reimbursable"}
     second = Run(first.now + 40 * SECOND, agent, thread, "image", 1)
     with second.root(follow, done, "Annotate the receipt"):
-        history = [ask, answer, follow]
-        second.model(model, history, call("annotate_image", edit), 900, (1480, 31))
-        second.tool("annotate_image", edit, blocks("Annotated receipt", marked), 640)
-        second.model(model, history, done, 700, (2210, 14))
+        history = [system, ask, answer, follow]
+        request = call("annotate_image", edit)
+        second.model(model, history, request, 900, (1480, 31))
+        result = second.tool(request, blocks("Annotated receipt", marked), 640)
+        second.model(model, [*history, request, result], done, 700, (2210, 14))
     return first.spans + second.spans
 
 
@@ -182,16 +198,23 @@ def computer_run(start: int) -> list[Span]:
     ]
     run = Run(start, agent, thread_id(), "computer")
     with run.root(ask, answer, "Reschedule a booking", **recording("booking.mp4", start)):
-        seen = ask
+        history = [
+            {
+                "role": "system",
+                "content": "Find the requested booking. Verify the saved date before confirming.",
+            },
+            ask,
+        ]
         for second, action, words, frame in actions:
             run.at(second - 0.8)
-            run.model(model, [seen], call("computer", action, words), 700, (1650, 48))
+            request = call("computer", action, words)
+            run.model(model, history, request, 700, (1650, 48))
             run.at(second)
             shot = blocks(f"Screenshot after {action['action']}", image(f"booking-{frame}.jpg"))
-            run.tool("computer", action, shot, 1200 if action["action"] == "type" else 150)
-            seen = {"role": "tool", "content": shot[:1]}
+            result = run.tool(request, shot, 1200 if action["action"] == "type" else 150)
+            history.extend([request, result])
         run.at(15.2)
-        run.model(model, [ask, seen], answer, 1200, (1720, 52))
+        run.model(model, history, answer, 1200, (1720, 52))
     return run.spans
 
 
@@ -213,19 +236,26 @@ def video_run(start: int) -> list[Span]:
     ]
     run = Run(start, agent, thread_id(), "video")
     with run.root(ask, answer, "Review a dock camera clip", **recording("dock.mp4", start)):
-        run.model(model, [ask], call("sample_frame", {"camera": 3}), 1100, (4180, 22))
+        history = [
+            {
+                "role": "system",
+                "content": "Inspect the clip for damage and report confirmed incidents.",
+            },
+            ask,
+        ]
         for second, frame, found in checks:
+            request = call("sample_frame", {"camera": 3, "second": second})
+            run.at(second - 0.5)
+            run.model(model, history, request, 350, (4180, 22))
             run.at(second)
-            run.tool(
-                "sample_frame",
-                {"camera": 3, "second": second},
-                blocks(text(found), image(f"dock-{frame}.jpg")),
-                220,
-            )
-        run.at(10)
+            result = run.tool(request, blocks(text(found), image(f"dock-{frame}.jpg")), 220)
+            history.extend([request, result])
         ticket = {"camera": 3, "second": 7, "reason": "Parcel fell from the belt, corner crushed"}
-        run.tool("open_damage_report", ticket, {"report": "DR-118", "status": "open"}, 130)
-        run.model(model, [ask, message("tool", "Report DR-118 opened")], answer, 1500, (5020, 58))
+        request = call("open_damage_report", ticket)
+        run.model(model, history, request, 420, (4560, 32))
+        run.at(10)
+        result = run.tool(request, {"report": "DR-118", "status": "open"}, 130)
+        run.model(model, [*history, request, result], answer, 1500, (5020, 58))
     return run.spans
 
 
@@ -251,7 +281,13 @@ def voice_run(start: int) -> list[Span]:
             {"order": "417", "slot": "Fri 13:00-17:00", "status": "confirmed"},
         ),
     ]
-    spans, history = [], []
+    spans = []
+    history = [
+        {
+            "role": "system",
+            "content": "Confirm the delivery slot with the caller before rescheduling. Record driver instructions.",
+        }
+    ]
     for index, (heard, said, name, args, result) in enumerate(turns):
         speech, voice = audio(f"caller-{index + 1}.mp3"), audio(f"agent-{index + 1}.mp3")
         ask, answer = message("user", heard, speech), message("assistant", said, voice)
@@ -260,10 +296,11 @@ def voice_run(start: int) -> list[Span]:
         with run.root(ask, answer, name.replace("_", " ").capitalize()):
             listen = message("user", "Transcribe this call.", speech)
             run.model("gpt-4o-transcribe", listen, heard, 480, (72, 24))
-            run.model("gpt-4o-mini", history, call(name, args), 520, (310, 28))
-            run.tool(name, args, result, 160)
+            request = call(name, args)
+            run.model("gpt-4o-mini", history, request, 520, (310, 28))
+            outcome = run.tool(request, result, 160)
             reply = message("assistant", said)
-            run.model("gpt-4o-mini", history, reply, 610, (380, 36))
+            run.model("gpt-4o-mini", [*history, request, outcome], reply, 610, (380, 36))
             run.model("gpt-4o-mini-tts", said, answer, 740, (36, 190))
         history.append(reply)
         spans += run.spans

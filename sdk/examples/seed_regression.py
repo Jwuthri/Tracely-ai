@@ -56,7 +56,7 @@ def _req(method: str, path: str, body: dict | None = None) -> dict:
 
 
 def send_trace(**env_overrides: str) -> str:
-    """Run the OTLP sender (deterministic trace ids) and return the trace id it printed."""
+    """Run the OTLP sender (one fresh trace per scenario) and return the trace id it printed."""
     env = {
         **os.environ,
         "TRACELY_API": API,

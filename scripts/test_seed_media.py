@@ -40,3 +40,24 @@ def test_media_survives_ingest_and_follows_the_recording():
         began = int(meta["tracely.metadata.replay_start_ms"]) / 1000
         ends = [r["end_time"].timestamp() - began for r in runs[medium]]
         assert 0 < min(ends) and max(ends) <= seconds
+
+
+def test_media_chat_keeps_prior_turns_and_links_tool_results():
+    for spans in seed_media.runs(NOW):
+        rows = parse_otlp_traces(seed_media.export(spans).SerializeToString(), "p")
+        tool_ids = {row["tool_call_id"] for row in rows if row["type"] == "TOOL"}
+        seen = set()
+        for row in rows:
+            if row["type"] != "GENERATION" or row["model_id"] in (
+                "gpt-4o-transcribe",
+                "gpt-4o-mini-tts",
+            ):
+                continue
+            messages = json.loads(row["input"])
+            assert messages[0]["role"] == "system"
+            assert sum(m["role"] == "user" for m in messages) == row["turn_index"] + 1
+            for i, msg in enumerate(messages):
+                if msg["role"] == "tool":
+                    assert msg["tool_call_id"] == messages[i - 1]["tool_calls"][0]["id"]
+                    seen.add(msg["tool_call_id"])
+        assert seen == tool_ids

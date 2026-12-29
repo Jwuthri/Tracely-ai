@@ -19,7 +19,8 @@ Environment flags select the variant / environment (so you can seed a realistic 
 | `FIXED=1` | the healthy/fixed version |
 | `SILENT=1` | a silent failure (model "called" a tool that never ran → tool-consistency FAIL) |
 | `HALLUCINATE=1` | an answer that contradicts the tool result (→ LLM-judge FAIL) |
-| `RANDOM=1` | randomize ids so each run is a distinct trace |
+| `RANDOM=1` | sample a question and a timestamp within the last three days |
+| `TRACELY_FRESH=0` | reuse deterministic fixture IDs for nonrandom runs. By default each send gets its own trace and session |
 | `ENV=ci` | emit with `tracely.env=ci` (for gating demos) |
 
 ```bash

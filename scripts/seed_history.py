@@ -49,6 +49,9 @@ def user_message(flow: Workflow, turn: Turn) -> dict:
     return {"role": "user", "content": content}
 
 
+VERIFY = "Verify the request against the source records."
+
+
 def catalog(flow: Workflow, turns: list[Turn]) -> list[dict]:
     specialist = SPECIALISTS.get(flow.agent)
     tools = [
@@ -56,13 +59,19 @@ def catalog(flow: Workflow, turns: list[Turn]) -> list[dict]:
         for name in sorted({turn.action for turn in turns if turn.action})
     ]
     agents = [
-        {"name": flow.agent, "description": flow.instruction, "tools": [] if specialist else tools}
+        {
+            "name": flow.agent,
+            "description": flow.instruction,
+            "system_prompt": flow.instruction,
+            "tools": [] if specialist else tools,
+        }
     ]
     if specialist:
         agents.append(
             {
                 "name": specialist,
-                "description": "Verify the request against the source records.",
+                "description": VERIFY,
+                "system_prompt": VERIFY,
                 "tools": tools,
             }
         )
@@ -281,7 +290,11 @@ def run_turn(
                 attrs={**edge, "tracely.agent.role": "specialist"},
             ):
                 with trace.step("SKILL", "verify_records", helper, turn.question, result):
-                    tool(trace, helper, "gpt-4o-mini", messages, turn, style)
+                    specialist_messages = [{"role": "system", "content": VERIFY}, *history[1:]]
+                    tool(trace, helper, "gpt-4o-mini", specialist_messages, turn, style)
+                    messages.append(
+                        {"role": "system", "content": f"{helper} reported: {text(result)}"}
+                    )
     elif turn.action:
         tool(trace, agent, model, messages, turn, style)
 
