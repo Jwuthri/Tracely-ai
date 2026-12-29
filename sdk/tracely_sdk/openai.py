@@ -41,10 +41,29 @@ def _capture(span: Any, resp: Any) -> None:
         out: dict[str, Any] = {"role": getattr(msg, "role", "assistant"), "content": msg.content}
         tool_calls = getattr(msg, "tool_calls", None)
         if tool_calls:
-            out["tool_calls"] = [tc.model_dump() for tc in tool_calls]
-            span.set_attribute(
-                "tracely.tool_calls", [tc.function.name for tc in tool_calls if tc.function]
-            )
+            captured_calls: list[dict[str, Any]] = []
+            tool_names: list[str] = []
+            for tc in tool_calls:
+                custom = getattr(tc, "custom", None)
+                if getattr(tc, "type", None) == "custom" and custom is not None:
+                    # Custom tools take free-form text. Record them in the canonical shape
+                    # that evals and replay already read, so their name and input stay visible.
+                    captured_calls.append(
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {"name": custom.name, "arguments": custom.input},
+                        }
+                    )
+                    if custom.name:
+                        tool_names.append(custom.name)
+                else:
+                    captured_calls.append(tc.model_dump())
+                    fn = getattr(tc, "function", None)
+                    if fn:
+                        tool_names.append(fn.name)
+            out["tool_calls"] = captured_calls
+            span.set_attribute("tracely.tool_calls", tool_names)
         if getattr(choice, "finish_reason", None):
             out["finish_reason"] = choice.finish_reason
         set_io(span, output=out)
