@@ -162,3 +162,10 @@ jobs:
       - name: pnpm audit (frontend deps)
         working-directory: frontend
         run: pnpm audit --audit-level=high
+
+  mermaid:
+    name: docs · mermaid diagrams parse
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jasonworden/mermaid-lint-action@b211fd780d35f652d4f36e9667fbe835b11ca3a3 # v1.6.1
