@@ -7,6 +7,9 @@ inputs:
   key:
     description: Tracely workspace key
     required: true
+  contracts:
+    description: Optional JSON array of inline tool contract file paths
+    default: "[]"
   comment:
     description: Also upsert the aggregate report as a PR comment
     default: "false"
@@ -18,6 +21,7 @@ runs:
       env:
         TRACELY_KEY: ${{ inputs.key }}
         REVIEW_POLICIES: ${{ inputs.policies }}
+        REVIEW_CONTRACTS: ${{ inputs.contracts }}
         REVIEW_COMMENT: ${{ inputs.comment }}
         GH_TOKEN: ${{ github.token }}
       run: python3 -I "$GITHUB_ACTION_PATH/review.py"

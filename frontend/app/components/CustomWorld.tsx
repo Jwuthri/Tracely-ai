@@ -1,5 +1,6 @@
 "use client";
 
+import { ContractReview } from "./ContractReview";
 import Link from "next/link";
 import { environments, type Environment } from "@/app/lib/studioWorlds";
 import { Starters, Records, RuleEditor } from "./StudioEditor";
@@ -128,6 +129,9 @@ export function CustomWorld({ demo }: { demo: boolean }) {
       </header>
       <fieldset disabled={dirty} className="min-w-0">
         <Starters demo={demo} load={load} />
+        <div className="mt-3">
+          <ContractReview demo={demo} fixture={fixture} load={load} />
+        </div>
       </fieldset>
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="card min-w-0 space-y-4 p-4">
