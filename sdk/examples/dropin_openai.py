@@ -4,7 +4,7 @@
 traces just this client instance. Same Support→Billing two-agent loop as `auto_openai.py`, but
 nothing is monkey-patched globally.
 
-    pip install "tracely-sdk[openai]"      # or just: pip install openai
+    pip install "tracely-ai[openai]"      # or just: pip install openai
     export OPENAI_API_KEY=sk-...
     TRACELY_API=http://localhost:8000 uv run python sdk/examples/dropin_openai.py
 """

@@ -1,6 +1,6 @@
 """Deprecated shim — the gate now lives in the SDK as the `tracely` CLI.
 
-    pip install ./sdk         # or: pip install tracely-sdk
+    pip install ./sdk         # or: pip install tracely-ai
     tracely gate <agent>      # triggers the gate, exits 0/1, posts the PR check in CI
 
 This file forwards to that CLI so existing `python scripts/tracely_gate.py <agent>` callers

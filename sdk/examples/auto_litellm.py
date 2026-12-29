@@ -5,7 +5,7 @@
 LiteLLM normalizes everything to the OpenAI shape, so the loop matches `auto_openai.py`: a Support
 Agent hands the pricing turn to a Billing Agent, each an ordinary `@observe(as_type="agent")` fn.
 
-    pip install "tracely-sdk[litellm]"
+    pip install "tracely-ai[litellm]"
     export OPENAI_API_KEY=sk-...        # or any provider key LiteLLM routes to (change the model)
     TRACELY_API=http://localhost:8000 uv run python sdk/examples/auto_litellm.py
 """
@@ -46,7 +46,7 @@ tracely.init(
 
 def main() -> None:
     if "litellm" not in tracely._instrumented:
-        print('LiteLLM not active — pip install "tracely-sdk[litellm]"')
+        print('LiteLLM not active — pip install "tracely-ai[litellm]"')
         return
     if not os.environ.get("OPENAI_API_KEY"):
         print("Set OPENAI_API_KEY (or change the model to another provider LiteLLM routes to).")

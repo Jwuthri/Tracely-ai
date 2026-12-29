@@ -13,7 +13,7 @@ handoff is shown in `seed_multiturn.py`.
 Requires the Claude Code CLI (`npm i -g @anthropic-ai/claude-code`) + an Anthropic key/subscription.
 The SDK is async-only.
 
-    pip install "tracely-sdk[claude-agent-sdk]" claude-agent-sdk
+    pip install "tracely-ai[claude-agent-sdk]" claude-agent-sdk
     export ANTHROPIC_API_KEY=sk-ant-...
     TRACELY_API=http://localhost:8000 uv run python sdk/examples/auto_claude_agent.py
 """
@@ -88,7 +88,7 @@ async def run() -> None:
 
 def main() -> None:
     if "claude-agent-sdk" not in tracely._instrumented:
-        print('Claude Agent SDK not active — pip install "tracely-sdk[claude-agent-sdk]" claude-agent-sdk')
+        print('Claude Agent SDK not active — pip install "tracely-ai[claude-agent-sdk]" claude-agent-sdk')
         return
     if not os.environ.get("ANTHROPIC_API_KEY"):
         print("Set ANTHROPIC_API_KEY (and install the Claude Code CLI) to run.")

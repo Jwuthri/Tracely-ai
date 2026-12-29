@@ -5,7 +5,7 @@ A Support agent (order/inventory tools) and a Billing agent (price comparison), 
 and underlying LLM calls all trace end-to-end, nested. Support takes the first turns and the Billing
 agent handles the pricing turn.
 
-    pip install "tracely-sdk[crewai]" crewai
+    pip install "tracely-ai[crewai]" crewai
     export OPENAI_API_KEY=sk-...        # CrewAI defaults to OpenAI
     TRACELY_API=http://localhost:8000 uv run python sdk/examples/auto_crewai.py
 """
@@ -51,7 +51,7 @@ tracely.init(
 
 def main() -> None:
     if "crewai" not in tracely._instrumented:
-        print('CrewAI instrumentation not active — pip install "tracely-sdk[crewai]" crewai')
+        print('CrewAI instrumentation not active — pip install "tracely-ai[crewai]" crewai')
         return
     if not os.environ.get("OPENAI_API_KEY"):
         print("Set OPENAI_API_KEY to make a real call.")

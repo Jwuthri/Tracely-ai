@@ -4,7 +4,7 @@ Two `ReActAgent`s over the fake-DB tools (`FunctionTool`s): a Support agent (ord
 Billing agent (price comparison). `tracely.init()` activates the LlamaIndex instrumentor, so each
 agent's reasoning steps, tool calls, and LLM calls trace end-to-end, nested.
 
-    pip install "tracely-sdk[llama-index]" llama-index llama-index-llms-openai
+    pip install "tracely-ai[llama-index]" llama-index llama-index-llms-openai
     export OPENAI_API_KEY=sk-...
     TRACELY_API=http://localhost:8000 uv run python sdk/examples/auto_llama_index.py
 """
@@ -35,7 +35,7 @@ tracely.init(
 
 def main() -> None:
     if "llama-index" not in tracely._instrumented:
-        print('LlamaIndex instrumentation not active — pip install "tracely-sdk[llama-index]"')
+        print('LlamaIndex instrumentation not active — pip install "tracely-ai[llama-index]"')
         return
     if not os.environ.get("OPENAI_API_KEY"):
         print("Set OPENAI_API_KEY to make a real call.")

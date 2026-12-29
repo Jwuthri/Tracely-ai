@@ -5,7 +5,7 @@ Agent answers order/inventory questions and hands the pricing turn to a Billing 
 `create_agent` agents, routed per turn. `tracely.init()` registers the LangChain callback handler, so
 each agent + LLM step + tool call traces end-to-end; `agents=AGENTS` declares the two-agent catalog.
 
-    pip install "tracely-sdk[langchain]" "langchain>=1.0" langchain-openai
+    pip install "tracely-ai[langchain]" "langchain>=1.0" langchain-openai
     export OPENAI_API_KEY=sk-...
     TRACELY_API=http://localhost:8000 uv run python sdk/examples/auto_langchain.py
 """
@@ -36,7 +36,7 @@ tracely.init(
 
 def main() -> None:
     if "langchain" not in tracely._instrumented:
-        print('LangChain instrumentation not active — pip install "tracely-sdk[langchain]"')
+        print('LangChain instrumentation not active — pip install "tracely-ai[langchain]"')
         return
     if not os.environ.get("OPENAI_API_KEY"):
         print("Set OPENAI_API_KEY to make a real call.")

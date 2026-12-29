@@ -197,7 +197,7 @@ Helpers needed: a small normalizer that reassembles flattened `llm.*_messages.<i
 ## 9. Build-vs-adopt decision
 
 **Recommendation: adopt** (D1). Ship the instrumentors as **optional extras** —
-`pip install "tracely-sdk[openai,anthropic,langchain]"` pulls the corresponding
+`pip install "tracely-ai[openai,anthropic,langchain]"` pulls the corresponding
 `opentelemetry-instrumentation-*` (OpenLLMetry) / `openinference-instrumentation-*` packages, which
 `init()` activates against Tracely's provider. Pin versions and track convention drift (D4). Build the
 first-party `from tracely.openai import openai` wrapper only as the R13 non-patching fallback. Rationale:

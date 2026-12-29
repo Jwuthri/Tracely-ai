@@ -6,7 +6,7 @@ captured automatically as a GENERATION span by the Anthropic instrumentor — **
 LLM calls**; the tool fns are decorated with `@observe(as_type="tool")` so each round-trip is a TOOL
 span, and each agent is an ordinary `@observe(as_type="agent")` function.
 
-    pip install "tracely-sdk[anthropic]"
+    pip install "tracely-ai[anthropic]"
     export ANTHROPIC_API_KEY=sk-ant-...
     TRACELY_API=http://localhost:8000 uv run python sdk/examples/auto_anthropic.py
 """
@@ -47,7 +47,7 @@ tracely.init(
 
 def main() -> None:
     if "anthropic" not in tracely._instrumented:
-        print('Anthropic instrumentation not active — pip install "tracely-sdk[anthropic]"')
+        print('Anthropic instrumentation not active — pip install "tracely-ai[anthropic]"')
         return
     if not os.environ.get("ANTHROPIC_API_KEY"):
         print("Set ANTHROPIC_API_KEY to make a real call (the span shape is identical either way).")

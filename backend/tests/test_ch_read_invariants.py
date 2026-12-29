@@ -241,3 +241,12 @@ def test_the_threads_list_skips_internal_recordings_in_prewhere():
     body = _fn_body(_CH_DIR / "async_reader.py", "sessions_overview")
     assert 'internal_prewhere = "" if include_internal else f"PREWHERE {_REAL} "' in body
     assert "FROM events FINAL {internal_prewhere}WHERE" in body
+
+
+def test_threads_list_checks_content_without_reading_message_text():
+    """Reading full prompts for each presence check makes large workspaces slow to load."""
+    from tracely.infrastructure.clickhouse.async_reader import _TRACE_HAS_INPUT, _TRACE_HAS_OUTPUT
+
+    for column, expression in (("input", _TRACE_HAS_INPUT), ("output", _TRACE_HAS_OUTPUT)):
+        assert f"has_{column}" in expression
+        assert not re.search(rf"\b{column}\b", expression)

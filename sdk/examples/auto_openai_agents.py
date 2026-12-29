@@ -4,7 +4,7 @@ The OpenAI Agents SDK (`agents`) builds tool-using agents. `tracely.init(instrum
 activates OpenInference's `OpenAIAgentsInstrumentor`, which captures each agent run + tool call as
 spans. A Support Agent answers order/inventory questions and a Billing Agent handles the pricing turn.
 
-    pip install "tracely-sdk[openai-agents]" openai-agents
+    pip install "tracely-ai[openai-agents]" openai-agents
     export OPENAI_API_KEY=sk-...
     TRACELY_API=http://localhost:8000 uv run python sdk/examples/auto_openai_agents.py
 """
@@ -39,7 +39,7 @@ tracely.init(
 
 def main() -> None:
     if "openai-agents" not in tracely._instrumented:
-        print('OpenAI Agents SDK not active — pip install "tracely-sdk[openai-agents]" openai-agents')
+        print('OpenAI Agents SDK not active — pip install "tracely-ai[openai-agents]" openai-agents')
         return
     if not os.environ.get("OPENAI_API_KEY"):
         print("Set OPENAI_API_KEY to make a real call.")

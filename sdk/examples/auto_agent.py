@@ -13,7 +13,7 @@ Produces a real agent tree per turn:
       ├─ check_inventory (TOOL)          ← fake-DB lookup
       └─ chat.completions (GENERATION)   ← final answer
 
-    pip install "tracely-sdk[openai]"
+    pip install "tracely-ai[openai]"
     export OPENAI_API_KEY=sk-...
     TRACELY_API=http://localhost:8000 uv run python sdk/examples/auto_agent.py
 """
@@ -75,7 +75,7 @@ def main() -> None:
     if "openai" not in tracely._instrumented or not os.environ.get("OPENAI_API_KEY"):
         print(
             "Needs OpenAI auto-instrumentation + a key:\n"
-            '    pip install "tracely-sdk[openai]" && export OPENAI_API_KEY=sk-...'
+            '    pip install "tracely-ai[openai]" && export OPENAI_API_KEY=sk-...'
         )
         return
 

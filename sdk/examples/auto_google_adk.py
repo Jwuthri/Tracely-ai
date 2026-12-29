@@ -6,7 +6,7 @@ tool calls as spans. A Support agent answers order/inventory questions and a Bil
 the pricing turn. IMPORTANT: the instrumentor must run BEFORE `google.adk` is imported — so `init()`
 at module top precedes the `from google.adk...` import in `run()`.
 
-    pip install "tracely-sdk[google-adk]" google-adk
+    pip install "tracely-ai[google-adk]" google-adk
     export GOOGLE_API_KEY=...        # or GEMINI_API_KEY
     TRACELY_API=http://localhost:8000 uv run python sdk/examples/auto_google_adk.py
 """
@@ -88,7 +88,7 @@ async def run() -> None:
 
 def main() -> None:
     if "google-adk" not in tracely._instrumented:
-        print('Google ADK not active — pip install "tracely-sdk[google-adk]" google-adk')
+        print('Google ADK not active — pip install "tracely-ai[google-adk]" google-adk')
         return
     if not (os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY")):
         print("Set GOOGLE_API_KEY (or GEMINI_API_KEY) to run.")

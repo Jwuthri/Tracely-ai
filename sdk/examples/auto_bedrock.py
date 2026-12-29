@@ -5,7 +5,7 @@ a Billing Agent. `tracely.init()` activates the Bedrock instrumentor; each `conv
 round-trip is captured as a GENERATION span. Bedrock is opt-in (`instrument=["bedrock"]`) — boto3 is
 too common to auto-detect.
 
-    pip install "tracely-sdk[bedrock]" boto3
+    pip install "tracely-ai[bedrock]" boto3
     export AWS_REGION=us-east-1   # + AWS credentials (env / profile / role)
     TRACELY_API=http://localhost:8000 uv run python sdk/examples/auto_bedrock.py
 """
@@ -45,7 +45,7 @@ tracely.init(
 
 def main() -> None:
     if "bedrock" not in tracely._instrumented:
-        print('Bedrock instrumentation not active — pip install "tracely-sdk[bedrock]" boto3')
+        print('Bedrock instrumentation not active — pip install "tracely-ai[bedrock]" boto3')
         return
     region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
     if not region:

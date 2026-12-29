@@ -3,7 +3,7 @@
 Same Support→Billing two-agent flow as `auto_openai.py` (Mistral uses an OpenAI-compatible tool
 schema); every `chat.complete` call + tool round-trip is captured as a GENERATION span, no span code.
 
-    pip install "tracely-sdk[mistral]" mistralai
+    pip install "tracely-ai[mistral]" mistralai
     export MISTRAL_API_KEY=...
     TRACELY_API=http://localhost:8000 uv run python sdk/examples/auto_mistral.py
 """
@@ -48,7 +48,7 @@ def main() -> None:
         # installed here, so the auto path is unavailable. (For a no-patch alternative that works
         # with this mistralai, wrap a client with `tracely_sdk.mistral.Mistral` — same as the other
         # drop-ins.) Skip cleanly rather than emit a half-traced run.
-        print('Mistral instrumentation not active — pip install "tracely-sdk[mistral]" mistralai')
+        print('Mistral instrumentation not active — pip install "tracely-ai[mistral]" mistralai')
         return
     if not os.environ.get("MISTRAL_API_KEY"):
         print("Set MISTRAL_API_KEY to make a real call.")

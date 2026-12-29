@@ -4,7 +4,7 @@ The Anthropic counterpart to `dropin_openai.py`: `init(False)` sets up export on
 `tracely_sdk.anthropic.Anthropic` (= `wrap_anthropic(anthropic.Anthropic())`) traces just this
 client instance. Same Support→Billing two-agent loop as `auto_anthropic.py`, nothing patched globally.
 
-    pip install "tracely-sdk[anthropic]"      # or just: pip install anthropic
+    pip install "tracely-ai[anthropic]"      # or just: pip install anthropic
     export ANTHROPIC_API_KEY=sk-ant-...
     TRACELY_API=http://localhost:8000 uv run python sdk/examples/dropin_anthropic.py
 """

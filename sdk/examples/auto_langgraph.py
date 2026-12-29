@@ -6,7 +6,7 @@ routing — compiled once per agent. A Support graph answers order/inventory que
 graph handles the pricing turn. LangGraph runs on LangChain's callbacks, so the same instrumentor
 traces it: graph → nodes → GENERATION/TOOL spans, nested under `tracely.trace(...)`.
 
-    pip install "tracely-sdk[langchain]" langgraph langchain-openai
+    pip install "tracely-ai[langchain]" langgraph langchain-openai
     export OPENAI_API_KEY=sk-...
     TRACELY_API=http://localhost:8000 uv run python sdk/examples/auto_langgraph.py
 """
@@ -37,7 +37,7 @@ tracely.init(
 
 def main() -> None:
     if "langchain" not in tracely._instrumented:
-        print('LangGraph needs the LangChain instrumentor — pip install "tracely-sdk[langchain]"')
+        print('LangGraph needs the LangChain instrumentor — pip install "tracely-ai[langchain]"')
         return
     if not os.environ.get("OPENAI_API_KEY"):
         print("Set OPENAI_API_KEY to make a real call.")

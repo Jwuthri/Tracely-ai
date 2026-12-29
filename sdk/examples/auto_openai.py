@@ -7,7 +7,7 @@ Each agent is an ordinary function with one `@observe(as_type="agent")`, so its 
 spans land in one trace tree; `tracely.trace(...)` attaches the run's agent/conversation/user
 metadata onto every span inside, and `agents=AGENTS` (sent once) declares the two-agent catalog.
 
-    pip install "tracely-sdk[openai]"
+    pip install "tracely-ai[openai]"
     export OPENAI_API_KEY=sk-...
     TRACELY_API=http://localhost:8000 uv run python sdk/examples/auto_openai.py
 """
@@ -48,7 +48,7 @@ tracely.init(
 
 def main() -> None:
     if "openai" not in tracely._instrumented:
-        print('OpenAI instrumentation not active — pip install "tracely-sdk[openai]"')
+        print('OpenAI instrumentation not active — pip install "tracely-ai[openai]"')
         return
     if not os.environ.get("OPENAI_API_KEY"):
         print("Set OPENAI_API_KEY to make a real call (the span shape is identical either way).")

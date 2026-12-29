@@ -7,7 +7,7 @@ calls**. We disable the SDK's *automatic* function calling and dispatch the tool
 tool fns are decorated with `@observe(as_type="tool")`, so each tool round-trip is a TOOL span; each
 agent is an ordinary `@observe(as_type="agent")` function.
 
-    pip install "tracely-sdk[google]" google-genai
+    pip install "tracely-ai[google]" google-genai
     export GEMINI_API_KEY=...        # or GOOGLE_API_KEY
     TRACELY_API=http://localhost:8000 uv run python sdk/examples/auto_gemini.py
 """
@@ -55,7 +55,7 @@ tracely.init(
 
 def main() -> None:
     if "google" not in tracely._instrumented:
-        print('Gemini instrumentation not active — pip install "tracely-sdk[google]" google-genai')
+        print('Gemini instrumentation not active — pip install "tracely-ai[google]" google-genai')
         return
     if not (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")):
         print("Set GEMINI_API_KEY (or GOOGLE_API_KEY) to make a real call.")

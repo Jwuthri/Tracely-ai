@@ -4,7 +4,7 @@ OpenRouter routes one API to 100+ models. LangChain ships a first-party `ChatOpe
 into `create_agent` as the model and the LangChain instrumentor traces the whole tool-calling agent.
 A Support Agent answers order/inventory questions and hands the pricing turn to a Billing Agent.
 
-    pip install "tracely-sdk[langchain,openrouter]" "langchain>=1.0" langchain-openrouter
+    pip install "tracely-ai[langchain,openrouter]" "langchain>=1.0" langchain-openrouter
     export OPENROUTER_API_KEY=sk-or-...
     TRACELY_API=http://localhost:8000 uv run python sdk/examples/auto_openrouter.py
 
@@ -41,7 +41,7 @@ MODEL = "anthropic/claude-4.6-sonnet"  # OpenRouter "provider/model" format — 
 
 def main() -> None:
     if "langchain" not in tracely._instrumented:
-        print('LangChain instrumentation not active — pip install "tracely-sdk[langchain]"')
+        print('LangChain instrumentation not active — pip install "tracely-ai[langchain]"')
         return
     if importlib.util.find_spec("langchain_openrouter") is None:
         print("pip install langchain-openrouter")
