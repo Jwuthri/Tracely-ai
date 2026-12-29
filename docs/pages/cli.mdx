@@ -158,7 +158,7 @@ Each case is matched to a trace with the same input. Set `TRACELY_RUN_ID` for bo
 
 ## `tracely readiness`
 
-Use the CLI from this checkout (`pip install ./sdk`) with `TRACELY_API` and `TRACELY_KEY` set. Check [release readiness](/product/gates#release-readiness) after staging traffic and the regression gate have been recorded for the same commit.
+Use the CLI from this checkout (`pip install ./sdk`) with `TRACELY_API` and `TRACELY_KEY` set. Check [release readiness](/product/gates#release-confidence) after staging traffic and the regression gate have been recorded for the same commit.
 
 ```sh
 tracely readiness planner --sha "$CANDIDATE_SHA"
