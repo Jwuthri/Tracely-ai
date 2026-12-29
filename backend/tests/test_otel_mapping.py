@@ -952,6 +952,41 @@ def test_a_tool_only_generation_keeps_its_anthropic_request() -> None:
     assert json.loads(event["output"])[0]["content"] == [call]
 
 
+def test_a_tool_only_generation_keeps_its_gemini_function_call() -> None:
+    call = {"type": "function_call", "name": "weather", "args": {"city": "Paris"}}
+    event = _event(
+        {
+            "gen_ai.operation.name": "chat",
+            "output.value": json.dumps({"role": "model", "content": [call]}),
+        }
+    )
+    assert event["tool_call_names"] == ["weather"]
+    assert json.loads(event["output"])["content"] == [call]
+
+
+def test_gemini_function_call_enriches_bare_tool_span_args() -> None:
+    first = _generation("g1", "1", [])
+    first["output"] = json.dumps(
+        {
+            "role": "model",
+            "content": [
+                {"type": "function_call", "name": "weather", "args": {"city": "Paris"}},
+                {"type": "function_call", "name": "weather", "args": {"city": "Rome"}},
+            ],
+        }
+    )
+    assert _tool_io(
+        [
+            first,
+            _bare_tool("paris", "2", "weather"),
+            _bare_tool("rome", "3", "weather"),
+        ]
+    ) == {
+        "paris": ({"city": "Paris"}, ""),
+        "rome": ({"city": "Rome"}, ""),
+    }
+
+
 def test_anthropic_tool_results_match_parallel_calls_by_id() -> None:
     first = _generation("g1", "1", [])
     first["output"] = json.dumps(

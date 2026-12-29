@@ -471,18 +471,29 @@ def test_calls_are_dug_out_of_the_payload_when_ingest_indexed_nothing():
             ],
         }
     )
+    gemini_shape = json.dumps(
+        {
+            "role": "model",
+            "content": [
+                {"type": "function_call", "name": "lookup_order", "args": {"order_id": "42"}},
+            ],
+        }
+    )
     r = build_replay(
         [
             dict(span("a", "", "GENERATION", "chat", 0, agent="sup"), output=openai_shape),
             dict(span("b", "", "GENERATION", "chat", 10, agent="sup"), output=anthropic_shape),
+            dict(span("c", "", "GENERATION", "chat", 20, agent="sup"), output=gemini_shape),
         ]
     )
-    silent, spoken = r["events"]
+    silent, spoken, gemini = r["events"]
     assert silent["calls"] == ["transfer_to_billing"]
     assert silent["detail"] == "→ transfer_to_billing"  # no words: say what it reached for
     # words AND a call: the words are the message, but the call still travels for the chip
     assert spoken["calls"] == ["get_weather"]
     assert spoken["detail"] == "let me check"
+    assert gemini["calls"] == ["lookup_order"]
+    assert gemini["detail"] == "→ lookup_order"
 
 
 def test_indexed_names_win_over_the_payload_and_junk_never_crashes():
