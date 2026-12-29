@@ -48,6 +48,7 @@ celery_app.conf.update(
     # process. Monitors stay quiet by default — they only fire when a condition crosses its
     # threshold and the dedup interval has elapsed.
     beat_schedule={
+        "tracely.petri_autopilot": {"task": "tracely.petri_autopilot", "schedule": 300.0},
         "tracely.check_budgets-hourly": {
             "task": "tracely.check_budgets",
             "schedule": crontab(minute=7),

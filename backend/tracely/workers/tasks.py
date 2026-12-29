@@ -299,7 +299,16 @@ def _run_async(coro):
         try:
             return await coro
         finally:
-            await async_engine.dispose()
+            try:
+                # The ClickHouse HTTP pool also belongs to this short-lived event loop.
+                from tracely.infrastructure import spans
+
+                if not spans.POSTGRES:
+                    from tracely.infrastructure.clickhouse.client import close_async_client
+
+                    await close_async_client()
+            finally:
+                await async_engine.dispose()
 
     return asyncio.run(main())
 
@@ -815,3 +824,19 @@ def study_run(sid):
     from tracely.services.study_runs import execute
 
     execute(sid)
+
+
+@celery_app.task(name="tracely.petri_autopilot", max_retries=0)
+def autopilot_task() -> dict:
+    from tracely.services import autopilot
+
+    completed = 0
+    for project, revision in autopilot.due():
+        try:
+            _run_async(autopilot.scheduled_scan(project, revision))
+            completed += 1
+        except autopilot.Stale:
+            continue
+        except Exception:
+            log.exception("autopilot_scan_failed", project=project)
+    return {"completed": completed}
