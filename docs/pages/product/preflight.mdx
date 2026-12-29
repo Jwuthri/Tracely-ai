@@ -1,6 +1,6 @@
 # Pre-deployment sandbox
 
-Use [Agent reliability → Release](https://tracely-ai.com/reliability?demo=1&tab=release) to explore the example. Compare the same workflow under two decision policies. Browser examples are fictional. The GitHub job below executes code in Docker and produces a new report for each pull request.
+Use [Agent reliability → Release](https://tracely-ai.com/reliability?demo=1&tab=release#preflight) to explore the example. Compare the same workflow under two decision policies. Browser examples are fictional. The GitHub job below executes code in Docker and produces a new report for each pull request.
 
 ## Prepare a baseline
 
@@ -67,6 +67,10 @@ jobs:
 ```
 
 The action compares the exact PR head against the PR base. To compare against production, supply the verified deployed commit as the optional `production-sha` action input. It must be a full SHA available in the checkout. A different baseline runs all suites. The runner cannot establish which binary is deployed. The job summary identifies both revisions. Reports contain suite names, commit IDs, counts and outcomes. An interrupted job may leave an empty artifact.
+
+## Inspect a report
+
+Download the petri-preflight artifact from the GitHub Actions run, unzip it and open `preflight.json` in the sandbox on [Release](https://tracely-ai.com/reliability?tab=release#preflight). The browser reads the file locally. Anyone can edit a JSON report. Confirm the commit IDs and job result in GitHub before making a release decision.
 
 ## Understand the limits
 
