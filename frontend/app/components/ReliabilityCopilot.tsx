@@ -151,7 +151,7 @@ function Session({ report: r, demo }: Props) {
           if (!demo) return setDraft(q);
           setQuestion(q);
           setAnswer(explain(r, i));
-          setSample(r.agent === incidentDemo.agent ? [incidentDemo.trace] : r.agent === incidentDemo.agent ? "Drop the receipt after the refund commits. Retry and check that only one payment exists." : r.agent === "refund-desk" ? ["refund-044"] : r.agent === "invoice-review" ? ["invoice-712"] : []);
+          setSample(r.agent === incidentDemo.agent ? [incidentDemo.trace] : r.agent === "refund-desk" ? ["refund-044"] : r.agent === "invoice-review" ? ["invoice-712"] : []);
         }}>{q}</button>)}</div>
     {!demo && <form className="flex flex-wrap items-center gap-2" onSubmit={e => { e.preventDefault(); void ask(); }}>
       <input className="input min-w-0 flex-1" aria-label="Ask about reliability" placeholder={"Ask about " + r.agent}
