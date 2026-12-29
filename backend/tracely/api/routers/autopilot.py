@@ -16,7 +16,7 @@ _admin = require_role("OWNER", "ADMIN")
 
 class Request(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    action: Literal["scan", "enable", "pause", "approve"]
+    action: Literal["scan", "enable", "pause", "approve", "confirm", "withdraw"]
     revision: str = Field(max_length=36)
     budget: int = Field(default=3, ge=1, le=10)
     ref: str = Field(default="", pattern=r"^petri:production-[a-f0-9]{64}$")
@@ -35,10 +35,13 @@ async def change(body: Request, caller: Principal = Depends(_admin)):
     kwargs = {}
     if body.action == "scan":
         kwargs.update(sample=await autopilot.scan(project), budget=body.budget)
-    elif body.action == "approve":
+    elif body.action in ("approve", "confirm", "withdraw"):
         if not body.ref:
             raise HTTPException(422, "Choose a pattern.")
-        kwargs.update(approve=body.ref)
+        if body.action == "approve":
+            kwargs.update(approve=body.ref)
+        else:
+            kwargs.update(feedback=(body.ref, body.action == "confirm"))
     else:
         kwargs.update(enabled=body.action == "enable", budget=body.budget)
     try:

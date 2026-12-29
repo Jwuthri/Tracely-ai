@@ -9,7 +9,7 @@ export default async function Page({searchParams}:{searchParams:Promise<{demo?:s
   const demo=(await searchParams).demo==="1";
   return <div className="space-y-5">
     <PageHeader title="Petri Autopilot" docs="/product/autopilot"
-      description="Find recurring failures, compare synthetic policies and review regression drafts.">
+      description="Explore variations of recurring problems and review possible fixes.">
       <Link className="btn-ghost" href={demo?"/audits/autopilot":incidentDemo.autopilot}>
         {demo?"View workspace":"Explore demo"}
       </Link>

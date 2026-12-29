@@ -13,6 +13,7 @@ from tracely.infrastructure.db.agent_queries import agent_ids_and_slugs
 from tracely.infrastructure.db.autopilot import Autopilot
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.db.models import Agent, AgentVersion, Scenario
+from tracely.services.petri_evolution import prioritize
 from tracely.services.production_patterns import scan as read_patterns
 
 
@@ -121,14 +122,14 @@ def investigate(project, groups, agents, history, budget):
                 instruction=g["instruction"],
             )
         )
-    selected = sorted(results, key=lambda r: (-r["fresh"], -r["count"]))[:budget]
+    selected = prioritize(results, history, budget)
     for result in selected:
         cause, fix, tests = probe(result["reason"], False)
         _, _, candidate = probe(result["reason"], True)
         result.update(
             cause=cause, fix=fix, before=sum(tests), after=sum(candidate), total=len(tests)
         )
-    return selected
+    return selected, len(results) - len(selected)
 
 
 def view(row):
@@ -159,6 +160,7 @@ def save(
     budget=None,
     enabled=None,
     approve=None,
+    feedback=None,
     scheduled=False,
     failed=False,
 ):
@@ -179,7 +181,7 @@ def save(
         agents = {digest(project, k): (k, slug) for k, slug in agent_ids_and_slugs(s, project)}
         if sample is not None or failed:
             count, groups = sample or (0, [])
-            patterns = investigate(
+            patterns, deferred = investigate(
                 project, groups, {k: v[1] for k, v in agents.items()}, row.history, row.budget
             )
             _attach_observed_versions(s, project, groups, patterns, row.history)
@@ -188,15 +190,42 @@ def save(
                 if scenario and scenario.project_id == project:
                     item["scenario"] = scenario.id
             row.history = [
-                dict(at=now, scanned=count, scheduled=scheduled, failed=failed, patterns=patterns),
+                dict(
+                    at=now,
+                    scanned=count,
+                    scheduled=scheduled,
+                    failed=failed,
+                    patterns=patterns,
+                    deferred=deferred,
+                ),
                 *row.history[:23],
             ]
             if row.enabled:
                 row.due = now + (900 if failed else 3600)
+        if feedback:
+            ref, confirmed = feedback
+            current = row.history[0]["patterns"] if row.history else []
+            item = next((x for x in current if x["ref"] == ref), None)
+            if not item or item.get("confirmed", False) == confirmed:
+                raise Stale()
+            row.history = [
+                {
+                    **row.history[0],
+                    "patterns": [
+                        {**p, "confirmed": confirmed} if p is item else p for p in current
+                    ],
+                },
+                *row.history[1:],
+            ]
         if approve:
             current = row.history[0]["patterns"] if row.history else []
             item = next((x for x in current if x["ref"] == approve), None)
-            if not item or item["after"] != item["total"] or item.get("scenario"):
+            if (
+                not item
+                or item["after"] != item["total"]
+                or item.get("scenario")
+                or any(not v["after"] for v in item.get("variants", []))
+            ):
                 raise Stale()
             aid, slug = agents.get(item["agent_key"], (None, None))
             key = approve[-36:]

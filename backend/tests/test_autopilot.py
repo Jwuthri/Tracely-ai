@@ -138,7 +138,13 @@ async def test_admin_only_routes(client, make_workspace, tmp_path, monkeypatch):
     assert not (await client.get(url, headers=other)).json()["history"]
     record = result.json()
     ref = record["history"][0]["patterns"][0]["ref"]
-    approval = dict(action="approve", revision=record["revision"], ref=ref, confirm=True)
+    confirm = dict(action="confirm", revision=record["revision"], ref=ref, confirm=True)
+    assert (await client.post(url, headers=other, json=confirm)).status_code == 403
+    feedback = await client.post(url, headers=headers, json=confirm)
+    assert feedback.status_code == 200
+    assert feedback.json()["history"][0]["patterns"][0]["confirmed"]
+    assert (await client.post(url, headers=headers, json=confirm)).status_code == 409
+    approval = dict(action="approve", revision=feedback.json()["revision"], ref=ref, confirm=True)
     saved = await client.post(url, headers=headers, json=approval)
     assert saved.status_code == 200 and saved.json()["history"][0]["patterns"][0]["scenario"]
     assert (await client.post(url, headers=headers, json=approval)).status_code == 409
@@ -203,3 +209,54 @@ def test_version_recurrence_uses_new_matching_traces_for_this_agent_only(db):
     assert updated["history"][0]["patterns"][0]["newVersions"] == {"v43": 1}
     assert "secret-a" not in str(updated) and "trace-0" not in str(updated)
     assert record(5, updated["revision"])["history"][0]["patterns"][0]["newVersions"] == {}
+
+
+@pytest.mark.parametrize("reason", ["Tool failure", "Failed evaluation", "Unusually long trace"])
+def test_evolution_explores_distinct_combinations_and_respects_window(db, reason):
+    count, groups = sample(2)
+    groups[0]["reasons"] = [reason]
+    revision = ""
+    points = []
+    for i in range(26):
+        state = ap.save("p", revision, sample=(count, groups))
+        revision = state["revision"]
+        item = state["history"][0]["patterns"][0]
+        variants = item["variants"]
+        assert len(variants) <= 2
+        assert all(v["after"] for v in variants)
+        if i == 0:
+            assert [v["before"] for v in variants] == [False, True]
+        if i == 1:
+            # Keep one axis of the failed variant and change the other by one.
+            assert [v["point"] for v in variants] == [[0, 1], [1, 0]]
+        if i < 24:
+            points.extend(tuple(v["point"]) for v in variants)
+        assert item["covered"] == min((i + 1) * 2, 9)
+        assert bool(item["nextVariant"]) == (i < 4)
+        assert not item["recurring"]
+    assert len(points) == len(set(points)) == 9
+
+
+def test_prioritize_confirmed_recurrence_then_explore_new_evidence(db):
+    initial = ap.save("p", "", sample=sample(2))
+    ref = initial["history"][0]["patterns"][0]["ref"]
+    with pytest.raises(ap.Stale):
+        ap.save("p", initial["revision"], feedback=("missing", True))
+    reviewed = ap.save("p", initial["revision"], feedback=(ref, True))
+    with pytest.raises(ap.Stale):
+        ap.save("p", initial["revision"], feedback=(ref, False))
+    _, groups = sample(3)
+    extra = {**groups[0], "ref": "alt", "trace_ids": ["a", "b", "c", "d"]}
+    combined = (7, [extra, *groups])
+    result = ap.save("p", reviewed["revision"], sample=combined, budget=1)
+    [item] = result["history"][0]["patterns"]
+    assert result["history"][0]["deferred"] == 1
+    assert item["ref"] == ref and item["confirmed"] and item["recurring"]
+    withdrawn = ap.save("p", result["revision"], feedback=(ref, False))
+    groups[0]["trace_ids"].append("fresh")
+    result = ap.save("p", withdrawn["revision"], sample=combined)
+    [item] = result["history"][0]["patterns"]
+    assert item["ref"] == "alt" and not item["confirmed"]
+    assert not ap.save("p", result["revision"], sample=sample(5))["history"][0]["patterns"][0][
+        "confirmed"
+    ]
