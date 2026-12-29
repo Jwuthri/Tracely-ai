@@ -16,6 +16,7 @@ from tracely.api.routers import (
     analytics,
     audits,
     autopilot,
+    inbox,
     readiness,
     twins,
     adaptive,
@@ -212,6 +213,7 @@ app.include_router(gate.router)
 app.include_router(scenarios.router)
 app.include_router(audits.router)
 app.include_router(autopilot.router)
+app.include_router(inbox.router)
 app.include_router(desktop.router)
 app.include_router(readiness.router)
 app.include_router(twins.router)

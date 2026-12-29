@@ -15,10 +15,10 @@ it("has a video on disk for every page except these", () => {
     return !clip || !existsSync(join(files, clip + ".mp4"));
   });
   expect(missing.sort()).toEqual([
-    // /audits/autopilot, /guide, /reliability/replay and /tour are newer than the recordings.
-    "/audits/autopilot",
+    // Newer than the recordings: the audit tools, /guide, /home, /reliability/replay and /tour.
+    "/audits/autopilot", "/audits/playground", "/audits/verify",
     "/clusters", "/clusters/[clusterId]", // redirect to Issues
-    "/guide", "/reliability/replay",
+    "/guide", "/home", "/reliability/replay",
     "/settings/account", "/settings/llm",
     "/tour",
   ]);

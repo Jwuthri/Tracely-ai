@@ -66,7 +66,7 @@ def _draft(row: dict, long_trace: bool) -> tuple[str, str, list[str]] | None:
     return f"{reasons[0]} during {topic}", " ".join(steps), reasons
 
 
-def candidates(project: str, rows: list[dict]) -> list[dict]:
+def candidates(project: str, rows: list[dict], *, attach_versions=False) -> list[dict]:
     groups = {}
     versions = defaultdict(set)
     by_agent = defaultdict(list)
@@ -96,6 +96,8 @@ def candidates(project: str, rows: list[dict]) -> list[dict]:
         )
         if row["agent_id"] and row["versions"] == 1 and row.get("version_key"):
             versions[ref].add(row["version_key"])
+            if attach_versions:  # Worker-only enrichment, never returned by the public preview.
+                group.setdefault("_versions", {})[row["trace_id"]] = row["version_key"]
         group["version_count"] = len(versions[ref])
         group["trace_ids"].append(row["trace_id"])
         if not group["twin"] and row["tools"] <= 5 and row["versions"] <= 1:
@@ -104,7 +106,7 @@ def candidates(project: str, rows: list[dict]) -> list[dict]:
 
 
 async def scan(
-    project: str, reader=async_reader, advisory_names=advisory_score_names
+    project: str, reader=async_reader, advisory_names=advisory_score_names, *, attach_versions=False
 ) -> tuple[int, list[dict]]:
     advisory = await advisory_names(project)
     latest = await reader.traces_overview(project, _LIMIT, advisory)
@@ -117,4 +119,4 @@ async def scan(
         for tid, r in recent.items()
         if tid in features
     ]
-    return len(rows), candidates(project, rows)
+    return len(rows), candidates(project, rows, attach_versions=attach_versions)

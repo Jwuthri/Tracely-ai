@@ -2102,6 +2102,7 @@ def project_data_delete(s: Session, project_id: str) -> dict[str, int]:
     wipe("audit_scans", delete(AuditScan).where(AuditScan.project_id == project_id))
     wipe("near_misses", delete(NearMiss).where(NearMiss.project_id == project_id))
     from tracely.infrastructure.db.autopilot import Autopilot
+    from tracely.infrastructure.db.inbox import InboxState
     from tracely.infrastructure.db.judge_monitor import JudgeReference
     from tracely.infrastructure.db.twins import Twin
 
@@ -2109,6 +2110,7 @@ def project_data_delete(s: Session, project_id: str) -> dict[str, int]:
     wipe("study_results", delete(StudyResult).where(StudyResult.project_id == project_id))
     wipe("agent_twins", delete(Twin).where(Twin.project_id == project_id))
     wipe("team_recordings", delete(TeamRecording).where(TeamRecording.project_id == project_id))
+    wipe("inbox_state", delete(InboxState).where(InboxState.project_id == project_id))
     wipe("petri_autopilot", delete(Autopilot).where(Autopilot.project_id == project_id))
     wipe("judge_references", delete(JudgeReference).where(JudgeReference.project_id == project_id))
     wipe("consensus_votes", delete(ConsensusVote).where(ConsensusVote.project_id == project_id))

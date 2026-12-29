@@ -19,7 +19,7 @@ import { SavedViews } from "./SavedViews";
 import { ReleaseHealth } from "./ReleaseHealth";
 import { getReleases } from "@/app/lib/releases";
 
-export const metadata = { title: "Dashboard" };
+export const metadata = { title: "Trends" };
 const views = ["Overview", "Performance", "Costs", "Compare", "Analysis"];
 
 
@@ -45,7 +45,7 @@ export default async function TrendsPage({ searchParams }: {
     : `/trends?view=${v.toLowerCase()}&${selected.params}`;
   return (
     <div className="space-y-5">
-      <PageHeader title="Dashboard" docs="/product/trends" description={fixed
+      <PageHeader title="Trends" docs="/product/trends" description={fixed
         ? `${dates[0]} – ${dates.at(-1)} UTC${query.asof ? " · Fixed window ending " + now.slice(0, 16).replace("T", " ") + " UTC" : ""}`
         : view === "Overview" ? "Track agent performance, spot failures and check release health." : undefined}>
         {view !== "Analysis" && (

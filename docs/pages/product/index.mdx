@@ -7,9 +7,9 @@ import { Cards } from "../../components/Cards";
 
 # Using the app
 
-The **Dashboard** opens [Trends](/product/trends). It shows traces, failure rate, latency and tokens for the last 14 days, followed by release health, CI gates and open issues. Select a day on the chart to see what ran.
+**Home** combines priorities in one inbox. For the full breakdown, open **Activity → [Trends](/product/trends)**. It shows traces, failure rate, latency and tokens for the last 14 days, followed by release health, CI gates and open issues. Select a day on the chart to see what ran.
 
-New here? Choose **Setup** to connect an agent, open your first live trace and investigate a failure. **Explore demo** opens a separate, read-only sample workspace. You can inspect the tool calls without sending traces or adding data to your project.
+New here? Choose **Settings → Setup** to connect an agent, open your first live trace and investigate a failure. **Explore demo** opens a separate, read-only sample workspace. You can inspect the tool calls without sending traces or adding data to your project.
 
 ![The Trends page, with the sidebar on the left](/screenshots/trends.png)
 
@@ -45,21 +45,20 @@ Prefer to watch? [The full walkthrough](/tour/index.html) tours the product in 1
 
 ## Find your way around
 
-Open **Guided workflows** for a task you can follow step by step, or [try the fictional refund incident](https://tracely-ai.com/guide?demo=1). Use the sidebar to jump directly to a tool.
+Open **Help → Guided workflows** for a task you can follow step by step, or [try the fictional refund incident](https://tracely-ai.com/home?demo=1). Use the sidebar to jump directly to a tool.
 
 | Area | When to open it |
 | --- | --- |
-| Dashboard | Review trends and costs across agents. |
+| Home | Review your priorities and choose the next action. |
 | Agents | Pick one agent and check its health, activity and release evidence. |
-| Observability | Read traces and conversations, or monitor production. Open a trace for its fleet view. |
-| Investigations | Review issues, incidents and near misses. |
-| Petri | Run an audit, review findings or open Autopilot. |
-| Testing | Manage regression cases, scenarios, evaluators, experiments and datasets. Calibrate judges. |
-| Releases | Inspect CI gates and compare shadow deployments. |
-| Settings | Configure access, data, alerts, billing and connections. |
+| Activity | Read traces, trends, issues and incidents. |
+| Petri | Test an agent in Playground, run audits, review findings and verify fixes. |
+| Releases | Review regression cases and CI gates. |
+
+**Simple** is the default. Choose **Advanced** at the bottom of the sidebar to reveal specialist tools such as experiments, datasets, shadow testing and judge calibration. Search works in both modes. **Settings** and **Help** stay below the five work areas.
 
 - **⌘K** searches conversations, clusters, cases, gates and every page.
 - **⌘J** opens the [assistant](/product/assistant), which can read your traces and set things up for you.
-- **Tour**, in the top bar, [walks you through every feature](/product/assistant#product-tour). You can restart it at any time.
-- **Docs ↗**, next to a page title, opens the guide to that page.
-- **Watch me ▶**, beside it, plays a short video about that page.
+- **Help → Product tour** [walks you through every feature](/product/assistant#product-tour). You can restart it at any time.
+- Use **Help** beside a page title for a short explanation or **Docs ↗** for the full guide.
+- **Watch me ▶**, next to them on most pages, plays a short video about that page.

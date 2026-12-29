@@ -1,6 +1,9 @@
 // Daily screens first, then testing and audits, then Settings.
 export default {
   index: "Overview",
+  home: "Home and inbox",
+  playground: "Petri Playground",
+  verify: "Candidate verification",
   guide: "Guided workflows",
   autopilot: "Petri Autopilot",
   reliability: "Agent reliability",

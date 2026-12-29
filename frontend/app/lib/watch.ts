@@ -48,7 +48,7 @@ const pages: [RegExp, string][] = [
   [/^\/audits$/, "audits-overview"],
   [/^\/audits\/memory-lab$/, "memory-lab"],
   [/^\/audits\/compare$/, "compare-audits"],
-  [/^\/audits\/autopilot$/, ""], // not recorded yet
+  [/^\/audits\/(autopilot|playground|verify)$/, ""], // not recorded yet
   [/^\/audits\//, "audit"],
   [/^\/findings$/, "audit-findings"],
   [/^\/assurance$/, "assurance"],

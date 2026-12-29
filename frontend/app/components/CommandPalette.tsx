@@ -6,7 +6,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { IconPlay, IconSearch, IconTrend, IconX } from "./icons";
 import { useAdvancedMode } from "@/app/lib/advancedMode";
 import { incidentDemo } from "@/app/lib/incidentDemo";
-import { guide, primary, secondary, type Destination } from "./workspaceNavigation";
+import { primary, secondary, type Destination } from "./workspaceNavigation";
 
 type Result = { type: string; label: string; sub: string; href: string; Icon?: Destination["Icon"] };
 
@@ -18,22 +18,22 @@ const TYPE_CLR: Record<string, string> = {
 };
 
 const pages = [
-  { label: "Workspace", items: [...primary, guide] },
+  { label: "Workspace", items: primary },
   ...secondary,
 ].flatMap(({ label: sub, items }) => items.map((item) => ({ ...item, type: "page", sub })));
 
 // Subviews stay out of the unfiltered menu and appear when searched for directly.
 const shortcuts = [
-  { type: "page", sub: "Investigations", label: "Investigate a failure", href: "/findings?tab=investigate&autopilot=1", Icon: IconSearch, keywords: "incident investigator" },
+  { type: "page", sub: "Activity", label: "Investigate a failure", href: "/findings?tab=investigate&autopilot=1", Icon: IconSearch, keywords: "incident investigator" },
   { type: "page", sub: "Releases", label: "Verify a release", href: "/reliability?tab=release", Icon: IconTrend, keywords: "preflight deployment" },
-  { type: "page", sub: "Testing", label: "Judge benchmark lab", href: "/calibration?view=benchmark", Icon: IconTrend, keywords: "bias accuracy" },
-  { type: "page", sub: "Investigations", label: "Failure clusters", href: "/clusters", Icon: IconSearch, keywords: "grouped failures" },
+  { type: "page", sub: "Petri", label: "Judge benchmark lab", href: "/calibration?view=benchmark", Icon: IconTrend, keywords: "bias accuracy" },
+  { type: "page", sub: "Activity", label: "Failure clusters", href: "/clusters", Icon: IconSearch, keywords: "grouped failures" },
   { type: "page", sub: "Assurance", label: "Adaptive testing", href: "/assurance?tab=adaptive", Icon: IconTrend, keywords: "red teaming" },
   { type: "page", sub: "Assurance", label: "Policy studio", href: "/assurance?tab=policy", Icon: IconSearch, keywords: "clauses compliance" },
   { type: "page", sub: "Assurance", label: "World simulator", href: "/assurance?tab=world", Icon: IconPlay, keywords: "tool effects" },
   { type: "page", sub: "Trends", label: "Compare versions", href: "/trends?view=compare&mode=versions", Icon: IconTrend, keywords: "releases version comparison" },
   { type: "page", sub: "Setup", label: "Explore demo", href: "/demo", Icon: IconPlay, keywords: "sample workspace" },
-  { type: "page", sub: "Guided workflows", label: "Refund demo · "+incidentDemo.id, href: incidentDemo.guide, Icon: IconPlay, keywords: incidentDemo.agent+" duplicate refund" },
+  { type: "page", sub: "Home", label: "Refund demo · "+incidentDemo.id, href: incidentDemo.home, Icon: IconPlay, keywords: incidentDemo.agent+" duplicate refund" },
 ];
 
 // Start with one direct destination per area. Typing searches the full catalog.

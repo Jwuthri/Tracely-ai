@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import type { Me } from "@/app/lib/auth/types";
-import { IconBolt, IconBook, IconChevron, IconSearch } from "./icons";
+import { IconChevron, IconSearch } from "./icons";
 import { MobileNavigation } from "./Sidebar";
 import { ThemePicker } from "./ThemePicker";
 import { currentDestination, type Destination } from "./workspaceNavigation";
@@ -68,20 +68,6 @@ export function Topbar({ me }: { me: Me | null }) {
         </kbd>
       </button>
       <div className={clsx("flex shrink-0 items-center gap-2", !detail && "md:ml-auto")}>
-        {path !== "/tour" && (
-          <Link href="/tour"
-            className="hidden min-h-9 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium text-fg-muted transition-colors hover:bg-ink-700 hover:text-fg md:inline-flex">
-            <IconBook aria-hidden className="h-4 w-4" />
-            Tour
-          </Link>
-        )}
-        {path !== "/setup" && (
-          <Link href="/setup"
-            className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium text-fg-muted transition-colors hover:bg-ink-700 hover:text-fg md:min-h-9">
-            <IconBolt aria-hidden className="hidden h-4 w-4 sm:block" />
-            Setup
-          </Link>
-        )}
         <ThemePicker />
       </div>
     </header>
