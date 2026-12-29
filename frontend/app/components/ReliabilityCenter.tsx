@@ -2,6 +2,7 @@
 
 import { incidentDemo } from "@/app/lib/incidentDemo";
 import Link from "next/link";
+import { AgentPicker } from "./AgentPicker";
 import { ReliabilityCopilot } from "./ReliabilityCopilot";
 import { WorkspaceViews } from "./WorkspaceViews";
 import { useEffect, useState } from "react";
@@ -303,18 +304,18 @@ export function ReliabilityCenter({demo,workspace,agent=""}:{demo:boolean;worksp
   if(data===null) return <div className="card p-5 text-sm">No registered agents. <Link className="text-signal" href="/setup">Connect an agent →</Link></div>;
   if(!data) return <p role="status" className="card p-5 text-sm">Loading reliability data…</p>;
   return <div className="space-y-4">
-    <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="flex flex-wrap items-end gap-3">
+      <div className="w-full sm:w-96">
+        <label htmlFor="reliability-agent" className="mb-1.5 block text-xs font-medium text-fg-muted">Agent</label>
+        <AgentPicker id="reliability-agent" by="slug" value={data.agent}
+          agents={data.agents.map(a=>({id:a.slug,slug:a.slug,display_name:a.slug}))}
+          hint={a=>{const n=data.agents.find(x=>x.slug===a.slug)?.open??0; return n+(n===1?" open incident":" open incidents")}}
+          onChange={next=>{change(next);set(undefined);select(next)}}
+          className="h-12 w-full cursor-pointer text-ellipsis rounded-xl border border-line-bright bg-ink-800 pl-4 font-display text-lg font-semibold text-fg transition-colors placeholder:text-fg-muted hover:border-signal/60 focus:cursor-text focus:border-signal focus:outline-none focus:ring-1 focus:ring-signal/30"/>
+      </div>
       {workspace===undefined ?
-        <Link className="font-display text-lg font-semibold hover:text-signal" href={"/reliability?"+new URLSearchParams({agent:data.agent,demo:String(Number(demo))})}>Agent reliability ↗</Link> :
-        <div className="flex min-w-0 flex-wrap items-center gap-3">
-          {overview ?
-            <h2 className="font-display text-lg font-semibold">Command center</h2> :
-            <><h2 className="break-all font-display text-lg font-semibold">{data.agent}</h2>
-              <span className={"rounded-full border border-current px-2 py-0.5 text-xs "+tone[data.status]}>{verdict[data.status]}</span></>}
-        </div>}
-      <select aria-label="Agent" className="input max-w-full sm:w-64 text-sm" value={data.agent} onChange={e=>{change(e.target.value);set(undefined);select(e.target.value)}}>
-        {data.agents.map(a=><option key={a.slug} value={a.slug}>{a.slug} · {a.open} open</option>)}
-      </select>
+        <Link className="flex h-12 items-center sm:ml-auto text-sm font-medium text-signal hover:underline" href={"/reliability?"+new URLSearchParams({agent:data.agent,demo:String(Number(demo))})}>Agent reliability ↗</Link> :
+        !overview && <span className={"rounded-full sm:mb-3 border border-current px-2 py-0.5 text-xs "+tone[data.status]}>{verdict[data.status]}</span>}
     </div>
     <Dashboard key={data.agent} data={data} demo={demo} workspace={tab} selectTab={next=>change(data.agent,next)}/>
   </div>;

@@ -39,10 +39,12 @@ it("keeps the fictional workspace isolated and updates comparison data when swit
   fireEvent.change(screen.getByLabelText("Demo comparison size"),{target:{value:"200"}});
   expect(screen.getByRole("row",{name:/Holdout/})).toHaveTextContent("Regressed");
   expect(screen.getByText("2 of 36 failed",{exact:false})).toBeVisible();
-  fireEvent.change(screen.getByLabelText("Agent"),{target:{value:"travel-planner"}});
+  fireEvent.click(screen.getByRole("combobox",{name:"Agent"}));
+  fireEvent.click(screen.getByRole("option",{name:/travel-planner/}));
   expect(screen.getByText("travel-v9")).toBeVisible();
   expect(screen.queryByText("support-v42")).toBeNull();
-  fireEvent.change(screen.getByLabelText("Agent"),{target:{value:"invoice-review"}});
+  fireEvent.click(screen.getByRole("combobox",{name:"Agent"}));
+  fireEvent.click(screen.getByRole("option",{name:/invoice-review/}));
   expect(screen.getByText(/5\/5 passed/)).toBeVisible();
   expect(screen.getByRole("link",{name:/Release Guardian/})).toHaveAttribute("href","/gates?guardian=1&demo=1");
   expect(window.location.search).toContain("agent=invoice-review&tab=release&demo=1");
@@ -79,7 +81,8 @@ it("keeps the refund investigation connected and filters activity per agent",asy
   fireEvent.change(screen.getByLabelText("Activity type"),{target:{value:"Scenario"}});
   expect(screen.queryByText("Retry reproduced")).toBeNull();
   expect(screen.getByText("Lost refund receipt")).toBeVisible();
-  fireEvent.change(screen.getByLabelText("Agent"),{target:{value:"invoice-review"}});
+  fireEvent.click(screen.getByRole("combobox",{name:"Agent"}));
+  fireEvent.click(screen.getByRole("option",{name:/invoice-review/}));
   expect(screen.getByText("Invoice disputes")).toBeVisible();
   expect(screen.queryByText("Lost refund receipt")).toBeNull();
   expect(fetch).not.toHaveBeenCalled();

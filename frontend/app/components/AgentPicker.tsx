@@ -145,7 +145,7 @@ export function AgentPicker({
       <span
         aria-hidden
         className={clsx(
-          "pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-fg-faint transition-transform",
+          "pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-fg-muted transition-transform",
           open && "rotate-180",
         )}
       >
