@@ -26,6 +26,7 @@ it("requires new approval after a setting change and one comparison",async()=>{
   vi.stubGlobal("fetch",fetch);
   render(<Counterfactuals demo={false}/>);
   fireEvent.click(await screen.findByText(/Compare a model/));
+  expect(screen.getByRole("link",{name:"Branch in Petri Time Travel"})).toHaveAttribute("href","/assurance?tab=world&recordings=1&demo=0&recording=source");
   const submit=screen.getByText("Compare three pairs");
   const approval=screen.getByLabelText(/I approve/);
   fireEvent.click(approval);
