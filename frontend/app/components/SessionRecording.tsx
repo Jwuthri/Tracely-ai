@@ -10,6 +10,8 @@ import { DesktopReplay } from "./DesktopReplay";
 type Clip = { asset: string; start_ms: number };
 type Event = { id: string; at: number; title: string; text: string; audio?: string; frame?: string };
 const hash = /^[a-f0-9]{64}$/;
+// Tool names a desktop agent calls: our Computer pack and Anthropic ("computer"), OpenAI ("computer_call", "computer_use_preview").
+const desktopTool = /^(execute_tool )?computer(_call|_use\w*)?$/i;
 const media = (id: string) => "/api/replay-media/" + id;
 const clock = (seconds: number) => {
   const s = Math.max(0, Math.floor(seconds));
@@ -532,9 +534,12 @@ export function TraceRecording({ spans, expanded = false }: { spans: SpanOut[]; 
   const [open, setOpen] = useState(expanded);
   const [data, setData] = useState<RolloutDetail>();
   const [failed, setFailed] = useState(false);
-  const rollout = spans
-    .map((s) => s.metadata?.["tracely.metadata.rollout_id"] ?? s.metadata?.rollout_id)
-    .find((id) => id && /^[a-f0-9-]{36}$/i.test(id));
+  const desktop = spans.some((s) => desktopTool.test(s.name));
+  const rollout = desktop
+    ? spans
+        .map((s) => s.metadata?.["tracely.metadata.rollout_id"] ?? s.metadata?.rollout_id)
+        .find((id) => id && /^[a-f0-9-]{36}$/i.test(id))
+    : undefined;
   const events = useMemo(() => spanEvents(spans), [spans]);
   const clips = useMemo(() => {
     const unique = new Map<string, Clip>();
@@ -564,7 +569,7 @@ export function TraceRecording({ spans, expanded = false }: { spans: SpanOut[]; 
       });
     return () => ctrl.abort();
   }, [open, rollout]);
-  if (!spans.length) return null;
+  if (!desktop && !clips.length) return null; // a plain LLM/tool trace has no screen to replay
 
   return (
     <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
