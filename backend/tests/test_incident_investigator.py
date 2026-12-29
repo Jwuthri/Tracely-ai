@@ -114,3 +114,17 @@ async def test_investigation(client, make_workspace, audits, monkeypatch):
         r.scores = {"results": []}
         s.commit()
         assert (await read())["report"]["status"] == "Inconclusive"
+
+
+def test_reconstruction_needs_repeated_independent_error_evidence():
+    signal = dict(booking=True, failed=1, tools=2, tool_set=["hash"])
+    rows = dict(a=signal, b={**signal, "tools": 1}, c={"refund": True, "error": True})
+
+    def reconstruct(*ids):
+        return api.reconstruction({"trace_ids": ids}, rows)
+
+    assert reconstruct("a", "a", "missing")["workflow"] is None
+    assert reconstruct("a", "c")["workflow"] is None
+    assert reconstruct("a", "b") == dict(samples=2, repeated=1, workflow="booking")
+    rows["b"]["failed"] = 0
+    assert reconstruct("a", "b")["workflow"] is None

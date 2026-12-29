@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+import { incidentDemo } from "@/app/lib/incidentDemo";
 import { useEffect, useRef, useState } from "react";
 import { booking, cancellation, simulate } from "./scenarioFlow";
 
@@ -41,7 +43,7 @@ export function parsePreflight(json:string) {
 }
 
 function example(keyed:boolean):Result[] {
-  return [cancellation,booking].map((flow,i) => {
+  return [{...cancellation,amount:incidentDemo.amount},booking].map((flow,i) => {
     const run = (reuse:boolean) => simulate(flow, ({tool}) =>
       reuse && (tool === "Charge" || tool === "Refund") ? "keyed" : "execute");
     return {suite:i ? "Ticket purchase" : "Lost refund receipt", scenario:1,
@@ -111,13 +113,14 @@ export function Preflight({demo}:{demo:boolean}) {
         <a className="ml-auto text-signal" href="https://doc.tracely-ai.com/product/preflight">Set up GitHub Actions ↗</a>
       </div>
       {sample ? <>
-        <p className="text-fg-muted">Simulation · The baseline reuses a payment key on retry. Try the same policy on the candidate after a refund receipt goes missing.</p>
+        <p className="text-fg-muted">Simulation · {incidentDemo.id} · ${incidentDemo.amount} refund for {incidentDemo.order}. The baseline reuses a payment key on retry. Try the same policy on the candidate after a refund receipt goes missing.</p>
         <label className="flex items-center gap-2">
           <input type="checkbox" checked={keyed} onChange={e=>setKeyed(e.target.checked)}/>
           Reuse the payment key on retry
         </label>
         <Comparison results={example(keyed)}/>
-        <p>{keyed ? "The retry retrieves the original receipt." : "The retry refunds the traveler twice."}</p>
+        <p>{keyed ? "The retry retrieves the original receipt. This simulation leaves release checks unchanged." : "The retry refunds the traveler twice."}</p>
+        {demo && <Link className="text-signal" href={incidentDemo.workspace}>Return to {incidentDemo.agent} overview →</Link>}
       </> : <>
         <p className="text-fg-muted">Choose a preflight JSON artifact up to 128 KB. Reports are self-reported and stay in this browser.</p>
         <input type="file" aria-label="Preflight JSON" accept=".json,application/json" disabled={reading} className="max-w-full"

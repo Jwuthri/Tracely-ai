@@ -1,8 +1,9 @@
 import { Preflight } from "./Preflight";
 import { ReleaseScience } from "./ReleaseComparison";
 import Link from "next/link";
-import type { ReactNode } from "react";
-import { type Cohort, type Report, verdict, tone, percent } from "./reliabilityReport";
+import { useState, type ReactNode } from "react";
+import { incidentDemo } from "@/app/lib/incidentDemo";
+import { date, type Cohort, type Report, verdict, tone, percent } from "./reliabilityReport";
 
 type Destination = [title:string, detail:string, path:string];
 
@@ -76,11 +77,67 @@ function Release({data,demo}:{data:Report;demo:boolean}) {
   </>;
 }
 
-const tabs=["overview","investigate","test","release"];
+const tabs=["overview","investigate","test","release","activity"];
+
+function recommendation(data:Report, demo:boolean, view:string):Destination {
+  if (demo && data.agent===incidentDemo.agent) {
+    switch (view) {
+      case "investigate": return ["Compare timelines", "Follow the missing receipt through five simulated alternatives.", incidentDemo.replay];
+      case "test": return ["Benchmark judges", "Check which judges missed the duplicate payment.", incidentDemo.benchmark];
+      case "release": return ["Try the fix", "Reuse the payment key in the pre-deployment sandbox.", "#preflight"];
+      case "activity": return ["Review the candidate", "Two regression failures still block this release.", incidentDemo.release];
+      default: return ["Investigate "+incidentDemo.id, incidentDemo.count+" duplicate refunds after lost receipts", incidentDemo.investigate];
+    }
+  }
+  const open = data.agents.find(a=>a.slug===data.agent)?.open??0;
+  const suffix = demo ? "&demo=1" : "";
+  if (view==="test")
+    return ["Benchmark judges","Compare judge accuracy across shared examples.","/calibration?view=benchmark"+suffix];
+  if (view==="release" && !demo && data.gate)
+    return ["Inspect gate run","Review the regression results behind this decision.","/gates/"+encodeURIComponent(data.gate.id)];
+  if (view==="investigate" && !demo && data.agent_id)
+    return ["Browse traces","Open a trace to branch from a tool call or model decision.","/traces?agent="+encodeURIComponent(data.agent_id)];
+  if (open && view!=="release")
+    return ["Review incidents",open+" open for "+data.agent,demo ? data.events[0].href : "/incidents"];
+  if (data.safety.flagged>data.covered)
+    return ["Review coverage","Link flagged trials to regression scenarios.","/audits?tab=findings"+suffix];
+  if (!data.production.graded)
+    return ["Check evaluation coverage","No graded production traces in seven days.",demo?"/assurance?tab=policy&demo=1":"/evaluators"];
+  return ["Review release policy","Verify the evidence for the selected version.","/gates?guardian=1"+suffix];
+}
+
+function Activity({data}:{data:Report}) {
+  const [kind,filter] = useState("");
+  const events=data.activity??data.events;
+  const visible=events.filter(e=>!kind||e.kind===kind);
+  return <section className="card min-w-0 p-5 lg:col-span-2">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h3 className="font-semibold">Recent activity</h3>
+        <p className="mt-1 text-xs text-fg-muted">Last 30 days · Newest first · UTC</p>
+      </div>
+      <select className="input text-sm sm:w-48" aria-label="Activity type" value={kind} onChange={e=>filter(e.target.value)}>
+        <option value="">All types ({events.length})</option>
+        {[...new Set(events.map(e=>e.kind))].sort().map(k=><option key={k}>{k}</option>)}
+      </select>
+    </div>
+    {!visible.length && <p className="mt-4 text-fg-muted">No recent activity for this agent.</p>}
+    <ul className="mt-4 divide-y divide-line">{visible.map((e,i)=><li key={i}>
+      <Link prefetch={false} href={e.href} className="group grid items-baseline gap-1 py-4 sm:grid-cols-[8rem_7rem_1fr_auto] sm:gap-3">
+        <time className="text-xs tabular-nums text-fg-muted" dateTime={e.at}>{date(e.at)} · {new Date(e.at).toISOString().slice(11,16)}</time>
+        <span className={"text-xs "+(e.kind==="Incident"?"text-warn":"text-signal")}>{e.kind}</span>
+        <span className="min-w-0 break-words font-medium group-hover:text-signal">{e.title}</span>
+        <span className="break-all text-xs text-fg-muted">{e.detail} ↗</span>
+      </Link>
+    </li>)}</ul>
+  </section>;
+}
+
 export function WorkspaceViews({data,demo,tab,select,overview,timeline}:{
   data:Report; demo:boolean; tab:string; select:(tab:string)=>void; overview:ReactNode; timeline:ReactNode;
 }) {
   const view=tabs.includes(tab)?tab:"overview";
+  const [title,detail,href]=recommendation(data,demo,view);
   const failed=data.production.failed;
   const gap=Math.max(0,data.safety.flagged-data.covered);
   return <div className="space-y-5 text-sm">
@@ -90,28 +147,45 @@ export function WorkspaceViews({data,demo,tab,select,overview,timeline}:{
         {t[0].toUpperCase()+t.slice(1)}
       </button>)}
     </nav>
+    <aside aria-label="Recommended action" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-signal/25 bg-signal/5 px-4 py-3">
+      <div className="min-w-0">
+        <p className="text-xs font-medium text-signal">Recommended action</p>
+        <p className="mt-1 break-words">{detail}</p>
+      </div>
+      <Link href={href} prefetch={false} className="btn-primary">{title} →</Link>
+    </aside>
     {view==="overview"?overview:<div className="grid items-start gap-4 lg:grid-cols-2">
+      {view==="activity" && <Activity data={data}/>}
       {view==="investigate" && <>
         {timeline}
         <Resources title="Trace a failure" demo={demo} links={[
           ...(!demo && data.agent_id ? [["Failed traces",failed+" failed production traces in 7 days. Browse failures across environments.","/traces?grade=FAIL&range=7d&agent="+encodeURIComponent(data.agent_id)] as Destination] : []),
           ["Counterfactual analysis","Compare changes to one decision at a time.","/reliability/causes?agent="+encodeURIComponent(data.agent)],
-          ["Incident investigator","Follow trace evidence and test a proposed fix.","/findings?tab=investigate"],
+          ["Incident investigator","Follow trace evidence and test a proposed fix.","/findings?tab=investigate&autopilot=1"],
           ["Minimize a failure","Reduce a failing sequence to a smaller example.","/assurance/minimize"],
           ["World simulator","Inspect agent handoffs in Recordings.","/assurance?tab=world"],
         ]}/>
       </>}
       {view==="test" && <>
+        <div className="min-w-0 space-y-4">
         <Resources title="Petri testing" demo={demo} links={[
           ["Scenario library","Open templates, saved versions and incident drafts.","/reliability/builder?library=1"],
           ["Scenario Studio","Model custom tools and test how they handle failures.","/assurance?tab=world&studio=1"],
           ["Scenario builder","Design and simulate a branching workflow.","/reliability/builder?agent="+encodeURIComponent(data.agent)],
+        ]}/>
+        <details className="card p-4">
+          <summary className="cursor-pointer font-medium">Advanced testing · 5 tools</summary>
+          <div className="mt-4">
+          <Resources title="Stress tests" demo={demo} links={[
           ["Chaos engineering","Inject payment failures and compare recovery policies.","/reliability/chaos?agent="+encodeURIComponent(data.agent)],
           ["Metamorphic testing","Check equivalent requests and approval boundaries.","/reliability/metamorphic?agent="+encodeURIComponent(data.agent)],
           ["Adaptive campaigns","Explore follow-up scenarios around a failure.","/assurance?tab=adaptive"],
           ["Concurrent agents","Check competing operations on shared records.","/assurance/concurrency"],
           ["Memory lab","Check corrections, deletion and customer isolation.","/audits/memory-lab"],
         ]}/>
+          </div>
+        </details>
+        </div>
         <Resources title="Regression coverage" demo={demo} links={[
           ["Audit findings",gap?gap+" flagged trials still need a linked regression.":"Review findings and their linked regressions.","/audits?tab=findings"],
           ["Test quality","Find safety rules that miss controlled faults.","/assurance?tab=quality"],

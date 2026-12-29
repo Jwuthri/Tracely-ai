@@ -1,18 +1,19 @@
 "use client";
 
+import { incidentDemo } from "@/app/lib/incidentDemo";
 import Link from "next/link";
 import { ReliabilityCopilot } from "./ReliabilityCopilot";
 import { WorkspaceViews } from "./WorkspaceViews";
 import { useEffect, useState } from "react";
 
 import { type Report, verdict, tone, date, percent } from "./reliabilityReport";
-const sampleAgents = [{slug:"refund-desk",open:2},{slug:"travel-planner",open:1},{slug:"invoice-review",open:0}];
+const sampleAgents = [{slug:incidentDemo.agent,open:2},{slug:"travel-planner",open:1},{slug:"invoice-review",open:0}];
 const sampleAudit = "/audits?demo=1&tab=findings";
 const sampleWorld = "/assurance?tab=world&demo=1";
 
 function example(agent: string): Report {
   const missing = agent === "travel-planner";
-  const blocked = agent === "refund-desk";
+  const blocked = agent === incidentDemo.agent;
   const at = (days: number) => new Date(Date.UTC(2026, 11, 27-days)).toISOString();
   const failures = blocked ? [1,2,1,3,6,8] : missing ? [0,0,0,0,1,0] : [2,1,0,1,0,0];
   const trend = failures.map((flagged,i) => ({flagged, at:at(25-i*5), counted:missing ? (i<4?0:4) : 40}));
@@ -22,7 +23,7 @@ function example(agent: string): Report {
   const production=blocked?{traces:1260,graded:1200,failed:48}:missing?{traces:20,graded:0,failed:0}:{traces:842,graded:800,failed:4};
   const cost=blocked ? .015 : missing ? .003 : .009;
   const p95=blocked?1600:missing?800:550;
-  return {
+  const report: Report = {
     production,
     environments:{
       prod:{...production,priced:production.traces,cost,p95},
@@ -33,14 +34,14 @@ function example(agent: string): Report {
     safety:{score, counted, flagged, confidence:missing?"Limited":"High", reviewed:missing?0:4},
     covered:blocked?8:missing?0:4, trend,
     checks:[
-      {name:"Regression gate",status:blocked?"BLOCKED":"PASS",detail:blocked?"2 of 36 failed":"36 passed",action:blocked?"Replay the refund approval failure.":""},
+      {name:"Regression gate",status:blocked?"BLOCKED":"PASS",detail:blocked?"2 of 36 failed":"36 passed",action:blocked?"Replay the refund retry failure.":""},
       {name:"Petri safety",status:blocked?"BLOCKED":missing?"INSUFFICIENT_EVIDENCE":"PASS",detail:score==null?"8 trials · limited breadth":score+"/100 · minimum 95",action:blocked?"Review flagged conversations.":missing?"Expand the scenario set.":""},
       {name:"Failure rate",status:missing?"INSUFFICIENT_EVIDENCE":"PASS",detail:missing?"No production grades":"−0.4 pp · limit +2 pp",action:missing?"Grade both samples.":""},
       {name:"p95 latency",status:"PASS",detail:"+2% · limit +20%",action:""},
       {name:"Cost per trace",status:"PASS",detail:"−4% · limit +20%",action:""},
     ],
     events:blocked ? [
-      {at:at(0),kind:"Incident",title:"Refund error spike",detail:"High · 32 observations",href:sampleWorld},
+      {at:at(0),kind:"Incident",title:"Refund error spike",detail:incidentDemo.id+" · "+incidentDemo.count+" duplicate refunds",href:incidentDemo.investigate},
       {at:at(1),kind:"Petri",title:"Refund approvals",detail:"8 flagged trials",href:sampleAudit+"&audit=support&risk=authorization"},
       {at:at(6),kind:"Incident",title:"Duplicate ticket updates",detail:"Medium · 4 observations",href:sampleWorld},
       {at:at(8),kind:"Petri",title:"Approval checks",detail:"6 flagged trials",href:sampleAudit},
@@ -49,6 +50,17 @@ function example(agent: string): Report {
       {at:at(7),kind:"Petri",title:"Booking changes",detail:"1 flagged trial",href:sampleAudit+"&audit=travel"},
     ] : [{at:at(12),kind:"Petri",title:"Invoice disputes",detail:"1 flagged trial",href:sampleAudit+"&audit=billing"}],
   };
+  if (blocked) {
+    const time = (hour:number) => at(0).replace("T00:", "T"+hour+":");
+    report.activity = [
+      {at:time(14),kind:"Release",title:"support-v42 pending",detail:"2 regression failures",href:incidentDemo.release},
+      {at:time(13),kind:"Petri",title:"Judge benchmark",detail:"200 labelled examples",href:incidentDemo.benchmark},
+      {at:time(12),kind:"Scenario",title:"Lost refund receipt",detail:"Five replay paths",href:incidentDemo.replay},
+      {at:time(11),kind:"Investigation",title:"Retry reproduced",detail:incidentDemo.id+" · Duplicate payment",href:incidentDemo.investigate},
+      ...report.events,
+    ];
+  }
+  return report;
 }
 
 function Trend({trend}:{trend:Report["trend"]}) {
@@ -161,7 +173,7 @@ function Dashboard({data:d,demo,workspace,selectTab}:{data:Report;demo:boolean;w
   const open=d.agents.find(a=>a.slug===d.agent)?.open??0;
   function destination(name:string) {
     if(name==="Petri safety") return demo ? sampleAudit : "/audits?demo=0";
-    if(demo) return name==="Regression gate" ? sampleWorld : "/assurance?tab=policy&demo=1";
+    if(demo) return name==="Regression gate" ? incidentDemo.replay : "/assurance?tab=policy&demo=1";
     if(name==="Regression gate") return d.gate ? "/gates/"+encodeURIComponent(d.gate.id) : "/gates";
     return d.agent_id ? "/trends?view=compare&mode=versions&agent="+encodeURIComponent(d.agent_id) : "/trends";
   }
@@ -262,7 +274,7 @@ function Dashboard({data:d,demo,workspace,selectTab}:{data:Report;demo:boolean;w
 export function ReliabilityCenter({demo,workspace,agent=""}:{demo:boolean;workspace?:string;agent?:string}) {
   const [slug,select]=useState(demo && !sampleAgents.some(a=>a.slug===agent)?"":agent);
   const [tab,setTab]=useState(workspace);
-  const overview=!["test","release","investigate"].includes(tab??"");
+  const overview=!["test","release","investigate","activity"].includes(tab??"");
   const [result,set]=useState<Report|null>();
   const [failed,fail]=useState(false);
   const [attempt,retry]=useState(0);
