@@ -1,4 +1,4 @@
-.PHONY: help infra-up infra-down infra-prune install migrate migrate-ch migrate-pg migrate-chat seed demo backend workers frontend docs test send-trace demo-failures gate replay sdk-example auto-openai auto-agent run-all-examples seed-demo seed-regression fmt
+.PHONY: help infra-up infra-down infra-prune install migrate migrate-ch migrate-pg migrate-chat seed demo backend workers frontend docs test send-trace demo-failures gate replay sdk-example auto-openai auto-agent run-all-examples seed-demo seed-media seed-regression fmt
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -80,6 +80,9 @@ run-all-examples: ## run every sdk/examples/*.py (skips ones missing a key/dep);
 
 seed-demo:   ## seed rich demo conversations (every trace shape: RAG, multi-agent, multimodal, …)
 	TRACELY_API=$(TRACELY_API) uv run python sdk/examples/seed_conversations.py
+
+seed-media:  ## seed one image, computer-use, video and voice agent run (real media, no model calls)
+	TRACELY_API=$(TRACELY_API) uv run python scripts/seed_media.py
 
 seed-regression: ## promote a failing trace, then run red→green CI gates (fills Cases + Gates)
 	TRACELY_API=$(TRACELY_API) uv run python sdk/examples/seed_regression.py

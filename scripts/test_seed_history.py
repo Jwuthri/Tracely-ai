@@ -117,13 +117,13 @@ def test_threads_and_nested_steps_are_consistent(rows):
         ((200, [{"id": "existing"}]), True, True),
     ],
 )
-def test_seed_once_for_both_sources(monkeypatch, reply, force, expected):
+def test_seed_once_for_all_sources(monkeypatch, reply, force, expected):
     launched = []
     monkeypatch.setattr(seed_demo, "FORCE", force)
     monkeypatch.setattr(seed_demo, "_req", lambda *args: reply)
     monkeypatch.setattr(seed_demo, "_run_script", lambda path: launched.append(path.name) or 0)
     seed_demo._seed_conversations()
-    assert launched == (["seed_history.py", "seed_conversations.py"] if expected else [])
+    assert launched == (["seed_history.py", "seed_media.py", "seed_conversations.py"] if expected else [])
 
 
 def test_children_keep_workspace_destination_and_sample_marker(monkeypatch):

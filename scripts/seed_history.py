@@ -335,6 +335,32 @@ def conversation(
     return spans
 
 
+def export(spans: list[Span]) -> ExportTraceServiceRequest:
+    return ExportTraceServiceRequest(
+        resource_spans=[
+            ResourceSpans(
+                resource=Resource(attributes=[kv("service.name", "workspace-samples")]),
+                scope_spans=[
+                    ScopeSpans(scope=InstrumentationScope(name="tracely.samples"), spans=spans)
+                ],
+            )
+        ]
+    )
+
+
+def post(path: str, data: bytes, content_type: str) -> None:
+    request = urllib.request.Request(
+        os.environ["TRACELY_API"].rstrip("/") + path,
+        data=data,
+        headers={
+            "Content-Type": content_type,
+            "Authorization": f"Bearer {os.environ['TRACELY_KEY']}",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=15):
+        pass
+
+
 def batches(now: int) -> Iterator[ExportTraceServiceRequest]:
     """Vary traffic and mix agent families even on page one. Never split a thread between posts."""
     rng = random.Random(42)
@@ -350,29 +376,12 @@ def batches(now: int) -> Iterator[ExportTraceServiceRequest]:
             age = 1 / 6 + 165 * (i / len(threads)) ** 1.5
             start = now - int(age * HOUR)
             spans.extend(conversation(flow, turns, start, rng, rng.choice(MODELS), i % 4))
-        yield ExportTraceServiceRequest(
-            resource_spans=[
-                ResourceSpans(
-                    resource=Resource(attributes=[kv("service.name", "workspace-samples")]),
-                    scope_spans=[
-                        ScopeSpans(scope=InstrumentationScope(name="tracely.samples"), spans=spans)
-                    ],
-                )
-            ]
-        )
+        yield export(spans)
 
 
 def main() -> None:
-    endpoint = os.environ["TRACELY_API"].rstrip("/") + "/v1/traces"
-    key = os.environ["TRACELY_KEY"]
     for batch in batches(time.time_ns()):
-        request = urllib.request.Request(
-            endpoint,
-            data=batch.SerializeToString(),
-            headers={"Content-Type": "application/x-protobuf", "Authorization": f"Bearer {key}"},
-        )
-        with urllib.request.urlopen(request, timeout=15):
-            pass
+        post("/v1/traces", batch.SerializeToString(), "application/x-protobuf")
     print(
         f"Seeded {sum(len(flow.conversations) for flow in WORKFLOWS)} conversations across {len(WORKFLOWS)} agents."
     )

@@ -45,7 +45,7 @@ uv run python scripts/demo_fleet.py
 
 New workspaces run this script in the background when `SEED_NEW_WORKSPACES` is enabled. The same script powers **Settings → Data → Seed demo data**.
 
-1. **Traces and Trends** — `seed_history.py` sends 72 synthetic conversations across 18 primary agents, spread over the last seven days. The 127 traces include specialist handoffs, retrieval, chart images, file references, voice transcripts, structured responses, tool errors and retries. The 14 existing SDK conversations then show longer workflows and failure cases.
+1. **Traces and Trends** — `seed_history.py` sends 72 synthetic conversations across 18 primary agents, spread over the last seven days. The 127 traces include specialist handoffs, retrieval, chart images, file references, voice transcripts, structured responses, tool errors and retries. `seed_media.py` adds one agent run each for image, computer use, video and voice. The 14 existing SDK conversations then show longer workflows and failure cases.
 2. **Failure clusters** — request a rebuild when the workspace has the required configuration.
 3. **Cases and gates** — promote failed traces and run the regression walkthrough.
 4. **Scenarios** — import a conversation and add an adversarial probe.
@@ -56,9 +56,24 @@ docker compose --profile demo up -d --build --wait     # Docker: the `demo` comp
 docker compose exec backend python scripts/seed_demo.py   # seed an already-running stack
 ```
 
-Both trace sources skip workspaces that already have traces. Running with `--force` adds another sample set with fresh IDs and repeats the other phases. Sample traces count toward the trace quota. They carry `tracely.sample=true` so they stay separate from customer activation milestones.
+All trace sources skip workspaces that already have traces. Running with `--force` adds another sample set with fresh IDs and repeats the other phases. Sample traces count toward the trace quota. They carry `tracely.sample=true` so they stay separate from customer activation milestones.
 
 To add examples, edit `sample_dialogues.py`. Run `uv run pytest -q scripts/test_seed_history.py` to verify timing, grouping, sample tags and the decoded OTLP spans offline.
+
+## `seed_media.py` — image, computer use, video and voice
+
+Four agent runs carrying real media, with no model calls. The files are synthetic and live in `sample_media/`.
+
+| Agent | What to look at |
+|---|---|
+| `expense-auditor` | A receipt photo comes in, an annotated copy goes back out |
+| `booking-operator` | Eight `computer` actions with a screenshot each, and an MP4 in **Session replay** |
+| `dock-monitor` | A camera clip in **Session replay**, with the agent's frame checks at the matching second |
+| `delivery-line` | A two-turn phone call with playable caller and agent audio |
+
+```bash
+make seed-media        # adds a fresh set on every run
+```
 
 ## `tracely_gate.py` — deprecated shim
 
