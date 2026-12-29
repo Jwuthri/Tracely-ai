@@ -45,9 +45,9 @@ def _estimate(row, source, price, cache_rate):
     if not usage or any(type(n) is not int or n < 0 for n in usage.values()):
         return {}
     # A partial catalog match must not silently give the other direction away.
-    if (usage.get("input") or usage.get("total")) and not price[0]:
+    if (usage.get("input") or usage.get("total")) and price[0] is None:
         return {}
-    if usage.get("output") and not price[1]:
+    if usage.get("output") and price[1] is None:
         return {}
     try:
         cache = {"read": int(row["cached"] or 0), "write": int(row["written"] or 0)}
