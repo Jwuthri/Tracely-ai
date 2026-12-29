@@ -98,7 +98,7 @@ export const chapters: Chapter[] = [
       { id: "gates", title: "CI gates", href: "/gates", docs: "/product/gates",
         what: "Runs your cases and scenarios against a pull request and gives one verdict. Only PASS lets the merge through.",
         tryIt: "Choose Run gate and pick an agent, or open Release readiness for the wider checks." },
-      { id: "confidence", title: "Release confidence", href: "/gates?demo=1&confidence=1", docs: "/product/gates",
+      { id: "release-confidence", title: "Release confidence", href: "/gates?demo=1&confidence=1", docs: "/product/gates",
         what: "Check the candidate build against the current regression suite, Petri measurements and production benchmarks.",
         tryIt: "Verify the demo refund fix, then review the release in this tab." },
       { id: "guardian", title: "Release Guardian", href: "/gates?demo=1", docs: "/product/guardian",
