@@ -4,6 +4,7 @@ import { incidentDemo as demo, demoSnapshot, recordDemoStep } from "@/app/lib/in
 import { PetriPlayground } from "./PetriPlayground";
 import { PetriAutopilot } from "./PetriAutopilot";
 import { CandidateVerification } from "./CandidateVerification";
+import { ReleaseDemo } from "./ReleaseConfidence";
 import { IncidentJourney } from "./IncidentJourney";
 
 it("carries the fictional incident across routes and invalidates a withdrawn fix",()=>{
@@ -21,8 +22,14 @@ it("carries the fictional incident across routes and invalidates a withdrawn fix
     fireEvent.click(screen.getByLabelText(/Reuse the original/));
     expect(screen.getByRole("status")).toHaveTextContent("PASS");
     expect(screen.getByRole("link",{name:/Review release/})).toHaveAttribute("href",demo.confidence);
+    view.rerender(<ReleaseDemo/>);
+    expect(screen.getByRole("status")).toHaveTextContent("Ready");
+    fireEvent.click(screen.getByLabelText(/Simulate missing audit/));
+    expect(screen.getByRole("status")).toHaveTextContent("Insufficient evidence");
+    expect(screen.queryByText("Complete demo review")).toBeNull();
+    fireEvent.click(screen.getByLabelText(/Simulate missing audit/));
+    fireEvent.click(screen.getByText("Complete demo review"));
     view.unmount();
-    recordDemoStep("reviewed");
     expect(demoSnapshot()).toBe("reproduced,explored,verified,reviewed");
     render(<CandidateVerification demo/>);
     fireEvent.click(screen.getByLabelText(/Reuse the original/));

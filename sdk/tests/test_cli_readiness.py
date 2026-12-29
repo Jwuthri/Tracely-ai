@@ -46,14 +46,20 @@ def test_confidence_rejects_legacy_report(monkeypatch):
         "Regression gate", "Petri safety", "Failure rate", "p95 latency", "Cost per trace"
     )]
 
+    evidence = {}
+
     def load(url, key):
         assert "confidence=true" in url
-        return dict(agent="orders", ref=sha, status="READY", checks=checks)
+        return dict(agent="orders", ref=sha, status="READY", checks=checks, **evidence)
 
     monkeypatch.setattr(cli, "_get_json", load)
     cmd = ["readiness", "orders", "--confidence"]
     assert cli.main(cmd) == 2
     checks.extend(dict(name=n, status="PASS") for n in ("Build replay", "Candidate audit"))
+    assert cli.main(cmd) == 2
+    evidence.update(audit_run_ids=["run"], gate=dict(
+        ref=sha, fresh=True, status="PASS", total=1, passed=1, skipped=0, incomplete=0, failed=0
+    ))
     assert cli.main(cmd) == 0
     checks[-1]["status"] = "INSUFFICIENT_EVIDENCE"
     assert cli.main(cmd) == 2
