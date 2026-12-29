@@ -56,6 +56,9 @@ def test_all_followups_include_prior_exchanges(capture, name):
     roots = {(r["conversation_id"], r["turn_index"]): r for r in rows if r["is_app_root"]}
     assert len(roots) == sum(r["is_app_root"] for r in rows)
     assert max(index for _, index in roots) >= 2
+    by_trace = {root["trace_id"]: key for key, root in roots.items()}
+    for row in rows:
+        assert (row["conversation_id"], row["turn_index"]) == by_trace[row["trace_id"]]
     for r in rows:
         if r["type"] != "GENERATION":
             continue
