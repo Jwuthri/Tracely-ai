@@ -7,6 +7,7 @@ import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   IconArrowLeft, IconActivity, IconGate, IconTrend, IconShield,
+  IconBook,
   IconChat,
   IconClip,
   IconMic,
@@ -23,6 +24,8 @@ import {
   isCallActive,
   subscribeVoiceCall,
 } from "@/app/lib/voiceCall";
+import { CopyId } from "./CopyId";
+import { currentDestination } from "./workspaceNavigation";
 import { Markdown } from "./Markdown";
 import { TimeAgo } from "./TimeAgo";
 import { streamAssistantTurn } from "@/app/lib/assistant";
@@ -147,6 +150,39 @@ function Attachments({ list }: { list: Attachment[] }) {
   );
 }
 
+const actionLabels: Record<string, string> = {
+  "/evaluators?new=1": "Add evaluation column",
+  "/settings/alerts/new": "Create an alert",
+  "/settings/api-keys#openrouter-key": "Set up OpenRouter",
+  "/settings/api-keys#assistant-model": "Choose the assistant model",
+};
+
+// Resolve workspace links against the active deployment, including in saved chats.
+function navigationAction(line: string) {
+  const link = /^\[([^\]]+)\]\(([^)]+)\)[.!]?$/.exec(line);
+  let path = link?.[2] ?? line.replace(/^`([^`]+)`$/, "$1");
+  if (typeof window === "undefined") return null;
+  if (path.startsWith(window.location.origin + "/")) path = path.slice(window.location.origin.length);
+  if (!/^\/[a-z][^\s\\]*$/.test(path)) return null;
+  const url = new URL(path, window.location.origin);
+  const page = currentDestination(url.pathname);
+  if (!page) return null;
+  const label = link?.[1] ?? actionLabels[path] ?? `Open ${page.label}`;
+  return (
+    <span className="my-1 inline-flex max-w-full flex-col items-start gap-1.5 align-middle">
+      <a href={url.href} target="_blank" rel="noreferrer" className="btn-primary max-w-full focus-visible:outline-2 focus-visible:outline-signal">
+        <page.Icon className="h-4 w-4 shrink-0" />
+        {label}
+        <span aria-hidden="true">↗</span>
+      </a>
+      <span className="flex max-w-full items-center gap-2">
+        <span className="min-w-0 select-all font-mono text-[11.5px] text-fg-muted">{url.href}</span>
+        <CopyId value={url.href} label="URL" text="Copy" className="shrink-0" />
+      </span>
+    </span>
+  );
+}
+
 function Bubble({ message }: { message: ChatMessage }) {
   const mine = message.role === "user";
   // One branch, not stacked utilities: `text-fail` and `text-fg-muted` are both single-class
@@ -168,7 +204,7 @@ function Bubble({ message }: { message: ChatMessage }) {
       {mine || message.error ? (
         <span className="whitespace-pre-wrap">{message.content}</span>
       ) : (
-        <Markdown content={message.content} className="assistant-md" />
+        <Markdown content={message.content} className="assistant-md" renderAction={navigationAction} />
       )}
       {!!message.attachments?.length && <Attachments list={message.attachments} />}
     </div>
@@ -682,13 +718,10 @@ export function Assistant() {
                 )}
                 {noKey && (
                   <div className="animate-fadeup rounded-xl border border-warn/30 bg-warn/10 px-3 py-2 text-[12px] leading-relaxed text-warn">
-                    The assistant has no model configured — add an OpenRouter key in{" "}
-                    <a href="/settings/api-keys" className="underline underline-offset-2">
-                      Settings → API keys
-                    </a>{" "}
-                    (or set
-                    <code className="mx-1 font-mono text-[11px]">OPENROUTER_API_KEY</code>
-                    on the backend) and ask again.
+                    <p>Add an OpenRouter key in Settings → API keys, select Save key, then ask again.</p>
+                    {navigationAction("/settings/api-keys#openrouter-key")}
+                    <p>Server admins can also set <code>OPENROUTER_API_KEY</code> on the backend.</p>
+                    <p>For step-by-step help without a model, open <a href="/guide" className="underline">Guided workflows</a>.</p>
                   </div>
                 )}
               </div>}
@@ -786,6 +819,9 @@ export function Assistant() {
               </div>
               {home && empty && (
                 <div className="mb-auto mt-4 flex flex-wrap justify-center gap-2 pb-8">
+                  <a href="/guide" className="inline-flex min-h-11 items-center gap-2 rounded-full border border-line px-3 text-[13px] text-fg-muted transition-colors hover:border-signal/40 hover:text-fg">
+                    <IconBook aria-hidden className="h-4 w-4 text-signal" />Guided workflows
+                  </a>
                   {starters.map(([Icon, label, prompt]) => (
                     <button key={label} type="button" onClick={() => { setDraft(prompt); box.current?.focus(); }}
                       className="inline-flex min-h-11 items-center gap-2 rounded-full border border-line px-3 text-[13px] text-fg-muted transition-colors hover:border-signal/40 hover:text-fg">

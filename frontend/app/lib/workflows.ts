@@ -58,6 +58,16 @@ export function workflows(demo: boolean): Guide[] {
         benchmark, release,
       ],
     },
+    ...(!demo ? [{
+      id: "evaluator", title: "Add an evaluation column",
+      description: "Choose a check and find its scores in Traces.",
+      steps: [
+        { title: "Define the check", href: "/evaluators",
+          hint: "Select + New evaluator. Pick a template from Browse Library or choose Manual. Check the name and level, then select Create Column when ready." },
+        { title: "Find the scores", href: "/traces",
+          hint: "Look for your column at the level you selected. New evaluations run on incoming traces, so older rows may be blank." },
+      ],
+    }] : []),
     {
       id: "test", title: "Test agent safety",
       description: "Explore risks and check how reliably the judges detect them.",

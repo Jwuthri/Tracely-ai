@@ -158,6 +158,11 @@ def test_the_prompt_names_the_surfaces_the_assistant_can_send_people_to():
         "draft_alert",         # how it draws a multi-step flow onto that page's canvas
         "create_alert",        # what it can do itself, without sending them anywhere
         "Run test",            # how they check an alert reaches them
+        "[Add evaluation column](/evaluators?new=1)",
+        "/settings/alerts/new",
+        "/settings/api-keys#openrouter-key",
+        "/settings/api-keys#assistant-model",
+        "Advanced → Petri → Evaluators",
         "/issues/",
         "/scenarios",
     ):
