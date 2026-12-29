@@ -5,10 +5,11 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 import type { Me } from "@/app/lib/auth/types";
+import { useAdvancedMode } from "@/app/lib/advancedMode";
 import { DOCS_URL } from "@/app/lib/site";
 import { AccountMenu } from "./AccountMenu";
-import { IconChevron, IconStack, IconX } from "./icons";
-import { currentDestination, guide, primary, secondary, type Destination } from "./workspaceNavigation";
+import { IconChevron, IconX } from "./icons";
+import { currentDestination, primary, secondary, type Destination } from "./workspaceNavigation";
 
 type Props = { me: Me | null };
 
@@ -20,6 +21,7 @@ function Navigation({ me, close }: Props & { close?: () => void }) {
   const path = usePathname();
   const destination = currentDestination(path);
   const accordion = useId();
+  const [advanced, setAdvanced] = useAdvancedMode();
 
   function item(link: Destination, nested = false) {
     const { href, label, Icon } = link;
@@ -47,26 +49,36 @@ function Navigation({ me, close }: Props & { close?: () => void }) {
       </div>
       <nav aria-label="Workspace" className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-3 pb-3 pt-4">
         <div className="space-y-0.5">{primary.map(link => item(link))}</div>
-        <div key={path} className="space-y-0.5">
-          {secondary.map(({ label, Icon, items }) => {
+        <div key={path} className="flex flex-1 flex-col gap-0.5">
+          {secondary.map(({ label, Icon, items, footer }) => {
             const current = destination && items.includes(destination);
             return (
-              <details name={accordion} key={label} open={current} className="group">
+              <details name={accordion} key={label} open={current} className={clsx("group", footer && label==="Settings" && "mt-auto border-t border-line pt-2")}>
                 <summary className={clsx(row, idle, "text-sm cursor-pointer list-none [&::-webkit-details-marker]:hidden",
                   current && "font-medium text-fg group-[:not([open])]:bg-signal/10")}>
                   <Icon aria-hidden className={clsx("h-4 w-4", current && "text-signal")} />
                   {label}
                   <IconChevron aria-hidden className="ml-auto h-3.5 w-3.5 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
                 </summary>
-                <div className="my-1 ml-5 border-l border-line pl-1">{items.map(link => item(link, true))}</div>
+                <div className="my-1 ml-5 border-l border-line pl-1">
+                  {items.filter(link => advanced || !link.advanced || destination === link).map(link => item(link, true))}
+                  {label === "Help" && (
+                    <a href={`${DOCS_URL}/product`} target="_blank" rel="noreferrer" className={clsx(row, idle, "text-[13px]")}>
+                      Documentation <span aria-hidden>↗</span>
+                    </a>
+                  )}
+                </div>
               </details>
             );
           })}
         </div>
-        <div className="mt-auto border-t border-line pt-2">{item(guide)}</div>
-        <a href={`${DOCS_URL}/product`} target="_blank" rel="noreferrer" className={clsx(row, idle, "text-sm")}>
-          <IconStack aria-hidden className="h-4 w-4" /> Documentation <span className="ml-auto" aria-hidden>↗</span>
-        </a>
+        <div role="group" aria-label="Interface mode" className="mt-2 flex rounded-lg border border-line bg-ink p-1">
+          {["Simple", "Advanced"].map((mode,i) => <button type="button" key={mode}
+            onClick={() => setAdvanced(i===1)} aria-pressed={advanced===(i===1)}
+            className="min-h-10 flex-1 rounded-md text-xs font-medium text-fg-muted hover:text-fg aria-pressed:bg-ink-700 aria-pressed:text-fg md:min-h-8">
+            {mode}
+          </button>)}
+        </div>
       </nav>
       <div className="shrink-0 border-t border-line p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         <AccountMenu me={me} />
