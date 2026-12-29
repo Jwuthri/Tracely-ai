@@ -1,3 +1,4 @@
+import { useAdvancedMode } from "@/app/lib/advancedMode";
 import { Preflight } from "./Preflight";
 import { ReleaseScience } from "./ReleaseComparison";
 import Link from "next/link";
@@ -136,14 +137,14 @@ function Activity({data}:{data:Report}) {
 export function WorkspaceViews({data,demo,tab,select,overview,timeline}:{
   data:Report; demo:boolean; tab:string; select:(tab:string)=>void; overview:ReactNode; timeline:ReactNode;
 }) {
+  const [advanced]=useAdvancedMode();
   const view=tabs.includes(tab)?tab:"overview";
   const [title,detail,href]=recommendation(data,demo,view);
   const failed=data.production.failed;
   const gap=Math.max(0,data.safety.flagged-data.covered);
   return <div className="space-y-5 text-sm">
-    <nav aria-label="Agent views" className="flex gap-4 overflow-auto border-b border-line sm:gap-8">
-      {tabs.map(t=><button key={t} type="button" onClick={()=>select(t)} aria-pressed={view===t}
-        className={"border-b-2 pb-3 font-medium "+(view===t?"border-signal text-signal":"border-transparent text-fg-muted hover:text-fg")}>
+    <nav aria-label="Agent views" className="workspace-tabs">
+      {tabs.map(t=><button key={t} type="button" onClick={()=>select(t)} aria-pressed={view===t}>
         {t[0].toUpperCase()+t.slice(1)}
       </button>)}
     </nav>
@@ -173,7 +174,7 @@ export function WorkspaceViews({data,demo,tab,select,overview,timeline}:{
           ["Scenario Studio","Model custom tools and test how they handle failures.","/assurance?tab=world&studio=1"],
           ["Scenario builder","Design and simulate a branching workflow.","/reliability/builder?agent="+encodeURIComponent(data.agent)],
         ]}/>
-        <details className="card p-4">
+        <details open={advanced} className="card p-4">
           <summary className="cursor-pointer font-medium">Advanced testing · 5 tools</summary>
           <div className="mt-4">
           <Resources title="Stress tests" demo={demo} links={[

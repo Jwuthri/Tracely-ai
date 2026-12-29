@@ -26,7 +26,7 @@ export const chapters: Chapter[] = [
       { id: "setup", title: "Setup", href: "/setup", docs: "/quickstart",
         what: "Connects your agent. It sends Tracely a trace, a step-by-step record of one run, each time it answers.",
         tryIt: "Copy the snippet, run your agent once and watch step 2 update by itself." },
-      { id: "trends", title: "Trends", href: "/trends", docs: "/product/trends",
+      { id: "trends", title: "Dashboard", href: "/trends", docs: "/product/trends",
         what: "Your starting point each day. It shows whether your agents are getting better: volume, failure rate, latency and tokens by day. Unusual days are flagged for you.",
         tryIt: "Select Failure rate, then a day on the chart, then View traces." },
       { id: "guide", title: "Guided workflows", href: "/guide?demo=1", docs: "/product/guide",
@@ -42,7 +42,7 @@ export const chapters: Chapter[] = [
     intro: "Read any run step by step, then look for patterns over time.",
     stops: [
       { id: "traces", title: "Traces and conversations", href: "/traces", docs: "/product/traces",
-        what: "Every conversation your agents had, with a verdict on each. Open one to read it as a chat, as a table of steps or on a timeline, and replay it with one lane per agent.",
+        what: "Every conversation your agents had, with a verdict on each. Open a conversation to inspect its steps on the timeline or replay it with one lane per agent.",
         tryIt: "Select Failing, expand a row to see which check failed, then choose Open conversation." },
       { id: "time-travel", title: "Production time travel", href: "/reliability/replay?demo=1", docs: "/product/traces#branch-from-a-production-trace",
         what: "Rewinds a real run to one step and simulates a different decision from there, so you can see what would have prevented the failure. No live tools run.",
