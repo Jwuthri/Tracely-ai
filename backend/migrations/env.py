@@ -5,6 +5,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
+import tracely.infrastructure.db.judge_monitor  # noqa: F401
 import tracely.infrastructure.db.models  # noqa: F401  (register tables on Base.metadata)
 import tracely.infrastructure.db.scenario_library  # noqa: F401
 import tracely.infrastructure.db.twins  # noqa: F401

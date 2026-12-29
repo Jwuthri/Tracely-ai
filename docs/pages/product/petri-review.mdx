@@ -41,13 +41,25 @@ jobs:
       group: petri-review-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     steps:
-      - uses: Jwuthri/Tracely-ai/.github/actions/petri-review@d5a9d4492eecb11761c828213cc4b98906d7aa06
+      - uses: Jwuthri/Tracely-ai/.github/actions/petri-review@d6ba41637309d27c745adac2a55fe2cb03837668
         with:
           policies: ${{ needs.measure.result == 'success' && vars.PETRI_POLICIES || '' }}
           key: ${{ secrets.TRACELY_KEY }}
 ```
 
 Use a trusted workflow with GitHub-hosted Ubuntu and Python 3. Keep workflow edits and Actions variables under review. Fork PRs, missing credentials, stale heads, invalid results and unavailable evidence fail closed. Configure the job as a required check to enforce it. Never expose the workspace secret to untrusted pull request code.
+
+## Compare tool contracts
+
+To require a [tool contract comparison](/product/custom-world#compare-tool-contracts) alongside Guardian, add `contents: read` to the job permissions and add the following input under `with` in the example above.
+
+```yaml
+contracts: '["contracts/payments.json", "contracts/search.json"]'
+```
+
+Use up to five trusted repository paths. The action reads each plain JSON file from the current base and head commits through GitHub and sends both versions to Tracely for comparison. Use only contracts approved for sharing with your workspace. Remove credentials, private examples and customer data before enabling the check. Keep the list in the trusted workflow. The action skips contract checks when the list is empty.
+
+Every listed file is checked even when only unrelated code changed. Missing files, symlinks, unsupported schemas, unavailable comparisons and blocking changes prevent a ready decision. The summary and optional PR comment show counts in configured order. The action does not query production traces. For details, open [Scenario Studio](https://tracely-ai.com/assurance?tab=world&studio=1#contracts) and compare the same two versions.
 
 ## Read the review
 

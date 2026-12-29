@@ -42,11 +42,14 @@ it("requires fresh approval, branches from a server recording and reloads the re
   fireEvent.change(screen.getByLabelText("Support instructions"),{target:{value:"Check return window"}});
   expect(replay).toBeDisabled();
   fireEvent.click(screen.getByLabelText(/I approve/));
+  fireEvent.change(screen.getByLabelText("Shared memory note"),{target:{value:"Out of stock"}});
+  expect(replay).toBeDisabled();
+  fireEvent.click(screen.getByLabelText(/I approve/));
   fireEvent.click(replay);
   expect(await screen.findByText(/Forked from original/)).toBeVisible();
   expect(screen.queryByText("Minimize this failure")).toBeNull();
   const body = JSON.parse(fetch.mock.calls[1][1].body);
-  expect(body).toMatchObject({record:true,parent:"original",fork:0,approve:true,budget:0.25,team:{Support:{prompt:"Check return window"}}});
+  expect(body).toMatchObject({record:true,intervention:{memory:"Out of stock"},parent:"original",fork:0,approve:true,budget:0.25,team:{Support:{prompt:"Check return window"}}});
   expect(body).not.toHaveProperty("prefix");
   expect(screen.getByText("Replay from step 1")).toBeDisabled();
 });
@@ -57,4 +60,31 @@ it("displays permission errors without starting a replay",async()=>{
   render(<FlightRecorder demo={false}/>);
   expect(await screen.findByRole("alert")).toHaveTextContent("owner or admin access");
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("replays downstream tools from a changed checkpoint and retains earlier edits",()=>{
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch",fetch);
+  render(<WorldSimulator demo recordings/>);
+  fireEvent.click(screen.getByLabelText(/Simulate approve outage/));
+  fireEvent.change(screen.getByLabelText("Shared memory note"),{target:{value:"Confirm eligibility"}});
+  fireEvent.click(screen.getByText("Replay from step 7"));
+  expect(screen.getByText("Unavailable before action")).toBeVisible();
+  expect(screen.getByText("Outcome · Blocked → Declined")).toBeVisible();
+  fireEvent.click(screen.getByRole("button",{name:"Replay 1 step 8 Finance decline"}));
+  expect(screen.getByText("Shared note · Confirm eligibility")).toBeVisible();
+  fireEvent.click(screen.getByText("Replay from step 8"));
+  expect(screen.getByText("Replayed · Declined")).toBeVisible();
+  fireEvent.click(screen.getByRole("button",{name:"Original step 7 Manager handoff"}));
+  fireEvent.change(screen.getByLabelText(/Tool permission/),{target:{value:"false"}});
+  fireEvent.click(screen.getByText("Replay from step 7"));
+  expect(screen.getByText("Tool permission denied.")).toBeVisible();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("never substitutes another recording when the linked run is unavailable",async()=>{
+  vi.stubGlobal("fetch",vi.fn().mockResolvedValueOnce(Response.json([{id:"different"}])));
+  render(<FlightRecorder demo={false} recording="source"/>);
+  expect(await screen.findByRole("alert")).toHaveTextContent("This recording is unavailable");
+  expect(screen.queryByText(/Replay from step/)).toBeNull();
 });

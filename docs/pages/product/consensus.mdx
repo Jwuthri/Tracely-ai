@@ -13,3 +13,16 @@ A strict majority from at least two distinct people establishes a reference for 
 Each consensus contributes one observation per judge that scored the behaviour. Results are grouped by the latest vote date. The last 30 days are compared with the prior 30 days when both windows contain at least ten examples for that judge.
 
 False positives are flags on behaviours the reviewers marked absent. False negatives are misses on behaviours marked present. Agreement uses both classes. The 95% Wilson interval is approximate. Multiple behaviours from one conversation can be correlated, and reviewers may prioritize difficult examples. A change can reflect the sample mix as well as a judge or rubric change. Inspect the evidence before changing settings.
+
+## Continuous judge monitoring
+
+Open **Judge calibration → Judge monitoring** or [try the monitoring demo](https://tracely-ai.com/calibration?view=monitor&demo=1). Compare Orion 2 with Atlas, choose **authorization** to isolate the drop, then select **v1** to inspect the earlier panel. Demo saves last only while the page stays open.
+
+The live sample refreshes every minute while the page is open. It covers the most recent 1,000 reviewed Measure trials completed in the past 120 UTC calendar days. Four 30-day windows use trial completion dates, so late reviews can change earlier results. Each behaviour needs a human majority as described above and matching records of the original AI votes. Remediation runs and sweeps are excluded.
+
+- **Drift** means agreement fell by at least 10 percentage points between the latest two windows, each with at least ten examples. **Below floor** uses the selected minimum agreement, initially 90%. The floor applies only to this view.
+- **Limited** means fewer than ten recent examples. **One class** means the current sample has only positive or only negative labels. **No baseline** means the preceding window has fewer than ten examples.
+- Select a judge and a comparison model to restrict the comparison to the same trials and behaviours in the latest window. A model disappearing from a sample can reflect different review coverage. Model names alone cannot establish a provider upgrade.
+- Estimated cost uses each model’s rates for 10,000 input tokens and 1,000 output tokens. Unpriced models have incomplete rates. Viewing or saving results makes no model calls.
+
+**Save reference set** freezes the complete sample across all behaviours and audits, including trial and audit IDs, completion dates, consensus labels, judge votes and rates. The set omits transcripts and reviewer identities. Saved versions survive later corrections and are removed when the workspace data is wiped. The release advice does not change any release gate.

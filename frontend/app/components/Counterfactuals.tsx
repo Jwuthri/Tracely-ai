@@ -140,16 +140,18 @@ export function Counterfactuals({demo}:{demo:boolean}){
     const task=new AbortController();
     fetch("/api/agent-team/recordings",{cache:"no-store",signal:task.signal})
       .then(async res=>{if(!res.ok)throw Error();return res.json();})
-      .then((items:Recording[])=>{if(!task.signal.aborted)setRuns(items.filter(r=>["Blocked","Declined"].includes(r.status)&&r.steps.length));})
+      .then((items:Recording[])=>{if(!task.signal.aborted)setRuns(items.filter(r=>["Blocked","Declined"].includes(r.status)&&r.steps.length&&!r.steps.some(s=>s.intervention)));})
       .catch(()=>{if(!task.signal.aborted)fail(true);});
     return ()=>task.abort();
   },[demo]);
-  if(demo)return <div className="space-y-4 text-sm"><p>Demo · Eight scripted branches with three pairs each. No provider calls.</p><Results study={example}/></div>;
+  const run=runs?.find(r=>r.id===id)??runs?.[0];
+  const travel=<Link className="btn-ghost" href={"/assurance?tab=world&recordings=1&demo="+Number(demo)+(run?"&recording="+encodeURIComponent(run.id):"")}>Branch in Petri Time Travel</Link>;
+  if(demo)return <div className="space-y-4 text-sm">{travel}<p>Demo · Eight scripted branches with three pairs each. No provider calls.</p><Results study={example}/></div>;
   if(error)return <p role="alert">Cannot load recordings. Check workspace owner or admin access.</p>;
   if(!runs)return <p role="status">Loading recordings…</p>;
-  if(!runs.length)return <p className="card p-4">Save a blocked or declined return from <Link className="text-signal" href="/assurance?tab=world">World simulator → Executable team</Link> to compare alternatives.</p>;
-  const run=runs.find(r=>r.id===id)??runs[0];
+  if(!run)return <p className="card p-4">Save a blocked or declined return from <Link className="text-signal" href="/assurance?tab=world">World simulator → Executable team</Link> without checkpoint edits to compare alternatives. {travel}</p>;
   return <section className="space-y-4 text-sm">
+    {travel}
     <label>Workspace recording<select className="input ml-2 max-w-full" disabled={busy} value={run.id} onChange={e=>setId(e.target.value)}>
       {runs.map(r=><option key={r.id} value={r.id}>{new Date(r.created).toLocaleString()} · {r.status} · ${r.amount} · {r.id.slice(0,8)}</option>)}
     </select></label>

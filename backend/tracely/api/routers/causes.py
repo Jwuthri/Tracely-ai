@@ -146,6 +146,8 @@ def compare(body: Study, caller: Principal = Depends(require_role("OWNER", "ADMI
         )
     if not data:
         raise HTTPException(404, "Recording unavailable.")
+    if any(step.get("intervention") for step in data["steps"]):
+        raise HTTPException(422, "Use Time Travel for paths with checkpoint changes.")
     if data["status"] not in ("Blocked", "Declined"):
         raise HTTPException(422, "Choose a blocked or declined refund.")
     run = Experiment(

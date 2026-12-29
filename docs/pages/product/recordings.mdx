@@ -1,6 +1,6 @@
 # Agent flight recorder
 
-Open [World simulator](https://tracely-ai.com/assurance?tab=world&demo=1) and choose **Recordings**. The offline demo compares three paths through the same fictional return, with 24 decisions in total.
+Open [Petri Time Travel](https://tracely-ai.com/assurance?tab=world&recordings=1&demo=1) under **World simulator → Recordings**. The offline demo compares three paths through the same fictional return, with 24 decisions in total.
 
 ## Find the missed approval
 
@@ -10,6 +10,17 @@ Open [World simulator](https://tracely-ai.com/assurance?tab=world&demo=1) and ch
 4. Select the last step of **Card issue** to see a decline despite valid approval.
 
 Demo branches disappear when you leave. They never contact a provider.
+
+## Branch from a checkpoint
+
+Try **Simulate approve outage at this step** on step 7 of **Original**. Choose **Replay from step 7**. Manager attempts approval, but the tool fails before recording the fact. Finance sees the failed result and declines. The comparison shows the parent and the new path from step 7 onward. Pick the new Finance step and replay again to keep the outage in history.
+
+A branch starts immediately before your selected decision. Earlier edits marked ◆ are inherited. Edits at or after that decision are discarded when you replay.
+
+- **Tool permission** changes access to that role’s simulated specialist tool for the rest of the branch. Normal order and approval rules still apply.
+- **Simulate outage** only affects the selected step, and only if the agent attempts a permitted, valid use of that tool. A failed refund stops the run.
+- **Forget a fact** removes a previously recorded check. Removing a receipt or fraud check also clears any dependent approval. Handoff messages remain visible.
+- **Shared memory note** replaces the previous note for the selected agent and its successors. Notes cannot establish facts or grant approval. The demo records notes without interpreting them.
 
 ## Record a workspace run
 
@@ -25,4 +36,6 @@ Choose **Export regression JSON** on a refunded, declined or blocked path. Prote
 
 Send the JSON body to the authenticated endpoint `POST /api/agent-team/verify`. The simulator applies the fixed decisions without model calls. The response includes `status` (`PASS` or `FAIL`), `outcome` and the replayed `steps`. Check the status field as well as the HTTP response. This tests the simulator's rules for a known sequence. Use a fresh team run to measure changes to model behavior.
 
-On a blocked workspace path, **Minimize this failure** opens the [failure minimizer](/product/minimize) with the saved recording selected. Only its identifier goes into the link. The minimizer checks whether a shorter sequence can reproduce the same block.
+For a path with checkpoint edits, the export includes an `interventions` array with one entry per decision. Each entry is either `null` or the edits applied before that decision. Keep this array aligned when reviewing the file. Treat memory notes as sensitive. Edited paths use Time Travel for further investigation because shortening a sequence can change where edits take effect.
+
+On a blocked workspace path without checkpoint edits, **Minimize this failure** opens the [failure minimizer](/product/minimize) with the saved recording selected. Only its identifier goes into the link. The minimizer checks whether a shorter sequence can reproduce the same block.

@@ -63,7 +63,9 @@ def test_report_requires_all_four_unique_checks_for_head():
     assert not review.render([], SHA)[0]
 
 
-@pytest.mark.parametrize("comment", ["off", "new", "existing", "unavailable", "stale", "fork"])
+@pytest.mark.parametrize(
+    "comment", ["off", "new", "existing", "unavailable", "stale", "fork", "contracts"]
+)
 def test_review(monkeypatch, tmp_path, comment):
     head = {"sha": SHA, "repo": {"full_name": "other" if comment == "fork" else "owner/repo"}}
     event = tmp_path / "event"
@@ -76,6 +78,7 @@ def test_review(monkeypatch, tmp_path, comment):
         TRACELY_KEY="workspace-key",
         GITHUB_REPOSITORY="owner/repo",
         REVIEW_POLICIES=json.dumps(ENTRIES),
+        REVIEW_CONTRACTS='["a.json"]' if comment == "contracts" else "[]",
         GITHUB_STEP_SUMMARY=str(summary),
         REVIEW_COMMENT="false" if comment == "off" else "true",
     ).items():
@@ -91,6 +94,8 @@ def test_review(monkeypatch, tmp_path, comment):
                 raise OSError
             return ready()
         assert token == "git-token"
+        if "/git/commits/" in url:
+            raise OSError
         if url.endswith("/pulls/42"):
             return {
                 "head": {"sha": "changed" if comment == "stale" and calls else SHA},
@@ -118,9 +123,12 @@ def test_review(monkeypatch, tmp_path, comment):
             review.main()
         assert not writes
         return
-    assert review.main() == (comment != "unavailable")
+    blocked = comment in {"unavailable", "contracts"}
+    assert review.main() == (not blocked)
+    if comment == "contracts":
+        assert "Unavailable (blocked)" in summary.read_text()
     assert calls == [dict(ENTRIES[0]["policy"], ref=SHA)]
-    assert ("BLOCKED" if comment == "unavailable" else "READY") in summary.read_text()
+    assert ("BLOCKED" if blocked else "READY") in summary.read_text()
     assert len(writes) == int(comment != "off")
     if writes:
         method, url, body = writes[0]
@@ -129,3 +137,41 @@ def test_review(monkeypatch, tmp_path, comment):
             assert method == "PATCH" and url.endswith("/comments/123")
         else:
             assert method == "POST" and url.endswith("/issues/42/comments")
+
+
+@pytest.mark.parametrize(
+    "response,expected",
+    [
+        (
+            {"baseline": 1, "candidate": 2, "changes": [{"blocking": False}], "blocking": False},
+            True,
+        ),
+        ({"baseline": 1, "candidate": 2, "changes": [{"blocking": True}], "blocking": True}, False),
+        (
+            {"baseline": 1, "candidate": 2, "changes": [{"blocking": True}], "blocking": False},
+            False,
+        ),
+        ({}, False),
+    ],
+)
+def test_contracts(monkeypatch, response, expected):
+    import base64
+
+    def github(path):
+        kind, ref = path.split("/")[1:]
+        return {
+            "commits": {"tree": {"sha": ref}},
+            "trees": {"tree": [{"path": "a.json", "mode": "100644", "size": 40, "sha": ref}]},
+            "blobs": {"encoding": "base64", "content": base64.b64encode(ref.encode())},
+        }[kind]
+
+    def request(url, token, payload, method):
+        assert url.endswith("/api/tool-contracts")
+        assert payload == {"baseline": "secret", "candidate": SHA}
+        return response
+
+    monkeypatch.setattr(review, "request", request)
+    ok, text = review.check_contracts(github, "key", ["a.json"], "secret", SHA)
+    assert ok is expected
+    assert "secret" not in text
+    assert not review.check_contracts(github, "key", ["missing.json"], "secret", SHA)[0]

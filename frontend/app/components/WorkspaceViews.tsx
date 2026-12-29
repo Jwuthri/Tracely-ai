@@ -1,3 +1,4 @@
+import { Preflight } from "./Preflight";
 import { ReleaseScience } from "./ReleaseComparison";
 import Link from "next/link";
 import type { ReactNode } from "react";
@@ -63,11 +64,13 @@ function Release({data,demo}:{data:Report;demo:boolean}) {
       <Resources title="Validate a candidate" demo={demo} links={[
         ["Agent digital twin","Model spikes and outages with production timing, cost and tool errors.","/reliability/twins?agent="+encodeURIComponent(data.agent)],
         ["Release Guardian","Check a commit against your release policy.","/gates?guardian=1"],
+        ["Judge monitoring","Check human agreement and model drift before release.","/calibration?view=monitor"],
         ["Shadow testing","Compare two measured releases on matched requests.","/experiments/shadow"],
         ...(!demo && data.agent_id ? [["Compare versions","Explore this agent’s historical performance.","/trends?view=compare&mode=versions&agent="+encodeURIComponent(data.agent_id)] as Destination] : []),
       ]}/>
     </div>
     <div className="min-w-0 lg:col-span-2">
+      <Preflight demo={demo}/>
       <ReleaseScience demo={demo} version={data.ref} agent={data.agent}/>
     </div>
   </>;

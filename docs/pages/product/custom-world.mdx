@@ -9,6 +9,17 @@ Open [Scenario Studio](https://tracely-ai.com/assurance?tab=world&studio=1&demo=
 3. Select **Return old state after commit**. The call reports a booked reservation while the lookup shows a cancellation. Add another cancellation step to see its precondition fail.
 4. Clear **Allow** to test denied access. Every edit replays up to 20 steps from the starting records.
 
+## Compare tool contracts
+
+Open the [payments example](https://tracely-ai.com/assurance?tab=world&studio=1&demo=1#contracts). Under **Tool contracts**, inspect the changed refund inputs and the agents that use them. Select **Draft test** to replace current edits with a denied tool, fictional record and auditor instruction. Select **Try compatible version** to see just the optional addition. All example counts are fictional.
+
+In your workspace, paste baseline and candidate JSON or capture the current tools and rules before and after editing them. **Compare contracts** sends both versions to Tracely. Remove credentials, personal data and confidential examples first. Capturing excludes records. Comparison makes no calls to the declared services.
+
+- Use inline OpenAPI operations with an `operationId`, MCP tool lists, OpenAI functions or Studio fixtures. Each version accepts up to 100,000 bytes, 1–50 tools and up to 64 typed input fields per tool. Inline references before comparing. OpenAPI bodies must use JSON objects.
+- Tool or field removals, newly required fields, changed field declarations, routes and permission metadata require review. New tools and optional fields are advisory. The check examines declarations including OpenAPI security, MCP annotations and Studio rules. It cannot verify runtime authorization or response compatibility.
+- **Match recent production traces** looks for exact tool span names among production traces in the latest 500 traces in this project. Counts show distinct eligible traces per agent. Missing matches cannot rule out impact.
+- Before saving a Petri audit, check the simulated lookup field and permissions. Studio uses a labelled stand-in when it cannot import the declarations. For a required pull request check, configure the [GitHub release reviewer](/product/petri-review#compare-tool-contracts).
+
 ## Model a business rule
 
 Select an **Environment template** and choose **Load environment**. This replaces the tools, records, replay and auditor instruction. Try Payments for a missing refund receipt, E-commerce for stale stock, Customer support for a blocked ticket closure, Healthcare scheduling for a reservation timeout or SaaS administration for uncertain access revocation.
