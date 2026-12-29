@@ -27,9 +27,25 @@ tracely.init(endpoint=API, api_key=KEY, service_name="handler", env="prod")
 with tracely.trace(example=os.path.basename(__file__)), tracely.agent("handler") as a:
     tracely.set_io(a, input="what's the weather in SF?", output="<crashed: unhandled tool error>")
     with tracely.llm("gpt-4o") as g:
-        tracely.set_io(g, input="what's the weather in SF?", output="(calls get_weather)")
+        tracely.set_io(
+            g,
+            input=[
+                {"role": "system", "content": "Use get_weather for current conditions."},
+                {"role": "user", "content": "what's the weather in SF?"},
+            ],
+            output={
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "call_sf",
+                        "type": "function",
+                        "function": {"name": "get_weather", "arguments": '{"city":"SF"}'},
+                    }
+                ],
+            },
+        )
     with tracely.tool("get_weather") as s:
-        tracely.set_io(s, output='{"tempF": 64}')
+        tracely.set_io(s, input={"city": "SF"}, output={"error": "upstream timeout"})
         tracely.error(s, "upstream timeout")  # the tool failed...
     tracely.error(a, "unhandled tool error: upstream timeout")  # ...and the agent crashed
     trace_id = format(a.get_span_context().trace_id, "032x")

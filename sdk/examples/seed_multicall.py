@@ -34,7 +34,7 @@ with tracely.trace(example=os.path.basename(__file__)), tracely.agent("multiweat
         input={"role": "user", "content": [{"type": "text", "text": "weather in SF and NYC?"}]},
         output={
             "role": "assistant",
-            "content": [{"type": "text", "text": "Sorry, the NYC lookup failed."}],
+            "content": [{"type": "text", "text": "It's 64°F in SF. The NYC lookup timed out."}],
         },
     )
     with tracely.llm("gpt-4o") as g:
@@ -68,7 +68,7 @@ with tracely.trace(example=os.path.basename(__file__)), tracely.agent("multiweat
         tracely.set_io(s1, input={"city": "SF"}, output={"tempF": 64})
         time.sleep(0.12)
     with tracely.tool("get_weather") as s2:
-        tracely.set_io(s2, input={"city": "NYC"}, output={"tempF": 50})
+        tracely.set_io(s2, input={"city": "NYC"}, output={"error": "upstream timeout"})
         tracely.error(s2, "upstream timeout")  # the 2nd tool call errored in production
         time.sleep(0.18)
     trace_id = format(a.get_span_context().trace_id, "032x")

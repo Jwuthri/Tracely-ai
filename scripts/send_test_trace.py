@@ -27,9 +27,9 @@ KEY = os.environ.get("TRACELY_KEY", "tracely_dev_key")
 _QUERIES = [
     ("What's the weather like in San Francisco right now?", "San Francisco, CA"),
     ("Give me a weather update for New York.", "New York, NY"),
-    ("Is it going to rain in Seattle today?", "Seattle, WA"),
-    ("How hot is it in Austin this afternoon?", "Austin, TX"),
-    ("Weather forecast for Chicago this weekend?", "Chicago, IL"),
+    ("Is it raining in Seattle right now?", "Seattle, WA"),
+    ("How hot is it in Austin right now?", "Austin, TX"),
+    ("What are the current conditions in Chicago?", "Chicago, IL"),
 ]
 
 
@@ -78,7 +78,7 @@ def main() -> None:
         # Pick a random query variant for diversity.
         idx = int.from_bytes(trace_id[:1], "big") % len(_QUERIES)
     else:
-        # Deterministic base: same (variant, query, env) always produces the same trace_id.
+        # Keep a recognizable suffix for each scenario. Only explicit fixture runs reuse IDs.
         # Query index is in a distinct bit region so scenarios stay separable.
         base = 0xFACADE if hallucinate else 0x511EE7 if silent else 0xF0FFEE if fixed else 0xC0FFEE
         base += (0x010000 if env == "ci" else 0) + (query_idx * 0x01000000)
@@ -88,7 +88,7 @@ def main() -> None:
         # that re-ran twice shows a "broken" run that also contains the fixed run's tool call.
         # TRACELY_FRESH keeps the recognisable variant bits in the low half and salts the high
         # half, so each run emits its own traces instead of piling onto the last one.
-        if os.environ.get("TRACELY_FRESH", "") not in ("", "0", "false"):
+        if os.environ.get("TRACELY_FRESH", "1") not in ("", "0", "false"):
             import secrets
 
             trace_id = secrets.token_bytes(8) + base.to_bytes(8, "big")
@@ -157,7 +157,6 @@ def main() -> None:
     root.attributes.extend([
         kv("tracely.agent.id", "planner"),
         kv("tracely.observation.type", "AGENT"),
-        kv("session.id", "sess-1"),
         # message-level I/O as structured message objects (role + typed content blocks)
         kv("tracely.input",  json.dumps({"role": "user", "content": [{"type": "text", "text": user_query}]})),
         kv("tracely.output", json.dumps({"role": "assistant", "content": [{"type": "text", "text": agent_answer}]})),
@@ -194,6 +193,7 @@ def main() -> None:
         tool_input  = json.dumps({"city": city})
         tool_output = json.dumps({"tempF": 64, "condition": "sunny", "humidity_pct": 58})
         if not fixed and not hallucinate:
+            tool_output = json.dumps({"error": "upstream timeout after 3 retries"})
             tool.status.code = 2  # ERROR
             tool.status.message = "upstream timeout after 3 retries"
         tool.attributes.extend([
@@ -205,6 +205,9 @@ def main() -> None:
         ])
         spans.append(tool)
 
+    # Independent regression probes are single-turn sessions, including their child spans.
+    for sp in spans:
+        sp.attributes.append(kv("session.id", f"weather-{trace_id.hex()}"))
     if env:
         for sp in spans:
             sp.attributes.append(kv("tracely.env", env))
