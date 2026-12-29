@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useAdvancedMode } from "@/app/lib/advancedMode";
-import { incidentDemo } from "@/app/lib/incidentDemo";
+import { useDemoSteps } from "@/app/lib/useDemoSteps";
+import { incidentDemo, recordDemoStep } from "@/app/lib/incidentDemo";
 import { fixture, trials, verify, type Evidence } from "@/app/lib/verifyAgents";
 import { WorkflowPanel } from "./WorkflowPanel";
 import { simulate } from "./scenarioFlow";
@@ -41,7 +42,8 @@ function Recurrence({agent,version}:{agent:string;version:string}) {
 
 export function CandidateVerification({demo}:{demo:boolean}) {
   const [advanced]=useAdvancedMode();
-  const [corrected,correct]=useState(false);
+  const done=useDemoSteps();
+  const corrected=demo && done("verified");
   const [report,load]=useState<Evidence>();
   const [reading,read]=useState(false);
   const [invalid,reject]=useState(false);
@@ -60,7 +62,7 @@ export function CandidateVerification({demo}:{demo:boolean}) {
     {demo?<WorkflowPanel title={"Demo · "+incidentDemo.id+" · "+incidentDemo.agent}
       description={"The $"+incidentDemo.amount+" refund for "+incidentDemo.order+" posted twice. Try reusing the original payment key in the fictional candidate."}>
       <label className="flex items-center gap-2 font-medium">
-        <input type="checkbox" checked={corrected} onChange={e=>correct(e.target.checked)}/>
+        <input type="checkbox" checked={corrected} onChange={e=>recordDemoStep("verified",e.target.checked)}/>
         Reuse the original payment key
       </label>
     </WorkflowPanel>:<WorkflowPanel title="Compare isolated agents"
@@ -104,6 +106,7 @@ export function CandidateVerification({demo}:{demo:boolean}) {
       {!demo && <Recurrence agent={evidence.agent} version={evidence.candidate.version}/>}
     </>}
     <div className="flex flex-wrap gap-4 text-signal">
+      <Link className="font-semibold" href={demo?incidentDemo.confidence:"/gates"}>Review release →</Link>
       <Link href={demo?incidentDemo.autopilot:"/audits/autopilot"}>Monitor in Autopilot →</Link>
       {demo && <Link href={incidentDemo.playground}>Try in Playground →</Link>}
       <Link href={demo?incidentDemo.home:"/home"}>Return home →</Link>

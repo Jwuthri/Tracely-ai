@@ -36,3 +36,24 @@ def test_readiness_comment_is_explicit_and_bound_to_pr_head(monkeypatch):
     assert cli.main(cmd) == 1
     obj["ref"] = "wrong"
     assert cli.main(cmd) == 2
+
+
+def test_confidence_rejects_legacy_report(monkeypatch):
+    sha = "a" * 40
+    monkeypatch.setattr(cli, "gh_context", lambda: ("org/repo", sha, 32))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    checks = [dict(name=n, status="PASS") for n in (
+        "Regression gate", "Petri safety", "Failure rate", "p95 latency", "Cost per trace"
+    )]
+
+    def load(url, key):
+        assert "confidence=true" in url
+        return dict(agent="orders", ref=sha, status="READY", checks=checks)
+
+    monkeypatch.setattr(cli, "_get_json", load)
+    cmd = ["readiness", "orders", "--confidence"]
+    assert cli.main(cmd) == 2
+    checks.extend(dict(name=n, status="PASS") for n in ("Build replay", "Candidate audit"))
+    assert cli.main(cmd) == 0
+    checks[-1]["status"] = "INSUFFICIENT_EVIDENCE"
+    assert cli.main(cmd) == 2

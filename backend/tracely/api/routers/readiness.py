@@ -8,6 +8,7 @@ from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import get_principal, require_role
 from tracely.auth import Principal
+from tracely.api.routers.release_evidence import build_checks
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db import agent_queries
 from tracely.infrastructure.db.engine import SyncSessionLocal
@@ -47,7 +48,7 @@ def update(body: Edit, principal: Principal = Depends(require_role("OWNER", "ADM
         return body.policy
 
 
-def _registry(project, slug, ref, now, *, evidence=None):
+def _registry(project, slug, ref, now, *, evidence=None, confidence=False):
     with SyncSessionLocal() as s:
         a = repo.monitor_agent(s, project, slug)
         if not a:
@@ -71,7 +72,7 @@ def _registry(project, slug, ref, now, *, evidence=None):
                 fresh=bool(finished and now - _last_week <= finished <= now),
             )
         safety = assessment(s, project, slug, evidence=evidence)
-        return dict(
+        data = dict(
             agent_id=a.id,
             agent=slug,
             ref=ref or (g.git_ref if g else ""),
@@ -89,11 +90,16 @@ def _registry(project, slug, ref, now, *, evidence=None):
                     "latest_at",
                 )
             },
-        ), repo.advisory_score_names(s, project)
+        )
+        if confidence:
+            data["build_checks"], data["audit_run_ids"] = build_checks(
+                s, project, a, gate, data["ref"], now
+            )
+        return data, repo.advisory_score_names(s, project)
 
 
-def decision(gate, safety, policy, environments):
-    checks = []
+def decision(gate, safety, policy, environments, extra=()):
+    checks = list(extra)
 
     def add(name, state, detail, action):
         checks.append(
@@ -196,15 +202,19 @@ async def report(
     agent: str = Query(min_length=1, max_length=128),
     ref: str = Query(default="", max_length=80),
     principal: Principal = Depends(get_principal),
+    confidence: bool = False,
 ):
     now = datetime.now(UTC)
     project = principal.project_id
-    data, adv = await run_in_threadpool(_registry, project, agent, ref, now)
+    data, adv = await run_in_threadpool(
+        _registry, project, agent, ref, now, confidence=confidence
+    )
     samples = await environments(project, data["agent_id"], data["ref"], now, adv)
+    extra = data.pop("build_checks", [])
     return dict(
         **data,
         as_of=now,
         can_edit=principal.role in ("OWNER", "ADMIN"),
         environments=samples,
-        **decision(data["gate"], data["safety"], data["policy"], samples),
+        **decision(data["gate"], data["safety"], data["policy"], samples, extra),
     )

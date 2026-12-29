@@ -663,7 +663,10 @@ def cmd_readiness(args: argparse.Namespace) -> int:
     if not agent or not ref or (head and ref != head):
         print("Supply an agent and the exact candidate SHA. In Actions it must match the head commit.")
         return 2
+    strict = getattr(args, "confidence", False)
     url = api.rstrip("/") + "/api/readiness?" + urlencode({"agent": agent, "ref": ref})
+    if strict:
+        url += "&confidence=true"
     try:
         data = _get_json(url, key)
     except _NETWORK_ERRORS:
@@ -675,7 +678,9 @@ def cmd_readiness(args: argparse.Namespace) -> int:
     checks = data.get("checks")
     status = data.get("status")
     required = {"Regression gate", "Petri safety", "Failure rate", "p95 latency", "Cost per trace"}
-    if (not isinstance(checks, list) or not all(isinstance(c, dict) for c in checks)
+    if strict:
+        required.update({"Build replay", "Candidate audit"})
+    if (not isinstance(checks, list) or len(checks) != len(required) or not all(isinstance(c, dict) for c in checks)
             or {c.get("name") for c in checks} != required
             or status not in ("READY", "BLOCKED", "INSUFFICIENT_EVIDENCE")
             or (status == "READY" and any(c.get("status") != "PASS" for c in checks))):
@@ -1211,6 +1216,7 @@ def main(argv: list[str] | None = None) -> int:
     ready.add_argument("--api", help="Tracely API base (TRACELY_API)")
     ready.add_argument("--key", help="workspace key (TRACELY_KEY)")
     ready.add_argument("--sha", help="Git reference (default PR head SHA or GIT_REF)")
+    ready.add_argument("--confidence", action="store_true", help="also require exact-build replay and Petri audit evidence")
     ready.add_argument("--github", action="store_true", help="also post the report to this pull request")
     ready.set_defaults(web_url=None)
 

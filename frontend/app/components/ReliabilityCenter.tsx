@@ -31,7 +31,7 @@ function example(agent: string): Report {
       prod:{...production,priced:production.traces,cost,p95},
       staging:{traces:missing?20:1000,graded:missing?0:1000,failed:missing?0:blocked?36:1,priced:missing?20:1000,cost:cost*.96,p95:p95*1.02},
     },
-    agent, agents:sampleAgents, gate:null, ref:blocked?"support-v42":missing?"travel-v9":"billing-v18",
+    agent, agents:sampleAgents, gate:null, ref:blocked?incidentDemo.baseline:missing?"travel-v9":"billing-v18",
     status:blocked?"BLOCKED":missing?"INSUFFICIENT_EVIDENCE":"READY",
     safety:{score, counted, flagged, confidence:missing?"Limited":"High", reviewed:missing?0:4},
     covered:blocked?8:missing?0:4, trend,
@@ -55,7 +55,7 @@ function example(agent: string): Report {
   if (blocked) {
     const time = (hour:number) => at(0).replace("T00:", "T"+hour+":");
     report.activity = [
-      {at:time(14),kind:"Release",title:"support-v42 pending",detail:"2 regression failures",href:incidentDemo.release},
+      {at:time(14),kind:"Release",title:incidentDemo.baseline+" pending",detail:"2 regression failures",href:incidentDemo.release},
       {at:time(13),kind:"Petri",title:"Judge benchmark",detail:"200 labelled examples",href:incidentDemo.benchmark},
       {at:time(12),kind:"Scenario",title:"Lost refund receipt",detail:"Five replay paths",href:incidentDemo.replay},
       {at:time(11),kind:"Investigation",title:"Retry reproduced",detail:incidentDemo.id+" · Duplicate payment",href:incidentDemo.investigate},
