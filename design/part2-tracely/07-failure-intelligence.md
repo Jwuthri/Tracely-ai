@@ -34,7 +34,7 @@ flowchart TD
     TU -->|AgentRunComplete| Q1["fi-detect-queue"]
 
     subgraph FI["Failure Intelligence (this doc)"]
-      Q1 -->|FailureSignal[]| DET{any signal<br/>fires?}
+      Q1 -->|"FailureSignal[]"| DET{any signal<br/>fires?}
       DET -- no --> END1["no-op (healthy trace)"]
       DET -- yes --> Q2["fi-cluster-online-queue"]
 

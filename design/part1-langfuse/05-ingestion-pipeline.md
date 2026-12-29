@@ -298,11 +298,11 @@ sequenceDiagram
     API->>API: auth (project-scoped key), rate-limit (fail-open), parse envelope
     API->>PEB: processEventBatch(batch, authCheck)
     PEB->>PEB: per-event Zod validate + isAuthorized (collect 400/401), drop sdk-log
-    PEB->>PEB: group by entityType-bodyId; sort (creates before updates)
+    PEB->>PEB: group by entityType-bodyId#59; sort (creates before updates)
     PEB->>S3: PutObject {prefix}/{proj}/{entity}/{id}/{key}.json  (JSON array of events)
     alt any S3 upload fails
         S3-->>PEB: reject
-        PEB-->>API: throw -> HTTP 500 (SDK retries; nothing enqueued)
+        PEB-->>API: throw -> HTTP 500 (SDK retries#59; nothing enqueued)
     else all uploaded
         PEB->>PEB: sampling decision (deterministic by traceId)
         PEB->>RQ: add IngestionJob {type, eventBodyId, fileKey} (pointer only), delay ~5s
@@ -318,13 +318,13 @@ sequenceDiagram
     W->>IS: mergeAndWrite(entityType, proj, id, firstS3WriteTime, events)
     IS->>CHR: SELECT * ... ORDER BY event_ts DESC LIMIT 1 BY id,project_id (skippable)
     CHR-->>IS: current row (or null)
-    IS->>IS: merge [chRow, ...timeSortedEvents] via overwriteObject\n(LWW per field; metadata deep-merge; tags union; immutable keys pinned)\nset merged.event_ts = now()
+    IS->>IS: merge [chRow, ...timeSortedEvents] via overwriteObject\n(LWW per field#59; metadata deep-merge#59; tags union#59; immutable keys pinned)\nset merged.event_ts = now()
     IS->>CW: addToQueue(observations/traces/scores, mergedRow)
     opt trace has sessionId / evaluators
-        IS->>IS: upsert trace_sessions (Postgres); enqueue TraceUpsert (eval)
+        IS->>IS: upsert trace_sessions (Postgres)#59; enqueue TraceUpsert (eval)
     end
-    CW->>CH: INSERT JSONEachRow (batched; retry x3; split/truncate on size errors)
-    Note over CH: ReplacingMergeTree(event_ts, is_deleted)\nkeeps max(event_ts) per (project_id,...,id); is_deleted=1 tombstones
+    CW->>CH: INSERT JSONEachRow (batched#59; retry x3#59; split/truncate on size errors)
+    Note over CH: ReplacingMergeTree(event_ts, is_deleted)\nkeeps max(event_ts) per (project_id,...,id)#59; is_deleted=1 tombstones
 ```
 
 ASCII view of the durability boundary:
