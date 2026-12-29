@@ -42,7 +42,7 @@ it("keeps the fictional workspace isolated and updates comparison data when swit
   fireEvent.click(screen.getByRole("combobox",{name:"Agent"}));
   fireEvent.click(screen.getByRole("option",{name:/travel-planner/}));
   expect(screen.getByText("travel-v9")).toBeVisible();
-  expect(screen.queryByText("support-v42")).toBeNull();
+  expect(screen.queryByText("v2.4.0")).toBeNull();
   fireEvent.click(screen.getByRole("combobox",{name:"Agent"}));
   fireEvent.click(screen.getByRole("option",{name:/invoice-review/}));
   expect(screen.getByText(/5\/5 passed/)).toBeVisible();

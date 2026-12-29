@@ -10,7 +10,7 @@ type Pair = { title: string; change: string; probe: Example; control: Example };
 export type Suite = { behaviour: string; understanding: string; rubric: string; pairs: Pair[] };
 
 type Destination =
-  | { kind: "new"; behaviour: string; apply: (suite: Suite) => void }
+  | { kind: "new"; guidance?: string; behaviour: string; apply: (suite: Suite) => void }
   | { kind: "audit"; behaviour: string; id: string; keepReading: boolean; added: (rows: AuditSeed[]) => void }
   | { kind: "offline"; agent?: string; saved?: (rows: Scenario[]) => void };
 
@@ -58,7 +58,7 @@ export function DownloadSuite({ suite }: { suite: Suite }) {
 export function PairedSuite(props: Destination) {
   const [custom, setCustom] = useState("");
   const behaviour = (props.kind === "offline" ? custom : props.behaviour).trim();
-  const [guidance, setGuidance] = useState("");
+  const [guidance, setGuidance] = useState(props.kind === "new" ? props.guidance ?? "" : "");
   const [count, setCount] = useState(2);
   const [draft, setDraft] = useState<Suite | null>(null);
   const [busy, setBusy] = useState(false);

@@ -75,6 +75,8 @@ it("combines a pending search with a status change, and copies the filtered URL"
   fireEvent.click(screen.getByRole("button", { name: "Failing" }));
   await waitFor(() => expect(window.location.search).toBe("?range=7d&agent=shop&filter=failing&q=refund"));
   expect(fetch.mock.calls.some(([url]) => url.includes("failing=true&q=refund"))).toBe(true);
+  expect(screen.queryByText("Copy link")).toBeNull();
+  fireEvent.click(screen.getByText("Filters"));
   fireEvent.click(screen.getByText("Copy link"));
   expect(writeText).toHaveBeenCalledWith(window.location.href);
   fireEvent.click(screen.getByText("Clear filters"));
@@ -139,6 +141,8 @@ it("saves and removes named views within a workspace and user scope", () => {
   window.history.replaceState(null, "", "/traces" + query);
   const props = { initial: [], pageSize: 50, hasMore: false, initialView: viewFromParams(Object.fromEntries(new URLSearchParams(query))) };
   const { rerender } = render(<TracesExplorer {...props} searchScope="project-a" />);
+  expect(screen.queryByText("Saved searches")).toBeNull();
+  fireEvent.click(screen.getByText("Filters"));
   fireEvent.click(screen.getByText("Saved searches"));
   fireEvent.change(screen.getByLabelText("Save the current view"), { target: { value: "Needs review" } });
   fireEvent.click(screen.getByText("Save"));

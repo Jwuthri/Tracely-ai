@@ -158,11 +158,13 @@ Each case is matched to a trace with the same input. Set `TRACELY_RUN_ID` for bo
 
 ## `tracely readiness`
 
-Use the CLI from this checkout (`pip install ./sdk`) with `TRACELY_API` and `TRACELY_KEY` set. Check [release readiness](/product/gates#release-readiness) after staging traffic and the regression gate have been recorded for the same commit.
+Use the CLI from this checkout (`pip install ./sdk`) with `TRACELY_API` and `TRACELY_KEY` set. Check [release readiness](/product/gates#release-confidence) after staging traffic and the regression gate have been recorded for the same commit.
 
 ```sh
 tracely readiness planner --sha "$CANDIDATE_SHA"
 ```
+
+Add `--confidence` to also require full-SHA replay of all current promoted cases and a clean, version-triggered Petri measurement for that build within seven days. Missing evidence keeps the check incomplete. Use this after the candidate has generated a version-triggered measurement. The normal readiness check still uses agent-wide audit history.
 
 In GitHub Actions, the command infers the pull request head SHA and writes the job summary. A conflicting explicit SHA is rejected. Add `--github` to create or update a PR comment. This requires a pull request event and a `GITHUB_TOKEN` with permission to write PR comments. The comment includes the agent, commit, checks, metric changes and recommended actions. Only enable it where these aggregates may be shared.
 

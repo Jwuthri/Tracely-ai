@@ -1,8 +1,7 @@
-import { WatchLink } from "@/app/components/WatchLink";
-import Link from "next/link";
+import { PageHeader } from "@/app/components/PageHeader";
+
 import { ReleaseGuardian } from "@/app/components/ReleaseGuardian";
-import { ReleaseReadiness } from "@/app/components/ReleaseReadiness";
-import { DocLink } from "@/app/components/DocLink";
+import { ReleaseConfidence, ReleaseDemo, GateHistory } from "@/app/components/ReleaseConfidence";
 import {
   getAgents,
   getGateCases,
@@ -39,9 +38,10 @@ function Counts({ g }: { g: GateRun }) {
 export default async function GatesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ page?: string; demo?: string; guardian?: string }>;
+  searchParams: Promise<{ page?: string; demo?: string; guardian?: string; confidence?: string; agent?: string }>;
 }) {
   const query = await searchParams;
+  if (query.demo === "1" && query.confidence === "1") return <ReleaseDemo />;
   if (query.demo === "1" || query.guardian === "1") {
     return <ReleaseGuardian key={query.demo} demo={query.demo === "1"}/>;
   }
@@ -61,37 +61,24 @@ export default async function GatesPage({
 
   return (
     <div className="space-y-6">
-      <header className="reveal flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-3"><h1 className="font-display text-[26px] font-extrabold tracking-tight">CI gates</h1><DocLink path="/product/gates" /><WatchLink /></div>
-          <p className="mt-1.5 max-w-2xl text-[14px] text-fg-muted">
-            A PR is gated on the agent&apos;s regression suite — every promoted production failure
-            must <span className="text-fg">not</span> recur. Runs in CI via the GitHub Action.
-          </p>
-        </div>
+      <PageHeader title="Releases" docs="/product/gates" description="Can this build ship? Review the evidence before you deploy." />
+      <ReleaseConfidence
+        key={JSON.stringify([query.agent, agents.map(a => a.id), gates[0]?.id, gates[0]?.status])}
+        agents={agents.map(({id, slug}) => ({id, slug}))}
+        initialAgent={query.agent ?? gates[0]?.agent ?? agents[0]?.slug ?? ""}
+      />
+      <GateHistory page={page}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="font-semibold">All workspace gates</h2>
         <RunGateButton
           agents={ranked}
           caseCounts={caseCounts}
           cases={cases}
           scenarios={runnableScenarios}
         />
-      </header>
-
-      <div className="card flex flex-wrap items-center gap-3 p-4 text-sm">
-        <div className="mr-auto">
-          <h2 className="font-semibold">Release Guardian</h2>
-          <p className="text-fg-muted">Check a commit against regression, Petri and workflow evidence.</p>
-        </div>
-        <Link href="/gates?demo=1" className="btn-ghost">Explore demo</Link>
-        <Link href="/gates?guardian=1" className="btn-ghost">Check commit →</Link>
       </div>
-
-      <ReleaseReadiness
-        key={JSON.stringify([agents.map(a => a.id), gates[0]?.id, gates[0]?.status])}
-        agents={agents.map(({id, slug}) => ({id, slug}))}
-        gates={gates.map(({agent, git_ref}) => ({agent, git_ref}))}
-      />
-
+      <div className="overflow-x-auto">
+      <div className="min-w-[680px]">
       <div className="reveal card overflow-hidden" style={{ animationDelay: "80ms" }}>
         <div className="grid grid-cols-[122px_1fr_150px_120px_28px] items-center gap-3 border-b border-line bg-ink-900/50 px-4 py-2.5 font-mono text-[10.5px] uppercase tracking-wider text-fg-faint">
           <span>Result</span>
@@ -128,13 +115,16 @@ export default async function GatesPage({
         )}
       </div>
 
+      </div>
+      </div>
       <Pager
         page={page}
         pageSize={PAGE_SIZE}
         total={total}
         label="gate runs"
-        href={(p) => `/gates?page=${p}`}
+        href={(p) => `/gates?page=${p}${query.agent ? "&agent="+encodeURIComponent(query.agent) : ""}`}
       />
+      </GateHistory>
     </div>
   );
 }

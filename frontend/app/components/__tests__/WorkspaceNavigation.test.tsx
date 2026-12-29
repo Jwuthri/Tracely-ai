@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FocusAgentProvider, useRememberAgent } from "@/app/lib/focusAgent";
 import { CommandPalette } from "../CommandPalette";
 import { Sidebar } from "../Sidebar";
 import { Topbar } from "../Topbar";
@@ -16,6 +17,7 @@ vi.mock("../AccountMenu", () => ({ AccountMenu: () => null }));
 
 beforeEach(() => {
   localStorage.removeItem("tracely.advanced.v1");
+  sessionStorage.clear();
   path = "/trends";
   push.mockClear();
   // jsdom doesn't implement the native dialog methods or close event.
@@ -41,12 +43,14 @@ describe("Workspace navigation", () => {
     fireEvent.click(screen.getByText("Help"));
     expect(screen.getByRole("link", {name:"Product tour"})).toHaveAttribute("href", "/tour");
     expect(screen.getByRole("link", {name:"Documentation"})).toHaveAttribute("target", "_blank");
+    fireEvent.click(screen.getByRole("button",{name:"Close panel"}));
     fireEvent.click(screen.getByText("Settings"));
     expect(screen.getByRole("link", { name: "Setup" })).toHaveAttribute("href", "/setup");
     expect(fetch).not.toHaveBeenCalled();
   });
 
   it("keeps primary links visible and opens the group for the current route", () => {
+    localStorage.setItem("tracely.advanced.v1","1");
     const { rerender } = render(<Sidebar me={null} />);
     const petri = screen.getByText("Petri").closest("details");
     const settings = screen.getByText("Settings").closest("details");
@@ -81,7 +85,11 @@ describe("Workspace navigation", () => {
   it("defaults to simple and respects mode changes while keeping the active page reachable", () => {
     path = "/audits/playground";
     const view = render(<Sidebar me={null} />);
-    expect(screen.getByRole("link",{current:"page"})).toHaveTextContent("Playground");
+    expect(screen.getByRole("link",{current:"page"})).toHaveTextContent("Petri");
+    expect(document.querySelector("details")).toBeNull();
+    expect(screen.getAllByRole("link").map(a=>a.getAttribute("href"))).toEqual([
+      "/", "/home", "/reliability", "/traces", "/audits/playground", "/gates",
+    ]);
     expect(screen.getByRole("button",{name:"Simple", pressed:true})).toBeVisible();
     expect(screen.queryByText("Datasets")).toBeNull();
     fireEvent.click(screen.getByRole("button",{name:"Advanced"}));
@@ -90,8 +98,42 @@ describe("Workspace navigation", () => {
     path = "/datasets";
     view.rerender(<Sidebar me={null}/>);
     fireEvent.click(screen.getByRole("button",{name:"Simple"}));
-    expect(screen.getByRole("link",{current:"page"})).toHaveTextContent("Datasets");
+    expect(screen.getByRole("link",{current:"page"})).toHaveTextContent("Petri");
     expect(screen.queryByText("Evaluators")).toBeNull();
+  });
+
+  it("reveals tools only for the current area and closes the panel on navigation", () => {
+    path = "/audits/autopilot";
+    render(<Topbar me={null}/>);
+    fireEvent.click(screen.getByRole("button", {name:"Petri tools"}));
+    const panel = within(screen.getByRole("dialog", {name:"Petri tools"}));
+    expect(panel.getByRole("link", {current:"page"})).toHaveTextContent("Autopilot");
+    expect(panel.queryByText("Judge calibration")).toBeNull();
+    expect(panel.queryByText("Trends")).toBeNull();
+    fireEvent.click(panel.getByRole("link",{name:"Audit findings"}));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("remembers a selected agent by user and workspace, and clears it on request", () => {
+    function SelectAgent(){
+      const remember = useRememberAgent();
+      return <button onClick={()=>remember({slug:"desk & ops",id:"1"})}>Pick</button>;
+    }
+    const scoped = (scope:string) => <FocusAgentProvider scope={scope}><SelectAgent/><Sidebar me={null}/></FocusAgentProvider>;
+    const view = render(scoped("workspace-a"));
+    fireEvent.click(screen.getByText("Pick"));
+    const link = (name:string) => screen.getByRole("link",{name});
+    expect(link("Petri")).toHaveAttribute("href","/audits/playground?agent=desk+%26+ops");
+    expect(link("Agents")).toHaveAttribute("href","/reliability?agent=desk+%26+ops");
+    expect(link("Activity")).toHaveAttribute("href","/traces?agent=1");
+    expect(link("Releases")).toHaveAttribute("href","/gates?agent=desk+%26+ops");
+    expect(link("Home")).toHaveAttribute("href","/home");
+    view.rerender(scoped("workspace-b"));
+    expect(link("Activity")).toHaveAttribute("href","/traces");
+    view.rerender(scoped("workspace-a"));
+    expect(link("Activity")).toHaveAttribute("href","/traces?agent=1");
+    fireEvent.click(screen.getByRole("button",{name:"Forget selected agent"}));
+    expect(link("Activity")).toHaveAttribute("href","/traces");
   });
 
   it.each([
@@ -107,8 +149,9 @@ describe("Workspace navigation", () => {
     const open = screen.getByRole("button", { name: "Open navigation" });
     fireEvent.click(open);
     const drawer = screen.getByRole("dialog", { name: "Navigation" });
+    if (name==="Alerts") fireEvent.click(within(drawer).getByText("Settings"));
     const link = within(drawer).getByRole("link", { current: "page" });
-    expect(link).toHaveTextContent(name);
+    expect(link).toHaveTextContent(name === "Traces" ? "Activity" : name === "Alerts" ? name : "Petri");
     fireEvent.click(link);
     expect(open).toHaveAttribute("aria-expanded", "false");
     expect(drawer).not.toHaveAttribute("open");

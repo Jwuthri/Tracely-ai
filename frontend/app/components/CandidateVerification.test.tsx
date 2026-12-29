@@ -21,8 +21,8 @@ it("replays the shared incident locally and shows the effect of keyed refunds",(
 
 it("filters recurrence by candidate and drops stale results on invalid import",async()=>{
   const fetch=vi.fn(async()=>Response.json({enabled:true,history:[{at:1,failed:false,patterns:[
-    {agent:"support-bot",title:"Tool failure during a refund",recurring:true,newVersions:{"support-v43":2,"support-v42":4}},
-    {agent:"other",title:"Tool failure during a refund",recurring:true,newVersions:{"support-v43":9}}
+    {agent:"support-bot",title:"Tool failure during a refund",recurring:true,newVersions:{"v2.5.0":2,"v2.4.0":4}},
+    {agent:"other",title:"Tool failure during a refund",recurring:true,newVersions:{"v2.5.0":9}}
   ]}]}));
   vi.stubGlobal("fetch",fetch);
   render(<CandidateVerification demo={false}/>);

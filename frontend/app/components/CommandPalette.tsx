@@ -1,5 +1,6 @@
 "use client";
 
+import { focusHref, useFocusAgent } from "@/app/lib/focusAgent";
 import clsx from "clsx";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
@@ -42,6 +43,7 @@ const suggestions = pages.filter(page => page.sub === "Workspace" ||
 
 function Search({ close }: { close: () => void }) {
   const router = useRouter();
+  const agent = useFocusAgent();
   const [advanced] = useAdvancedMode();
   const input = useRef<HTMLInputElement>(null);
   const selected = useRef<HTMLDivElement>(null);
@@ -98,7 +100,7 @@ function Search({ close }: { close: () => void }) {
   function go(result?: Result) {
     if (!result) return;
     close();
-    router.push(result.href);
+    router.push(result.type === "page" ? focusHref(result.href, agent) : result.href);
   }
 
   return (

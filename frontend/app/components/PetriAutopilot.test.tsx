@@ -48,3 +48,25 @@ it("sends an explicit scan limit, requiring refresh after a conflict",async()=>{
   expect(await screen.findByRole("alert")).toBeVisible();
   expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({action:"scan",budget:5,confirm:true,revision:"x"});
 });
+
+it("evolves the shared incident and remembers a reviewed pattern without approving a draft",async()=>{
+  const {demoSnapshot,recordDemoStep}=await import("@/app/lib/incidentDemo");
+  recordDemoStep("reset");
+  const fetch=vi.fn();
+  vi.stubGlobal("fetch",fetch);
+  render(<PetriAutopilot demo/>);
+  expect(screen.getByText("New version match")).toBeVisible();
+  fireEvent.click(screen.getByText(/Evolution · 4\/9/));
+  expect(screen.getByText(/v2.4.0/)).toBeVisible();
+  fireEvent.click(screen.getByText("Confirm reviewed weakness"));
+  expect(screen.getByText("Review regression")).toBeVisible();
+  fireEvent.click(screen.getByText("Simulate next scan"));
+  expect(screen.getByText(/Evolution · 6\/9/)).toBeVisible();
+  expect(screen.getByText("Team confirmed")).toBeVisible();
+  expect(demoSnapshot()).toContain("explored");
+  fireEvent.click(screen.getByText("Withdraw confirmation"));
+  expect(screen.queryByText("Team confirmed")).toBeNull();
+  expect(screen.getByRole("link",{name:/Verify a candidate/})).toHaveAttribute("href",incidentDemo.verify);
+  expect(fetch).not.toHaveBeenCalled();
+  recordDemoStep("reset");
+});

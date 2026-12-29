@@ -98,5 +98,5 @@ export function fixture(agent:string, corrected:boolean, run:Sim):Evidence {
     }));
     return {version,calls,maxCalls:200,spentMicros:0,maxMicros:0,decisions};
   }
-  return {schema:"tracely.verify.v1",agent,mode:"loopback",baseline:arm("support-v42",false),candidate:arm("support-v43",corrected)};
+  return {schema:"tracely.verify.v1",agent,mode:"loopback",baseline:arm("v2.4.0",false),candidate:arm("v2.5.0",corrected)};
 }

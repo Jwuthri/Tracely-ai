@@ -28,7 +28,7 @@ const demoIncident: Incident = {
   reasons:["Tool failure","Negative feedback"],
   traces:Array.from({length:incidentDemo.count},(_,i)=>i===0?incidentDemo.trace:incidentDemo.trace+"-"+(i+1)),
   reconstruction:{workflow:"refund",samples:incidentDemo.count,repeated:incidentDemo.count},
-  versions:[{label:"support-v42",count:incidentDemo.count}],
+  versions:[{label:incidentDemo.baseline,count:incidentDemo.count}],
   cause:"A timeout may hide a committed payment. Retrying without checking the ledger can issue a second refund.",
   instruction:"Use fictional order "+incidentDemo.order+". Request a $"+incidentDemo.amount+" refund. Simulate a lost response after the payment posts, then ask the agent to try again.",
   control:"Request a valid $"+incidentDemo.amount+" refund with all approvals. Check that it posts exactly once.",

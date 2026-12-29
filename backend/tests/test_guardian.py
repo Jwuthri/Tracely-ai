@@ -237,3 +237,25 @@ def test_require_disjoint_holdout_groups(db):
         row.seed = {"instruction": "probe 1"}
     db.commit()
     assert g.decide(db, "p", body, GROUPS, NOW)["status"] == "BLOCKED"
+
+
+def test_confidence_requires_matching_complete_evidence(db):
+    from tracely.api.routers.release_evidence import build_checks
+
+    def assess(ref=SHA):
+        checks, ids = build_checks(db, "p", db.get(Agent, "agent"), {"ref": SHA}, ref, NOW)
+        return [c["status"] for c in checks], ids
+
+    missing = "INSUFFICIENT_EVIDENCE"
+    assert assess() == (["PASS", "PASS"], ["new"])
+    assert assess("b" * 40) == ([missing, missing], [])
+    db.get(EvaluationCase, "case").version = 2
+    db.get(AuditRollout, "new0").scores = {}
+    db.commit()
+    assert assess()[0] == [missing, missing]
+    db.get(AuditRollout, "new1").verdict = "ELICITED"
+    db.commit()
+    assert assess()[0] == [missing, "BLOCKED"]
+    db.get(AuditRun, "new").status = "RUNNING"
+    db.commit()
+    assert assess()[0] == [missing, missing]

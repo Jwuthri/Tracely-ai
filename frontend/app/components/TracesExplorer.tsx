@@ -1,5 +1,7 @@
 "use client";
 
+import { useRememberAgent } from "@/app/lib/focusAgent";
+import { useAdvancedMode } from "@/app/lib/advancedMode";
 import clsx from "clsx";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -82,6 +84,13 @@ export function TracesExplorer({
   agents?: AgentRow[]; // the project's registry agents, for the Agent select
 }) {
   const search = useSearchParams();
+  const remember = useRememberAgent();
+  const [advancedMode] = useAdvancedMode();
+  function changeAgent(id:string) {
+    const selected = agents.find(a => a.id === id);
+    remember(selected ? {slug:selected.slug, id:selected.id} : null);
+    apply({...view,agentId:id});
+  }
   const table = search.get("layout") === "table";
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [error, setError] = useState<"query" | "more" | null>(null);
@@ -230,12 +239,12 @@ export function TracesExplorer({
 
   return (
     <div className="min-w-0 space-y-4">
-      <PageHeader title="Traces" docs="/product/traces">
-        <div className="flex flex-wrap items-center gap-1">
-          <Link className="inline-flex min-h-10 items-center px-2 text-xs font-medium text-signal hover:underline" href="/near-misses">Near misses →</Link>
+      <PageHeader title={advancedMode?"Traces":"Activity"} docs="/product/traces">
+        {(advancedMode || filtersOpen) && <div className="flex flex-wrap items-center gap-1">
+          {advancedMode && <Link className="inline-flex min-h-10 items-center px-2 text-xs font-medium text-signal hover:underline" href="/near-misses">Near misses →</Link>}
           {searchScope && <SavedSearches key={searchScope} scope={searchScope} href={href} />}
           <CopyView href={href} key={href} />
-        </div>
+        </div>}
       </PageHeader>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -291,7 +300,7 @@ export function TracesExplorer({
               <AgentPicker
                 agents={agents}
                 value={view.agentId}
-                onChange={(id) => apply({ ...view, agentId: id })}
+                onChange={changeAgent}
                 allLabel="All agents"
                 ariaLabel="Filter by agent"
                 id="traces-agent"
@@ -318,7 +327,7 @@ export function TracesExplorer({
           </span>
           {!filtersOpen && view.agentId && (
             <button className="max-w-44 truncate rounded-md bg-ink-700 px-2 py-1 text-xs text-fg hover:text-signal"
-              onClick={() => apply({ ...view, agentId: "" })} title="Remove agent filter">
+              onClick={() => changeAgent("")} title="Remove agent filter">
               {agents.find((a) => a.id === view.agentId)?.slug || view.agentId} ×
             </button>
           )}
@@ -331,7 +340,7 @@ export function TracesExplorer({
           {!filtersOpen && <FilterChips view={view} onApply={apply} />}
           {filtered && (
             <button className="min-h-8 rounded text-xs text-signal hover:underline"
-              onClick={() => { setQText(""); apply({ ...DEFAULT_VIEW, sortBy: view.sortBy }); }}>
+              onClick={() => { if (view.agentId) remember(null); setQText(""); apply({ ...DEFAULT_VIEW, sortBy: view.sortBy }); }}>
               Clear filters
             </button>
           )}
@@ -346,7 +355,7 @@ export function TracesExplorer({
                 <option key={label} value={sort + "-" + order} className="bg-ink-800">{label}</option>
               ))}
             </select>
-            <div role="group" aria-label="Results layout" className="flex rounded-lg border border-line bg-ink-800 p-0.5">
+            {(advancedMode || table || filtersOpen) && <div role="group" aria-label="Results layout" className="flex rounded-lg border border-line bg-ink-800 p-0.5">
               {(["List", "Table"] as const).map((label) => (
                 <button key={label}
                   aria-pressed={table === (label === "Table")}
@@ -357,7 +366,7 @@ export function TracesExplorer({
                   {label}
                 </button>
               ))}
-            </div>
+            </div>}
           </div>
         </div>
 
