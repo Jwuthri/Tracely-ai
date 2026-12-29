@@ -15,12 +15,8 @@ it("has a video on disk for every page except these", () => {
     return !clip || !existsSync(join(files, clip + ".mp4"));
   });
   expect(missing.sort()).toEqual([
-    // Newer than the recordings: the audit tools, /guide, /home, /reliability/replay and /tour.
-    "/audits/autopilot", "/audits/playground", "/audits/verify",
     "/clusters", "/clusters/[clusterId]", // redirect to Issues
-    "/guide", "/home", "/reliability/replay",
-    "/settings/account", "/settings/agents", "/settings/llm",
-    "/tour",
+    "/settings/account", "/settings/llm",
   ]);
 });
 
@@ -32,7 +28,10 @@ it("picks the video for the open tab", () => {
   expect(pick("/assurance?tab=nonsense")).toBe("assurance");
   expect(pick("/trends?view=costs")).toBe("trends-costs");
   expect(pick("/gates?guardian=1")).toBe("release-guardian");
+  expect(pick("/gates?demo=1&confidence=1")).toBe("gates");
   expect(pick("/gates/abc")).toBe("gates");
+  expect(pick("/calibration?view=benchmark")).toBe("judge-benchmark");
+  expect(pick("/audits/verify?demo=1")).toBe("verify-fix");
 });
 
 it("ships no video that no page plays", () => {
@@ -42,7 +41,7 @@ it("ships no video that no page plays", () => {
 
 function clipNames() {
   const queries = ["", ...["audits", "findings", "defences", "rules", "memory", "automation", "coverage", "quality",
-    "adaptive", "world", "policy"].map(t => "tab=" + t), ...["performance", "compare", "monitor"].map(v => "view=" + v),
+    "adaptive", "world", "policy"].map(t => "tab=" + t), ...["performance", "compare", "monitor", "benchmark"].map(v => "view=" + v),
     "new=1", "guardian=1", "tab=world&studio=1", "tab=world&recordings=1"];
   return [...routes, "/demo"].flatMap(r => queries.map(q => clipFor(r, q)));
 }

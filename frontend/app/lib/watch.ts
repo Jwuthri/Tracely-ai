@@ -11,7 +11,9 @@ const tabs: Record<string, [param: string, clips: Record<string, string>]> = {
   "/trends": ["view", {
     performance: "trends-costs", costs: "trends-costs", compare: "trends-compare", analysis: "trends-compare",
   }],
-  "/calibration": ["view", { monitor: "judge-monitoring", consensus: "judge-monitoring" }],
+  "/calibration": ["view", {
+    monitor: "judge-monitoring", consensus: "judge-monitoring", benchmark: "judge-benchmark",
+  }],
 };
 
 // First match wins, so a detail page sits above the list it belongs to.
@@ -19,6 +21,9 @@ const pages: [RegExp, string][] = [
   [/^\/assistant$/, "assistant"],
   [/^\/setup$/, "setup"],
   [/^\/demo$/, "sample-workspace"],
+  [/^\/home$/, "home"],
+  [/^\/guide$/, "guide"],
+  [/^\/tour$/, "product-tour"],
   [/^\/traces$/, "traces"],
   [/^\/traces\//, "conversation"],
   [/^\/sessions\/[^/]+\/replay$/, "replay"],
@@ -37,6 +42,7 @@ const pages: [RegExp, string][] = [
   [/^\/reliability\/history$/, "continuous-testing"],
   [/^\/reliability\/causes$/, "counterfactuals"],
   [/^\/reliability\/twins$/, "digital-twin"],
+  [/^\/reliability\/replay$/, "time-travel"],
   [/^\/near-misses$/, "near-misses"],
   [/^\/trends$/, "trends"],
   [/^\/incidents$/, "incidents"],
@@ -49,7 +55,9 @@ const pages: [RegExp, string][] = [
   [/^\/audits$/, "audits-overview"],
   [/^\/audits\/memory-lab$/, "memory-lab"],
   [/^\/audits\/compare$/, "compare-audits"],
-  [/^\/audits\/(autopilot|playground|verify)$/, ""], // not recorded yet
+  [/^\/audits\/playground$/, "playground"],
+  [/^\/audits\/verify$/, "verify-fix"],
+  [/^\/audits\/autopilot$/, "autopilot"],
   [/^\/audits\//, "audit"],
   [/^\/findings$/, "audit-findings"],
   [/^\/assurance$/, "assurance"],
@@ -60,13 +68,14 @@ const pages: [RegExp, string][] = [
   [/^\/settings\/api-keys$/, "api-keys"],
   [/^\/settings\/ingestion$/, "ingestion"],
   [/^\/settings\/data$/, "data"],
+  [/^\/settings\/agents$/, "mcp-skills"],
   [/^\/settings\/(team|billing)$/, "team"],
 ];
 
 export function clipFor(pathname: string, search = ""): string | null {
   const query = new URLSearchParams(search);
   if (pathname === "/audits" && query.get("new") === "1") return "new-audit";
-  if (pathname === "/gates" && (query.get("demo") === "1" || query.get("guardian") === "1")) return "release-guardian";
+  if (pathname === "/gates" && query.get("confidence") !== "1" && (query.get("demo") === "1" || query.get("guardian") === "1")) return "release-guardian";
   if (pathname === "/assurance" && query.get("tab") === "world") {
     if (query.get("studio") === "1") return "scenario-studio";
     if (query.get("recordings") === "1") return "recordings";
