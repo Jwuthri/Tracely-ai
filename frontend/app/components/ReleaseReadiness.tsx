@@ -1,5 +1,6 @@
 "use client";
 
+import { gateLabel } from "./GateResult";
 import Link from "next/link";
 import { useEffect, useId, useState } from "react";
 import { fmtUsd } from "@/app/lib/usage";
@@ -102,7 +103,7 @@ export function Evidence({ report: r }: { report: Report }) {
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <span>Checked {r.as_of.slice(0, 16).replace("T", " ")} UTC</span>
       {gate && <Link prefetch={false} className={link} href={`/gates/${gate.id}`}>
-        Gate · {gate.status} · {gate.passed}/{gate.total} passed ↗</Link>}
+        Gate · {gateLabel(gate.status)} · {gate.passed}/{gate.total} passed ↗</Link>}
       <code className="break-all text-fg">{r.ref || "No Git reference"}</code>
     </div>
     <ul className="divide-y divide-line">

@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { getShared, type ConvNode, type SharedGate, type SharedSession } from "@/app/lib/api";
 import { convUsage, fmtUsd } from "@/app/lib/usage";
 import { DOCS_URL } from "@/app/lib/site";
-import { Badge, verdictVariant } from "@/app/components/ui";
+import { GateBadge, GateResult } from "@/app/components/GateResult";
 import { SessionView } from "@/app/components/SessionView";
 import { OfficeStage } from "@/app/components/replay/OfficeStage";
 
@@ -88,7 +88,7 @@ function GateVerdict({ gate: g }: { gate: SharedGate }) {
                 key={i}
                 className="flex flex-wrap items-center gap-3 border-b border-line/50 px-4 py-3 text-[12.5px] last:border-0"
               >
-                <Badge variant={verdictVariant(c.verdict)}>{c.verdict}</Badge>
+                <GateBadge status={c.verdict} />
                 <span className="min-w-0 flex-1 text-fg">{c.label}</span>
                 {c.failed_evaluators.map((e) => (
                   <span key={e} className="font-mono text-[11px] text-fail">
@@ -99,8 +99,8 @@ function GateVerdict({ gate: g }: { gate: SharedGate }) {
             ))}
             {skipped.length > 0 && (
               <details className="border-t border-line/50 px-4 py-3">
-                <summary className="cursor-pointer font-mono text-[11.5px] text-fg-faint">
-                  {skipped.length} not exercised
+                <summary className="cursor-pointer text-sm text-fg-muted">
+                  {skipped.length} skipped
                 </summary>
                 <ul className="mt-2 space-y-1">
                   {skipped.map((c, i) => (
@@ -128,47 +128,11 @@ function GateVerdict({ gate: g }: { gate: SharedGate }) {
 }
 
 function VerdictBanner({ gate: g }: { gate: SharedGate }) {
-  const tone =
-    g.status === "PASS"
-      ? { box: "border-ok/30 bg-ok/[0.04]", text: "text-ok" }
-      : g.status === "NO_COVERAGE" || g.status === "INCOMPLETE" || g.status === "INCONCLUSIVE"
-        ? { box: "border-warn/30 bg-warn/[0.05]", text: "text-warn" }
-        : g.status === "FAIL" || g.status === "ERROR"
-          ? { box: "border-fail/30 bg-fail/[0.05]", text: "text-fail" }
-          : { box: "border-info/30 bg-info/[0.04]", text: "text-info" };
-
-  const line = [
-    g.agent,
-    g.pr_number ? `PR #${g.pr_number}` : null,
-    g.sha,
-    `${g.total} case${g.total === 1 ? "" : "s"}: ${g.passed} passed · ${g.failed} failed · ${g.skipped} skipped`,
-    relativeTime(g.ran_at),
-  ].filter(Boolean);
-
+  const line = [g.agent, g.pr_number ? `PR #${g.pr_number}` : null, g.sha, relativeTime(g.ran_at)].filter(Boolean);
   return (
-    <header className={clsx("reveal card p-6", tone.box)}>
-      <div className={clsx("font-display text-[40px] font-extrabold leading-none", tone.text)}>
-        {g.status}
-      </div>
-      <div className="mt-3 font-mono text-[12px] text-fg-muted">{line.join(" · ")}</div>
-      {g.status === "INCONCLUSIVE" && (
-        <p className="mt-3 max-w-xl text-[12.5px] leading-snug text-warn">
-          Merge blocked. A required evaluation or score comparison could not run.
-          The workspace gate report lists the missing evidence.
-        </p>
-      )}
-      {g.status === "INCOMPLETE" && (
-        <p className="mt-3 max-w-xl text-[12.5px] leading-snug text-warn/90">
-          Some case(s) could not be fully checked — a required judge or the replay did not
-          complete. Nothing failed, but nothing was shown to pass either.
-        </p>
-      )}
-      {g.status === "NO_COVERAGE" && (
-        <p className="mt-3 max-w-xl text-[12.5px] leading-snug text-warn/90">
-          This run graded 0 of {g.total} case(s) — nothing was actually exercised. A gate that tests
-          nothing is not a pass.
-        </p>
-      )}
+    <header className="reveal card p-6">
+      <GateResult gate={g} />
+      <div className="mt-4 border-t border-line pt-4 text-sm text-fg-muted [overflow-wrap:anywhere]">{line.join(" · ")}</div>
     </header>
   );
 }

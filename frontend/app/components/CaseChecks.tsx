@@ -26,16 +26,16 @@ export function CaseChecks({ detail, compact = false }: { detail: unknown; compa
     ? checks.filter((c) => c.status !== "PASS" && (c.required || c.status === "FAIL"))
     : checks;
   return (
-    <div className="mt-1 space-y-0.5 font-mono text-[11px]">
+    <div className="mt-1 space-y-1 text-[13px] leading-relaxed">
       {execution?.problem && (
         <div className="text-warn">
-          execution did not complete{execution.mode && execution.mode !== "unknown" ? ` (${execution.mode})` : ""}:{" "}
+          Execution did not complete{execution.mode && execution.mode !== "unknown" ? ` (${execution.mode})` : ""}:{" "}
           {execution.problem}
         </div>
       )}
       {!compact && execution && !execution.problem && execution.mode && execution.mode !== "unknown" && (
         <div className="text-fg-faint">
-          execution: {execution.mode}
+          Execution mode · {execution.mode.replaceAll("_", " ")}
           {(execution.diverged?.length ?? 0) > 0 && ` · input diverged on ${execution.diverged!.join(", ")}`}
         </div>
       )}
