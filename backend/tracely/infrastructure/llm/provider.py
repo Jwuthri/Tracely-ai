@@ -128,7 +128,7 @@ _CURATED_MODELS: list[tuple[str, str]] = [
 #   meta/muse-spark-1.1  — 400 "only `auto` is supported for `tool_choice`"; LangChain's
 #                          `response_format` path pins a named/required tool to force the schema.
 # Both DO work through `run_text_agent`, so revisit if a free-text-only judge path ever exists.
-_STRUCTURED_OUTPUT_INCOMPATIBLE = ("qwen/qwen3.7-flash", "meta/muse-spark-1.1")
+
 # Fallback prices in USD per 1M tokens, used when OpenRouter isn't reachable (or the model id
 # isn't in OpenRouter's catalog) so the cost view doesn't read $0.00 in disconnected demos / dev.
 # Live pricing always wins when the catalog is reachable.

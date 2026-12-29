@@ -37,7 +37,6 @@ from tracely.domain.evaluation import decision as dec
 LEVELS = ("CONVERSATION", "AGENT_RUN", "SPAN")
 _LABEL_RE = re.compile(r"[^a-z0-9_]+")
 OUTPUT_TYPES = ("score", "number", "boolean", "text", "json")
-_FIELD_TYPES = ("string", "number", "boolean", "enum", "array")
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 _DECISION_SECTION = """## Engine: DECISION (the default) vs LLM

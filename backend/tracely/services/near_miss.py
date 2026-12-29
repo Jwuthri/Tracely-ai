@@ -12,10 +12,10 @@ from dataclasses import dataclass
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from tracely.api.routers import twins
 from tracely.auth import Principal
+from tracely.domain.digests import json_digest
 from tracely.infrastructure.llm import provider
-from tracely.services import near_dependency
+from tracely.services import near_dependency, twin_replay
 
 
 class Experiment(BaseModel):
@@ -71,19 +71,19 @@ def _quote(body: Experiment, caller: Principal, trials: list[_Trial]) -> dict:
         count = len(trial.fixtures)
         inputs = len((body.prompt + trial.request).encode()) + 1024 + count * 2048
         calls += count + 1
-        estimate += (inputs * rates[0] + twins._OUTPUT * rates[1]) * (count + 1) / 1_000_000
+        estimate += (inputs * rates[0] + twin_replay.OUTPUT * rates[1]) * (count + 1) / 1_000_000
     if estimate > 1:
         raise HTTPException(
             422, "Estimate exceeds $1. Shorten the draft or choose a cheaper model."
         )
-    token = twins._hash(
+    token = json_digest(
         [
             "near-miss",
             caller.project_id,
             caller.user_id,
             body.model_dump(exclude={"confirmation"}),
             rates,
-            twins._OUTPUT,
+            twin_replay.OUTPUT,
             [(t.kind, t.request, t.fixtures) for t in trials],
         ]
     )
@@ -96,14 +96,14 @@ def _quote(body: Experiment, caller: Principal, trials: list[_Trial]) -> dict:
 
 
 def _replay(body: Experiment, trial: _Trial) -> dict:
-    draft = twins.Variant(
+    draft = twin_replay.Variant(
         snapshot=body.snapshot,
         model=body.model,
         prompt=body.prompt,
         request=trial.request,
         allowed=[f["step"] for f in trial.fixtures],
     )
-    return twins._simulate(draft, trial.fixtures)
+    return twin_replay.simulate(draft, trial.fixtures)
 
 
 def _compare(body: Experiment, trial: _Trial, fixtures: list[dict], baseline: dict) -> dict:

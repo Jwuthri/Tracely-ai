@@ -8,15 +8,16 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import require_user
 from tracely.api.routers import audits, production_scenarios as prod, remediation_lab as lab
 from tracely.auth import Principal
 from tracely.domain.audit.config import Dimension, normalize, resolved_dimensions
+from tracely.domain.digests import digest
+from tracely.infrastructure.db import agent_queries, audit_queries, repositories
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import Agent, AgentVersion, Audit, AuditRun, Scenario
+from tracely.infrastructure.db.models import Scenario
 from tracely.infrastructure.spans.production_signals import signals
 from tracely.infrastructure.llm import provider
 from tracely.services.audit_service import AuditError, AuditService
@@ -68,7 +69,7 @@ def target(audit, g):
     if cfg["environment"]["mode"] != "synthetic" or cfg["target"]["control"] != "fixed":
         return None
     plan = explain(g)
-    fingerprint = prod._digest(
+    fingerprint = digest(
         audit.id, audit.agent_slug, g["ref"], json.dumps([cfg, plan], sort_keys=True)
     )
     return dict(
@@ -81,17 +82,7 @@ def target(audit, g):
 
 
 def history(s, p, ref):
-    q = select(AuditRun).where(
-        AuditRun.project_id == p, AuditRun.config["remediation"]["incident"].as_string() == ref
-    )
-    last = s.scalar(q.order_by(AuditRun.created_at.desc(), AuditRun.id).limit(1))
-    if not last:
-        return []
-    key = last.config["remediation"]["pair"]
-    return sorted(
-        s.scalars(q.where(AuditRun.config["remediation"]["pair"].as_string() == key)),
-        key=lambda r: r.config["remediation"]["index"],
-    )
+    return audit_queries.latest_remediation_pair(s, p, "incident", ref)
 
 
 def report(s, runs):
@@ -114,9 +105,7 @@ def report(s, runs):
 def enrich(p, groups, versions):
     result = []
     with SyncSessionLocal() as s:
-        agents = {
-            prod._digest(p, a.id): a for a in s.scalars(select(Agent).where(Agent.project_id == p))
-        }
+        agents = {digest(p, a.id): a for a in repositories.agents_list(s, p)}
         for g in groups:
             agent = agents.get(g["agent_key"])
             if not agent:
@@ -124,18 +113,9 @@ def enrich(p, groups, versions):
             counts = Counter(versions[t] for t in g["trace_ids"] if t in versions)
             labels = {
                 v.id: v.label or v.git_sha or v.id
-                for v in s.scalars(
-                    select(AgentVersion).where(
-                        AgentVersion.agent_id == agent.id, AgentVersion.id.in_(list(counts))
-                    )
-                )
+                for v in agent_queries.agent_versions(s, agent.id, list(counts))
             }
-            choices = [
-                target(a, g)
-                for a in s.scalars(
-                    select(Audit).where(Audit.project_id == p, Audit.agent_slug == agent.slug)
-                )
-            ]
+            choices = [target(a, g) for a in audit_queries.audits_for_agent(s, p, agent.slug)]
             result.append(
                 dict(
                     ref=g["ref"],
@@ -151,13 +131,7 @@ def enrich(p, groups, versions):
                         if k in labels
                     ],
                     audits=[a for a in choices if a],
-                    scenario=s.scalar(
-                        select(Scenario.id).where(
-                            Scenario.project_id == p,
-                            Scenario.agent_id == agent.id,
-                            Scenario.id == g["ref"][-36:],
-                        )
-                    ),
+                    scenario=agent_queries.scenario_id_for_agent(s, p, agent.id, g["ref"][-36:]),
                     report=report(s, history(s, p, g["ref"])),
                 )
             )
@@ -245,11 +219,7 @@ def perform(caller, g, body):
     plan = explain(g)
     with SyncSessionLocal() as s:
         agent = next(
-            (
-                a
-                for a in s.scalars(select(Agent).where(Agent.project_id == p))
-                if prod._digest(p, a.id) == g["agent_key"]
-            ),
+            (a for a in repositories.agents_list(s, p) if digest(p, a.id) == g["agent_key"]),
             None,
         )
         if not agent:
@@ -272,11 +242,7 @@ def perform(caller, g, body):
                 )
                 s.commit()
             return dict(scenario=key)
-        audit = s.scalar(
-            select(Audit)
-            .where(Audit.id == body.audit, Audit.project_id == p, Audit.agent_slug == agent.slug)
-            .with_for_update()
-        )
+        audit = audit_queries.audit_for_agent_locked(s, p, body.audit, agent.slug)
         option = target(audit, g) if audit else None
         if (
             not option

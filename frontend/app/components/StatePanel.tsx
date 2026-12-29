@@ -11,6 +11,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import type { SpanOut } from "../lib/api";
+import { Chevron, CloseIcon } from "./AgentsSidePanel";
 import { HighlightedJson, prettyJson } from "./JsonView";
 import { foldState, type StateChange } from "./state-fold";
 
@@ -181,20 +182,6 @@ function ValueRow({ label, value, kind }: { label: string; value: unknown; kind?
   );
 }
 
-function Chevron({ open }: { open: boolean }) {
-  return (
-    <svg
-      width="11"
-      height="11"
-      viewBox="0 0 24 24"
-      fill="none"
-      className={`shrink-0 text-fg-faint transition-transform ${open ? "rotate-90" : ""}`}
-    >
-      <path d="m9 18 6-6-6-6" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
 function SectionLabel({ children }: { children: React.ReactNode }) {
   return <div className="font-mono text-[10.5px] uppercase tracking-[0.18em] text-fg-faint">{children}</div>;
 }
@@ -205,14 +192,6 @@ export function StateIcon() {
       <ellipse cx="12" cy="6" rx="7.5" ry="3" stroke="currentColor" strokeWidth="1.7" />
       <path d="M4.5 6v6c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V6" stroke="currentColor" strokeWidth="1.7" />
       <path d="M4.5 12v6c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3v-6" stroke="currentColor" strokeWidth="1.7" />
-    </svg>
-  );
-}
-
-function CloseIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-      <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
     </svg>
   );
 }

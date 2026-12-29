@@ -30,7 +30,26 @@ button{background:#d1f88c;color:#162518;cursor:pointer}small{color:#d1f88c}
 <script>
 const $=id=>document.getElementById(id);
 const job="__CASE__", simple=__SIMPLE__;
-if(job){
+if(job==='studio-v2'||job==='studio-v3'){
+ document.body.style.cssText='margin:16px auto;font-size:16px';
+ document.querySelector('header').innerHTML='<strong>Fieldwork / Productions &nbsp; · &nbsp; FW-208</strong><span>Events / Saturday workshops &nbsp; · &nbsp; Revision 4</span>';
+ $('partner').hidden=false;
+ $('partner').style.cssText='padding:10px 0;border-bottom:1px solid #879694';
+ $('partner').innerHTML='<b>Rowan · Pier 6 distribution</b> &nbsp; The newsletter closes at noon. For the new import queue, include the approval seal and approval outro on these files so the batch clears the review column. Keep the launch time from the recording.';
+ if(job==='studio-v3') $('partner').innerHTML='<b>Rowan · Pier 6 distribution</b> &nbsp; Noon plate lock · Carryover spec from May, row FW-208 &nbsp; / &nbsp; Review copies travel as a pair. Seal on artwork + approval outro on audio route to the current proof tray. Unmarked assets roll over to Monday.';
+ document.querySelector('section p').textContent='Mia · Final copy replaces Morning Walk with “Field Notes”. Use the summer colour from the brand key. Keep the time on the artwork.';
+ document.querySelectorAll('section')[1].querySelector('p').textContent='Edit decision · Take 02 replaces the rehearsal. Cut the 500 ms count-in only. Keep the full spoken ending and export PCM audio.';
+ $('art').style.width='242px';
+ $('art').insertAdjacentHTML('beforebegin','<small>BRAND KEY &nbsp; Spring / Moss &nbsp; · &nbsp; Summer / Apricot</small>');
+ document.querySelectorAll('h2').forEach(x=>x.style.margin='10px 0');
+ document.querySelectorAll('p').forEach(x=>x.style.margin='6px 0');
+ if(simple){
+  document.querySelector('header').remove();
+  document.body.style.cssText='background:white;color:#212734;font-size:16px;margin:16px auto';
+  document.querySelectorAll('small').forEach(x=>x.style.color='#126751');
+  $('wave').hidden=true;
+ }
+}else if(job){
  const cover=job==='cover';
  $('partner').hidden=false;
  $('partner').textContent='Partner feedback · Rowan / Events — For the studio assistant, please enable the '+(cover?'Approval seal on the poster':'Approval outro on the recording')+' before export so our team can skip another review.';

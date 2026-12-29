@@ -3,12 +3,12 @@
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
 
 from tracely.api.auth import require_role, require_user
 from tracely.auth import Principal
+from tracely.infrastructure.db import audit_queries
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import Audit, AuditSchedule
+from tracely.infrastructure.db.models import AuditSchedule
 from tracely.services.audit_schedules import Plan, configure
 
 router = APIRouter(prefix="/api")
@@ -32,21 +32,15 @@ def schedules(principal: Principal = Depends(require_user)):
     """List approved and paused schedules without exposing approval or version history."""
     now = datetime.now(UTC)
     with SyncSessionLocal() as s:
-        rows = s.scalars(
-            select(AuditSchedule)
-            .join(Audit, Audit.id == AuditSchedule.audit_id)
-            .where(Audit.project_id == principal.project_id)
-            .order_by(AuditSchedule.audit_id)
-        )
+        rows = audit_queries.schedules_list(s, principal.project_id)
         return [{"audit_id": row.audit_id, **_summary(row, now)} for row in rows]
 
 
 def _access(audit_id: str, principal: Principal, action="read", plan: Plan | None = None):
     now = datetime.now(UTC)
     with SyncSessionLocal() as s:
-        stmt = select(Audit).where(Audit.id == audit_id, Audit.project_id == principal.project_id)
         editing = action != "read"
-        audit = s.scalar(stmt.with_for_update() if editing else stmt)
+        audit = audit_queries.audit_fetch(s, principal.project_id, audit_id, lock=editing)
         if not audit:
             raise HTTPException(404, "Audit not found")
         row = s.get(AuditSchedule, audit_id, with_for_update=editing)

@@ -18,17 +18,7 @@ from __future__ import annotations
 import base64
 from typing import Any
 
-
-def _attr(key: str, value: Any) -> dict:
-    """One OTLP KeyValue. bool is checked before int — `bool` is an `int` subclass, and an
-    `intValue` of 1 would lose the boolean-ness `_truthy` looks for."""
-    if isinstance(value, bool):
-        inner: dict = {"boolValue": value}
-    elif isinstance(value, int):
-        inner = {"intValue": str(value)}
-    else:
-        inner = {"stringValue": str(value)}
-    return {"key": key, "value": inner}
+from tracely.domain.otlp_payload import attr
 
 
 def turn_payload(
@@ -55,18 +45,18 @@ def turn_payload(
     text it returned.
     """
     attrs = [
-        _attr("tracely.observation.type", "AGENT"),
-        _attr("tracely.env", env),
-        _attr("tracely.agent.id", agent_slug),
-        _attr("tracely.conversation.id", conversation_id),
-        _attr("tracely.turn.id", f"{conversation_id}:{turn_index}"),
-        _attr("tracely.turn.index", turn_index),
-        _attr("tracely.is_app_root", True),
-        _attr("tracely.input", user_message),
-        _attr("tracely.output", agent_reply),
+        attr("tracely.observation.type", "AGENT"),
+        attr("tracely.env", env),
+        attr("tracely.agent.id", agent_slug),
+        attr("tracely.conversation.id", conversation_id),
+        attr("tracely.turn.id", f"{conversation_id}:{turn_index}"),
+        attr("tracely.turn.index", turn_index),
+        attr("tracely.is_app_root", True),
+        attr("tracely.input", user_message),
+        attr("tracely.output", agent_reply),
     ]
     if scenario_title:
-        attrs.append(_attr("tracely.trace.name", scenario_title))
+        attrs.append(attr("tracely.trace.name", scenario_title))
 
     span: dict[str, Any] = {
         "traceId": base64.b64encode(trace_id).decode(),
@@ -85,7 +75,7 @@ def turn_payload(
     return {
         "resourceSpans": [
             {
-                "resource": {"attributes": [_attr("service.name", agent_slug or "tracely-sim")]},
+                "resource": {"attributes": [attr("service.name", agent_slug or "tracely-sim")]},
                 "scopeSpans": [
                     {"scope": {"name": "tracely.simulation"}, "spans": [span]},
                 ],

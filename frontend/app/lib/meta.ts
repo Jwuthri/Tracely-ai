@@ -55,10 +55,3 @@ export function mergeMeta(spans: SpanOut[] | undefined): Record<string, unknown>
   for (const s of spans ?? []) Object.assign(out, customMeta(s));
   return out;
 }
-
-// Flattened "key:value key:value" text for client-side filtering/search.
-export function metaText(meta: Record<string, unknown>): string {
-  return Object.entries(meta)
-    .map(([k, v]) => `${k}:${typeof v === "object" ? JSON.stringify(v) : String(v)}`)
-    .join(" ");
-}

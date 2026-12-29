@@ -2,11 +2,8 @@
 
 import { useEffect, useState } from "react";
 import type { AgentEndpoint } from "@/app/lib/api";
-import { Badge } from "./ui";
+import { Badge, FIELD, LABEL } from "./ui";
 
-const FIELD =
-  "w-full rounded-lg border border-line bg-ink-700 px-2.5 py-2 font-mono text-[12.5px] text-fg placeholder:text-fg-faint transition-colors hover:border-line-bright focus:border-signal/50 focus:outline-none";
-const LABEL = "font-mono text-[10px] uppercase tracking-wider text-fg-faint";
 
 /** Where Tracely calls this agent. The token is write-only: it is Fernet-encrypted server-side and
  *  the GET only ever reports `has_token`, so an existing token is never rendered back into the

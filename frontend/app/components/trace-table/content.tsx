@@ -20,19 +20,11 @@ import { ChatGlyph, ExternalLink, FileIcon, ImageIcon, TextGlyph } from "./icons
 import { spanStateWrites } from "../state-fold";
 import {
   asRoleMessage,
-  assistantText,
   type ChatMsg,
   classifyBlock,
-  firstText,
-  fmtPanelOutput,
-  jsonResultLabel,
   lastTurnMessage,
-  messageList,
   modelColor,
-  msgRole,
   type Part,
-  parseMaybe,
-  toMsg,
 } from "./format";
 
 export { classifyBlock };

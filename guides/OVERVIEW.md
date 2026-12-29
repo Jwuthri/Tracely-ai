@@ -254,7 +254,7 @@ The judge reads `@AGENTS`: the **declared** catalog merged with what the traces 
 
 **🔬 Meta-Analysis ("Analyze") ✅** *(migration `0009`)* — cross-metric **Spearman correlations + z-score outliers** computed deterministically in NumPy (tie-averaged ranks → Pearson; reports sample-size `n`, not a fake p-value), then an LLM **synthesis** call merged with the stats (stats stay authoritative; the LLM contributes interpretations, patterns, recommendations, summary). Scoped **per agent**, persisted in Postgres `meta_analyses`. Shows up as the `MetaAnalysisPanel` on the Trends page — re-runs on demand, exportable as Markdown.
 
-`api/routers/analytics.py` · `api/routers/meta_analysis.py` · `domain/analysis/statistics.py` · `trends/page.tsx` · `components/{Bars,MetaAnalysisPanel}.tsx`
+`api/routers/analytics.py` · `api/routers/meta_analysis.py` · `domain/analysis/statistics.py` · `trends/page.tsx` · `components/MetaAnalysisPanel.tsx`
 
 ---
 

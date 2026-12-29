@@ -1,17 +1,12 @@
 import Link from "next/link";
 import { getCluster } from "@/app/lib/api";
+import { clusterVariant } from "@/app/lib/clusterPriority";
 import { ClusterActions } from "@/app/components/ClusterActions";
 import { SuggestedEvaluatorCard } from "@/app/components/SuggestedEvaluatorCard";
 import { CopyId } from "@/app/components/CopyId";
 import { Badge } from "@/app/components/ui";
 import { IconArrowLeft } from "@/app/components/icons";
 import { TimeAgo } from "@/app/components/TimeAgo";
-
-function clusterVariant(s: string): "warn" | "ok" | "neutral" {
-  if (s === "OPEN") return "warn";
-  if (s === "PROMOTED") return "ok";
-  return "neutral";
-}
 
 function fmtMs(ms?: number): string {
   if (!ms) return "";

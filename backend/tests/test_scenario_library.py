@@ -8,19 +8,21 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from tracely.api.routers import scenario_library as api
+from tracely.infrastructure.db.models import Incident
+from tracely.infrastructure.db.scenario_library import LibraryVersion
 
 
 @pytest.fixture
 def projects(monkeypatch):
     engine = create_engine("sqlite://")
-    for table in (api.LibraryVersion, api.Incident):
+    for table in (LibraryVersion, Incident):
         table.__table__.create(engine)
     sessions = sessionmaker(engine)
     monkeypatch.setattr(api, "SyncSessionLocal", sessions)
     now = datetime.now(UTC)
     with sessions() as s:
         s.add(
-            api.Incident(
+            Incident(
                 id="i",
                 project_id="a",
                 trigger="trace_failed",

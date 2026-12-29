@@ -7,7 +7,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from tracely.api.routers import near_misses as api, twins
+from tracely.api.routers import near_misses as api
+from tracely.services import twin_replay as twins
 from tracely.auth import tokens
 from tracely.infrastructure.db.models import (
     Agent,

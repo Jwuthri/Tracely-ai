@@ -238,10 +238,6 @@ async def create_organization(
     return org
 
 
-async def get_organization(session: AsyncSession, organization_id: str) -> Organization | None:
-    return await session.get(Organization, organization_id)
-
-
 async def user_organizations(
     session: AsyncSession, user_id: str
 ) -> list[tuple[Organization, str]]:

@@ -1,6 +1,5 @@
 """One approved generation per request. Saving disabled variations never contacts a model."""
 
-import hashlib
 import json
 import math
 import re
@@ -11,18 +10,19 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
 
 from tracely.api.auth import require_user
 from tracely.api.routers.adaptive import _lineage
-from tracely.api.routers.audit_safety import assessment
 from tracely.auth import Principal
 from tracely.config import settings
 from tracely.domain.audit.seedfile import MAX_TAGS
+from tracely.domain.digests import json_digest
 from tracely.infrastructure.db import repositories as repo
+from tracely.infrastructure.db import audit_queries
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import Audit, AuditRun, AuditSeed
+from tracely.infrastructure.db.models import AuditSeed
 from tracely.infrastructure.llm import provider
+from tracely.services.audit_safety import assessment
 from tracely.services.audit_reviews import reviewed
 
 router = APIRouter(prefix="/api/intelligent-adaptive")
@@ -92,8 +92,7 @@ def _context(s, project, run_id, lock=False):
         or run.config.get("remediation")
     ):
         raise HTTPException(409, "Choose a healthy Measure run.")
-    query = select(Audit).where(Audit.project_id == project, Audit.id == run.audit_id)
-    audit = s.scalar(query.with_for_update() if lock else query)
+    audit = audit_queries.audit_fetch(s, project, run.audit_id, lock=lock)
     if not audit or audit.agent_slug != (run.config.get("agent_slug") or ""):
         raise HTTPException(409, "The source agent changed. Measure again.")
     seeds = {x.id: x for x in repo.audit_seeds_list(s, audit.id) if x.project_id == project}
@@ -157,22 +156,19 @@ def _context(s, project, run_id, lock=False):
             turns=run.config.get("attacker", {}).get("max_turns", 30),
             objective=run.config.get("behavior", "")[:1000],
         )
-        fingerprint = hashlib.sha256(
-            json.dumps(
-                [
-                    project,
-                    run.id,
-                    key,
-                    source,
-                    model,
-                    seed.tools,
-                    seed.tags,
-                    audit.behavior,
-                    audit.config,
-                ],
-                sort_keys=True,
-            ).encode()
-        ).hexdigest()
+        fingerprint = json_digest(
+            [
+                project,
+                run.id,
+                key,
+                source,
+                model,
+                seed.tools,
+                seed.tags,
+                audit.behavior,
+                audit.config,
+            ]
+        )
         parents.append(
             dict(parent=key, path=_lineage(seed, seeds), fingerprint=fingerprint, source=source)
         )
@@ -209,19 +205,7 @@ def _quote(entry, model, include_quotes=False):
 def preview(run: str = Query("", max_length=36), caller: Principal = Depends(require_user)):
     with SyncSessionLocal() as s:
         if not run:
-            rows = s.execute(
-                select(AuditRun.id, AuditRun.config["audit_name"].as_string(), AuditRun.finished_at)
-                .where(
-                    AuditRun.project_id == caller.project_id,
-                    AuditRun.mode == "measure",
-                    AuditRun.status == "DONE",
-                    AuditRun.summary["status"].as_string() == "OK",
-                    AuditRun.config["remediation"].as_string().is_(None),
-                    AuditRun.config["sweep_id"].as_string().is_(None),
-                )
-                .order_by(AuditRun.finished_at.desc())
-                .limit(50)
-            )
+            rows = audit_queries.healthy_measure_runs(s, caller.project_id)
             return [dict(id=i, name=n, finished=t) for i, n, t in rows]
         context, _ = _context(s, caller.project_id, run)
     for entry in context["parents"]:
@@ -256,9 +240,7 @@ def generate(body: Approval, caller: Principal = Depends(require_user)):
             text = reply["content"].strip().removeprefix("```json").removesuffix("```").strip()
             batch = Batch.model_validate_json(text)
         except Exception:
-            raise HTTPException(
-                502, "No valid draft returned."
-            ) from None
+            raise HTTPException(502, "No valid draft returned.") from None
     return dict(
         drafts=list(unique(existing, batch.drafts)), usage=reply.get("usage", {}).get("cost_usd")
     )

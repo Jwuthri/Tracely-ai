@@ -3,15 +3,10 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { EVALUATOR_RECIPE } from "../lib/alerts";
-import { deleteColumnError, deleteEvaluator, listEvaluators, updateEvaluator, type EvaluatorDef } from "../lib/evaluators";
+import { LEVEL_LABEL, deleteColumnError, deleteEvaluator, listEvaluators, updateEvaluator, type EvaluatorDef } from "../lib/evaluators";
 import { AddColumnModal } from "./AddColumnModal";
 import { Toggle } from "./Toggle";
 import { Badge } from "./ui";
-
-const LEVEL_LABEL: Record<string, string> = {
-  CONVERSATION: "Conversation", AGENT_RUN: "Message", SPAN: "Step",
-  TOOL: "Tool step", GENERATION: "Generation step", CHAIN: "Chain step",
-};
 
 /** The /evaluators list: create, edit, arm/disarm, delete — and a one-click alert per column. */
 export function EvaluatorsManager() {

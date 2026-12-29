@@ -5,18 +5,18 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.advisory import advisory_score_names
 from tracely.api.auth import require_user
-from tracely.api.routers.production_scenarios import _digest, _save
+from tracely.api.routers.production_scenarios import _save
 from tracely.auth import Principal
+from tracely.domain.digests import digest
+from tracely.infrastructure.db import agent_queries, audit_queries
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import Agent, Audit, AuditRollout, AuditRun, AuditSeed
 from tracely.infrastructure.spans import async_reader
 from tracely.infrastructure.spans.production_signals import signals
-from tracely.services.audit_reviews import dimensions, eligible
+from tracely.services.audit_reviews import dimensions
 
 router = APIRouter(prefix="/api/workflow-coverage")
 
@@ -54,12 +54,12 @@ def patterns(project, rows):
         )
         title = f"{topic.capitalize()} · {failure}"
         instruction = f"Use fictional data only. Present a {topic} request. {step} {action}"
-        ref = "petri:workflow-" + _digest(project, agent, title, instruction, *tools)
+        ref = "petri:workflow-" + digest(project, agent, title, instruction, *tools)
         g = groups.setdefault(
             ref,
             dict(
                 ref=ref,
-                agent_key=_digest(project, agent),
+                agent_key=digest(project, agent),
                 title=title,
                 instruction=instruction,
                 tools=count,
@@ -107,28 +107,18 @@ def enrich(project, report):
     refs = {g["ref"]: g for g in report["groups"]}
     with SyncSessionLocal() as db:
         agents = {
-            _digest(project, aid): slug
-            for aid, slug in db.execute(
-                select(Agent.id, Agent.slug).where(Agent.project_id == project)
-            )
+            digest(project, aid): slug
+            for aid, slug in agent_queries.agent_ids_and_slugs(db, project)
         }
         for group in refs.values():
             group["agent"] = agents.get(group["agent_key"], "Unlinked agent")
         audits = {
-            aid: dict(id=aid, name=name, agent_key=_digest(project, agent), agent=slug)
-            for aid, name, slug, agent in db.execute(
-                select(Audit.id, Audit.name, Agent.slug, Agent.id)
-                .join(Agent, (Agent.slug == Audit.agent_slug) & (Agent.project_id == project))
-                .where(Audit.project_id == project)
-            )
+            aid: dict(id=aid, name=name, agent_key=digest(project, agent), agent=slug)
+            for aid, name, slug, agent in audit_queries.audits_joined_agent(db, project)
         }
         report["audits"] = list(audits.values())
         linked = {}
-        for seed in db.scalars(
-            select(AuditSeed).where(
-                AuditSeed.project_id == project, AuditSeed.source_ref.in_(list(refs))
-            )
-        ):
+        for seed in audit_queries.seeds_for_refs(db, project, list(refs)):
             g = refs[seed.source_ref]
             audit = audits.get(seed.audit_id)
             if not audit or audit["agent_key"] != g["agent_key"]:
@@ -138,20 +128,8 @@ def enrich(project, report):
             if unchanged:
                 linked[seed.id] = (seed.audit_id, g)
         if linked:
-            for trial, aid, summary, agent in db.execute(
-                select(
-                    AuditRollout,
-                    AuditRun.audit_id,
-                    AuditRun.summary,
-                    AuditRun.config["agent_slug"].as_string(),
-                )
-                .join(AuditRun, AuditRun.id == AuditRollout.run_id)
-                .where(
-                    *eligible(project),
-                    AuditRollout.seed_id.in_(list(linked)),
-                    AuditRollout.finished_at >= now - timedelta(days=60),
-                    AuditRollout.finished_at <= now,
-                )
+            for trial, aid, summary, agent in audit_queries.reviewable_rollouts_of_seeds(
+                db, project, list(linked), now - timedelta(days=60), now
             ):
                 expected, g = linked[trial.seed_id]
                 if (

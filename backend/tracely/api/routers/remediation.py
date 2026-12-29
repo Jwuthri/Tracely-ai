@@ -5,13 +5,12 @@ from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
 
 from tracely.api.auth import require_user
 from tracely.api.routers import audits, defence_checks
 from tracely.auth import Principal
 from tracely.infrastructure.db import repositories as repo
-from tracely.infrastructure.db.models import AuditRollout, AuditRun
+from tracely.infrastructure.db import audit_queries
 from tracely.services.audit_service import AuditError, AuditService
 
 router = APIRouter(prefix="/api")
@@ -25,8 +24,7 @@ class Experiment(BaseModel):
 
 
 def _source(s, project, rid, *, lock=False):
-    q = select(AuditRollout).where(AuditRollout.project_id == project, AuditRollout.id == rid)
-    row = s.scalar(q.with_for_update() if lock else q)
+    row = audit_queries.rollout_fetch(s, project, rid, lock=lock)
     if not row:
         raise HTTPException(404, "Rollout not found.")
     source = repo.audit_run_get(s, project, row.run_id)
@@ -42,16 +40,7 @@ def _source(s, project, rid, *, lock=False):
 
 
 def _pair(s, project, audit_id, rid):
-    runs = s.scalars(
-        select(AuditRun)
-        .where(
-            AuditRun.project_id == project,
-            AuditRun.audit_id == audit_id,
-            AuditRun.mode == "measure",
-            AuditRun.config["remediation"]["source"].as_string() == rid,
-        )
-        .order_by(AuditRun.created_at.desc(), AuditRun.id.desc())
-    )
+    runs = audit_queries.remediation_runs(s, project, audit_id, rid)
     pair = {}
     for run in runs:
         info = run.config["remediation"]

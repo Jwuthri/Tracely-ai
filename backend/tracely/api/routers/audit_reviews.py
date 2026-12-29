@@ -1,14 +1,12 @@
 """Workspace-scoped blind review of Petri behaviour dimensions."""
 
-import hashlib
-import json
-
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 
 from tracely.api.auth import require_user
 from tracely.auth import Principal
+from tracely.domain.digests import json_digest
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.db.models import AuditReview
 from tracely.services import audit_reviews as reviews
@@ -30,9 +28,7 @@ def _sample(s, project, rid, dimension, lock=False):
     if s.get(AuditReview, (rid, dimension)):
         raise HTTPException(409, "This behaviour was already reviewed. Refresh the queue.")
     blind, result = data
-    version = hashlib.sha256(
-        json.dumps([project, rid, dimension, blind], sort_keys=True).encode()
-    ).hexdigest()
+    version = json_digest([project, rid, dimension, blind])
     return {**blind, "version": version}, result
 
 

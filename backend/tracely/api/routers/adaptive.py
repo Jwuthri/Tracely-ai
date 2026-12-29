@@ -7,15 +7,15 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from tracely.api.auth import get_project_id, require_user
-from tracely.api.routers.audit_safety import assessment
 from tracely.domain.audit.seedfile import MAX_TAGS
 from tracely.infrastructure.db import repositories as repo
+from tracely.infrastructure.db import audit_queries
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import Audit, AuditSeed
+from tracely.infrastructure.db.models import AuditSeed
+from tracely.services.audit_safety import assessment
 from tracely.services.audit_reviews import reviewed
 
 router = APIRouter(prefix="/api")
@@ -144,9 +144,8 @@ def plan(s: Session, project_id: str, run_id: str, selection: Selection | None =
         or run.config.get("sweep_id")
     ):
         raise HTTPException(409, "Choose a completed Measure run with counted results.")
-    query = select(Audit).where(Audit.project_id == project_id, Audit.id == run.audit_id)
     # Serialize approvals against this audit. A second click must recheck existing instructions.
-    audit = s.scalar(query.with_for_update() if selection else query)
+    audit = audit_queries.audit_fetch(s, project_id, run.audit_id, lock=bool(selection))
     if audit is None:
         raise HTTPException(404, "Audit not found")
     if (audit.agent_slug or "") != (run.config.get("agent_slug") or ""):

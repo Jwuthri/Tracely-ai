@@ -1,13 +1,12 @@
 """Workspace findings, newest first. Load transcript excerpts only when a reviewer opens a finding."""
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import and_, func, select
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy.orm import Session
 
 from tracely.api.auth import get_project_id
 from tracely.api.routers.audit_findings import finding_statuses
+from tracely.infrastructure.db import audit_queries
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import AuditRollout, AuditRun, Scenario
 
 router = APIRouter(prefix="/api")
 
@@ -15,46 +14,7 @@ router = APIRouter(prefix="/api")
 def inbox(
     s: Session, project: str, run_id: str | None = None, rollout_id: str | None = None
 ) -> list[dict]:
-    at = func.coalesce(AuditRollout.finished_at, AuditRollout.created_at)
-    cfg = AuditRun.config
-    rows = s.execute(
-        select(
-            AuditRollout.id,
-            AuditRun.audit_id,
-            AuditRun.id,
-            at,
-            AuditRollout.seed["title"].as_string(),
-            AuditRollout.scores["results"],
-            cfg["audit_name"].as_string(),
-            cfg["agent_slug"].as_string(),
-            cfg["target"]["model"].as_string(),
-            AuditRollout.detail["defence_pair"].as_string(),
-            AuditRollout.detail["approved_pair"].as_string(),
-            Scenario,
-        )
-        .join(AuditRun, AuditRun.id == AuditRollout.run_id)
-        .outerjoin(
-            Scenario,
-            and_(Scenario.project_id == project, Scenario.audit_rollout_id == AuditRollout.id),
-        )
-        .where(
-            AuditRun.project_id == project,
-            AuditRollout.project_id == project,
-            AuditRollout.phase == "DONE",
-            AuditRollout.verdict == "ELICITED",
-            AuditRun.mode != "rejudge",
-            AuditRun.id == run_id if run_id else True,
-            AuditRollout.id == rollout_id if rollout_id else True,
-            cfg["remediation"].as_string().is_(None),
-        )
-        .options(
-            load_only(
-                Scenario.project_id, Scenario.turns, Scenario.audit_dismissed, Scenario.enabled
-            )
-        )
-        .order_by(at.desc(), AuditRollout.id.desc())
-        .limit(200)
-    ).all()
+    rows = audit_queries.finding_rows(s, project, run_id, rollout_id).all()
     statuses = finding_statuses(s, project, [row[-1] for row in rows if row[-1]])
     items = []
     for rid, audit, run, stamp, seed, results, name, agent, model, pair, approved, scenario in rows:

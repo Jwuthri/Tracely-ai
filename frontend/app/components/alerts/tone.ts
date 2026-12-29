@@ -68,6 +68,6 @@ export const TONE: Record<Tone, ToneClasses> = {
 
 export const FIELD =
   "w-full rounded-lg border border-line bg-ink-700 px-2.5 py-2 font-mono text-[12px] text-fg placeholder:text-fg-faint transition-colors hover:border-line-bright focus:border-signal/50 focus:outline-none";
-export const LABEL = "font-mono text-[10px] uppercase tracking-wider text-fg-faint";
 export const ROW_FIELD =
   "rounded-md border border-line bg-ink-700 px-2 py-1 font-mono text-[11px] text-fg focus:border-signal/50 focus:outline-none";
+export { LABEL } from "../ui";

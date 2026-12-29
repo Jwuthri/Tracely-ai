@@ -87,12 +87,6 @@ class ChatBody(BaseModel):
         return v
 
 
-class MessageOut(BaseModel):
-    role: Literal["user", "assistant"]
-    content: str
-    attachments: list[Attachment] = Field(default_factory=list)
-
-
 def _summary(row) -> dict:
     msgs = row.messages or []
     return {

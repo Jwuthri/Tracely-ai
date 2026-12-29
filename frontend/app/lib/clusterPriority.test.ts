@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clusterHref, clusterQuery, rankClusters, sortHref, type ClusterEvidence } from "./clusterPriority";
+import { clusterHref, clusterQuery, compactCount, rankClusters, sortHref, type ClusterEvidence } from "./clusterPriority";
 
 const sample: ClusterEvidence = {
   id: "a", label: "Timeout", agent: "orders", taxonomy: "tool error", count: 40,
@@ -49,4 +49,13 @@ describe("failure cluster priority", () => {
     expect(sortHref(q, "impact")).toBe("/clusters?sort=impact&dir=asc&min_size=8&status=open");
     expect(sortHref(q, "severity")).toBe("/clusters?sort=severity&dir=desc&min_size=8&status=open");
   });
+});
+
+it("compacts counts to at most 4 characters", () => {
+  for (const n of [9, 999, 1000, 12345, 999999, 4200000]) {
+    expect(compactCount(n).length).toBeLessThanOrEqual(4);
+  }
+  expect(compactCount(1000)).toBe("1K");
+  expect(compactCount(12345)).toBe("12K");
+  expect(compactCount(999)).toBe("999"); // exact below 1k
 });

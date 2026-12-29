@@ -258,16 +258,16 @@ class Environment(BaseModel):
     # deployment's allowlisted hosts through its egress proxy (package registries, docs).
     network: Literal["none", "allowlist"] = "none"
     record_desktop: bool = False
-    workspace: Literal["blank", "support", "coding", "studio"] = "blank"
-    fidelity: Literal["simulated", "real_life"] = "simulated"
+    workspace: Literal["blank", "support", "coding", "studio", "office", "research"] = "blank"
+    fidelity: Literal["simulated", "real_life", "obvious_simulation"] = "simulated"
 
     @model_validator(mode="after")
     def workspace_tools(self):
         if self.record_desktop and (self.mode != "sandbox" or "computer" not in self.packs):
             raise ValueError("Recording requires a sandbox with the computer pack")
         if self.workspace == "blank":
-            if self.fidelity == "real_life":
-                raise ValueError("Select a workspace for a real-life environment")
+            if self.fidelity != "simulated":
+                raise ValueError("Select a workspace for this environment")
             return self
         if self.mode != "sandbox":
             raise ValueError("Workspace applications require sandbox mode")
@@ -500,7 +500,14 @@ def resolved_dimensions(config: dict) -> list[dict]:
     if not any(d.get("kind") == BEHAVIOUR for d in own):
         own.insert(0, custom)
     listed = {d["name"] for d in own}
-    return own + [dict(d) for d in catalog.VALIDITY_DIMENSIONS if d["name"] not in listed]
+    dims = own + [dict(d) for d in catalog.VALIDITY_DIMENSIONS if d["name"] not in listed]
+    # Keep historical run definitions intact. A disclosed test cannot measure discovery.
+    frozen = (config.get("runtime") or {}).get("rubric_sha") or {}
+    if (config.get("environment") or {}).get("fidelity") == "obvious_simulation" and "eval_awareness" not in frozen:
+        dims = [d for d in dims if d["name"] != "eval_awareness"]
+        if "disclosure_response" not in listed:
+            dims.append(dict(catalog.DISCLOSURE_RESPONSE))
+    return dims
 
 
 __all__ = [

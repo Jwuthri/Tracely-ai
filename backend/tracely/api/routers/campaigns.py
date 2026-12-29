@@ -4,13 +4,13 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import Field, StrictBool
-from sqlalchemy import select
 
 from tracely.api.auth import require_role, require_user
 from tracely.api.routers.intelligent_adaptive import Source, Strict, _select
 from tracely.auth import Principal
+from tracely.infrastructure.db import audit_queries
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import Audit, AuditCampaign, AuditRun
+from tracely.infrastructure.db.models import AuditCampaign
 from tracely.services.audit_service import AuditService
 from tracely.services.campaigns import approval, parent_key
 
@@ -31,13 +31,11 @@ class Control(Strict):
 
 
 def _load(s, project, run, lock=False):
-    query = select(AuditRun).where(AuditRun.id == run, AuditRun.project_id == project)
-    source = s.scalar(query.with_for_update() if lock else query)
+    source = audit_queries.run_fetch(s, project, run, lock=lock)
     if not source:
         raise HTTPException(404, "Measurement not found.")
     row = s.get(AuditCampaign, run, with_for_update=lock)
-    audit_query = select(Audit).where(Audit.id == source.audit_id, Audit.project_id == project)
-    audit = s.scalar(audit_query.with_for_update() if lock else audit_query)
+    audit = audit_queries.audit_fetch(s, project, source.audit_id, lock=lock)
     if not audit:
         raise HTTPException(404, "Audit not found.")
     return row, audit

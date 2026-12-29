@@ -4,20 +4,16 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy.orm import Session
 
 from tracely.api.auth import require_user
 from tracely.auth import Principal
+from tracely.infrastructure.db import agent_queries, audit_queries
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.db.models import (
     Agent,
     AgentEndpoint,
-    AuditRollout,
-    AuditRun,
-    GateCase,
-    GateRun,
     Scenario,
 )
 from tracely.services.audit_service import AuditService
@@ -68,25 +64,7 @@ def finding_statuses(s: Session, project_id: str, scenarios: list[Scenario]) -> 
     grouped = {sc.id: [] for sc in scenarios if sc.project_id == project_id}
     if not grouped:
         return {}
-    history = s.execute(
-        select(GateCase, GateRun)
-        .join(GateRun, GateRun.id == GateCase.gate_run_id)
-        .join(Scenario, Scenario.id == GateCase.scenario_id)
-        .where(
-            GateCase.scenario_id.in_(grouped),
-            Scenario.project_id == project_id,
-            GateRun.project_id == project_id,
-            GateRun.agent_id == Scenario.agent_id,
-            GateRun.finished_at.is_not(None),
-        )
-        .options(
-            load_only(
-                GateCase.verdict, GateCase.detail, GateCase.candidate_trace_id, GateCase.scenario_id
-            ),
-            load_only(GateRun.git_ref),
-        )
-        .order_by(GateRun.created_at.desc(), GateRun.id.desc())
-    )
+    history = agent_queries.scenario_gate_history(s, project_id, grouped)
     for case, gate in history:
         grouped[case.scenario_id].append((case, gate))
     return {sc.id: _status(sc, grouped[sc.id]) for sc in scenarios if sc.id in grouped}
@@ -133,21 +111,11 @@ def _view(s: Session, sc: Scenario) -> dict:
 
 
 def _scenario(s, project, rollout):
-    return s.scalar(
-        select(Scenario).where(Scenario.project_id == project, Scenario.audit_rollout_id == rollout)
-    )
+    return agent_queries.scenario_for_rollout(s, project, rollout)
 
 
 def _source(s, project, rollout):
-    result = s.execute(
-        select(AuditRollout, AuditRun)
-        .join(AuditRun, AuditRollout.run_id == AuditRun.id)
-        .where(
-            AuditRollout.id == rollout,
-            AuditRollout.project_id == project,
-            AuditRun.project_id == project,
-        )
-    ).first()
+    result = audit_queries.rollout_with_run(s, project, rollout).first()
     if not result:
         raise HTTPException(404, "Rollout not found.")
     r, run = result
@@ -164,15 +132,7 @@ def inspect_finding(rollout_id: str, principal: Principal = Depends(require_user
         if sc:
             return _view(s, sc)
         _, run = _source(s, project, rollout_id)
-        agents = s.execute(
-            select(Agent, AgentEndpoint.agent_id)
-            .outerjoin(
-                AgentEndpoint,
-                (AgentEndpoint.agent_id == Agent.id) & (AgentEndpoint.project_id == project),
-            )
-            .where(Agent.project_id == project)
-            .order_by(Agent.slug)
-        )
+        agents = agent_queries.agents_with_endpoint(s, project)
         return {
             "agents": [
                 {"id": a.id, "name": a.slug, "configured": bool(endpoint)} for a, endpoint in agents

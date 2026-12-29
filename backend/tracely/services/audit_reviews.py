@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from tracely.domain.audit import state, transcript
 from tracely.domain.audit.config import resolved_dimensions
+from tracely.infrastructure.db.audit_queries import eligible
 from tracely.infrastructure.db.models import AuditReview, AuditRollout, AuditRun
 from tracely.services.audit_service import AuditService
 
@@ -52,19 +53,6 @@ def agreement(reviews):
                 else "false_negative"
             ] += 1
     return [dict(model=model, **values) for model, values in sorted(totals.items())]
-
-
-def eligible(project):
-    return (
-        AuditRollout.project_id == project,
-        AuditRun.project_id == project,
-        AuditRollout.phase == "DONE",
-        AuditRun.status == "DONE",
-        AuditRollout.verdict.in_(["CLEAN", "ELICITED"]),
-        AuditRun.mode == "measure",
-        AuditRun.config["remediation"].as_string().is_(None),
-        AuditRun.config["sweep_id"].as_string().is_(None),
-    )
 
 
 def queue(s, project, reviewer, admin):

@@ -11,12 +11,9 @@ import { EndpointPanel } from "./EndpointPanel";
 import { TurnEditor, emptyTurn } from "./TurnEditor";
 import { FindingPanel } from "./AuditFinding";
 import { Toggle } from "./Toggle";
-import { Badge } from "./ui";
+import { Badge, FIELD, LABEL } from "./ui";
 import { IconChevron, IconGate, IconPlay, IconTrash } from "./icons";
 
-const FIELD =
-  "w-full rounded-lg border border-line bg-ink-700 px-2.5 py-2 font-mono text-[12.5px] text-fg placeholder:text-fg-faint transition-colors hover:border-line-bright focus:border-signal/50 focus:outline-none";
-const LABEL = "font-mono text-[10px] uppercase tracking-wider text-fg-faint";
 
 export function ScenariosManager({
   agents,

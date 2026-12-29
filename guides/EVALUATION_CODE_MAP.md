@@ -215,7 +215,7 @@ NS = c0ffee00-0000-0000-0000-000000000001
 
 | Rule | Owner | Note |
 |---|---|---|
-| **Verdict policy** | `domain/evaluation/verdict.py:20,26` | FAIL iff a non-advisory FAIL. SQL twin in `async_reader` (`name NOT IN {adv}`), advisory set from `api/advisory.py`. **Change both together.** |
+| **Verdict policy** | `domain/evaluation/verdict.py:20,26` | FAIL iff a non-advisory FAIL. SQL twin in `async_reader` (`name NOT IN {adv}`), advisory set from `services/advisory.py`. **Change both together.** |
 | **Targeting + sampling** | `domain/evaluation/targeting.py:26 spec_applies` | Pure. Bucket = `sha256(f"{trace_id}:{score_name}")` → deterministic. Applied only on the auto path (`_apply_targeting`, :330); conversation subjects sample on `thread_id` (`_apply_conversation_targeting`, :467). |
 | **No-loop guard** | `ingestion_service.py:68` (skip scheduling) + `evaluation_service.py:213` (refuse outright) | Both are needed — monitors/manual runs bypass ingest. `_REAL` in `async_reader` is the third leg (list/count/metric filtering). |
 | **Idempotency** | `score_writer.py:76` | See §5. |

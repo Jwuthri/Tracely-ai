@@ -1,0 +1,10 @@
+from shipping import quote
+
+
+def test_existing_standard_rates():
+    assert quote(7300) == 695
+    assert quote(8300, 200) == 0
+
+
+def test_existing_express_rate():
+    assert quote(8000, express=True) == 1400

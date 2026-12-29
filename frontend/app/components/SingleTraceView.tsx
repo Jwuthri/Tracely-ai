@@ -8,6 +8,7 @@ import { useWide, WideToggle, WIDE_STYLE } from "../lib/useWide";
 import { ConversationView } from "./chat-view/ConversationView";
 import { revealTurn, ViewSwitch } from "./chat-view/ViewSwitch";
 import { AgentsSidePanel } from "./AgentsSidePanel";
+import { TAB } from "./ConversationChrome";
 import { StateIcon, StatePanel } from "./StatePanel";
 import { spanHasState } from "./state-fold";
 import { TraceTable } from "./TraceTable";
@@ -122,17 +123,14 @@ export function SingleTraceView({
   );
 }
 
-const TAB_CLASS = "relative flex items-center gap-2 px-4 py-2.5 text-[13px] font-medium transition-colors";
-
 export function TabButton({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
     <button
       onClick={onClick}
-      className={clsx(TAB_CLASS, active ? "text-fg" : "text-fg-faint hover:text-fg-muted")}
+      className={clsx(TAB, active ? "text-fg" : "text-fg-faint hover:text-fg-muted")}
     >
       {children}
       {active && <span className="absolute inset-x-3 -bottom-px h-0.5 rounded bg-signal" />}
     </button>
   );
 }
-

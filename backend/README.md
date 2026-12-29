@@ -73,7 +73,7 @@ Execution modes: `batch` (independent, default) or `sequential` (the items are g
 
 **Targeting + sampling (the AUTO run).** `domain/evaluation/targeting.py` decides which enabled evaluators run on a given trace: `target_agent` / `target_env` filter by the trace's agent (id or slug) / env, and `sampling` (0..1) rolls a **deterministic** per-`(trace_id, score_name)` die so a trace re-ingested across span batches makes the same keep/drop decision (scores converge under `ReplacingMergeTree` instead of flickering). This is the only lever for LLM-judge spend ("grade 10% of prod traces"). An explicit on-demand run from the UI always grades, ignoring targeting/sampling.
 
-**Advisory verdicts.** `domain/evaluation/verdict.py` is the single roll-up policy: a trace / turn / session / trend counts as **failing** iff it has a `FAIL` on a *non-advisory* evaluator. An *advisory* evaluator (`config.advisory`, e.g. the subjective answer-quality judge) still records its verdict and shows its pill, but a FAIL on it does NOT flip the roll-up. This replaced the old hardcoded `name != 'tracely.run.quality'` magic string; `api/advisory.py` bridges the advisory set onto the async read paths, and the ClickHouse readers apply the identical `name NOT IN {advisory}` rule in SQL — so the threads dot, trace badge, session verdict, and trends agree (migration `0012` backfills the flag on existing installs).
+**Advisory verdicts.** `domain/evaluation/verdict.py` is the single roll-up policy: a trace / turn / session / trend counts as **failing** iff it has a `FAIL` on a *non-advisory* evaluator. An *advisory* evaluator (`config.advisory`, e.g. the subjective answer-quality judge) still records its verdict and shows its pill, but a FAIL on it does NOT flip the roll-up. This replaced the old hardcoded `name != 'tracely.run.quality'` magic string; `services/advisory.py` bridges the advisory set onto the async read paths, and the ClickHouse readers apply the identical `name NOT IN {advisory}` rule in SQL — so the threads dot, trace badge, session verdict, and trends agree (migration `0012` backfills the flag on existing installs).
 
 ### 3. Failure intelligence — group failures into Issues
 Two stages:
@@ -232,6 +232,7 @@ The package is layered: **domain** (pure logic, no I/O), **infrastructure** (DB 
 | `db/session.py` | `get_session()` / `sync_session()` helpers. |
 | `db/models.py` | Postgres registry entities + enums (Project, IngestKey, Agent, AgentVersion, EvaluationSuite/Case, GateRun/Case, FailureCluster/Member, FailureEmbedding, Evaluator, CaseReplay, User, Membership, Invitation, MetaAnalysis, RollingSummary, ConversationAgents). |
 | `db/repositories.py` | Query helpers for every model (`evaluator_enabled_specs`, user/membership/invitation CRUD, etc.). |
+| `db/{audit,agent,experiment}_queries.py` · `studies.py` · `incidents.py` · `scenario_library.py` | The routers' queries for audits, agents, experiments, studies, incidents and the scenario library. |
 | `clickhouse/client.py` | sync + async clients; `insert_rows()`. |
 | `clickhouse/events_schema.py` | `EVENT_COLUMNS` + `to_rows()`. |
 | `clickhouse/trace_reader.py` | `TraceReader` — one class owns every `events`/`scores` SELECT (`read_spans`, `candidate_metrics`, `latest_traces_for_env`, `failing_trace_reasons`, `member_meta`). |
@@ -353,7 +354,7 @@ email), which is what every row created before flows existed still uses.
 |---|---|
 | `main.py` | App factory + middleware + router mount (auth routers mounted per `AUTH_MODE`). |
 | `auth.py` (pkg) | `Authorization: Bearer <ingest-key>` → `project_id`. |
-| `advisory.py` | Bridge the project's advisory score-names onto the async read paths (one source for every verdict roll-up). |
+| `advisory.py` | Re-export of `services/advisory.py`, which bridges the project's advisory score-names onto the async read paths (one source for every verdict roll-up). |
 | `dto/{common,traces,auth}.py` | Pydantic response models (`SpanOut`, `TraceDetail`, `AgentOut`, `IngestResponse`, auth DTOs). |
 | `routers/otlp.py` | OTLP ingest. |
 | `routers/traces.py` · `sessions.py` · `search.py` | Trace/session/search reads (sessions also serves rolling-summary + conversation-agents). |

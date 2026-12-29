@@ -805,13 +805,13 @@ def expire_replays_task() -> dict:
 
 @celery_app.task(name="tracely.study_dispatch", max_retries=0)
 def study_dispatch():
-    from tracely.api.routers.study_history import dispatch
+    from tracely.services.study_runs import dispatch
 
     return dispatch()
 
 
 @celery_app.task(name="tracely.study_run", max_retries=0)
 def study_run(sid):
-    from tracely.api.routers.study_history import execute
+    from tracely.services.study_runs import execute
 
     execute(sid)

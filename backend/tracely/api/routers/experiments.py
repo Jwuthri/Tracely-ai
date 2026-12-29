@@ -10,7 +10,6 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from tracely_sdk.comparison import fingerprint, paired, canonical, insights, matched_metrics
 from tracely_sdk.datasets import dataset, differences, validate_example
@@ -19,11 +18,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tracely.api.auth import get_principal, get_project_id, require_user
 from tracely.api.experiment_keys import digest, scope
 from tracely.auth import Principal
+from tracely.infrastructure.db import experiment_queries
 from tracely.infrastructure.db.models import (
-    AuditRun,
     DatasetVersion,
     ExperimentKey,
-    GateRun,
     PythonResult,
     PythonRun,
     User,
@@ -65,12 +63,7 @@ def public(key):
 @router.get("/experiment-keys")
 async def keys(user: Principal = Depends(require_user), db: AsyncSession = DB):
     return [
-        public(k)
-        for k in await db.scalars(
-            select(ExperimentKey).where(
-                ExperimentKey.project_id == user.project_id, ExperimentKey.user_id == user.user_id
-            )
-        )
+        public(k) for k in await experiment_queries.keys_list(db, user.project_id, user.user_id)
     ]
 
 
@@ -100,13 +93,7 @@ async def issue(body: NewKey, user: Principal = Depends(require_user), db: Async
 
 @router.delete("/experiment-keys/{key_id}")
 async def revoke(key_id: str, user: Principal = Depends(require_user), db: AsyncSession = DB):
-    await db.execute(
-        delete(ExperimentKey).where(
-            ExperimentKey.id == key_id,
-            ExperimentKey.project_id == user.project_id,
-            ExperimentKey.user_id == user.user_id,
-        )
-    )
+    await experiment_queries.key_delete(db, user.project_id, key_id, user.user_id)
     await db.commit()
     return {"revoked": True}
 
@@ -183,8 +170,7 @@ async def create(plan: Plan, caller: Principal = Depends(require_user), db: Asyn
 
 
 async def find(db, project, rid, lock=False):
-    query = select(PythonRun).where(PythonRun.id == rid, PythonRun.project_id == project)
-    run = await db.scalar(query.with_for_update() if lock else query)
+    run = await experiment_queries.run_fetch(db, project, rid, lock=lock)
     if not run:
         raise HTTPException(404, "Experiment not found.")
     return run
@@ -242,19 +228,7 @@ async def stop(rid: str, caller: Principal = Depends(require_user), db: AsyncSes
 
 
 async def grades(db, rid, count):
-    r = PythonResult
-    result = await db.execute(
-        select(
-            r.result["verdict"].as_string(),
-            r.result["scores"],
-            r.result["category"].as_string(),
-            r.result["cost_usd"].as_float(),
-            r.result["latency_ms"].as_float(),
-            r.result["attempts"].as_integer(),
-        )
-        .where(r.run_id == rid, r.position < count)
-        .order_by(r.position)
-    )
+    result = await experiment_queries.result_grades(db, rid, count)
     return [
         dict(verdict=v, scores=s, category=c, cost_usd=price, latency_ms=ms, attempts=n or 1)
         for v, s, c, price, ms, n in result
@@ -272,17 +246,7 @@ async def detail(
     db: AsyncSession = DB,
 ):
     run = await find(db, project, rid)
-    rows = await db.scalars(
-        select(PythonResult.result)
-        .where(
-            PythonResult.run_id == rid,
-            PythonResult.result["verdict"].as_string() == "FAIL" if failures else True,
-            PythonResult.position < run.done,
-        )
-        .order_by(PythonResult.position)
-        .offset(max(offset, 0))
-        .limit(max(1, min(limit, 200)))
-    )
+    rows = await experiment_queries.results_page(db, rid, failures, run.done, offset, limit)
     data = {**snapshot(run), "results": list(rows)}
     if metrics:
         data["metrics"] = insights(await grades(db, rid, run.done))
@@ -291,34 +255,9 @@ async def detail(
 
 @router.get("/experiments")
 async def index(project: str = Depends(get_project_id), db: AsyncSession = DB):
-    def recent(model, *columns):
-        return (
-            select(*columns)
-            .where(model.project_id == project)
-            .order_by(model.created_at.desc(), model.id)
-            .limit(100)
-        )
-
-    rows = [snapshot(run) for run in await db.scalars(recent(PythonRun, PythonRun))]
-    # Leave prompts, per-seed summaries and runtime snapshots out of this polling path.
-    a = AuditRun
-    audits = recent(
-        a,
-        a.id,
-        a.audit_id,
-        a.status,
-        a.created_at,
-        a.total,
-        a.done,
-        a.spend_usd,
-        a.config["audit_name"].as_string(),
-        a.config["remediation"]["arm"].as_string(),
-        a.config["target"]["model"].as_string(),
-        a.summary["verdicts"]["ELICITED"].as_integer(),
-    )
-    for rid, aid, status, stamp, total, done, spend, name, arm, target, failed in await db.execute(
-        audits
-    ):
+    rows = [snapshot(run) for run in await experiment_queries.recent_python_runs(db, project)]
+    audits = await experiment_queries.recent_audit_runs(db, project)
+    for rid, aid, status, stamp, total, done, spend, name, arm, target, failed in audits:
         rows.append(
             dict(
                 id=rid,
@@ -334,7 +273,7 @@ async def index(project: str = Depends(get_project_id), db: AsyncSession = DB):
                 failed=failed,
             )
         )
-    for run in await db.scalars(recent(GateRun, GateRun)):
+    for run in await experiment_queries.recent_gates(db, project):
         rows.append(
             dict(
                 id=run.id,
@@ -382,8 +321,8 @@ async def compare_versions(
     caller: Principal = Depends(require_user),
     db: AsyncSession = DB,
 ):
-    a = await db.get(D, (caller.project_id, name, before))
-    b = await db.get(D, (caller.project_id, name, after))
+    a = await db.get(DatasetVersion, (caller.project_id, name, before))
+    b = await db.get(DatasetVersion, (caller.project_id, name, after))
     if not a or not b:
         raise HTTPException(404, "Dataset version not found.")
     changes = differences(a.rows, b.rows)
@@ -395,10 +334,6 @@ class Snapshot(BaseModel):
     base_version: int | None = Field(None, ge=0)
     name: ShortName
     rows: list[dict] = Field(min_length=1, max_length=100000)
-
-
-D = DatasetVersion
-metadata_columns = (D.name, D.version, D.digest, D.size, D.created_at)
 
 
 @router.post("/datasets")
@@ -415,21 +350,14 @@ async def save_dataset(
     if len(canonical(body.rows)) > 10_000_000:
         raise HTTPException(413, "Split this snapshot into datasets under 10 MB.")
     digest = fingerprint(body.rows)
-    latest = (
-        await db.execute(
-            select(D.version, D.digest)
-            .where(D.project_id == caller.project_id, D.name == body.name)
-            .order_by(D.version.desc())
-            .limit(1)
-        )
-    ).first()
+    latest = (await experiment_queries.dataset_latest(db, caller.project_id, body.name)).first()
     if latest and latest.digest == digest:
         return dict(version=latest.version, digest=digest)
     if body.base_version is not None and body.base_version != (latest.version if latest else 0):
         raise HTTPException(409, "A newer version exists. Reload it or save under a new name.")
     version = latest.version + 1 if latest else 1
     db.add(
-        D(
+        DatasetVersion(
             project_id=caller.project_id,
             name=body.name,
             version=version,
@@ -448,17 +376,8 @@ async def save_dataset(
 
 @router.get("/datasets")
 async def list_datasets(caller: Principal = Depends(require_user), db: AsyncSession = DB):
-    return (
-        (
-            await db.execute(
-                select(*metadata_columns)
-                .where(D.project_id == caller.project_id)
-                .order_by(D.name, D.version.desc())
-            )
-        )
-        .mappings()
-        .all()
-    )
+    rows = await experiment_queries.datasets_list(db, caller.project_id)
+    return rows.mappings().all()
 
 
 @router.get("/datasets/snapshot")
@@ -470,16 +389,7 @@ async def dataset_snapshot(
     caller: Principal = Depends(require_user),
     db: AsyncSession = DB,
 ):
-    row = await db.scalar(
-        select(D)
-        .where(
-            D.project_id == caller.project_id,
-            D.name == name,
-            D.version == version if version is not None else True,
-        )
-        .order_by(D.version.desc())
-        .limit(1)
-    )
+    row = await experiment_queries.dataset_get(db, caller.project_id, name, version)
     if not row:
         raise HTTPException(404, "Dataset version not found.")
     start = max(0, offset)
@@ -512,8 +422,6 @@ async def compare_runs(
         for k in ("dataset_digest", "grading_digest")
     ):
         raise HTTPException(422, "Use identical ordered examples and evaluator versions.")
-    r = PythonResult
-
     count = min(a.done, b.done)
     left, right = await grades(db, a.id, count), await grades(db, b.id, count)
     report = paired(left, right, offset=max(0, offset), limit=50)
@@ -531,10 +439,8 @@ async def compare_runs(
     changes = report["changes"]
     if changes:
         for key, run in (("baseline", a), ("candidate", b)):
-            records = await db.scalars(
-                select(r.result)
-                .where(r.run_id == run.id, r.position.in_([row["position"] for row in changes]))
-                .order_by(r.position)
+            records = await experiment_queries.results_at(
+                db, run.id, [row["position"] for row in changes]
             )
             for change, record in zip(changes, records, strict=True):
                 change[key] = record

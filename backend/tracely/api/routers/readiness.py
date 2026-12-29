@@ -4,16 +4,15 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import get_principal, require_role
-from tracely.api.routers.audit_safety import assessment
 from tracely.auth import Principal
 from tracely.infrastructure.db import repositories as repo
+from tracely.infrastructure.db import agent_queries
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import Agent, GateRun
 from tracely.infrastructure.spans.readiness import environments
+from tracely.services.audit_safety import assessment
 
 router = APIRouter(prefix="/api")
 _last_week = timedelta(days=7)
@@ -38,11 +37,7 @@ class Edit(BaseModel):
 @router.put("/readiness")
 def update(body: Edit, principal: Principal = Depends(require_role("OWNER", "ADMIN"))):
     with SyncSessionLocal() as s:
-        a = s.scalar(
-            select(Agent)
-            .where(Agent.id == body.agent_id, Agent.project_id == principal.project_id)
-            .with_for_update()
-        )
+        a = agent_queries.agent_locked(s, principal.project_id, body.agent_id)
         if not a:
             raise HTTPException(404, "Agent not found in this workspace.")
         if Policy(**(a.release_policy or {})) != body.previous:
@@ -57,10 +52,7 @@ def _registry(project, slug, ref, now, *, evidence=None):
         a = repo.monitor_agent(s, project, slug)
         if not a:
             raise HTTPException(404, "Agent not found.")
-        query = select(GateRun).where(GateRun.project_id == project, GateRun.agent_id == a.id)
-        if ref:
-            query = query.where(GateRun.git_ref == ref)
-        g = s.scalar(query.order_by(GateRun.created_at.desc(), GateRun.id.desc()).limit(1))
+        g = agent_queries.latest_gate(s, project, a.id, ref or None)
         gate = None
         if g:
             finished = g.finished_at

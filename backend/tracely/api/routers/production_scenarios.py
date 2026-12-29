@@ -1,6 +1,5 @@
 """Suggest Petri seeds using only closed-vocabulary signals and aggregate counts."""
 
-import hashlib
 import re
 import uuid
 from collections import defaultdict
@@ -8,25 +7,22 @@ from statistics import median
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.advisory import advisory_score_names
 from tracely.api.auth import require_user
 from tracely.auth import Principal
+from tracely.domain.digests import digest
+from tracely.infrastructure.db import agent_queries, audit_queries
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import Agent, Audit, AuditSeed, EvaluationCase
+from tracely.infrastructure.db.models import AuditSeed
 from tracely.infrastructure.spans import async_reader
 from tracely.infrastructure.spans.production_signals import signals
 
 router = APIRouter(prefix="/api")
 _PATH = "/production-scenarios"
 _LIMIT = 100
-
-
-def _digest(*values: str) -> str:
-    return hashlib.sha256("\0".join(values).encode()).hexdigest()
 
 
 def _draft(row: dict, long_trace: bool) -> tuple[str, str, list[str]] | None:
@@ -96,7 +92,7 @@ def candidates(project: str, rows: list[dict]) -> list[dict]:
         if not draft:
             continue
         title, instruction, reasons = draft
-        ref = "petri:production-" + _digest(project, row["agent_id"], instruction)
+        ref = "petri:production-" + digest(project, row["agent_id"], instruction)
         group = groups.setdefault(
             ref,
             dict(
@@ -104,7 +100,7 @@ def candidates(project: str, rows: list[dict]) -> list[dict]:
                 instruction=instruction,
                 reasons=reasons,
                 ref=ref,
-                agent_key=_digest(project, row["agent_id"]) if row["agent_id"] else "",
+                agent_key=digest(project, row["agent_id"]) if row["agent_id"] else "",
                 trace_ids=[],
                 twin=None,
                 cases=[],
@@ -139,34 +135,15 @@ def _coverage(project: str, groups: list[dict]) -> list[dict]:
     refs = {g["ref"]: g for g in groups}
     traces = {tid: g for g in groups for tid in g["trace_ids"]}
     with SyncSessionLocal() as db:
-        for ref, aid, enabled in db.execute(
-            select(AuditSeed.source_ref, AuditSeed.audit_id, AuditSeed.enabled).where(
-                AuditSeed.project_id == project, AuditSeed.source_ref.in_(refs.keys())
-            )
-        ):
+        for ref, aid, enabled in audit_queries.seed_links(db, project, refs.keys()):
             refs[ref]["seeds"].append({"audit": aid, "enabled": enabled})
-        for tid, cid, status, agent in db.execute(
-            select(
-                EvaluationCase.source_trace_id,
-                EvaluationCase.id,
-                EvaluationCase.status,
-                EvaluationCase.agent_id,
-            ).where(
-                EvaluationCase.project_id == project,
-                EvaluationCase.source_trace_id.in_(traces.keys()),
-            )
-        ):
-            if traces[tid]["agent_key"] != _digest(project, agent):
+        for tid, cid, status, agent in agent_queries.cases_for_traces(db, project, traces.keys()):
+            if traces[tid]["agent_key"] != digest(project, agent):
                 continue
             traces[tid]["cases"].append({"id": cid, "status": status, "trace": tid})
         return [
-            {"id": aid, "name": name, "agent_key": _digest(project, agent) if agent else ""}
-            for aid, name, agent in db.execute(
-                select(Audit.id, Audit.name, Agent.id)
-                .outerjoin(Agent, (Agent.slug == Audit.agent_slug) & (Agent.project_id == project))
-                .where(Audit.project_id == project)
-                .order_by(Audit.name)
-            )
+            {"id": aid, "name": name, "agent_key": digest(project, agent) if agent else ""}
+            for aid, name, agent in audit_queries.audits_with_agent_id(db, project)
         ]
 
 
@@ -185,9 +162,7 @@ class Approval(BaseModel):
 
 def _save(project: str, aid: str, group: dict):
     with SyncSessionLocal() as db:
-        audit = db.scalar(
-            select(Audit).where(Audit.id == aid, Audit.project_id == project).with_for_update()
-        )
+        audit = audit_queries.audit_fetch(db, project, aid, lock=True)
         if not audit:
             raise HTTPException(404, "Audit not found.")
         seed = AuditSeed(

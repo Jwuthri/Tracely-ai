@@ -2,13 +2,12 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { metrics, severity, sortHref, type ClusterQuery, type ClusterRow } from "../lib/clusterPriority";
+import { clusterVariant, compactCount, metrics, severity, sortHref, type ClusterQuery, type ClusterRow } from "../lib/clusterPriority";
 import styles from "./ClusterList.module.css";
 import { IconChevron } from "./icons";
 import { SelectBox } from "./SelectBox";
 import { TimeAgo } from "./TimeAgo";
 import { Badge } from "./ui";
-import { compactCount } from "./ClusterMeter";
 import { IgnoreCluster } from "./IgnoreCluster";
 
 const countFormat = new Intl.NumberFormat("en");
@@ -48,12 +47,6 @@ function Severity({ value }: { value?: string }) {
       {level ? level[0].toUpperCase() + level.slice(1) : "Unrated"}
     </span>
   );
-}
-
-function clusterVariant(s: string): "warn" | "ok" | "neutral" {
-  if (s === "OPEN") return "warn";
-  if (s === "PROMOTED") return "ok";
-  return "neutral";
 }
 
 /** The failure-cluster rows + multi-select delete. Clusters are derived from traces, so this is

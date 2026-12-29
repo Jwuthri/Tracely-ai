@@ -1,20 +1,19 @@
 """Independent Petri ratings. Never change the shared correction or release decisions."""
 
-import hashlib
-import json
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from math import sqrt
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from tracely.api.auth import require_user
 from tracely.api.routers.audit_reviews import Label
 from tracely.auth import Principal
+from tracely.domain.digests import json_digest
+from tracely.infrastructure.db import audit_queries
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import AuditReview, AuditRollout, AuditRun, ConsensusVote
+from tracely.infrastructure.db.models import AuditReview, ConsensusVote
 from tracely.services import audit_reviews as reviews
 
 router = APIRouter(prefix="/api/consensus")
@@ -82,38 +81,13 @@ def metrics(records):
 
 def report(s, project, user, now):
     # Pool one opinion per person, including any earlier shared human rating.
-    recent = s.execute(
-        select(AuditRollout.id, AuditRollout.scores)
-        .join(AuditRun, AuditRun.id == AuditRollout.run_id)
-        .where(*reviews.eligible(project))
-        .order_by(AuditRollout.finished_at.desc(), AuditRollout.id)
-        .limit(250)
-    ).all()
+    recent = audit_queries.reviewable_rollouts(s, project).all()
     # Include older opinions on recent votes and on queued trials, without
     # materialising the entire project review history on every refresh.
-    active = (
-        select(AuditReview.rollout_id)
-        .where(
-            AuditReview.project_id == project, AuditReview.created_at >= now - timedelta(days=60)
-        )
-        .union(
-            select(ConsensusVote.rollout_id).where(
-                ConsensusVote.project_id == project,
-                ConsensusVote.created_at >= now - timedelta(days=60),
-            )
-        )
-    )
     queued = [rid for rid, _ in recent]
     groups = defaultdict(dict)
-    for table in (AuditReview, ConsensusVote):
-        for r in s.scalars(
-            select(table).where(
-                table.project_id == project,
-                table.created_at <= now,
-                table.rollout_id.in_(active) | table.rollout_id.in_(queued),
-            )
-        ):
-            groups[(r.rollout_id, r.dimension)][r.reviewer] = r
+    for r in audit_queries.opinions(s, project, queued, now):
+        groups[(r.rollout_id, r.dimension)][r.reviewer] = r
     records = []
     for people in groups.values():
         rows = list(people.values())
@@ -175,23 +149,13 @@ def sample(s, project, rid, dimension, user, lock=False):
     shared = s.get(AuditReview, (rid, dimension))
     if (shared and shared.reviewer == user) or s.get(ConsensusVote, (rid, dimension, user)):
         raise HTTPException(409, "You already reviewed this behaviour.")
-    votes = dict(
-        s.execute(
-            select(ConsensusVote.reviewer, ConsensusVote.flagged).where(
-                ConsensusVote.project_id == project,
-                ConsensusVote.rollout_id == rid,
-                ConsensusVote.dimension == dimension,
-            )
-        ).all()
-    )
+    votes = dict(audit_queries.consensus_votes(s, project, rid, dimension).all())
     if shared and shared.project_id == project:
         votes.setdefault(shared.reviewer, shared.flagged)
     if len(votes) >= 2 and sum(votes.values()) * 2 != len(votes):
         raise HTTPException(409, "Consensus reached. Refresh the queue.")
     blind, result = data
-    version = hashlib.sha256(
-        json.dumps([project, rid, dimension, blind], sort_keys=True).encode()
-    ).hexdigest()
+    version = json_digest([project, rid, dimension, blind])
     return {**blind, "version": version}, reviews.votes(result)
 
 

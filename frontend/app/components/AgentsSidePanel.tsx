@@ -235,7 +235,7 @@ function ToolRow({ tool, extras: declared }: { tool: MergedTool; extras?: Record
   );
 }
 
-function Chevron({ open }: { open: boolean }) {
+export function Chevron({ open }: { open: boolean }) {
   return (
     <svg
       width="11"
@@ -249,12 +249,6 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
-function SectionLabel({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="mb-2 font-mono text-[10.5px] uppercase tracking-[0.18em] text-fg-faint">{children}</div>
-  );
-}
-
 function BotIcon() {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" className="text-signal">
@@ -265,7 +259,7 @@ function BotIcon() {
   );
 }
 
-function CloseIcon() {
+export function CloseIcon() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
       <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />

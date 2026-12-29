@@ -385,10 +385,6 @@ export async function getScenarios(agent?: string): Promise<Scenario[]> {
   return getJson<Scenario[]>(`/api/scenarios${agent ? `?agent=${encodeURIComponent(agent)}` : ""}`);
 }
 
-export async function getAgentEndpoint(agentRef: string): Promise<AgentEndpoint | null> {
-  return getJsonOrNull<AgentEndpoint>(`/api/agents/${encodeURIComponent(agentRef)}/endpoint`);
-}
-
 /** A workspace alert. One row = one condition + the channels it notifies. `condition.type` is
  *  either a windowed threshold (evaluated every 5 min by the worker) or an event the pipeline
  *  fires the moment it happens — see `domain/monitoring/conditions.py`. */

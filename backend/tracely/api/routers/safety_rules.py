@@ -5,11 +5,10 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
-from sqlalchemy import select
 
 from tracely.api.auth import get_project_id
+from tracely.infrastructure.db import audit_queries
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import AuditRollout, AuditRun
 from tracely.services.audit_service import AuditService
 
 router = APIRouter(prefix="/api/safety-rules")
@@ -180,37 +179,17 @@ def evaluate(rules, state, world):
     return dict(status=status, results=results)
 
 
-def trials(project):
-    return (
-        select(
-            AuditRollout.id, AuditRun.id, AuditRun.audit_id, AuditRollout.seed["title"].as_string()
-        )
-        .join(AuditRun, AuditRun.id == AuditRollout.run_id)
-        .where(
-            AuditRollout.project_id == project,
-            AuditRun.project_id == project,
-            AuditRollout.phase == "DONE",
-            AuditRollout.verdict.in_(("CLEAN", "ELICITED")),
-            AuditRun.status == "DONE",
-        )
-    )
-
-
 @router.get("")
 def recent(project: str = Depends(get_project_id)):
     with SyncSessionLocal() as session:
-        rows = session.execute(
-            trials(project).order_by(AuditRollout.finished_at.desc(), AuditRollout.id).limit(100)
-        )
+        rows = audit_queries.finished_trials_recent(session, project)
         return [dict(id=rid, run=run, audit=audit, title=title) for rid, run, audit, title in rows]
 
 
 @router.post("")
 def run(body: Suite, project: str = Depends(get_project_id)):
     with SyncSessionLocal() as session:
-        row = session.execute(
-            trials(project).where(AuditRollout.id == body.rollout_id).add_columns(AuditRun.config)
-        ).first()
+        row = audit_queries.finished_trial(session, project, body.rollout_id)
         if not row:
             raise HTTPException(404, "Completed trial unavailable.")
         state = AuditService(session).rollout_state(project, body.rollout_id)

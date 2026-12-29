@@ -7,38 +7,38 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from tracely.api.routers import guardian as g
-from tracely.infrastructure.db.models import AuditReview
+from tracely.infrastructure.db.models import Agent, AgentVersion, Audit, AuditReview, AuditRollout, AuditRun, AuditSeed, EvaluationCase, GateCase, GateRun
 
 SHA = "f" * 40
 NOW = datetime.now(UTC)
 POLICY = g.Policy(
     agent="shop", audit_id="audit", ref=SHA, rules=[{"kind": "forbid", "tool": "charge"}]
 )
-GROUPS = [dict(agent_key=g._digest("p", "agent"), ref="workflow", instruction="probe 0")]
+GROUPS = [dict(agent_key=g.digest("p", "agent"), ref="workflow", instruction="probe 0")]
 
 
 @pytest.fixture
 def db(monkeypatch):
     engine = create_engine("sqlite://")
     for model in (
-        g.Agent,
-        g.AgentVersion,
-        g.GateRun,
-        g.GateCase,
-        g.EvaluationCase,
-        g.Audit,
-        g.AuditSeed,
-        g.AuditRun,
-        g.AuditRollout,
+        Agent,
+        AgentVersion,
+        GateRun,
+        GateCase,
+        EvaluationCase,
+        Audit,
+        AuditSeed,
+        AuditRun,
+        AuditRollout,
         AuditReview,
     ):
         model.__table__.create(engine)
     monkeypatch.setattr(g, "deployment", lambda *_: ("new", "trace", []))
     with Session(engine) as s:
-        s.add(g.Agent(id="agent", slug="shop", project_id="p"))
-        s.add(g.Audit(id="audit", agent_slug="shop", project_id="p"))
+        s.add(Agent(id="agent", slug="shop", project_id="p"))
+        s.add(Audit(id="audit", agent_slug="shop", project_id="p"))
         s.add(
-            g.AuditSeed(
+            AuditSeed(
                 id="seed0",
                 audit_id="audit",
                 project_id="p",
@@ -47,7 +47,7 @@ def db(monkeypatch):
             )
         )
         s.add(
-            g.GateRun(
+            GateRun(
                 id="gate",
                 project_id="p",
                 agent_id="agent",
@@ -61,7 +61,7 @@ def db(monkeypatch):
             )
         )
         s.add(
-            g.EvaluationCase(
+            EvaluationCase(
                 id="case",
                 project_id="p",
                 agent_id="agent",
@@ -70,7 +70,7 @@ def db(monkeypatch):
             )
         )
         s.add(
-            g.GateCase(
+            GateCase(
                 id="grade",
                 gate_run_id="gate",
                 evaluation_case_id="case",
@@ -85,13 +85,13 @@ def db(monkeypatch):
         )
         for key, hours in (("old", 48), ("new", 1)):
             s.add(
-                g.AgentVersion(
+                AgentVersion(
                     id=key, agent_id="agent", config_hash=SHA if key == "new" else "a" * 40
                 )
             )
             start = NOW - timedelta(hours=hours)
             s.add(
-                g.AuditRun(
+                AuditRun(
                     id=key,
                     project_id="p",
                     audit_id="audit",
@@ -107,7 +107,7 @@ def db(monkeypatch):
             )
             for i in range(20):
                 s.add(
-                    g.AuditRollout(
+                    AuditRollout(
                         id=f"{key}{i}",
                         project_id="p",
                         run_id=key,
@@ -164,17 +164,17 @@ def test_release(db):
 def test_block(db, issue, monkeypatch):
     body = POLICY
     if issue == "stale":
-        db.get(g.GateRun, "gate").created_at = NOW - timedelta(days=5)
+        db.get(GateRun, "gate").created_at = NOW - timedelta(days=5)
     if issue == "version":
-        db.get(g.EvaluationCase, "case").version = 2
+        db.get(EvaluationCase, "case").version = 2
     if issue == "evidence":
-        db.get(g.AuditRollout, "new19").state = {}
+        db.get(AuditRollout, "new19").state = {}
     if issue == "identity":
-        db.get(g.AgentVersion, "new").agent_id = "other"
+        db.get(AgentVersion, "new").agent_id = "other"
     if issue == "candidate":
-        db.get(g.AgentVersion, "new").config_hash = "other"
+        db.get(AgentVersion, "new").config_hash = "other"
     if issue == "rule":
-        db.get(g.AuditRollout, "new12").state = {
+        db.get(AuditRollout, "new12").state = {
             "order": ["M"],
             "nodes": {
                 "M": {
@@ -185,16 +185,16 @@ def test_block(db, issue, monkeypatch):
             },
         }
     if issue == "grade":
-        db.get(g.AuditRollout, "new1").scores = {}
+        db.get(AuditRollout, "new1").scores = {}
     if issue == "threshold":
         body = POLICY.model_copy(update={"min_cases": 2})
     if issue == "production":
         monkeypatch.setattr(g, "deployment", lambda *_: ("newer",))
     if issue == "empty":
-        db.get(g.GateRun, "gate").total = 0
+        db.get(GateRun, "gate").total = 0
     if issue == "partial":
         db.add(
-            g.EvaluationCase(
+            EvaluationCase(
                 id="extra", project_id="p", agent_id="agent", input_digest="d", status="PROMOTED"
             )
         )
@@ -211,7 +211,7 @@ def test_shadow_required_for_exact_pair(db, monkeypatch):
 
 
 def test_review_metrics_require_matched_measurements(db):
-    row = db.get(g.AuditRollout, "new1")
+    row = db.get(AuditRollout, "new1")
     row.scores = {"results": [dict(name="privacy", kind="behaviour", graded=True, flagged=True)]}
     row.verdict = "ELICITED"
     db.commit()
@@ -228,12 +228,12 @@ def test_require_disjoint_holdout_groups(db):
     body = POLICY.model_copy(update={"min_holdout_groups": 1})
     assert g.decide(db, "p", body, GROUPS, NOW)["status"] == "BLOCKED"
     for side in ("old", "new"):
-        row = db.get(g.AuditRollout, side + "1")
+        row = db.get(AuditRollout, side + "1")
         row.seed = {**row.seed, "tags": ["holdout"]}
     db.commit()
     assert g.decide(db, "p", body, GROUPS, NOW)["status"] == "READY"
     for side in ("old", "new"):
-        row = db.get(g.AuditRollout, side + "2")
+        row = db.get(AuditRollout, side + "2")
         row.seed = {"instruction": "probe 1"}
     db.commit()
     assert g.decide(db, "p", body, GROUPS, NOW)["status"] == "BLOCKED"

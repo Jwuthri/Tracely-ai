@@ -4,13 +4,12 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import get_project_id
 from tracely.api.routers.readiness import _registry, decision
+from tracely.infrastructure.db import agent_queries, incidents
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import Agent, Incident, Scenario
 from tracely.infrastructure.spans.readiness import environments
 
 router = APIRouter(prefix="/api")
@@ -22,32 +21,8 @@ def _utc(dt):
 
 def history(s, project, agent_id, slug, evidence, now):
     hits = [rid for rid, _, _, _, hit in evidence if hit]
-    covered = (
-        s.scalar(
-            select(func.count())
-            .select_from(Scenario)
-            .where(
-                Scenario.project_id == project,
-                Scenario.agent_id == agent_id,
-                Scenario.enabled.is_(True),
-                Scenario.audit_dismissed.is_(False),
-                Scenario.audit_rollout_id.in_(hits),
-            )
-        )
-        if hits
-        else 0
-    )
-    items = s.scalars(
-        select(Incident)
-        .where(
-            Incident.project_id == project,
-            Incident.agent == slug,
-            Incident.last_seen_at >= now - timedelta(days=30),
-            Incident.last_seen_at <= now,
-        )
-        .order_by(Incident.last_seen_at.desc())
-        .limit(12)
-    )
+    covered = agent_queries.covered_findings_count(s, project, agent_id, hits) if hits else 0
+    items = incidents.recent_for_agent(s, project, slug, now)
     events = [
         dict(
             at=_utc(i.last_seen_at),
@@ -95,21 +70,9 @@ def history(s, project, agent_id, slug, evidence, now):
 
 def snapshot(project, slug, now):
     with SyncSessionLocal() as s:
-        counts = (
-            select(Incident.agent, func.count().label("active"))
-            .where(Incident.project_id == project, Incident.resolved_at.is_(None))
-            .group_by(Incident.agent)
-            .subquery()
-        )
-        active = func.coalesce(counts.c.active, 0)
         agents = [
             dict(slug=name, open=n)
-            for name, n in s.execute(
-                select(Agent.slug, active)
-                .outerjoin(counts, counts.c.agent == Agent.slug)
-                .where(Agent.project_id == project)
-                .order_by(active.desc(), Agent.slug)
-            )
+            for name, n in agent_queries.agents_by_open_incidents(s, project)
         ]
     if slug and not any(a["slug"] == slug for a in agents):
         raise HTTPException(404, "Agent unavailable.")

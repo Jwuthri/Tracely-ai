@@ -168,3 +168,27 @@ def inbox(
         items.append(item)
     return dict(project_id=project, items=items, counts=counts, now=now.isoformat(),
                 members={} if compact else _members(s, project))
+
+
+def recent_for_agent(s: Session, project_id: str, agent: str, now: datetime):
+    """Incidents the agent saw in the last 30 days, newest first."""
+    return s.scalars(
+select(Incident)
+        .where(
+            Incident.project_id == project_id,
+            Incident.agent == agent,
+            Incident.last_seen_at >= now - timedelta(days=30),
+            Incident.last_seen_at <= now,
+        )
+        .order_by(Incident.last_seen_at.desc())
+        .limit(12)
+    )
+
+
+def open_summaries(s: Session, project_id: str):
+    return s.execute(
+select(Incident.id, Incident.name, Incident.trigger, Incident.summary)
+            .where(Incident.project_id == project_id, Incident.resolved_at.is_(None))
+            .order_by(Incident.last_seen_at.desc(), Incident.id)
+            .limit(10)
+    )

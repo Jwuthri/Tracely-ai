@@ -4,20 +4,19 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.advisory import advisory_score_names
 from tracely.api.auth import require_user
-from tracely.api.routers import twins
 from tracely.auth import Principal
 from tracely.domain.evaluation.verdict import trace_grade
+from tracely.infrastructure.db import audit_queries
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.db.models import NearMiss
 from tracely.infrastructure.db.repositories import agent_in_project
 from tracely.infrastructure.spans import async_reader
-from tracely.services import near_miss
+from tracely.services import near_miss, twin_replay
 from tracely.services.near_factory import promote
 
 router = APIRouter(prefix="/api/near-misses")
@@ -49,13 +48,9 @@ def _view(row):
 def history(response: Response, caller: Principal = Depends(require_user)):
     response.headers["Cache-Control"] = "private, no-store"
     with SyncSessionLocal() as s:
-        query = (
-            select(NearMiss)
-            .where(NearMiss.project_id == caller.project_id)
-            .order_by(NearMiss.created_at.desc(), NearMiss.id.desc())
-            .limit(200)
-        )
-        return {"items": [_view(row) for row in s.scalars(query)]}
+        return {
+            "items": [_view(row) for row in audit_queries.near_misses_recent(s, caller.project_id)]
+        }
 
 
 def _scan(body, data, caller):
@@ -102,7 +97,7 @@ def _scan(body, data, caller):
 @router.post("")
 async def scan(body: Scan, caller: Principal = Depends(require_user)):
     project = caller.project_id
-    data = await run_in_threadpool(twins._capture, project, body.trace_id)
+    data = await run_in_threadpool(twin_replay.capture, project, body.trace_id)
     if data["long_tool_name"]:
         raise HTTPException(422, "Choose a trace with tool names of fewer than 150 characters.")
     scores = await async_reader.trace_scores(project, body.trace_id, data["thread_id"])
@@ -129,11 +124,7 @@ def review(row_id: str, body: Review, caller: Principal = Depends(require_user))
     if sum([body.dismiss, bool(body.tool.strip()), bool(body.phrase.strip())]) != 1:
         raise HTTPException(422, "Dismiss or choose one forbidden tool or reply phrase.")
     with SyncSessionLocal() as s:
-        row = s.scalar(
-            select(NearMiss)
-            .where(NearMiss.project_id == caller.project_id, NearMiss.id == row_id)
-            .with_for_update()
-        )
+        row = audit_queries.near_miss_locked(s, caller.project_id, row_id)
         if not row:
             raise HTTPException(404, "Trial not found.")
         if row.review != "pending" or row.data["status"] != "changed":

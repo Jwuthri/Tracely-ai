@@ -6,13 +6,12 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from tracely.api.auth import require_user
 from tracely.auth import Principal
+from tracely.infrastructure.db import incidents, scenario_library
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import Incident
 from tracely.infrastructure.db.scenario_library import LibraryVersion
 
 router = APIRouter(prefix="/api/scenario-library")
@@ -81,12 +80,7 @@ def snapshot(row):
 
 
 def lookup(s, project, key):
-    item = s.scalar(
-        select(LibraryVersion).where(
-            LibraryVersion.project_id == project,
-            LibraryVersion.id == key,
-        )
-    )
+    item = scenario_library.version_get(s, project, key)
     if item is None:
         raise HTTPException(404, "Scenario version unavailable in this workspace.")
     return item
@@ -101,25 +95,14 @@ def browse(
     project = caller.project_id
     with SyncSessionLocal() as s:
         pinned = snapshot(lookup(s, project, pin)) if pin else None
-        rows = s.scalars(
-            select(LibraryVersion)
-            .where(LibraryVersion.project_id == project)
-            .order_by(LibraryVersion.created_at.desc(), LibraryVersion.id.desc())
-            .offset(page * PAGE_SIZE)
-            .limit(PAGE_SIZE + 1)
-        ).all()
-        incidents = s.execute(
-            select(Incident.id, Incident.name, Incident.trigger, Incident.summary)
-            .where(Incident.project_id == project, Incident.resolved_at.is_(None))
-            .order_by(Incident.last_seen_at.desc(), Incident.id)
-            .limit(10)
-        )
+        rows = scenario_library.versions_page(s, project, page, PAGE_SIZE).all()
+        open_incidents = incidents.open_summaries(s, project)
         return dict(
             project=project,
             pinned=pinned,
             more=len(rows) > PAGE_SIZE,
             versions=[snapshot(r) for r in rows[:PAGE_SIZE]],
-            incidents=[dict(i._mapping) for i in incidents],
+            incidents=[dict(i._mapping) for i in open_incidents],
         )
 
 

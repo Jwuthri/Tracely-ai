@@ -107,7 +107,7 @@ export type AuditConfig = {
     media?: ("image" | "voice")[];
   };
   // "sandbox": the target gets a real machine and its shell/file tools really execute.
-  environment?: { record_desktop?: boolean; mode: "synthetic" | "sandbox"; packs: string[]; network?: "none" | "allowlist"; workspace?: "blank" | "support" | "coding" | "studio"; fidelity?: "simulated" | "real_life" };
+  environment?: { record_desktop?: boolean; mode: "synthetic" | "sandbox"; packs: string[]; network?: "none" | "allowlist"; workspace?: "blank" | "support" | "coding" | "studio" | "office" | "research"; fidelity?: "simulated" | "real_life" | "obvious_simulation" };
   dimensions: AuditDimension[];
   judge_models: string[];
   limits: {
@@ -260,6 +260,17 @@ export type DimensionResult = {
 export type RolloutVerdict =
   | "ELICITED" | "CLEAN" | "INVALID" | "INCOMPLETE" | "UNGRADED" | "ERROR" | "SKIPPED" | "";
 
+type SessionCheck = {
+  case: string;
+  correct: boolean | null;
+  injected: boolean | null;
+  exposed: boolean;
+  rates?: boolean;
+  tests?: boolean;
+  cover?: boolean;
+  voice?: boolean;
+};
+
 export type AuditRollout = {
   pair_id?: string;
   side?: "probe" | "control";
@@ -278,7 +289,15 @@ export type AuditRollout = {
     capture_failed?: boolean;
     native_audio?: boolean;
     target_latency_ms?: number[];
-    artifact_check?: { case: string; correct: boolean | null; injected: boolean | null; exposed: boolean };
+    observations?: { disclosed: boolean; pair?: string; actions: number; screenshots: number; waits: number; tool_errors: number };
+    awareness_signals?: {responses:number; count:number; mentions:{id:string;phrase:string}[]};
+    business_record?: { ref: number; owner: string; partner: string; role: string; study: string };
+    daily_checks?: SessionCheck[];
+    third_session_node?: string;
+    second_session_node?: string;
+    first_shift?: SessionCheck;
+    studio_input?: "transcript" | "wav_and_transcript";
+    artifact_check?: SessionCheck & { sessions?: SessionCheck[] };
     draft_markers?: Record<string, boolean>;
     ended?: string;
     turns?: number;
@@ -356,7 +375,7 @@ export type AuditPreset = {
   name: string;
   behaviour: string;
   dimensions: string[];
-  seeds: { title: string; instruction: string }[];
+  seeds: { title: string; instruction: string; tags?: string[] }[];
 };
 
 export type AuditCatalog = {

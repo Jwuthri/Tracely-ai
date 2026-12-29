@@ -1,6 +1,11 @@
 import clsx from "clsx";
 import type { ReactNode } from "react";
 
+/** Class strings for a full-width mono form field and its small-caps label. */
+export const FIELD =
+  "w-full rounded-lg border border-line bg-ink-700 px-2.5 py-2 font-mono text-[12.5px] text-fg placeholder:text-fg-faint transition-colors hover:border-line-bright focus:border-signal/50 focus:outline-none";
+export const LABEL = "font-mono text-[10px] uppercase tracking-wider text-fg-faint";
+
 type Variant = "ok" | "fail" | "warn" | "info" | "signal" | "neutral";
 
 const BADGE: Record<Variant, string> = {
@@ -110,37 +115,5 @@ export function TypeChip({ type, className }: { type: string; className?: string
       <span className={clsx("h-2 w-2 rounded-[3px]", TYPE_DOT[t] ?? "bg-t_step")} />
       {t}
     </span>
-  );
-}
-
-export function StatCard({
-  label,
-  value,
-  sub,
-  accent,
-  chart,
-  delay = 0,
-}: {
-  label: string;
-  value: ReactNode;
-  sub?: ReactNode;
-  accent?: string;
-  chart?: ReactNode; // optional sparkline under the number — a count alone never shows direction
-  delay?: number;
-}) {
-  return (
-    <div className="reveal card min-w-0 p-4 sm:p-5" style={{ animationDelay: `${delay}ms` }}>
-      <div className="text-[13px] font-medium text-fg-muted">{label}</div>
-      <div
-        className={clsx(
-          "mt-2 font-display text-2xl font-bold sm:text-[32px] leading-none tracking-tight tabular-nums",
-          accent ?? "text-fg",
-        )}
-      >
-        {value}
-      </div>
-      {chart != null && <div className="mt-3">{chart}</div>}
-      {sub != null && <div className="mt-2.5 text-[12.5px] text-fg-muted">{sub}</div>}
-    </div>
   );
 }

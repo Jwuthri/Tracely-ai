@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type SVGProps } from "react";
+import { PlusIcon, svg } from "./trace-table/icons";
 
 // ── Output Schema builder (the JSON Object output type) ────────────────────────
 // TurnWise-style row editor: each row is one property of the evaluation output. Nothing is
@@ -10,21 +11,8 @@ import { useEffect, useRef, useState, type SVGProps } from "react";
 // and unlike TurnWise, the backend enforces it at grading time (Literal constraint). Emits a
 // flat JSON Schema on every change.
 
-const svg = (p: SVGProps<SVGSVGElement>) => ({
-  xmlns: "http://www.w3.org/2000/svg",
-  viewBox: "0 0 24 24",
-  fill: "none",
-  stroke: "currentColor",
-  strokeWidth: 2,
-  strokeLinecap: "round" as const,
-  strokeLinejoin: "round" as const,
-  ...p,
-});
 const TrashIcon = (p: SVGProps<SVGSVGElement>) => (
   <svg {...svg(p)}><path d="M3 6h18" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /></svg>
-);
-const PlusIcon = (p: SVGProps<SVGSVGElement>) => (
-  <svg {...svg(p)}><path d="M5 12h14" /><path d="M12 5v14" /></svg>
 );
 
 export type SchemaFieldRow = {

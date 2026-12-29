@@ -31,8 +31,6 @@ from urllib.parse import quote, urlencode
 import structlog
 from sqlalchemy.orm import Session
 
-from tracely.api.advisory import advisory_score_names
-from tracely.config import settings
 from tracely.domain.monitoring import agent_health
 from tracely.domain.monitoring.conditions import (
     Sample,
@@ -46,15 +44,11 @@ from tracely.infrastructure.db import incidents, repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.db.models import Monitor
 from tracely.infrastructure.notifications import dispatch_alert
+from tracely.services.advisory import advisory_score_names
 from tracely.services import alert_events
 from tracely.services.alert_flow_service import has_flow, run_flow
 
 log = structlog.get_logger()
-
-
-def _abs_url(path: str) -> str:
-    """Absolute app URL for a relative path — the clickable link in every alert payload."""
-    return f"{settings.app_base_url.rstrip('/')}/{path.lstrip('/')}" if path else ""
 
 
 async def _samples_for(monitor: Monitor) -> list[Sample]:
@@ -187,7 +181,7 @@ async def _evaluate_monitor(monitor: Monitor, session: Session, *, test: bool = 
         # The action is a flow: run the steps instead of POSTing to channels.
         event = alert_events.metric_event(monitor, verdict)
         if transition:
-            event.update(path=path, url=_abs_url(path), state=transition)
+            event.update(path=path, url=alert_events.app_url(path), state=transition)
             if baseline is not None:
                 event["metric"]["baseline"] = baseline
         event["alert"] = _alert_group(monitor, event, now, session)
@@ -198,7 +192,7 @@ async def _evaluate_monitor(monitor: Monitor, session: Session, *, test: bool = 
             monitor.channels or [],
             title=title,
             summary=verdict.summary,
-            view_url=_abs_url(path),
+            view_url=alert_events.app_url(path),
             webhook_payload={
                 "source": "tracely",
                 "event": "monitor.recovered" if transition == "recovered" else "monitor.fired",
@@ -211,7 +205,7 @@ async def _evaluate_monitor(monitor: Monitor, session: Session, *, test: bool = 
                 "summary": verdict.summary,
                 "score": verdict.score,
                 "sample_size": verdict.sample_size,
-                "view_url": _abs_url(path),
+                "view_url": alert_events.app_url(path),
                 "fired_at": now.isoformat(),
             },
         )
@@ -236,7 +230,7 @@ def _alert_group(monitor: Monitor, event: dict, now: datetime, session: Session)
         "trigger": str(event.get("type") or ""),
         "state": event.get("state", ""),
         "summary": str(event.get("summary") or ""),
-        "url": _abs_url(str(event.get("path") or "")),
+        "url": alert_events.app_url(str(event.get("path") or "")),
         "fired_at": now.isoformat(),
         "project": alert_events.project_name(session, monitor.project_id),
     }
@@ -294,7 +288,7 @@ def _send_test_alert(monitor: Monitor) -> dict:
             f"Test alert from Tracely. This monitor fires on "
             f"{(monitor.condition or {}).get('type') or 'an event'}."
         ),
-        view_url=_abs_url("/settings/alerts"),
+        view_url=alert_events.app_url("/settings/alerts"),
         webhook_payload={
             "source": "tracely",
             "event": "monitor.test",
@@ -304,7 +298,7 @@ def _send_test_alert(monitor: Monitor) -> dict:
             "condition": monitor.condition or {},
             "title": f"{monitor.name} (test)",
             "summary": "Test alert from Tracely.",
-            "view_url": _abs_url("/settings/alerts"),
+            "view_url": alert_events.app_url("/settings/alerts"),
         },
     )
     return {"id": monitor.id, "fired": False, "test": True, "delivered": delivered}
@@ -328,7 +322,7 @@ def notify_event(project_id: str, event: dict) -> dict:
     # `contains` matches `text`; the summary is the sane default for the callers that have nothing
     # longer to offer than the line they'd put in Slack.
     event = {**event, "text": str(event.get("text") or event.get("summary") or "")}
-    view_url = _abs_url(str(event.get("path") or ""))
+    view_url = alert_events.app_url(str(event.get("path") or ""))
     now = datetime.now(timezone.utc)
     fired = 0
     with SyncSessionLocal() as s:

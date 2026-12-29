@@ -63,7 +63,7 @@ export function ConversationHeader({
   );
 }
 
-const TAB = "relative flex items-center gap-2 px-4 py-2.5 text-[13px] font-medium transition-colors";
+export const TAB = "relative flex items-center gap-2 px-4 py-2.5 text-[13px] font-medium transition-colors";
 const underline = <span className="absolute inset-x-3 -bottom-px h-0.5 rounded bg-signal" />;
 
 /**

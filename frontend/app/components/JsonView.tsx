@@ -3,6 +3,7 @@
 import clsx from "clsx";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode, type SVGProps } from "react";
 import { createPortal } from "react-dom";
+import { ChevronR, svg } from "./trace-table/icons";
 
 // Lightweight JSON syntax highlighter (shared by the trace table, the timeline span panel, and the
 // attributes list) — object keys, string values, numbers, and booleans/null each get a distinct
@@ -58,17 +59,6 @@ export function prettyJson(value: unknown): string | null {
 // ── interactive JSON viewer (pill → floating panel) ──────────────────────────────
 // A collapsed pill that opens a portalled detail panel with syntax-highlighted JSON + Copy.
 // Shared by the trace table cells, the timeline span panel, and the attributes list.
-const svg = (p: SVGProps<SVGSVGElement>) => ({
-  xmlns: "http://www.w3.org/2000/svg",
-  viewBox: "0 0 24 24",
-  fill: "none",
-  stroke: "currentColor",
-  strokeWidth: 2,
-  strokeLinecap: "round" as const,
-  strokeLinejoin: "round" as const,
-  ...p,
-});
-const ChevronR = (p: SVGProps<SVGSVGElement>) => <svg {...svg(p)}><path d="m9 18 6-6-6-6" /></svg>;
 const CopyIcon = (p: SVGProps<SVGSVGElement>) => (
   <svg {...svg(p)}><rect width="14" height="14" x="8" y="8" rx="2" /><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" /></svg>
 );

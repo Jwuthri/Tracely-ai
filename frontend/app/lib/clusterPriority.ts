@@ -74,3 +74,16 @@ export function rankClusters(clusters: ClusterEvidence[], query: ClusterQuery): 
       || a.id.localeCompare(b.id);
   });
 }
+
+/** Badge colour of a cluster's status. */
+export function clusterVariant(status: string): "warn" | "ok" | "neutral" {
+  if (status === "OPEN") return "warn";
+  if (status === "PROMOTED") return "ok";
+  return "neutral";
+}
+
+const COMPACT = new Intl.NumberFormat("en", { notation: "compact", maximumSignificantDigits: 2 });
+/** A count in at most 4 characters: a cluster of 12,000 traces has to fit the same column as one of
+ *  9. Below 1k the exact count fits, and "999" is more use than "1K". Callers put the exact number
+ *  in a `title`. */
+export const compactCount = (n: number) => (n < 1000 ? String(n) : COMPACT.format(n));

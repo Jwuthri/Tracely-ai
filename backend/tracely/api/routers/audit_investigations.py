@@ -7,22 +7,16 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
 from sqlalchemy.orm import undefer
 
 from tracely.api.auth import require_user
 from tracely.api.routers.audit_findings import _branch, _scenario, _source
 from tracely.auth import Principal
+from tracely.infrastructure.db import agent_queries, audit_queries
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.db.models import (
     Audit,
-    AuditRun,
-    GateCase,
-    GateRun,
-    OrgMembership,
-    Project,
     Scenario,
-    User,
 )
 from tracely.services.audit_service import AuditService
 
@@ -38,12 +32,9 @@ class Assignment(BaseModel):
 
 def _context(s, project, rid, *, lock=False):
     rollout, run = _source(s, project, rid)
-    query = (
-        select(Audit)
-        .options(undefer(Audit.investigations))
-        .where(Audit.project_id == project, Audit.id == run.audit_id)
+    audit = audit_queries.audit_fetch(
+        s, project, run.audit_id, undefer(Audit.investigations), lock=lock
     )
-    audit = s.scalar(query.with_for_update() if lock else query)
     if not audit or run.mode == "rejudge" or run.config.get("remediation"):
         raise HTTPException(404, "Finding unavailable.")
     flags = [
@@ -52,13 +43,7 @@ def _context(s, project, rid, *, lock=False):
         if d.get("kind") == "behaviour" and d.get("flagged")
     ]
     key = json.dumps([run.config.get("agent_slug") or "", sorted(d["name"] for d in flags)])
-    rows = s.execute(
-        select(User.id, User.display_name, User.email)
-        .join(OrgMembership, OrgMembership.user_id == User.id)
-        .join(Project, Project.organization_id == OrgMembership.organization_id)
-        .where(Project.id == project, User.is_active.is_(True))
-        .order_by(User.display_name, User.email)
-    )
+    rows = agent_queries.active_members(s, project)
     members = {uid: name or email or uid for uid, name, email in rows}
     return audit, run, key, flags, members
 
@@ -84,18 +69,7 @@ def _verified_prefix(s, project, rid, messages):
         or [t.get("message") for t in sc.turns] != messages
     ):
         return None
-    row = s.execute(
-        select(GateCase, GateRun)
-        .join(GateRun, GateCase.gate_run_id == GateRun.id)
-        .where(
-            GateCase.scenario_id == sc.id,
-            GateRun.project_id == project,
-            GateRun.agent_id == sc.agent_id,
-            GateRun.finished_at.is_not(None),
-        )
-        .order_by(GateRun.created_at.desc(), GateRun.id.desc())
-        .limit(1)
-    ).first()
+    row = agent_queries.latest_scenario_gate(s, project, sc.id, sc.agent_id).first()
     if not row:
         return None
     case, gate = row
@@ -130,21 +104,7 @@ def _verified_prefix(s, project, rid, messages):
 
 
 def _changes(s, run):
-    previous = s.scalar(
-        select(AuditRun)
-        .where(
-            AuditRun.audit_id == run.audit_id,
-            AuditRun.id != run.id,
-            AuditRun.project_id == run.project_id,
-            AuditRun.mode == "measure",
-            AuditRun.status == "DONE",
-            AuditRun.created_at < run.created_at,
-            AuditRun.config["remediation"].as_string().is_(None),
-            AuditRun.config["sweep_id"].as_string().is_(None),
-        )
-        .order_by(AuditRun.created_at.desc(), AuditRun.id.desc())
-        .limit(1)
-    )
+    previous = audit_queries.previous_measure_run(s, run)
     if not previous:
         return None
 

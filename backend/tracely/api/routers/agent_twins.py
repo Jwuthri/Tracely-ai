@@ -7,7 +7,6 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 from starlette.concurrency import run_in_threadpool
@@ -15,8 +14,8 @@ from starlette.concurrency import run_in_threadpool
 from tracely.api.auth import require_role
 from tracely.auth import Principal
 from tracely.domain.twin_calibration import compare, summarize
+from tracely.infrastructure.db import agent_queries
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import Agent
 from tracely.infrastructure.db.twins import Twin
 from tracely.infrastructure.spans import async_reader
 from tracely.infrastructure.spans.production_signals import signals
@@ -47,14 +46,14 @@ class Plan(Strict):
 
 def lookup(project, agent):
     with SyncSessionLocal() as s:
-        aid = s.scalar(select(Agent.id).where(Agent.project_id == project, Agent.slug == agent))
+        aid = agent_queries.agent_id_by_slug(s, project, agent)
         if not aid:
             raise HTTPException(404, "Select a registered agent.")
         return aid
 
 
 def current(s, project, aid):
-    return s.scalar(select(Twin).where(Twin.project_id == project, Twin.agent_id == aid))
+    return agent_queries.twin_for_agent(s, project, aid)
 
 
 @router.get("")

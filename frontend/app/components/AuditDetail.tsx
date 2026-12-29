@@ -28,10 +28,9 @@ import { DownloadSuite, PairedSuite, savedSuite } from "./PairedSuite";
 import { SeedLibraryPicker, SeedUpload } from "./SeedLibraryPicker";
 import { TimeAgo } from "./TimeAgo";
 import { Toggle } from "./Toggle";
-import { Badge } from "./ui";
+import { Badge, LABEL } from "./ui";
 import { IconChevron, IconPlay, IconTrash } from "./icons";
 
-const LABEL = "font-mono text-[10px] uppercase tracking-wider text-fg-faint";
 const LINK = "text-[12px] text-fg-faint transition-colors hover:text-signal";
 const SHOWN = 8; // seeds listed before "Show all"
 

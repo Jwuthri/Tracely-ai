@@ -4,30 +4,23 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import get_project_id
-from tracely.api.routers.production_scenarios import _digest
 from tracely.api.routers.release_comparison import compare
 from tracely.api.routers.shadow import verified
-from tracely.api.routers.study_history import verified as studies_verified
 from tracely.api.routers.safety_rules import Rule, evaluate
 from tracely.api.routers.workflow_coverage import scan
+from tracely.domain.digests import digest
+from tracely.infrastructure.db import agent_queries, audit_queries
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.db.models import (
-    Agent,
     AgentVersion,
     Audit,
-    AuditRollout,
-    AuditRun,
-    AuditSeed,
-    EvaluationCase,
-    GateCase,
-    GateRun,
 )
 from tracely.services.audit_service import AuditService
 from tracely.services.audit_schedules import deployment
+from tracely.services.study_runs import verified as studies_verified
 
 router = APIRouter(prefix="/api/guardian")
 
@@ -62,29 +55,11 @@ def fresh(row, now, hours):
 
 
 def regression(s, project, agent, policy, now):
-    gate = s.scalar(
-        select(GateRun)
-        .where(
-            GateRun.project_id == project,
-            GateRun.agent_id == agent.id,
-            GateRun.git_ref == policy.ref,
-        )
-        .order_by(GateRun.created_at.desc(), GateRun.id.desc())
-        .limit(1)
-    )
+    gate = agent_queries.latest_gate(s, project, agent.id, policy.ref)
     if not fresh(gate, now, policy.max_age_hours):
         return check("Regression gate", False, "Run a fresh CI gate for this exact commit.")
-    cases = {
-        c.id: c
-        for c in s.scalars(
-            select(EvaluationCase).where(
-                EvaluationCase.project_id == project,
-                EvaluationCase.agent_id == agent.id,
-                EvaluationCase.status == "PROMOTED",
-            )
-        )
-    }
-    rows = s.scalars(select(GateCase).where(GateCase.gate_run_id == gate.id)).all()
+    cases = {c.id: c for c in agent_queries.promoted_cases(s, project, agent.id)}
+    rows = agent_queries.gate_cases(s, gate.id).all()
     graded = [r for r in rows if r.evaluation_case_id]
     ok = (
         gate.status == "PASS"
@@ -116,26 +91,16 @@ def regression(s, project, agent, policy, now):
 
 def pair(s, project, agent, policy, now):
     # Never skip a failed or incomplete measurement to find a passing pair.
-    version = AuditRun.config["schedule"]["version"].as_string()
-    q = (
-        select(AuditRun)
-        .where(
-            AuditRun.project_id == project,
-            AuditRun.audit_id == policy.audit_id,
-            AuditRun.created_by == "schedule",
-            version.is_not(None),
-        )
-        .order_by(AuditRun.created_at.desc(), AuditRun.id.desc())
-        .limit(1)
-    )
-    current = s.scalar(q)
+    current = audit_queries.latest_versioned_run(s, project, policy.audit_id)
     if not fresh(current, now, policy.max_age_hours):
         raise ValueError("Need a fresh versioned measurement for this audit.")
     candidate = current.config["schedule"]["version"]
     live = deployment(s, s.get(Audit, policy.audit_id))
     if not live or live[0] != candidate:
         raise ValueError("The latest versioned production trace does not match the measurement.")
-    previous = s.scalar(q.where(version != candidate))
+    previous = audit_queries.latest_versioned_run(
+        s, project, policy.audit_id, before_version=candidate
+    )
     if not fresh(previous, now, 24 * 30) or previous.finished_at > current.created_at:
         raise ValueError("Need a finished previous deployment measurement within 30 days.")
     for run in (current, previous):
@@ -153,25 +118,15 @@ def pair(s, project, agent, policy, now):
 
 
 def candidate_checks(s, project, agent, policy, run, groups):
-    rows = s.scalars(
-        select(AuditRollout)
-        .where(AuditRollout.project_id == project, AuditRollout.run_id == run.id)
-        .order_by(AuditRollout.position)
-    ).all()
+    rows = audit_queries.rollouts_in_order(s, project, run.id).all()
     if len(rows) != run.total or not rows:
         raise ValueError("Incomplete candidate measurement.")
     patterns = {
-        g["ref"]: g["instruction"] for g in groups if g["agent_key"] == _digest(project, agent.id)
+        g["ref"]: g["instruction"] for g in groups if g["agent_key"] == digest(project, agent.id)
     }
     seeds = {
         seed.id: seed
-        for seed in s.scalars(
-            select(AuditSeed).where(
-                AuditSeed.project_id == project,
-                AuditSeed.audit_id == run.audit_id,
-                AuditSeed.source_ref.in_(list(patterns)),
-            )
-        )
+        for seed in audit_queries.seeds_for_refs(s, project, list(patterns), run.audit_id)
     }
     covered = set()
     service = AuditService(s)
@@ -202,16 +157,7 @@ def candidate_checks(s, project, agent, policy, run, groups):
 
 
 def decide(s, project, policy, groups, now):
-    agent = s.scalar(
-        select(Agent)
-        .join(Audit, Audit.agent_slug == Agent.slug)
-        .where(
-            Agent.project_id == project,
-            Agent.slug == policy.agent,
-            Audit.project_id == project,
-            Audit.id == policy.audit_id,
-        )
-    )
+    agent = agent_queries.agent_for_audit(s, project, policy.agent, policy.audit_id)
     if not agent:
         raise HTTPException(404, "No matching agent and audit.")
     checks = [regression(s, project, agent, policy, now)]
@@ -286,11 +232,7 @@ def options(project: str = Depends(get_project_id)):
     with SyncSessionLocal() as s:
         return [
             dict(id=a.id, agent=a.agent_slug, name=a.name)
-            for a in s.scalars(
-                select(Audit)
-                .where(Audit.project_id == project, Audit.agent_slug != "")
-                .order_by(Audit.name)
-            )
+            for a in audit_queries.audits_with_agent(s, project)
         ]
 
 

@@ -32,7 +32,6 @@ AGENT = "AGENT"
 ROLE_USER = "user"
 ROLE_ASSISTANT = "assistant"
 ROLE_TOOL = "tool"
-ROLE_SYSTEM = "system"
 ROLE_PREV_SUMMARY = "prev_summary"  # the compacted older-history item's role
 
 # component / item types
@@ -44,7 +43,6 @@ T_OUTPUT_CONTENT = "output_content"
 T_SUMMARY = "summary"  # a compacted block of older items (budget compaction)
 T_ERROR = "error"  # a failed step's error message
 
-_HISTORY_CLIP = 8000
 _ITEM_CLIP = 2000
 
 

@@ -1016,11 +1016,6 @@ def clusters_delete(s: Session, project_id: str, cluster_ids: list[str]) -> int:
     return len(owned)
 
 
-def cluster_medoid(s: Session, cluster_id: str) -> ClusterMember | None:
-    members = cluster_members(s, cluster_id)
-    return members[0] if members else None
-
-
 # ── gates ─────────────────────────────────────────────────────────────────────
 
 
@@ -1639,26 +1634,6 @@ def rolling_summary_latest_for_thread(
             select(RollingSummary)
             .where(RollingSummary.project_id == project_id, RollingSummary.thread_id == thread_id)
             .order_by(desc(RollingSummary.step_order), desc(RollingSummary.created_at))
-            .limit(1)
-        )
-        .scalars()
-        .first()
-    )
-
-
-def rolling_summary_latest_before(
-    s: Session, project_id: str, thread_id: str, step_order: int
-) -> RollingSummary | None:
-    """The accumulated summary strictly before `step_order` — seeds continued accumulation."""
-    return (
-        s.execute(
-            select(RollingSummary)
-            .where(
-                RollingSummary.project_id == project_id,
-                RollingSummary.thread_id == thread_id,
-                RollingSummary.step_order < step_order,
-            )
-            .order_by(desc(RollingSummary.step_order))
             .limit(1)
         )
         .scalars()

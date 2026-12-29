@@ -3,7 +3,7 @@
 import clsx from "clsx";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AgentRow, Monitor } from "@/app/lib/api";
+import type { AgentRow } from "@/app/lib/api";
 import { errorDetail } from "@/app/lib/apiError";
 import { TRIGGERS, draftProblem, toBody, triggerSummary, type Draft } from "@/app/lib/alerts";
 import { listJudgeModels } from "@/app/lib/evaluators";
@@ -394,12 +394,4 @@ export function RuleEditor({
       ) : null}
     </div>
   );
-}
-
-/** Shape a saved rule into the editor's two halves. */
-export function draftFromMonitor(m: Monitor): { steps: StepDraft[]; layout: FlowLayout | null } {
-  return {
-    steps: (m.steps ?? []) as StepDraft[],
-    layout: (m.flow_layout ?? null) as FlowLayout | null,
-  };
 }

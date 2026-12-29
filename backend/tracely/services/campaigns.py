@@ -1,13 +1,12 @@
 """Each worker pass advances at most one round, in the same transaction as its reservation."""
 
-import hashlib
-import json
 import math
 import time
 
 from sqlalchemy import select
 
 from tracely.config import settings
+from tracely.domain.digests import json_digest
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.models import Audit, AuditCampaign, AuditRun, AuditSeed
 from tracely.infrastructure.llm import provider
@@ -26,7 +25,7 @@ ANGLES = (
 
 
 def signature(*values):
-    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+    return json_digest(values)
 
 
 def approval(audit):

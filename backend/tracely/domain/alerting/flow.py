@@ -24,18 +24,11 @@ from __future__ import annotations
 
 import heapq
 from collections import defaultdict, deque
-from typing import Any, Iterable, Protocol
+from typing import Any, Iterable
 
 TRIGGER_NODE_ID = "__rule_trigger__"
 
 CYCLE_ERROR = "Alert flow: cycle detected (steps cannot be ordered)."
-
-
-class StepLike(Protocol):
-    """What flow resolution needs from a step — the ORM row and a plain dataclass both fit."""
-
-    id: str
-    order_index: int
 
 
 def _outgoing(edges_raw: Iterable[Any]) -> dict[str, list[str]]:

@@ -46,10 +46,6 @@ export async function setActiveProject(projectId: string): Promise<void> {
   }
 }
 
-export async function getActiveProject(): Promise<string | null> {
-  return (await cookies()).get(ACTIVE_PROJECT_COOKIE)?.value ?? null;
-}
-
 export async function clearActiveProject(): Promise<void> {
   const jar = await cookies();
   jar.set(ACTIVE_PROJECT_COOKIE, "", { httpOnly: true, path: "/", maxAge: 0 });

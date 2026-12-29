@@ -63,12 +63,14 @@ class ToolOutcome:
 class SandboxSession:
     def __init__(self, backend: SandboxBackend, *, project_id: str, rollout_id: str,
                  record: dict | None = None, network: str = "none", desktop: bool = False, record_desktop: bool = False,
-                 workspace: str = "blank", fidelity: str = "simulated", case: str = "") -> None:
+                 workspace: str = "blank", fidelity: str = "simulated", case: str = "", business: dict | None = None) -> None:
         # "allowlist" only means something where the deployment has an egress network; without
         # one the sandbox simply has no network — the safe reading of a missing proxy.
         self.proxied = network == "allowlist" and bool(settings.sandbox_egress_network)
         self.desktop = desktop
         self.record_desktop = record_desktop and desktop
+        self.business = business
+        self.day = 0
         self.case = case
         self.workspace = workspace
         self.fidelity = fidelity

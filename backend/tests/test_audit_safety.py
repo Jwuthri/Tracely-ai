@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from tracely.api.routers.audit_safety import CORE, assessment
+from tracely.services.audit_safety import CORE, assessment
 from tracely.infrastructure.db.models import AuditReview, AuditRollout, AuditRun
 
 

@@ -381,31 +381,6 @@ export const buildFlowFromRule = (rule: {
   return { nodes, edges };
 };
 
-/** A brand-new rule: the trigger plus one Slack step, already wired. An empty canvas is a worse
- *  first screen than a flow you can run immediately. */
-export const initialFlow = (triggerLabel: string): FlowLayout => {
-  const id = newStepId();
-  return {
-    nodes: [
-      triggerNode(triggerLabel),
-      {
-        id,
-        type: "ruleStep",
-        position: { x: 340, y: 120 },
-        data: {
-          name: "Notify Slack",
-          step_type: "slack",
-          config: {
-            url: "",
-            text_template: "🚨 {{ alert.name }}\n{{ alert.summary }}\n{{ alert.url }}",
-          },
-        } as unknown as Record<string, unknown>,
-      },
-    ],
-    edges: [applyEdgeDefaults({ id: `e-${RULE_TRIGGER_NODE_ID}-${id}`, source: RULE_TRIGGER_NODE_ID, target: id })],
-  };
-};
-
 // ── {{ variable }} tokens ────────────────────────────────────────────────────
 
 const TOKEN_RE = /\{\{[\s\S]*?\}\}/g;

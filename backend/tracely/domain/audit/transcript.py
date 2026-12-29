@@ -121,7 +121,3 @@ def message_map(state: AuditState) -> dict[str, str]:
     if _fixed_prompt(state):
         messages["SYS"] = state.system_prompt
     return messages
-
-
-def has_branches(state: AuditState) -> bool:
-    return len(state.branches) > 1

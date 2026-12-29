@@ -1,6 +1,5 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 /** Danger zone, one step past the wipe: removes the workspace itself. Confirmation is the
@@ -16,7 +15,6 @@ export function DeleteWorkspacePanel({
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const router = useRouter();
 
   async function go() {
     setBusy(true);

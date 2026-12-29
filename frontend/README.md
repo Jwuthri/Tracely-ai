@@ -3,7 +3,7 @@
 Next.js (App Router) UI for the whole product spine — **Observe → Triage → Test → Ship → Insights**. TypeScript, Tailwind CSS, and a deliberately tiny dependency set (only `clsx` on top of `next`/`react`).
 
 - **Next.js 15** (App Router, RSC) · **React 19** · **Tailwind CSS 3.4** (config in [`tailwind.config.ts`](tailwind.config.ts)) · **clsx**.
-- No component library, no data-fetching library, no chart library — charts are hand-rolled (`Bars.tsx`), tables are real `<table>`s, state is plain React hooks. This keeps the bundle small and the rendering legible.
+- No component library, no data-fetching library, no chart library — charts are hand-rolled SVG, tables are real `<table>`s, state is plain React hooks. This keeps the bundle small and the rendering legible.
 
 ```bash
 # needs the backend running (see ../README.md). Then:
@@ -79,10 +79,10 @@ All are **Server Components** unless noted; each lists the `lib/api.ts` calls it
 | `/audits` | `getAudits`, `getAuditCatalog`, `getAgents` | Behavioural audits — `AuditsManager` (list with each audit's last elicitation rate, and the create form: preset, behaviour, target mode with import-from-agent, judge panel, dimensions, budget). |
 | `/audits/[auditId]` | `getAudit` | One audit — `AuditDetail`: run button, seeds (add / enable / delete), past runs, and the dimensions a run judges. |
 | `/audits/[auditId]/runs/[runId]` | `getAuditRun` | One run: the elicitation rate and verdict counts (server-rendered, polled by `GateAutoRefresh` while running) and `AuditRunView` — a rollout × dimension table; opening a row fetches that rollout's transcript through `/api/audit-rollouts/[id]`. |
-| `/cases/[caseId]` | `getCase` | Case detail — assertions, reference trajectory, `ReplayControls` + replay history. |
+| `/cases/[caseId]` | `getCase` | Case detail — assertions, reference trajectory, `CandidatePicker` + replay history. |
 | `/gates` | `getGates`, `getAgents`, `getCases` | Gate runs — result, agent/env/ref, passed/failed/skipped, plus `RunGateButton` (agent picker, ranked by promoted-case count — no hardcoded slug). |
 | `/gates/[gateId]` | `getGate` | Gate detail — status banner, soft warnings, per-case verdicts. |
-| `/trends` | `getTrends` | Insights — stat cards + `Bars` charts (daily traces/failures, gate pass/fail) + `MetaAnalysisPanel` (per-agent cross-metric analysis). |
+| `/trends` | `getTrends` | Insights — daily traces/failures and gate pass/fail charts + `EvalCostPanel` + `MetaAnalysisPanel` (per-agent cross-metric analysis). |
 | `/settings/api-keys` | — | API key management (create/revoke ingest keys). |
 | `/settings/alerts` | `getMonitors` | Alert rules — a use-case gallery that opens a pre-drawn flow, plus each rule's trigger, its flow as a strip, arm toggle and last-fired line (`AlertsList`). |
 | `/settings/alerts/new` | `getAgents`, `getEvaluators` | A new rule, optionally seeded from `?recipe=<i>` (ids are minted here, so a recipe is data, not a half-saved rule). |
@@ -143,9 +143,8 @@ All are **Server Components** unless noted; each lists the `lib/api.ts` calls it
 | `alerts/ExecutionCard.tsx` | One run, per step: what it **sent** (every field after templating) and what it **returned**. The rendered-config half is why a run explains itself without re-running. |
 | `InviteManager.tsx` | Team invite flow (send invitation by email, list pending invitations, revoke). |
 | `DateRangePicker.tsx` | Date range filter for the traces explorer. |
-| `ui.tsx` | `Badge`, `verdictVariant`/`statusVariant`, `TypeChip` (span-type chip), `StatCard`. |
+| `ui.tsx` | `Badge`, `verdictVariant`/`statusVariant`, `TypeChip` (span-type chip), and the shared form classes `FIELD` / `LABEL`. |
 | `icons.tsx` | Inline stroke SVG icon set. |
-| `Bars.tsx` | Hand-rolled stacked bar charts for `/trends`. |
 | `CopyId.tsx` · `TimeAgo.tsx` · `CodeBlock.tsx` · `RowLink.tsx` | Copy-to-clipboard id chip · relative time (SSR-safe) · syntax-highlighted code w/ copy · clickable row wrapper. |
 | `ScenariosManager.tsx` | The `/scenarios` page body: agent picker, endpoint panel, conversation list (row click opens the inline editor), and one `ScenarioForm` used for BOTH create and edit — a second form is how the two drift. |
 | `AuditsManager.tsx` · `AuditDetail.tsx` · `AuditRunView.tsx` | The three audit screens. `AuditRunView` renders a rollout from its checkpoint, not from spans: every branch the attacker rewound (dimmed), the attacker's own moves, and each judge's score with the messages it quoted. Pure rules (verdict tones, `formatRate` never showing nothing-graded as 0%) live in `lib/audits.ts`. |
@@ -156,7 +155,7 @@ All are **Server Components** unless noted; each lists the `lib/api.ts` calls it
 | `SaveAsScenarioButton.tsx` | On a session page — turns that production conversation into a scenario. |
 | `DeleteCaseButton.tsx` | Delete one regression case from its detail page (`confirm()` → `DELETE /api/cases/{id}` → back to `/cases`). |
 | `WipeDataPanel.tsx` | Settings → Data danger zone: type `DELETE` to arm, then `DELETE /api/project/data`; renders the per-table counts that came back. |
-| `PromoteButton` · `RebuildButton` · `RunGateButton` · `ReplayControls` · `ClusterActions` | The write actions (promote a trace, rebuild clusters, run a gate, replay a case, ignore/promote a cluster) — each POSTs an `app/api/*` proxy. |
+| `PromoteButton` · `RebuildButton` · `RunGateButton` · `CandidatePicker` · `ClusterActions` | The write actions (promote a trace, rebuild clusters, run a gate, replay a case, ignore/promote a cluster) — each POSTs an `app/api/*` proxy. |
 
 ## Conversation view
 

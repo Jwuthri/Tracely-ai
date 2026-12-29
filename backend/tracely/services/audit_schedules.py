@@ -1,6 +1,5 @@
 """Opt-in Petri monitoring. The reservation and run are committed together."""
 
-import hashlib
 import json
 from datetime import datetime, timedelta
 from typing import Literal
@@ -10,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from tracely.domain.audit.config import normalize
+from tracely.domain.digests import json_digest
 from tracely.domain.evaluation.template_resolver import collect_agents
 from tracely.domain.traces.spans import system_prompt
 from tracely.infrastructure.db import repositories as repo
@@ -53,7 +53,7 @@ def approval(audit, seeds):
         audit.behavior,
         [[x.id, x.title, x.instruction, x.attachments, x.tags] for x in seeds],
     ]
-    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    return json_digest(data)
 
 
 def deployment(s: Session, audit: Audit):

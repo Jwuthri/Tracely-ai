@@ -7,6 +7,7 @@ import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { FleetPeek } from "./_components/FleetPeek";
 import { ScramblePipeline } from "./_components/ScramblePipeline";
 import { PipelinePeek } from "@/app/components/PipelinePeek";
+import { IconShield, IconTrend } from "@/app/components/icons";
 
 gsap.registerPlugin(useGSAP, ScrollTrigger);
 
@@ -155,18 +156,6 @@ const IconCluster = (p: P) => (
 const IconSnowflake = (p: P) => (
   <svg {...base(p)}>
     <path d="M12 2v20M4 6l16 12M20 6L4 18M9 3.5 12 6l3-2.5M9 20.5 12 18l3 2.5M3.5 8.5 6 11l-2.5 2M20.5 8.5 18 11l2.5 2" />
-  </svg>
-);
-const IconShield = (p: P) => (
-  <svg {...base(p)}>
-    <path d="M12 3 5 6v5c0 4.2 2.9 7.6 7 9 4.1-1.4 7-4.8 7-9V6l-7-3Z" />
-    <path d="m9 12 2 2 4-4" />
-  </svg>
-);
-const IconTrend = (p: P) => (
-  <svg {...base(p)}>
-    <path d="M3 3v18h18" />
-    <path d="M7 15v3M12 10v8M17 6v12" />
   </svg>
 );
 const IconScale = (p: P) => (

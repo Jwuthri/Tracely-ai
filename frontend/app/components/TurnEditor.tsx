@@ -4,10 +4,8 @@ import clsx from "clsx";
 import { useState } from "react";
 import type { ScenarioTurn } from "@/app/lib/api";
 import { IconChevron, IconX } from "./icons";
+import { FIELD, LABEL } from "./ui";
 
-const FIELD =
-  "w-full rounded-lg border border-line bg-ink-700 px-2.5 py-2 font-mono text-[12.5px] text-fg placeholder:text-fg-faint transition-colors hover:border-line-bright focus:border-signal/50 focus:outline-none";
-const LABEL = "font-mono text-[10px] uppercase tracking-wider text-fg-faint";
 
 export const emptyTurn = (): ScenarioTurn => ({ message: "", expect: "", tools: [] });
 

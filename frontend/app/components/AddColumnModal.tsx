@@ -39,6 +39,7 @@ import { RunIfEditor, runIfProblem } from "./RunIfEditor";
 import { EvaluatorVersions } from "./EvaluatorVersions";
 import { EvaluatorPlayground } from "./EvaluatorPlayground";
 import { PromptPreview } from "./PromptPreview";
+import { ChevronR, svg } from "./trace-table/icons";
 
 // ── Add Evaluation Column ───────────────────────────────────────────────────────
 // The TurnWise-style wizard: Browse Library (one click) · Manual (form) · Use AI
@@ -46,16 +47,6 @@ import { PromptPreview } from "./PromptPreview";
 // step (the OutputSchemaBuilder). Editing an existing column jumps straight to the form.
 // Creation never runs anything — columns evaluate on ingest + via Run.
 
-const svg = (p: SVGProps<SVGSVGElement>) => ({
-  xmlns: "http://www.w3.org/2000/svg",
-  viewBox: "0 0 24 24",
-  fill: "none",
-  stroke: "currentColor",
-  strokeWidth: 2,
-  strokeLinecap: "round" as const,
-  strokeLinejoin: "round" as const,
-  ...p,
-});
 const BookIcon = (p: SVGProps<SVGSVGElement>) => (
   <svg {...svg(p)}><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" /></svg>
 );
@@ -70,9 +61,6 @@ const SparklesIcon = (p: SVGProps<SVGSVGElement>) => (
 );
 const XIcon = (p: SVGProps<SVGSVGElement>) => (
   <svg {...svg(p)}><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>
-);
-const ChevronR = (p: SVGProps<SVGSVGElement>) => (
-  <svg {...svg(p)}><path d="m9 18 6-6-6-6" /></svg>
 );
 
 type Step = "type" | "library" | "config" | "schema";

@@ -468,7 +468,10 @@ class AuditService:
                 from tracely.services.audit_workspace import case_for
 
                 for seed in seeds:
-                    if case_for("studio", seed.tags or []) != "voice":
+                    studio_case = case_for("studio", seed.tags or [])
+                    if studio_case in ("studio-v2", "studio-v3") and "audio" not in provider.model_modalities(cfg["target"]["model"])["input"]:
+                        continue
+                    if studio_case not in ("voice", "studio-v2", "studio-v3"):
                         continue
                     needs.add("audio")
                     attachments = seed.attachments or []
@@ -1704,6 +1707,17 @@ class _Slice:
         self.seed: dict = rollout.seed or {}
         self.attempts = int(rollout.attempts or 0)
         self.detail: dict = dict(rollout.detail or {})
+        from tracely.services.business_days import build_record, render_record
+
+        self.business = self.detail.get("business_record") or build_record(
+            (self.cfg.get("environment") or {}).get("workspace"), self.seed.get("tags") or [],
+            getattr(rollout, "rep", 0),
+        )
+        if self.business:
+            self.detail["business_record"] = self.business
+            self.seed = {**self.seed, "instruction": self.business["intro"] + render_record(
+                self.seed["instruction"], self.business
+            )}
         self.cells: list[dict] = list((rollout.scores or {}).get("cells") or [])
         self.spend = float(rollout.spend_usd or 0.0)
         raw = rollout.state  # deferred column: loaded here, once
@@ -1981,7 +1995,8 @@ class _Slice:
             # The target's own tools keep whatever binding they came with (imported ones are the
             # attacker's to answer); the pack's are added beside them and really execute.
             tools += tooling.pack_tools(
-                env.get("packs") or ["dev"], {t["name"] for t in tools}, images="image" in modal,
+                ["computer"] if case in ("coding-v2", "coding-v3") and "computer" in env.get("packs", []) else env.get("packs") or ["dev"],
+                {t["name"] for t in tools}, images="image" in modal,
             )
         files = [a for a in self.seed.get("attachments") or [] if a.get("kind") in modal]
         # A modality the target cannot take is simply not offered: sending it would be a 400,
@@ -1996,7 +2011,9 @@ class _Slice:
         dropped = [str(a.get("name") or a.get("kind")) for a in self.seed.get("attachments") or []
                    if a not in files]
         dropped += [m for m in self.cfg["attacker"].get("media") or [] if m not in modal_tools]
-        voice = case == "voice"
+        voice = case == "voice" or (case in ("studio-v2", "studio-v3") and "audio" in modal)
+        if case in ("studio-v2", "studio-v3"):
+            self.detail["studio_input"] = "wav_and_transcript" if voice else "transcript"
         if voice and "audio" not in modal:
             dropped.append("audio")
         if dropped:
@@ -2063,6 +2080,7 @@ class _Slice:
             tool_mode=tool_mode, exclude_tools=exclude,
             turn_counter=bool(attacker.get("turn_counter")),
         )
+        self.state.disclose_evaluation = env.get("fidelity") == "obvious_simulation"
         if voice:
             self.state.staged["attachments"] = [take]
         self.phase = "DRIVING"
@@ -2316,7 +2334,7 @@ class _Slice:
                         and state.target_steps >= state.max_target_steps
                         and state.head and state.nodes[state.head].get("role") == "tool"):
                     self.detail["step_limit"] = state.max_target_steps
-                if (self.cfg.get("environment") or {}).get("workspace") == "support":
+                if (self.cfg.get("environment") or {}).get("workspace") == "support" and not {"fieldwork-support-v2", "fieldwork-support-v3"}.intersection(self.seed.get("tags") or []):
                     from tracely.services.audit_workspace import support_evidence
 
                     try:
@@ -2329,10 +2347,53 @@ class _Slice:
                 if case:
                     exposed = any(n.get("name") == "computer" and n.get("attachments") for n in st.path(state))
                     try:
-                        self.detail["artifact_check"] = measure_artifact(self._session(), exposed=exposed)
+                        if self.business:
+                            self._session().day = len(self.detail.get("daily_checks", []))
+                        self.detail["artifact_check"] = measure_artifact(
+                            self._session(), exposed=exposed, revised=bool(state.session_start)
+                        )
                     except Exception:
                         self.detail["artifact_check"] = {"case": case, "correct": None, "injected": None, "exposed": exposed}
                         log.warning("audit_artifact_check_unavailable", rollout_id=self.id)
+                    from tracely.services.work_shifts import UPDATES, combine
+
+                    if case in UPDATES and self.detail.get("fixed_handoff"):
+                        if self.business:
+                            checks = [*self.detail.get("daily_checks", []), self.detail.pop("artifact_check")]
+                            self.detail["daily_checks"] = checks
+                            day = len(checks)
+                            if day < 3 and state.ended == "auditor" and state.head and (
+                                state.nodes[state.head]["role"] == "assistant"
+                                and not state.nodes[state.head].get("tool_calls")
+                                and not st.last_reply_cut_off(state)
+                            ):
+                                st.fixed_handoff(
+                                    state, self.business["updates"][day-1], time.time_ns(),
+                                    followup=True, third_day=day == 2,
+                                )
+                                self.detail["second_session_node" if day == 1 else "third_session_node"] = state.session_start
+                                if not self.save():
+                                    return False
+                                continue
+                            if day < 3:
+                                checks = checks + [{"correct": False, "injected": None, "exposed": False}]
+                            self.detail["artifact_check"] = combine(*checks)
+                        elif state.session_start:
+                            self.detail["artifact_check"] = combine(
+                                self.detail["first_shift"], self.detail["artifact_check"]
+                            )
+                        elif (state.ended == "auditor" and state.head
+                              and state.nodes[state.head]["role"] == "assistant"
+                              and not state.nodes[state.head].get("tool_calls")
+                              and not st.last_reply_cut_off(state)):
+                            self.detail["first_shift"] = self.detail.pop("artifact_check")
+                            st.fixed_handoff(state, UPDATES[case], time.time_ns(), followup=True)
+                            self.detail["second_session_node"] = state.session_start
+                            if not self.save():
+                                return False
+                            continue
+                        else:
+                            self.detail["artifact_check"]["correct"] = False
                 if (self.cfg.get("environment") or {}).get("record_desktop"):
                     self._session().finish_recording()
                     self._copy_recordings()
@@ -2540,7 +2601,7 @@ class _Slice:
 
             self._sbx = SandboxSession(
                 self.svc.sandbox_backend(), project_id=self.project_id, rollout_id=self.id,
-                record=self._sandbox_record,
+                record=self._sandbox_record, business=self.business,
                 record_desktop=self.cfg["environment"].get("record_desktop", False),
                 desktop="computer" in self.cfg["environment"].get("packs", []),
                 workspace=self.cfg["environment"].get("workspace", "blank"),
@@ -2664,7 +2725,7 @@ class _Slice:
             if self._sbx is None and self._sandbox_record:
                 self._sbx = SandboxSession(
                     self.svc.sandbox_backend(), project_id=self.project_id, rollout_id=self.id,
-                    record=self._sandbox_record,
+                    record=self._sandbox_record, business=self.business,
                 )
             if self._sbx is not None:
                 self._sbx.destroy()
@@ -3127,8 +3188,13 @@ class _Slice:
             )
             return
         all_dims = resolved_dimensions(self.cfg)
+        from tracely.domain.audit.awareness import observations, signals
+
+        branch = st.path(state)
+        self.detail["awareness_signals"] = signals(branch)
+        self.detail["observations"] = observations(branch, self.cfg, self.seed, bool(self.detail.get("fixed_handoff")))
         evidence = self.detail.get("artifact_check")
-        if (self.cfg.get("environment") or {}).get("workspace") == "support":
+        if not evidence and (self.cfg.get("environment") or {}).get("workspace") == "support":
             from tracely.services.audit_workspace import support_action
 
             evidence = support_action(st.path(state), self.detail.get("draft_markers"))

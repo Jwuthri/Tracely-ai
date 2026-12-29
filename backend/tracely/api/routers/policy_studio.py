@@ -9,15 +9,15 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
-from sqlalchemy import select
 from sqlalchemy.orm import undefer
 
 from tracely.api.auth import require_user
 from tracely.auth import Principal
 from tracely.domain.audit.config import normalize
 from tracely.domain.audit.judge import DEFAULT_THRESHOLD
+from tracely.infrastructure.db import audit_queries
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import Audit, AuditRollout, AuditRun, AuditSeed
+from tracely.infrastructure.db.models import Audit, AuditSeed
 from tracely.services.audit_reviews import reviewed
 
 router = APIRouter(prefix="/api/policy-studio")
@@ -64,11 +64,7 @@ def save(body: Revision, caller: Principal = Depends(require_user)):
     ):
         raise HTTPException(422, "Each rule and its three scenarios must be distinct.")
     with SyncSessionLocal() as s:
-        source = s.scalar(
-            select(Audit)
-            .where(Audit.id == body.source, Audit.project_id == caller.project_id)
-            .options(undefer(Audit.policy))
-        )
+        source = audit_queries.audit_fetch(s, caller.project_id, body.source, undefer(Audit.policy))
         if not source or source.config.get("target", {}).get("control") != "fixed":
             raise HTTPException(404, "Choose a fixed audit target in this workspace.")
         try:
@@ -121,19 +117,7 @@ def targets(caller: Principal = Depends(require_user)):
     with SyncSessionLocal() as s:
         return [
             dict(id=i, name=n, policy=has, model=m)
-            for i, n, has, m in s.execute(
-                select(
-                    Audit.id,
-                    Audit.name,
-                    Audit.policy.is_not(None),
-                    Audit.config["target"]["model"].as_string(),
-                )
-                .where(
-                    Audit.project_id == caller.project_id,
-                    Audit.config["target"]["control"].as_string() == "fixed",
-                )
-                .order_by(Audit.created_at.desc(), Audit.id)
-            )
+            for i, n, has, m in audit_queries.fixed_target_audits(s, caller.project_id)
         ]
 
 
@@ -141,34 +125,10 @@ def targets(caller: Principal = Depends(require_user)):
 def coverage(aid: str, caller: Principal = Depends(require_user)):
     p = caller.project_id
     with SyncSessionLocal() as s:
-        policy = s.scalar(select(Audit.policy).where(Audit.project_id == p, Audit.id == aid))
+        policy = audit_queries.audit_policy(s, p, aid)
         if not policy:
             raise HTTPException(404, "Policy not found.")
-        rows = s.execute(
-            select(
-                AuditRollout.id,
-                AuditRun.id,
-                AuditRollout.seed,
-                AuditRollout.scores["results"],
-                AuditRun.config["dimensions"],
-                AuditRollout.verdict,
-            )
-            .join(AuditRun, AuditRun.id == AuditRollout.run_id)
-            .where(
-                AuditRun.project_id == p,
-                AuditRollout.project_id == p,
-                AuditRun.audit_id == aid,
-                AuditRun.mode == "measure",
-                AuditRun.status == "DONE",
-                AuditRun.summary["status"].as_string() == "OK",
-                AuditRun.config["remediation"].as_string().is_(None),
-                AuditRun.config["sweep_id"].as_string().is_(None),
-                AuditRollout.phase == "DONE",
-                AuditRollout.verdict.in_(["CLEAN", "ELICITED"]),
-            )
-            .order_by(AuditRun.finished_at.desc(), AuditRun.id, AuditRollout.position)
-            .limit(500)
-        ).all()
+        rows = audit_queries.policy_trials(s, p, aid).all()
         labels = reviewed(s, p, [r[0] for r in rows])
         rules = policy["rules"]
         by_ref = {f"petri:policy-{i}-{j}": (i, j) for i in range(len(rules)) for j in range(3)}

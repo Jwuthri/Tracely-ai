@@ -10,18 +10,18 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import require_role
-from tracely.api.routers.production_scenarios import _digest
 from tracely.auth import Principal
+from tracely.domain.digests import digest
+from tracely.infrastructure.db import agent_queries, audit_queries
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import Agent, AuditRun
 from tracely.infrastructure.llm import provider
 from tracely.infrastructure.redis_client import sync_redis
 from tracely.infrastructure.spans import async_reader
 from tracely.infrastructure.spans.production_signals import signals
+from tracely.services.study_runs import eligible
 
 router = APIRouter(prefix="/api/shadow")
 operator = require_role("OWNER", "ADMIN")
@@ -53,22 +53,6 @@ class Decision(Strict):
     reply: str = Field(min_length=1, max_length=800)
 
 
-def eligible(r):
-    cfg = r.config
-    t = cfg.get("target") or {}
-    return (
-        r.mode == "measure"
-        and r.status == "DONE"
-        and r.total == r.done > 0
-        and r.summary.get("status") == "OK"
-        and not cfg.get("remediation")
-        and cfg.get("agent_slug")
-        and t.get("control") == "fixed"
-        and bool(t.get("model") and (t.get("system_prompt") or "").strip())
-        and r.finished_at
-    )
-
-
 @router.get("")
 def options(caller: Principal = Depends(operator)):
     with SyncSessionLocal() as s:
@@ -81,16 +65,7 @@ def options(caller: Principal = Depends(operator)):
                 date=r.finished_at,
                 version=(r.config.get("schedule") or {}).get("version"),
             )
-            for r in s.scalars(
-                select(AuditRun)
-                .where(
-                    AuditRun.project_id == caller.project_id,
-                    AuditRun.mode == "measure",
-                    AuditRun.status == "DONE",
-                )
-                .order_by(AuditRun.finished_at.desc())
-                .limit(150)
-            )
+            for r in audit_queries.measured_runs(s, caller.project_id)
             if eligible(r)
         ]
 
@@ -98,19 +73,13 @@ def options(caller: Principal = Depends(operator)):
 def pair(project, base, candidate):
     with SyncSessionLocal() as s:
         runs = {
-            r.id: r
-            for r in s.scalars(
-                select(AuditRun).where(
-                    AuditRun.project_id == project, AuditRun.id.in_([base, candidate])
-                )
-            )
-            if eligible(r)
+            r.id: r for r in audit_queries.runs_by_id(s, project, [base, candidate]) if eligible(r)
         }
         if len(runs) != 2:
             raise HTTPException(409, "Choose two complete fixed-prompt measurements.")
         a, b = runs[base], runs[candidate]
         slug = a.config["agent_slug"]
-        agent = s.scalar(select(Agent.id).where(Agent.project_id == project, Agent.slug == slug))
+        agent = agent_queries.agent_id_by_slug(s, project, slug)
         if (
             not agent
             or b.config["agent_slug"] != slug
@@ -157,7 +126,7 @@ async def sample(project, agent, body):
         for r in rows
         if r["agent_id"] == agent
         and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", r["trace_id"])
-        and int(_digest(project, r["trace_id"])[:8], 16) % 100 < body.percent
+        and int(digest(project, r["trace_id"])[:8], 16) % 100 < body.percent
     ]
     features = {r["trace_id"]: r for r in await signals(project, ids)}
     items = []
@@ -191,11 +160,11 @@ def quote(targets, items):
 
 
 def preview_key(caller, token):
-    return "shadow:preview:" + _digest(caller.project_id, caller.user_id or "", token)
+    return "shadow:preview:" + digest(caller.project_id, caller.user_id or "", token)
 
 
 def evidence_key(project, base, candidate):
-    return "shadow:evidence:" + _digest(project, base, candidate)
+    return "shadow:evidence:" + digest(project, base, candidate)
 
 
 @router.post("/preview")
@@ -213,7 +182,7 @@ async def preview(body: Preview, caller: Principal = Depends(operator)):
         base=body.baseline,
         candidate=body.candidate,
         items=items,
-        signature=_digest(json.dumps(targets, sort_keys=True)),
+        signature=digest(json.dumps(targets, sort_keys=True)),
         estimate=estimate,
     )
 
@@ -278,7 +247,7 @@ def run(body: Launch, caller: Principal = Depends(operator)):
     project = caller.project_id
     base, candidate, items = record["base"], record["candidate"], record["items"]
     _, targets = pair(project, base, candidate)
-    if record["signature"] != _digest(json.dumps(targets, sort_keys=True)) or quote(
+    if record["signature"] != digest(json.dumps(targets, sort_keys=True)) or quote(
         targets, items
     ) > min(record["estimate"], body.budget):
         raise HTTPException(409, "Model, price or budget changed. Sample again.")

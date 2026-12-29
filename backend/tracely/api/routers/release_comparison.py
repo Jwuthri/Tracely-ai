@@ -6,14 +6,13 @@ from collections import Counter
 from statistics import median
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from tracely.api.auth import get_project_id
 from tracely.domain.audit.confidence import paired_evidence
 from tracely.domain.audit.metrics import _clustered_rate_ci
+from tracely.infrastructure.db import agent_queries, audit_queries
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import Agent, AgentVersion, AuditRollout, AuditRun
 from tracely.services.audit_reviews import reviewed
 
 router = APIRouter(prefix="/api")
@@ -33,13 +32,8 @@ def release_refs(s, project, runs):
     }
     if not selected:
         return {}
-    records = s.execute(
-        select(Agent.slug, AgentVersion.id, AgentVersion.config_hash)
-        .join(Agent, Agent.id == AgentVersion.agent_id)
-        .where(
-            Agent.project_id == project,
-            AgentVersion.id.in_([version for _, version in selected.values()]),
-        )
+    records = agent_queries.version_hashes(
+        s, project, [version for _, version in selected.values()]
     )
     refs = {(slug, key): sha for slug, key, sha in records}
     return {run_id: refs.get(pair) for run_id, pair in selected.items()}
@@ -131,14 +125,7 @@ def require(ok, reason):
 
 def compare(s: Session, project: str, baseline: str, candidate: str):
     require(baseline != candidate, "Choose two different runs.")
-    runs = {
-        r.id: r
-        for r in s.scalars(
-            select(AuditRun).where(
-                AuditRun.project_id == project, AuditRun.id.in_([baseline, candidate])
-            )
-        )
-    }
+    runs = {r.id: r for r in audit_queries.runs_by_id(s, project, [baseline, candidate])}
     if len(runs) != 2:
         raise HTTPException(404, "Run not found.")
     a, b = runs[baseline], runs[candidate]
@@ -161,24 +148,7 @@ def compare(s: Session, project: str, baseline: str, candidate: str):
     )
     groups = []
     for run in (a, b):
-        rows = s.execute(
-            select(
-                AuditRollout.id,
-                AuditRollout.phase,
-                AuditRollout.seed,
-                AuditRollout.seed_id,
-                AuditRollout.rep,
-                AuditRollout.position,
-                AuditRollout.verdict,
-                AuditRollout.scores["results"].label("grades"),
-                AuditRollout.detail["target_latency_ms"].label("latencies"),
-                AuditRollout.finished_at,
-                AuditRollout.created_at,
-            )
-            .where(AuditRollout.project_id == project, AuditRollout.run_id == run.id)
-            .order_by(AuditRollout.position)
-            .limit(LIMIT + 1)
-        ).all()
+        rows = audit_queries.rollouts_for_comparison(s, project, run.id, LIMIT).all()
         require(len(rows) == a.total == b.total, "Trial counts differ or evidence is incomplete.")
         groups.append(rows)
     labels = reviewed(s, project, [r.id for group in groups for r in group])
@@ -290,19 +260,6 @@ def report(
         if baseline or candidate:
             require(baseline and candidate, "Select both runs.")
             return compare(s, project, baseline, candidate)
-        runs = s.scalars(
-            select(AuditRun)
-            .where(
-                AuditRun.project_id == project,
-                AuditRun.mode == "measure",
-                AuditRun.status == "DONE",
-                AuditRun.total.between(1, LIMIT),
-                AuditRun.total == AuditRun.done,
-                AuditRun.summary["status"].as_string() == "OK",
-                AuditRun.config["remediation"].as_string().is_(None),
-            )
-            .order_by(AuditRun.finished_at.desc(), AuditRun.id)
-            .limit(100)
-        ).all()
+        runs = audit_queries.comparable_runs(s, project, LIMIT).all()
         refs = release_refs(s, project, runs)
         return [describe(r, refs) for r in runs]

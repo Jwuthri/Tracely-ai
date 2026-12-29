@@ -2,8 +2,8 @@
 
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, UniqueConstraint
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, UniqueConstraint, select
+from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from tracely.infrastructure.db.base import Base
 
@@ -21,3 +21,22 @@ class LibraryVersion(Base):
     title: Mapped[str] = mapped_column(String(100))
     flow: Mapped[dict] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+def version_get(s: Session, project_id: str, version_id: str) -> LibraryVersion | None:
+    return s.scalar(
+        select(LibraryVersion).where(
+            LibraryVersion.project_id == project_id, LibraryVersion.id == version_id
+        )
+    )
+
+
+def versions_page(s: Session, project_id: str, page: int, size: int):
+    """One page, newest first, plus one row so the caller knows whether there are more."""
+    return s.scalars(
+        select(LibraryVersion)
+        .where(LibraryVersion.project_id == project_id)
+        .order_by(LibraryVersion.created_at.desc(), LibraryVersion.id.desc())
+        .offset(page * size)
+        .limit(size + 1)
+    )

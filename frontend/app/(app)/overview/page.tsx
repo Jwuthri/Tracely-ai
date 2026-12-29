@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { unstable_rethrow } from "next/navigation";
-import { compactCount } from "@/app/components/ClusterMeter";
+import { compactCount } from "@/app/lib/clusterPriority";
 import { IconActivity, IconBell, IconCheck, IconChevron, IconGate, IconLayers, IconTrend } from "@/app/components/icons";
 import { TimeAgo } from "@/app/components/TimeAgo";
 import { type Attention } from "../incidents/types";

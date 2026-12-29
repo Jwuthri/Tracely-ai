@@ -1,6 +1,5 @@
 """Isolated, budgeted original vs two or three candidate prompts on one frozen suite."""
 
-import hashlib
 import json
 import math
 from copy import deepcopy
@@ -11,7 +10,6 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
-from sqlalchemy import select
 
 from tracely.api.auth import require_user
 from tracely.api.routers import audits
@@ -20,8 +18,10 @@ from tracely.api.routers.remediation import _source
 from tracely.auth import Principal
 from tracely.domain.audit.config import Dimension, resolved_dimensions
 from tracely.domain.audit.custom_world import Key, Value
+from tracely.domain.digests import json_digest
 from tracely.infrastructure.db import repositories as repo
-from tracely.infrastructure.db.models import Agent, AuditRun, AuditSeed, Scenario
+from tracely.infrastructure.db import agent_queries, audit_queries
+from tracely.infrastructure.db.models import AuditSeed
 from tracely.infrastructure.llm import provider
 from tracely.services.audit_service import AuditError, AuditService
 
@@ -165,37 +165,20 @@ def _context(s, project, rid, lock=False):
         raise HTTPException(409, "The source seed has changed. Measure it again.")
     scenarios = []
     if cfg.get("agent_slug"):
-        scenarios = list(
-            s.scalars(
-                select(Scenario)
-                .join(Agent, Agent.id == Scenario.agent_id)
-                .where(
-                    Agent.project_id == project,
-                    Agent.slug == cfg["agent_slug"],
-                    Scenario.project_id == project,
-                    Scenario.enabled.is_(True),
-                    Scenario.audit_dismissed.is_(False),
-                )
-                .order_by(Scenario.id)
-                .limit(51)
-            )
-        )
+        scenarios = list(agent_queries.enabled_scenarios(s, project, cfg["agent_slug"]))
     if not cfg.get("judge_models"):
         raise HTTPException(409, "No judge model recorded. Run a new Measure audit first.")
     model = cfg["judge_models"][0]
-    fingerprint = hashlib.sha256(
-        json.dumps(
-            [
-                project,
-                rid,
-                prompt,
-                cfg,
-                [(x.id, x.instruction, x.attachments, x.tags, x.tools) for x in seeds],
-                [(x.id, x.kind, x.turns, x.goal) for x in scenarios],
-            ],
-            sort_keys=True,
-        ).encode()
-    ).hexdigest()
+    fingerprint = json_digest(
+        [
+            project,
+            rid,
+            prompt,
+            cfg,
+            [(x.id, x.instruction, x.attachments, x.tags, x.tools) for x in seeds],
+            [(x.id, x.kind, x.turns, x.goal) for x in scenarios],
+        ]
+    )
     objective = cfg["behavior"][:1000]
     messages = [
         {
@@ -235,23 +218,7 @@ def _context(s, project, rid, lock=False):
 
 
 def _latest(s, project, rid):
-    q = (
-        select(AuditRun)
-        .where(
-            AuditRun.project_id == project,
-            AuditRun.config["remediation"]["lab"].as_string() == rid,
-            AuditRun.mode == "measure",
-        )
-        .order_by(AuditRun.created_at.desc(), AuditRun.id.desc())
-    )
-    latest = s.scalar(q.limit(1))
-    if not latest:
-        return []
-    key = latest.config["remediation"]["pair"]
-    return sorted(
-        s.scalars(q.where(AuditRun.config["remediation"]["pair"].as_string() == key)),
-        key=lambda r: r.config["remediation"]["index"],
-    )
+    return audit_queries.latest_remediation_pair(s, project, "lab", rid, mode="measure")
 
 
 def _arm(s, r):

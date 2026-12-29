@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { SuggestedEvaluator } from "../lib/api";
-import type { EvaluatorConfig, EvaluatorDraft, EvaluatorLevel } from "../lib/evaluators";
+import { LEVEL_LABEL, type EvaluatorConfig, type EvaluatorDraft, type EvaluatorLevel } from "../lib/evaluators";
 import { AddColumnModal } from "./AddColumnModal";
 import { CodeBlock } from "./CodeBlock";
 
@@ -11,11 +11,6 @@ import { CodeBlock } from "./CodeBlock";
 // (built-in structural check or an LLM-judge rubric) — this opens it in the Add Column editor
 // prefilled, so the user reviews/edits then saves, exactly like the "Use AI" / "Browse Library"
 // flows. (There is no user-Python evaluator kind, so a code snippet had nowhere to go.)
-
-const LEVEL_LABEL: Record<string, string> = {
-  CONVERSATION: "Conversation", AGENT_RUN: "Message", SPAN: "Step",
-  TOOL: "Tool step", GENERATION: "Generation step", CHAIN: "Chain step",
-};
 
 export function SuggestedEvaluatorCard({ ev }: { ev: SuggestedEvaluator }) {
   const [open, setOpen] = useState(false);

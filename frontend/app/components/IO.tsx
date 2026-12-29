@@ -3,7 +3,7 @@
 import clsx from "clsx";
 import { useState, type ReactNode } from "react";
 import { HighlightedJson } from "./JsonView";
-import { imageSrc } from "./trace-table/format";
+import { imageSrc, MESSAGE_TYPES, type ChatMsg } from "./trace-table/format";
 
 // Smart input/output renderer for the timeline span panel. Turns a span's raw input/output — the
 // OpenAI / Anthropic request & response envelopes, tool args/results, framework state, or plain
@@ -47,19 +47,16 @@ function parseObjectish(s: string): unknown {
 const isScalar = (v: unknown): boolean => v == null || (typeof v !== "object");
 
 // ── message detection / normalization ────────────────────────────────────────────
-type Msg = { role?: string; content?: unknown; tool_calls?: unknown; finish_reason?: unknown };
-
 // OpenAI carries `role`; LangChain/LangGraph carry `type` ("human"/"ai"/…). Treat either as a turn.
-const MSG_TYPES = new Set(["human", "ai", "system", "tool", "function", "user", "assistant", "developer"]);
 function looksLikeMsg(m: unknown): m is Record<string, unknown> {
   if (!m || typeof m !== "object" || Array.isArray(m)) return false;
   const o = m as Record<string, unknown>;
-  return "role" in o || MSG_TYPES.has(String(o.type ?? "").toLowerCase());
+  return "role" in o || MESSAGE_TYPES.has(String(o.type ?? "").toLowerCase());
 }
-function isChatArray(x: unknown): x is Msg[] {
+function isChatArray(x: unknown): x is ChatMsg[] {
   return Array.isArray(x) && x.length > 0 && x.every(looksLikeMsg);
 }
-function msgRole(m: Msg): string {
+function msgRole(m: ChatMsg): string {
   const r = String((m as Record<string, unknown>).role ?? (m as Record<string, unknown>).type ?? "").toLowerCase();
   if (r === "human") return "user";
   if (r === "ai") return "assistant";
@@ -67,7 +64,7 @@ function msgRole(m: Msg): string {
 }
 // Normalize OpenAI `tool_calls:[{function:{name,arguments}}]` and Anthropic `tool_use` content
 // blocks into a flat {name, args} list, with stringified JSON arguments parsed.
-function collectToolCalls(m: Msg): Array<{ name: string; args: unknown }> {
+function collectToolCalls(m: ChatMsg): Array<{ name: string; args: unknown }> {
   const out: Array<{ name: string; args: unknown }> = [];
   if (Array.isArray(m.tool_calls)) {
     for (const raw of m.tool_calls) {
@@ -225,7 +222,7 @@ function FieldRow({ name, value, depth, idx }: { name: string; value: unknown; d
           <span className="text-fg-faint">:</span>
         </div>
         <div className="ml-1.5 border-l border-line/60 pl-3">
-          <Conversation msgs={value as Msg[]} />
+          <Conversation msgs={value as ChatMsg[]} />
         </div>
       </div>
     );
@@ -272,7 +269,7 @@ const ROLE: Record<string, string> = {
   thinking: "border-t_think/30 bg-t_think/[0.06] text-t_think",
 };
 
-function Conversation({ msgs }: { msgs: Msg[] }) {
+function Conversation({ msgs }: { msgs: ChatMsg[] }) {
   return (
     <div className="space-y-2">
       {msgs.map((m, i) => (
@@ -282,7 +279,7 @@ function Conversation({ msgs }: { msgs: Msg[] }) {
   );
 }
 
-function MessageCard({ m }: { m: Msg }) {
+function MessageCard({ m }: { m: ChatMsg }) {
   const role = msgRole(m);
   const calls = collectToolCalls(m);
   const finish = typeof m.finish_reason === "string" ? m.finish_reason : null;
@@ -404,7 +401,7 @@ function TopLevel({ value }: { value: unknown }) {
       const { messages, ...rest } = o;
       return (
         <div className="space-y-3">
-          <Conversation msgs={messages as Msg[]} />
+          <Conversation msgs={messages as ChatMsg[]} />
           <Details title="request" rest={rest} />
         </div>
       );
@@ -412,7 +409,7 @@ function TopLevel({ value }: { value: unknown }) {
     // OpenAI response envelope: {choices:[{message, finish_reason}], id, model, usage, …}
     if (Array.isArray(o.choices) && o.choices.some((c) => c && typeof c === "object" && "message" in (c as object))) {
       const msgs = (o.choices as Record<string, unknown>[]).map((c) => ({
-        ...((c.message ?? {}) as Msg),
+        ...((c.message ?? {}) as ChatMsg),
         finish_reason: c.finish_reason,
       }));
       const { choices, ...rest } = o;
@@ -429,7 +426,7 @@ function TopLevel({ value }: { value: unknown }) {
       const { role, content, tool_calls, finish_reason, ...rest } = o;
       return (
         <div className="space-y-3">
-          <Conversation msgs={[{ role, content, tool_calls, finish_reason } as Msg]} />
+          <Conversation msgs={[{ role, content, tool_calls, finish_reason } as ChatMsg]} />
           <Details title="message" rest={rest} />
         </div>
       );

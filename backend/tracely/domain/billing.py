@@ -69,21 +69,11 @@ def workspace_limit_for(plan: str, kind: str, free_limit: int, pro_limit: int) -
 
 
 def seat_limit_for(plan: str, kind: str, free_limit: int, pro_limit: int) -> int | None:
-    """How many people an org may hold (members + pending invites); None = uncapped."""
-    if plan == PLAN_UNLIMITED:
-        return None
-    if kind == KIND_PERSONAL:
-        return 1
-    return pro_limit if plan == PLAN_PRO else free_limit
+    """How many people an org may hold (members + pending invites); None = uncapped. Same rule as
+    `workspace_limit_for`: a personal account is 1."""
+    return workspace_limit_for(plan, kind, free_limit, pro_limit)
 
 
 def plan_for_subscription_status(status: str | None) -> str:
     """The plan a Stripe subscription status maps to. Only ever free|pro — see PLAN_UNLIMITED."""
     return PLAN_PRO if (status or "") in PAID_STATUSES else PLAN_FREE
-
-
-def usage_fraction(used: int, limit: int | None) -> float:
-    """0.0–…: how much of the cap is consumed (0.0 when uncapped). >1.0 means over."""
-    if not limit or limit <= 0:
-        return 0.0
-    return used / limit

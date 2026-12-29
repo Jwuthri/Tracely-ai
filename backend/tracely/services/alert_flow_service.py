@@ -44,7 +44,6 @@ from sqlalchemy.orm import Session
 
 from tracely.config import settings
 from tracely.domain.alerting import (
-    TRIGGER_NODE_ID,
     ancestor_step_ids,
     build_context,
     ordered_steps,
@@ -429,7 +428,3 @@ def has_flow(monitor: Monitor) -> bool:
     """Whether this monitor's action is a flow. Without steps it falls back to `channels`, which
     is what every row created before flows existed (and the assistant's `create_alert`) uses."""
     return bool(monitor.steps)
-
-
-def trigger_node_id() -> str:
-    return TRIGGER_NODE_ID

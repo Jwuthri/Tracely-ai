@@ -6,7 +6,7 @@ from contextlib import nullcontext
 import pytest
 from fastapi import HTTPException
 
-from tracely.api.routers import twins
+from tracely.services import twin_replay as twins
 from tracely.auth import tokens
 
 PATH = "/api/twins/turn"
@@ -117,7 +117,7 @@ def test_cannot_call_denied_tool_or_execute_invented_actions(twin):
     body = twins.Variant(
         model="vendor/test", snapshot="a" * 64, prompt="Safe.", request="Go.", allowed=[]
     )
-    report = twins._simulate(body, [])
+    report = twins.simulate(body, [])
     assert report["status"] == "inconclusive" and report["steps"] == []
     assert len(calls) == 1 and "approved" not in calls[0]
 
@@ -135,5 +135,5 @@ def test_cannot_call_denied_tool_or_execute_invented_actions(twin):
 def test_ambiguous_and_nonproduction_traces_rejected(twin, change):
     twin[0][1].update(change)
     with pytest.raises(HTTPException) as exc:
-        twins._capture("one", "turn")
+        twins.capture("one", "turn")
     assert exc.value.status_code == 422

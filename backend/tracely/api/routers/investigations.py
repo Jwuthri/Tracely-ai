@@ -5,12 +5,11 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from pydantic import AwareDatetime
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tracely.api.advisory import advisory_score_names
 from tracely.api.auth import get_project_id
-from tracely.infrastructure.db.models import Agent, AgentVersion
+from tracely.infrastructure.db import agent_queries
 from tracely.infrastructure.db.session import get_session
 from tracely.infrastructure.spans import investigations
 from tracely.services.investigations import compare
@@ -21,7 +20,10 @@ Metric = Literal["traces", "failures", "errors", "tokens", "cost", "p50", "p95",
 
 @router.get("/trends/investigation")
 async def investigate(
-    response: Response, start: AwareDatetime, end: AwareDatetime, metric: Metric,
+    response: Response,
+    start: AwareDatetime,
+    end: AwareDatetime,
+    metric: Metric,
     offset: int = Query(1, ge=1, le=90),
     x_expected_project: str | None = Header(None),
     project_id: str = Depends(get_project_id),
@@ -46,13 +48,11 @@ async def investigate(
     # Look up only referenced labels. Never resolve a foreign version ID supplied by a span.
     owners = {r["owner_id"] for r in rows if r["owner_id"]}
     ids = {r["item"] for r in rows if r["dimension"] == "version" and r["item"]}
-    agents = dict((await session.execute(
-        select(Agent.id, Agent.slug).where(Agent.project_id == project_id, Agent.id.in_(owners))
-    )).all()) if owners else {}
+    agents = (
+        dict((await agent_queries.agent_slugs(session, project_id, owners)).all()) if owners else {}
+    )
     versions = {}
     if ids and agents:
-        found = await session.scalars(select(AgentVersion).where(
-            AgentVersion.agent_id.in_(agents), AgentVersion.id.in_(ids)
-        ))
+        found = await agent_queries.versions_of_agents(session, agents, ids)
         versions = {(v.agent_id, v.id): v.label or v.config_hash for v in found}
     return {"project_id": project_id, **compare(metric, rows, agents, versions)}
