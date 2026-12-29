@@ -48,6 +48,9 @@ it("keeps demo evidence in Findings and never offers a paid sweep", () => {
   render(<AuditIntelligence demo audits={audits} report={{ runs: [run], sweeps: [] }} />);
   expect(screen.getByRole("heading", {name:"Risk heatmap"})).toBeVisible();
   expect(screen.queryByText("Compare models")).toBeNull();
+  expect(screen.getByRole("heading", {name:"Needs attention"})).toBeVisible();
+  expect(screen.getByText(/Investigate a duplicate/)).toHaveAttribute("href", "/findings?tab=investigate&autopilot=1&demo=1");
+  expect(screen.getByText("1 trial excluded from the rate")).toBeVisible();
   expect(screen.getByText("2/3")).toHaveAttribute("href", "/audits?tab=findings&demo=1&audit=a&risk=unauthorized_refund");
   expect(screen.getByRole("link", {name:/67% elicited/})).toHaveAttribute("href", "/audits?tab=findings&demo=1&run=sample");
 });

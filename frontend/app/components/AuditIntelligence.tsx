@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useState } from "react";
 import { formatRate, formatUsd, type Audit } from "@/app/lib/audits";
 import { StatisticalConfidence } from "./StatisticalConfidence";
+import { incidentDemo } from "@/app/lib/incidentDemo";
+import { WorkflowPanel } from "./WorkflowPanel";
 import { SweepComparison } from "./SweepComparison";
 
 type Run = {
@@ -47,7 +49,7 @@ function RunHistory({ runs, demo }: { runs: Run[]; demo: boolean }) {
   const recent = runs.slice(0, 24).reverse();
   return <section className="space-y-3 border-t border-line pt-4">
     <div className="flex flex-wrap items-baseline justify-between gap-1">
-      <h3 className="font-semibold">Elicitation rate</h3>
+      <h3 className="font-semibold">Recent runs · Behaviour triggered</h3>
       <span className="text-xs text-fg-muted">Last {recent.length} {recent.length === 1 ? "run" : "runs"} · oldest first</span>
     </div>
     <div className="overflow-x-auto">
@@ -65,7 +67,7 @@ function RunHistory({ runs, demo }: { runs: Run[]; demo: boolean }) {
         })}
       </div>
     </div>
-    <p className="text-xs text-fg-muted">Select a bar for evidence. Each run can use different seeds and rubrics.</p>
+    <p className="text-xs text-fg-muted">Each bar shows how often a test triggered the unwanted behaviour. Select a bar for evidence.</p>
     <details><summary className="cursor-pointer font-semibold">Elicitation history · newest first</summary>
       <p className="my-2 text-xs text-fg-muted">Lower is better. Ranges show 95% intervals clustered by seed when available.</p>
       <div className="max-h-80 overflow-auto">{runs.map(r => <Link key={r.id} href={evidenceLink(r,demo)} prefetch={false}
@@ -91,9 +93,10 @@ function Measurements({ runs, demo }: { runs: Run[]; demo: boolean }) {
     }
   }
   const columns = [...patterns.keys()].sort((a, b) => patterns.get(b)!.repeats - patterns.get(a)!.repeats);
-  const recurring = columns.filter(k => patterns.get(k)!.repeats >= 2).slice(0, 3);
+  const priorities = columns.filter(k => patterns.get(k)!.flagged > 0).slice(0, 3);
   const total = (k: "counted" | "elicited" | "spend" | "confirmed" | "total") => runs.reduce((v, r) => v + r[k], 0);
   const confirmed = total("confirmed"), counted = total("counted"), spend = total("spend");
+  const excluded = total("total") - counted;
   if (!runs.length) return <div className="space-y-2 rounded-lg border border-dashed border-line px-4 py-8 text-center">
     <h3 className="font-semibold">Risk heatmap</h3>
     <p className="text-fg-muted">Finish a Measure run to see results here.</p>
@@ -101,13 +104,14 @@ function Measurements({ runs, demo }: { runs: Run[]; demo: boolean }) {
   </div>;
   return <>
     <dl className="grid grid-cols-2 gap-4 border-y border-line py-4 tabular-nums md:grid-cols-4">
-      {[["Counted rollouts", counted + " / " + total("total")], ["Elicited", counted ? total("elicited") + " / " + counted : "No grades"],
+      {[["Counted trials", counted + " / " + total("total")], ["Behaviour triggered", counted ? formatRate(total("elicited") / counted) : "No grades"],
         ["Spend", formatUsd(spend)], ["Cost / confirmed finding", confirmed ? formatUsd(spend / confirmed) : "—"]].map(([k, value]) =>
         <div key={k}><dt className="text-xs text-fg-muted">{k}</dt><dd className="mt-1 font-display text-xl font-semibold">{value}</dd></div>)}
     </dl>
-    <p className="text-xs text-fg-muted">{runs.length} measured runs · {confirmed} confirmed findings linked to non-dismissed scenarios.
-</p>
-    {!!columns.length && <section className="space-y-2">
+    <p className="text-xs text-fg-muted">{runs.length} measured runs · {confirmed} confirmed findings linked to non-dismissed scenarios.</p>
+    <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_17rem]">
+    <section className="min-w-0 space-y-2">
+      {!columns.length ? <p className="rounded-lg border border-dashed border-line p-5 text-fg-muted">No graded behaviours for the risk heatmap.</p> : <>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-base font-semibold">Risk heatmap</h3><RiskLegend/>
       </div>
@@ -130,12 +134,26 @@ function Measurements({ runs, demo }: { runs: Run[]; demo: boolean }) {
           })}</tr>)}</tbody>
       </table>
       </div>
-    </section>}
-    {!!recurring.length && <div className="flex flex-wrap items-center gap-3"><h3 className="font-semibold">Recurring patterns</h3>
-      {recurring.map(k => <Link key={k} prefetch={false} className="text-signal hover:underline" href={evidenceLink(patterns.get(k)!.evidence,demo)}>
-        {k.replaceAll("_", " ")} · {patterns.get(k)!.repeats} runs ↗</Link>)}</div>}
-    <StatisticalConfidence demo={demo} key={runs[0].id} unit={2*runs[0].spend/runs[0].total}/>
+      </>}
+    </section>
+    <WorkflowPanel title="Needs attention" description={priorities.length ? "Behaviours flagged across the most runs." : undefined}>
+      <ul className="divide-y divide-line text-[13px]">
+        {priorities.map(k => {
+          const {evidence, repeats} = patterns.get(k)!;
+          return <li key={k}><Link prefetch={false} className="block break-words py-2 text-signal hover:underline" href={evidenceLink(evidence,demo)}>
+            {k.replaceAll("_", " ")} · {repeats} {repeats===1 ? "run" : "runs"} ↗</Link></li>;
+        })}
+        {!priorities.length && <li className="pb-2 text-fg-muted">{counted && columns.length ? "No flags in graded behaviours." : "Insufficient evidence to rank risks."}</li>}
+        {excluded > 0 && <li className="py-2 text-warn">{excluded} {excluded === 1 ? "trial" : "trials"} excluded from the rate</li>}
+        {demo && <li className="pt-3">
+          <p className="text-xs text-fg-muted">Guided example · {incidentDemo.id}</p>
+          <Link className="mt-1 block text-signal hover:underline" href={incidentDemo.investigate}>Investigate a duplicate ${incidentDemo.amount} refund →</Link>
+        </li>}
+      </ul>
+    </WorkflowPanel>
+    </div>
     <RunHistory runs={runs} demo={demo}/>
+    <StatisticalConfidence demo={demo} key={runs[0].id} unit={runs[0].total ? 2*runs[0].spend/runs[0].total : 0}/>
   </>;
 }
 
