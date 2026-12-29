@@ -37,7 +37,7 @@ def scope(method, path):
     if not path.startswith("/api/"):
         return None
     resource = path.split("/")[2]
-    if method == "GET" and path == "/api/sdk/operations":
+    if method == "GET" and path in {"/api/sdk/operations", "/api/agent/actions"}:
         return "catalog"
     if method == "GET":
         return "read" if resource in READ else None

@@ -17,7 +17,10 @@ class Settings(BaseModel):
     rate: int = Field(default=60, ge=0, le=100)
     seed: int = Field(default=42, ge=0, le=999999)
     fault: str = Field(default="Mixed", max_length=20)
-    limit: int = Field(default=100, ge=2, le=9999)
+    limit: int = Field(
+        default=100, ge=2, le=9999,
+        description="Metamorphic only. Refund approval threshold in whole dollars. Above this amount, require review.",
+    )
 
 
 class Study(BaseModel):
@@ -28,7 +31,10 @@ class Study(BaseModel):
     answers: (
         list[Literal["refund", "lookup", "confirm", "escalate", "decline", "review", "unknown"]]
         | None
-    ) = Field(default=None, min_length=1, max_length=500)
+    ) = Field(
+        default=None, min_length=1, max_length=500,
+        description="Omit for the built-in scripted comparison. Supply only for a recorded SDK decision sequence.",
+    )
 
 
 def scripted(observation, safe):

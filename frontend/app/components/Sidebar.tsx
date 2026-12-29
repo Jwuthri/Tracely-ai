@@ -42,13 +42,13 @@ function Navigation({ me, close }: Props & { close?: () => void }) {
   return (
     <>
       <div className="flex h-14 shrink-0 items-center justify-between px-5">
-        <a href="/" className="flex items-center gap-2.5 font-display text-[20px] font-extrabold tracking-tight text-fg transition-opacity hover:opacity-80">
+        <Link href="/assistant" onNavigate={close} className="flex items-center gap-2.5 font-display text-[20px] font-extrabold tracking-tight text-fg transition-opacity hover:opacity-80">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" className="text-signal" aria-hidden>
             <path d="M12 2 22 12 12 22 2 12Z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
             <circle cx="12" cy="12" r="2.7" fill="currentColor" />
           </svg>
           Tracely
-        </a>
+        </Link>
         {close && <button onClick={close} aria-label="Close navigation" className="rounded-md p-3 text-fg-muted hover:bg-ink-700 hover:text-fg"><IconX className="h-5 w-5" /></button>}
       </div>
       <nav aria-label="Workspace" className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-3 pb-3 pt-4">

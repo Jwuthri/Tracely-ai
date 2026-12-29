@@ -19,7 +19,7 @@ it("has a video on disk for every page except these", () => {
     "/audits/autopilot", "/audits/playground", "/audits/verify",
     "/clusters", "/clusters/[clusterId]", // redirect to Issues
     "/guide", "/home", "/reliability/replay",
-    "/settings/account", "/settings/llm",
+    "/settings/account", "/settings/agents", "/settings/llm",
     "/tour",
   ]);
 });
@@ -37,7 +37,7 @@ it("picks the video for the open tab", () => {
 
 it("ships no video that no page plays", () => {
   const source = clipNames();
-  expect(readdirSync(files).map(f => f.replace(".mp4", "")).filter(f => !source.includes(f))).toEqual(["assistant"]);
+  expect(readdirSync(files).map(f => f.replace(".mp4", "")).filter(f => !source.includes(f))).toEqual([]);
 });
 
 function clipNames() {

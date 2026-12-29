@@ -31,6 +31,13 @@ router = APIRouter(prefix="/api")
 _TURN_CAP = 30
 
 
+def _enabled(body: dict) -> bool:
+    value = body.get("enabled", True)
+    if not isinstance(value, bool):
+        raise HTTPException(400, "enabled must be a boolean")
+    return value
+
+
 def _clamp_turns(value) -> int:
     try:
         return min(max(int(value or 6), 1), _TURN_CAP)
@@ -113,7 +120,7 @@ async def create_scenario(project_id: str = Depends(get_project_id), body: dict 
                 max_turns=_clamp_turns(body.get("max_turns")),
                 attacker_model=(body.get("attacker_model") or "").strip()[:120],
                 source_thread_id=body.get("source_thread_id") or "",
-                enabled=bool(body.get("enabled", True)),
+                enabled=_enabled(body),
             )
             s.add(sc)
             s.commit()
@@ -165,7 +172,7 @@ async def import_scenario(project_id: str = Depends(get_project_id), body: dict 
                 kind="SCRIPTED",
                 turns=serialize_turns([Turn(message=m) for m in messages[:_TURN_CAP]]),
                 max_turns=min(len(messages), _TURN_CAP),
-                source_thread_id=thread_id, created_by="import",
+                source_thread_id=thread_id, created_by="import", enabled=_enabled(body),
             )
             s.add(sc)
             s.commit()
@@ -217,7 +224,7 @@ async def update_scenario(
             if "max_turns" in body:
                 sc.max_turns = _clamp_turns(body["max_turns"])
             if "enabled" in body:
-                sc.enabled = bool(body["enabled"])
+                sc.enabled = _enabled(body)
 
             if sc.kind == "SCRIPTED" and not sc.turns:
                 return ("bad", "a SCRIPTED scenario needs at least one turn")

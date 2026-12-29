@@ -42,6 +42,7 @@ export default async function ApiKeysPage() {
         )}
       </section>
 
+      <a href="/settings/agents" className="btn-ghost min-h-11">Connect MCP &amp; skills →</a>
       <ExperimentKeys key={me?.project_id} dev={getAuthMode() === "dev"} />
       <LlmKeyPanel />
       <ProjectModelsPanel />

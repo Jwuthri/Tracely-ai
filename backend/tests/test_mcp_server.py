@@ -99,8 +99,7 @@ async def test_tools_are_listed(client, sync_db, make_workspace):
         names = {t.name for t in (await s.list_tools()).tools}
     assert {"list_traces", "get_trace", "list_evaluators", "create_evaluator"} <= names
     assert {"list_audits", "create_audit", "generate_audit_seeds", "run_audit", "get_audit_run", "get_audit_rollout"} <= names
-    # Read-mostly by design: no delete/admin/ingest surface.
-    assert not [n for n in names if "delete" in n]
+    assert {"workspace_actions", "workspace_read", "workspace_write"} <= names
 
 
 async def test_a_run_it_can_start_it_can_stop_and_its_client_is_told_it_spends(
@@ -229,3 +228,121 @@ async def test_an_id_that_would_leave_its_route_is_a_tool_error(client, sync_db,
             assert res.isError and "not a valid id" in res.content[0].text, args
         res = await s.call_tool("get_trace", {"trace_id": "../project/llm-key"})
         assert res.isError and "not a valid id" in res.content[0].text
+
+
+async def test_workspace_catalog_and_tools(client, sync_db, make_workspace):
+    await make_workspace("catalog-a", "catalog_key", "catalog@x.test")
+    await make_workspace("catalog-b", "other_key", "other@x.test")
+    assert (await client.get("/api/agent/actions")).status_code == 401
+    async with mcp_session("catalog_key") as s:
+        tools = {t.name: t for t in (await s.list_tools()).tools}
+        assert tools["workspace_read"].annotations.readOnlyHint
+        assert tools["workspace_write"].annotations.destructiveHint
+        results = payload(await s.call_tool("workspace_actions", {"search": "alerts"}))
+        assert "GET /api/monitors" in {r["action"] for r in results["items"]}
+        action = "POST /api/evaluators"
+        detail = payload(await s.call_tool("workspace_actions", {"action": action}))
+        assert "EvaluatorCreate" in detail["components"]["schemas"]
+        args = {"action": action, "body": {
+            "name": "Catalog", "kind": "llm_judge", "level": "AGENT_RUN",
+            "config": {"prompt": "Was this useful?", "threshold": 0.5},
+        }}
+        assert (await s.call_tool("workspace_write", args)).isError
+        assert (await s.call_tool("workspace_read", {"action": action})).isError
+        assert payload(await s.call_tool("list_evaluators", {})) == []
+        created = payload(await s.call_tool("workspace_write", {**args, "confirmed": True}))["result"]
+        read = {"action": "GET /api/evaluators"}
+        assert payload(await s.call_tool("workspace_read", read))["result"][0]["id"] == created["id"]
+        denied = await s.call_tool("workspace_write", {
+            "action": "DELETE /api/evaluators/{evaluator_id}",
+            "ids": {"evaluator_id": created["id"]}, "confirmed": True,
+        })
+        assert denied.isError and "403" in denied.content[0].text
+    async with mcp_session("other_key") as s:
+        assert payload(await s.call_tool("workspace_read", read))["result"] == []
+
+
+def test_workspace_contracts():
+    from tracely.api.agent_actions import ACTIONS, discover
+
+    offset, seen = 0, set()
+    while offset is not None:
+        page = discover(offset=offset)
+        seen.update(item["action"] for item in page["items"])
+        offset = page["next_offset"]
+    assert seen == ACTIONS
+    for action in seen:
+        op = discover(action=action)
+        if op["requestBody"]:
+            assert "application/json" in op["requestBody"]["content"]
+        assert not any(p["name"] == "authorization" for p in op["parameters"])
+    detail = discover(action="PUT /api/readiness")
+    schemas = detail["components"]["schemas"]
+    root = detail["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+    nested = schemas[root.split("/")[-1]]["properties"]["policy"]["$ref"]
+    assert "min_samples" in schemas[nested.split("/")[-1]]["properties"]
+
+
+async def test_workspace_rejects_unreviewed_or_ambiguous_routes():
+    from tracely.api.agent_actions import execute
+
+    for action in ("DELETE /api/project", "POST /api/assistant/chat", "GET https://example.com"):
+        with pytest.raises(ValueError, match="Unknown action"):
+            await execute({}, action, write=True)
+    for value in ("../project", "", "foo/ignore", "count"):
+        with pytest.raises(ValueError):
+            await execute({}, "GET /api/sessions/{thread_id}", {"thread_id": value})
+    with pytest.raises(ValueError, match="query"):
+        await execute({}, "GET /api/cases", query={"authorization": "no"})
+
+
+async def test_skill_prompts_are_available_and_match_the_catalog(client):
+    import re
+
+    from tracely.api.agent_actions import ACTIONS
+
+    async with mcp_session(None) as s:
+        prompts = (await s.list_prompts()).prompts
+        assert {"tracely-release", "tracely-triage", "tracely-incidents"} <= {
+            prompt.name for prompt in prompts
+        }
+        for prompt in prompts:
+            reply = await s.get_prompt(prompt.name, {"task": "Check my workspace"})
+            text = reply.messages[0].content.text
+            assert text.endswith("Check my workspace")
+            assert f"# Tracely {prompt.name.removeprefix('tracely-')}" in text
+            actions = re.findall(r"`((?:GET|PUT|POST|PATCH|DELETE) /api/[^`]+)`", text)
+            assert actions and set(actions) <= ACTIONS
+
+
+async def test_workspace_supplies_project_guard_without_accepting_model_headers(monkeypatch):
+    from tracely.api import agent_actions
+
+    async def fake(headers, method, path, *args, **kwargs):
+        if path == "/api/agent/actions":
+            return {"project_id": "actual"}
+        assert headers["x-expected-project"] == "actual"
+        return {"ok": True}
+
+    monkeypatch.setattr(agent_actions, "api_call", fake)
+    result = await agent_actions.execute(
+        {"authorization": "Bearer test"}, "PATCH /api/incidents/{incident_id}",
+        {"incident_id": "123"}, body={"action": "acknowledge"}, write=True,
+    )
+    assert result["ok"]
+
+
+async def test_workspace_skills_download(client, make_workspace):
+    import io
+    import zipfile
+
+    from tracely.api.agent_actions import WORKFLOWS
+
+    await make_workspace("skills", "skills_key", "skills@x.test")
+    assert (await client.get("/api/agent/skills")).status_code == 401
+    result = await client.get("/api/agent/skills", headers={"Authorization": "Bearer skills_key"})
+    assert result.headers["content-type"] == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(result.content)) as archive:
+        assert len(archive.namelist()) == len(WORKFLOWS) == 12
+        for path in WORKFLOWS:
+            assert archive.read(f"skills/{path.parent.name}/SKILL.md") == path.read_bytes()

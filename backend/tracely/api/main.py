@@ -79,7 +79,7 @@ from tracely.api.routers import (
 )
 from sqlalchemy import select
 
-from tracely.api import mcp_server
+from tracely.api import agent_actions, mcp_server
 from tracely.api.routers import auth as auth_router
 from tracely.auth import AuthError
 from tracely.config import settings
@@ -203,6 +203,7 @@ async def _unhandled_error_handler(request: Request, exc: Exception) -> JSONResp
 
 
 app.include_router(health.router)
+app.include_router(agent_actions.router)
 app.include_router(ingestion.router)
 app.include_router(otlp.router)
 app.include_router(traces.router)

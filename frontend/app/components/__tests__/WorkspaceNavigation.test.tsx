@@ -56,7 +56,7 @@ describe("Workspace navigation", () => {
     const settings = screen.getByText("Settings").closest("details");
     expect(petri).not.toHaveAttribute("open");
     expect(settings).not.toHaveAttribute("open");
-    for (const name of ["Home", "Agents"]) {
+    for (const name of ["Assistant", "Home", "Agents"]) {
       expect(screen.getByRole("link", { name }).closest("details")).toBeNull();
     }
     expect(Array.from(document.querySelectorAll("summary"), el => el.textContent)).toEqual([
@@ -88,7 +88,7 @@ describe("Workspace navigation", () => {
     expect(screen.getByRole("link",{current:"page"})).toHaveTextContent("Petri");
     expect(document.querySelector("details")).toBeNull();
     expect(screen.getAllByRole("link").map(a=>a.getAttribute("href"))).toEqual([
-      "/", "/home", "/reliability", "/traces", "/audits/playground", "/gates",
+      "/assistant", "/assistant", "/home", "/reliability", "/traces", "/audits/playground", "/gates",
     ]);
     expect(screen.getByRole("button",{name:"Simple", pressed:true})).toBeVisible();
     expect(screen.queryByText("Datasets")).toBeNull();
@@ -165,11 +165,11 @@ describe("Workspace search", () => {
     await user.click(screen.getByRole("button", { name: "Search workspace" }));
     const input = screen.getByRole("combobox");
     expect(input).toHaveFocus();
-    expect(screen.getAllByRole("option")).toHaveLength(7);
+    expect(screen.getAllByRole("option")).toHaveLength(8);
     await user.keyboard("{ArrowUp}");
     expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Guided workflows");
     await user.keyboard("{ArrowDown}");
-    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Home");
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Assistant");
     await user.keyboard("llm{Enter}");
     expect(push).toHaveBeenCalledWith("/settings/api-keys");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -202,6 +202,8 @@ describe("Workspace search", () => {
     ["benchmark", "/calibration?view=benchmark"],
     ["verify a release", "/reliability?tab=release"],
     ["investigate a failure", "/findings?tab=investigate&autopilot=1"],
+    ["ask", "/assistant"],
+    ["mcp", "/settings/agents"],
     ["reliability", "/reliability"],
     ["command center", "/assurance"],
     ["policy", "/assurance?tab=policy"],

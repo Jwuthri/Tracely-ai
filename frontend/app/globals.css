@@ -773,3 +773,27 @@
 body:has(.workspace-shell dialog[open]) {
   overflow: hidden;
 }
+
+#workspace-content:has(.assistant-home) {
+  display: flex;
+  flex-direction: column;
+  padding-block: 0;
+}
+.assistant-home {
+  height: calc(100dvh - 7.5rem);
+  min-height: 29rem;
+  padding-bottom: 1rem;
+}
+.assistant-home .home-composer textarea {
+  min-width: 0;
+  min-height: 4rem;
+  font-size: 1rem;
+}
+.assistant-home .home-composer button[aria-label] {
+  min-width: 44px;
+  min-height: 44px;
+}
+.assistant-home .assistant-md :is(p,li) { font-size: 0.95rem; }
+@media (max-width: 767px) {
+  .assistant-home button[aria-label^="Delete conversation"] { opacity: 1; width: 44px; height: 44px; }
+}

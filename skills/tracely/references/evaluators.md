@@ -171,7 +171,7 @@ create_evaluator(
 
 - `score_name` is the stable key results are stored under; leave it blank to have one derived.
 - `update_evaluator(evaluator_id, enabled=False)` **retires** a column and keeps its history.
-  Nothing deletes.
+  Deletion through workspace_write requires explicit approval.
 - New evaluators grade traces ingested **from now on** — backfill from the Evaluations UI.
 - `list_evaluator_templates()` is a catalog worth copying from before writing a rubric from scratch:
   goal achievement, user frustration, conversation efficiency, hallucination, helpfulness, tone, PII

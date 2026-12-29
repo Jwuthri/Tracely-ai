@@ -1025,3 +1025,37 @@ async def test_reliability_copilot_rejects_wrong_agent_before_model_call(db, mod
                        path="/reliability/copilot", context={"agent": "travel"})
     assert frame["type"] == "error"
     assert not model
+
+
+@pytest.mark.parametrize("answer", ["No", "Yes, but change the budget", "What will this cost?"])
+async def test_only_explicit_consent_unlocks_a_proposal(db, model, monkeypatch, answer):
+    seen = []
+
+    def spy(headers, path="", *, confirmed, proposed, spoken):
+        seen.append(set(confirmed))
+        if len(seen) == 1:
+            proposed.append({"key": "k", "tool": "run_audit", "args": {"audit_id": "a1"}})
+        return []
+
+    monkeypatch.setattr(svc.assistant_tools, "build_tools", spy)
+    first = await turn("p1", "u1", chat_id=None, message="run an audit")
+    for message in (answer, "yes"):
+        await turn("p1", "u1", chat_id=first["chat_id"], message=message)
+    assert seen == [set(), set(), set()]
+
+
+async def test_yes_cannot_authorize_multiple_distinct_actions(db, model, monkeypatch):
+    seen = []
+
+    def spy(headers, path="", *, confirmed, proposed, spoken):
+        seen.append(set(confirmed))
+        if len(seen) == 1:
+            for audit_id in ("first", "second"):
+                proposed.append({"key": audit_id, "tool": "run_audit", "args": {"audit_id": audit_id}})
+        return []
+
+    monkeypatch.setattr(svc.assistant_tools, "build_tools", spy)
+    first = await turn("p1", "u1", chat_id=None, message="run the audit")
+    assert "None is pending" in first["reply"]
+    await turn("p1", "u1", chat_id=first["chat_id"], message="yes")
+    assert seen == [set(), set()]

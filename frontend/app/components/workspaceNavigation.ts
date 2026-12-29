@@ -1,5 +1,5 @@
 import {
-  IconActivity, IconBell, IconBolt, IconBook, IconCard, IconCheck, IconDatabase, IconGate,
+  IconChat, IconStack, IconActivity, IconBell, IconBolt, IconBook, IconCard, IconCheck, IconDatabase, IconGate,
   IconGrid, IconHome, IconPlay, IconKey, IconLayers, IconScale, IconSearch, IconSettings, IconShield, IconTrend, IconUsers,
 } from "./icons";
 
@@ -13,6 +13,7 @@ export type Destination = {
 
 // Keep historical URLs and names searchable, even when the task label changes.
 export const primary: Destination[] = [
+  { href: "/assistant", label: "Assistant", Icon: IconChat, keywords: "ask chat help voice" },
   { href: "/home", label: "Home", Icon: IconHome, keywords: "priorities inbox triage" },
   { href: "/reliability", label: "Agents", Icon: IconGrid, keywords: "agent reliability workspace readiness health activity" },
 ];
@@ -48,6 +49,7 @@ const releases: Destination[] = [
 ];
 
 const settings: Destination[] = [
+  { href: "/settings/agents", label: "MCP & skills", Icon: IconStack, keywords: "connect codex claude cursor agent integration" },
   { href: "/setup", label: "Setup", Icon: IconPlay, keywords: "onboarding connect get started quickstart" },
   { href: "/settings/ingestion", label: "Ingestion health", Icon: IconActivity, keywords: "diagnostics connection test sdk otlp inactivity" },
   { href: "/settings/alerts", label: "Alerts", Icon: IconBell, keywords: "monitors notifications" },

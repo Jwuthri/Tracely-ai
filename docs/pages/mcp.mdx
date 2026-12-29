@@ -1,15 +1,19 @@
 ---
 title: MCP server
-description: "Connect Claude Code, Cursor or any MCP client to your Tracely workspace to read traces, inspect failures and add evaluators."
+description: "Connect Claude Code, Cursor or any MCP client to your Tracely workspace to investigate failures, run tests, manage incidents and review releases."
 ---
 
 import { Callout } from "nextra/components";
 
 # MCP server
 
-Every Tracely API serves an [MCP](https://modelcontextprotocol.io) endpoint at `/mcp`. Connect it and your coding agent can read what failed, look at the spans and add an evaluator that catches it.
+Every Tracely API serves an [MCP](https://modelcontextprotocol.io) endpoint at `/mcp`. Ask your agent to investigate a failure, turn it into a regression test or check whether a release is ready. The [workflow skills](/skill) are also available as prompts in clients that support MCP prompts.
 
 ## Connect
+
+In Tracely, open **Assistant → Connect MCP & skills**. Choose Codex, Claude Code or Cursor / JSON. Signed-in users can create a 30-day key with read access and opt into additional permissions. Copy the setup command or configuration and use the sample request to check the connection. Select **Download 12 skills** for a copy of the workflows shipped with your server.
+
+For manual setup, use the API host for your deployment.
 
 ```bash
 claude mcp add --transport http tracely https://api.tracely-ai.com/mcp \
@@ -36,7 +40,39 @@ Then ask for something:
 
 > Look at the last 20 traces, find what's failing, and add an evaluator that catches it.
 
-## Tools
+## Find and use workspace actions
+
+Start with a question like *“What broke after yesterday's release? Show me one trace and tell me which regression test would catch it.”*
+
+The agent can search by resource and load just the inputs for one action. The same catalog powers the in-app assistant. For example, to inspect a case, the agent can call these tools in order.
+
+```json
+[
+  {"tool": "workspace_actions", "arguments": {"search": "regression"}},
+  {"tool": "workspace_actions", "arguments": {"action": "GET /api/cases/{case_id}"}},
+  {"tool": "workspace_read", "arguments": {"action": "GET /api/cases/{case_id}", "ids": {"case_id": "actual-case-id"}}}
+]
+```
+
+Keep the template unchanged and put path values in `ids`, filters in `query` and JSON input in `body`. Follow `next_offset` for additional search results. Narrow a truncated read before drawing conclusions.
+
+<Callout type="warning">
+  Require client approval for `workspace_write`. It can delete records, change settings, contact external services and spend money. Review the action, target and payload. The server requires `confirmed=true`, which the model can supply itself. Your client controls human approval. The in-app assistant proposes catalog changes for a subsequent typed turn.
+</Callout>
+
+### Permissions and REST access
+
+An ingest key works for many reads and some writes. For delegated access, use a scoped experiment key. For user-only tasks use an authorized session bearer token and the `X-Tracely-Project` header. Keep secrets in the client configuration. Catalog entries describe the API and the required experiment-key scope. The original route enforces permissions on every call.
+
+```bash
+curl -fsSG "$TRACELY_ENDPOINT/api/agent/actions" \
+  -H "Authorization: Bearer $TRACELY_KEY" \
+  --data-urlencode 'action=GET /api/cases/{case_id}'
+```
+
+For REST execution call the returned method and path directly. Where required, send `X-Expected-Project` with the reviewed project ID. MCP supplies this header automatically. The catalog omits account and key administration, billing changes, workspace deletion, sharing, desktop control and binary transfers. Use the product UI or corresponding API for those tasks. Use the SDK for ingestion.
+
+## Dedicated tools
 
 | Tool | What it does |
 |---|---|
@@ -48,7 +84,7 @@ Then ask for something:
 | `create_evaluator`, `update_evaluator` | Add an evaluator, edit it or switch it off |
 | `get_trends`, `get_ops_metrics` | Failures, latency, tokens and cost over time |
 
-Nothing here deletes data or changes billing, keys or settings. To retire an evaluator, the agent switches it off and its past scores stay.
+To retire an evaluator while keeping past scores, use `update_evaluator` with `enabled=false`.
 
 ## Audit tools
 

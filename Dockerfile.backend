@@ -16,6 +16,7 @@ COPY sdk ./sdk
 COPY scripts ./scripts
 # Keep test tooling and the SDK's optional provider matrix out of the runtime image.
 RUN uv sync --frozen --all-packages --no-dev
+COPY skills ./skills
 
 # put the venv on PATH so `uvicorn` / `celery` / `alembic` / `python` resolve directly
 ENV PATH="/app/.venv/bin:${PATH}"

@@ -212,10 +212,12 @@ claude mcp add --transport http tracely http://localhost:8000/mcp \
 ```
 
 Ask *“Which planner runs skipped a requested tool? Show me the traces and suggest a regression test.”*
-The optional [Tracely skill](skills/tracely/SKILL.md) covers instrumentation, evaluators and CI setup.
+The [12 workspace workflows](docs/pages/skill.mdx) ship as MCP prompts. Try `tracely-triage` for a failure or `tracely-release` for a ship decision. The in-app assistant and MCP share a [searchable action catalog](docs/pages/mcp.mdx). Keep client approval enabled for writes, which can delete data or incur charges.
+
+Install selected skills from this checkout for automatic discovery. The original [Tracely skill](skills/tracely/SKILL.md) covers instrumentation and CI setup.
 
 ```bash
-npx skills add https://github.com/Jwuthri/Tracely-ai --skill tracely
+npx skills add ./skills --skill tracely tracely-triage tracely-regression tracely-release
 ```
 
 ## Self-hosting and development

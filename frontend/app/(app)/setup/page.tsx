@@ -31,6 +31,7 @@ export default async function SetupPage() {
         </div>
         <Link href="/tour" className="btn-primary">Take the tour →</Link>
       </section>
+      <Link href="/settings/agents" className="inline-flex min-h-11 items-center text-sm text-signal hover:underline">Using a coding assistant? Connect MCP &amp; skills →</Link>
       <Setup key={me?.project_id} projectId={me?.project_id} ingestKey={me?.ingest_keys?.[0]} />
     </div>
   );

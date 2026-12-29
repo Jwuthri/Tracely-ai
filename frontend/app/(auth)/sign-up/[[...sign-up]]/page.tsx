@@ -5,5 +5,5 @@ export const dynamic = "force-dynamic";
 
 export default function SignUpPage() {
   if (process.env.NEXT_PUBLIC_AUTH_MODE !== "clerk") return null;
-  return <SignUp />;
+  return <SignUp fallbackRedirectUrl="/assistant" />;
 }

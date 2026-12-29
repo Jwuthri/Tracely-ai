@@ -6,7 +6,7 @@ import clsx from "clsx";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
-  IconArrowLeft,
+  IconArrowLeft, IconActivity, IconGate, IconTrend, IconShield,
   IconChat,
   IconClip,
   IconMic,
@@ -34,7 +34,7 @@ import {
 } from "@/app/lib/pageContext";
 import { ActivityLog, closeActivity, type Activity } from "./ActivityLog";
 
-/* The in-app assistant — a launcher in the bottom-right corner opening a chat panel, mounted
+/* The assistant is the workspace home and opens in a panel elsewhere. It is mounted
    once in the (app) layout so it survives navigation and knows which page you are on.
 
    Conversations live in Postgres (`assistant_chats`), not in this browser: the panel has two
@@ -199,12 +199,24 @@ const SUGGESTIONS = [
   "Add a column that checks the agent stayed on topic",
 ];
 
+const starters = [
+  [IconActivity, "Find failures", "What went wrong in my latest conversations? Show me the first failing step and how to fix it."],
+  [IconTrend, "Explain costs", "What drove my costs this week compared with last week?"],
+  [IconShield, "Prevent a repeat", "Find a recurring failure and propose a regression test for it."],
+  [IconGate, "Check a release", "Is my latest release ready to ship? Show me any blockers or missing evidence."],
+] as const;
+
 const ctrl =
   "grid h-6 w-6 place-items-center rounded-md text-fg-faint transition-colors hover:bg-hilite/5 hover:text-fg";
 
 export function Assistant() {
   const pathname = usePathname();
-  const [open, setOpen] = useState(false);
+  const home = pathname === "/assistant";
+  const control = home
+    ? "inline-flex min-h-11 items-center gap-2 rounded-lg px-2 text-[13px] text-fg-muted hover:bg-ink-800 hover:text-fg"
+    : ctrl;
+  const [panel, setOpen] = useState(false);
+  const open = home || panel;
   const [view, setView] = useState<"chat" | "history" | "voice">("chat");
   const [chatId, setChatId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -254,6 +266,11 @@ export function Assistant() {
   // First open loads the history and reopens where you left off. Deferred until then on
   // purpose — someone who never opens the widget should never pay for its round trips.
   useEffect(() => {
+    // Home starts with a blank composer. Past chats remain available from History.
+    if (home) {
+      booted.current = true;
+      setOpen(false);
+    }
     if (!open || booted.current) return;
     booted.current = true;
     (async () => {
@@ -268,7 +285,7 @@ export function Assistant() {
       const pick = rows.find((c) => c.id === last) ?? rows[0];
       if (pick) await openChat(pick.id);
     })();
-  }, [open, loadChats, openChat]);
+  }, [home, open, loadChats, openChat]);
 
   // A page can open the chat with a prompt already typed ("✦ Ask the assistant" on the alert
   // editor) — the user still presses send, so the canvas is never redrawn by a click. It starts
@@ -292,25 +309,28 @@ export function Assistant() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key.toLowerCase() === "j" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
-        setOpen((o) => !o);
+        if (home) {
+          setView("chat");
+          box.current?.focus();
+        } else setOpen((o) => !o);
       } else if (e.key === "Escape") setOpen(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [home]);
 
   useEffect(() => {
-    scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" });
+    scroller.current?.scrollTo?.({ top: scroller.current.scrollHeight, behavior: "smooth" });
   }, [messages, busy, view, activity]);
   useEffect(() => {
-    if (open && view === "chat") box.current?.focus();
-  }, [open, view]);
+    if (open && view === "chat" && (!home || window.innerWidth >= 768)) box.current?.focus({ preventScroll: true });
+  }, [home, open, view]);
   useEffect(() => {
     const el = box.current;
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
-  }, [draft]);
+  }, [draft, open, home, view]);
 
   async function attach(files: File[]) {
     const { ok, error } = admitFiles(files, pending.length);
@@ -482,6 +502,8 @@ export function Assistant() {
     stop(); // the answer was for the conversation being left behind
     setMessages([]);
     setChatId(null);
+    setDraft("");
+    setNoKey(false);
     setPending([]);
     setNotice("");
     setView("chat");
@@ -508,8 +530,8 @@ export function Assistant() {
   return (
     <>
       {open && (
-        <div className="animate-fadeup fixed bottom-[84px] right-5 z-40 flex max-h-[min(620px,calc(100vh-130px))] w-[380px] max-w-[calc(100vw-2.5rem)] flex-col overflow-hidden rounded-xl border border-line bg-ink-900 shadow-2xl">
-          <div className="flex items-center justify-between border-b border-line px-3 py-3">
+        <div className={home ? "assistant-home mx-auto flex w-full max-w-[760px] flex-col" : "animate-fadeup fixed bottom-[84px] right-5 z-40 flex max-h-[min(620px,calc(100vh-130px))] w-[380px] max-w-[calc(100vw-2.5rem)] flex-col overflow-hidden rounded-xl border border-line bg-ink-900 shadow-2xl"}>
+          <div className={clsx("flex items-center justify-between py-3", !home && "border-b border-line px-3")}>
             <div className="flex min-w-0 items-center gap-2">
               {view === "chat" ? (
                 <button
@@ -520,9 +542,10 @@ export function Assistant() {
                   }}
                   title="Past conversations"
                   aria-label="Past conversations"
-                  className={ctrl}
+                  className={control}
                 >
                   <IconStack className="h-3.5 w-3.5" />
+                  {home && <span>History</span>}
                 </button>
               ) : (
                 <button
@@ -530,26 +553,29 @@ export function Assistant() {
                   onClick={() => setView("chat")}
                   title="Back to the conversation"
                   aria-label="Back to the conversation"
-                  className={ctrl}
+                  className={control}
                 >
                   <IconArrowLeft className="h-3.5 w-3.5" />
                 </button>
               )}
-              <h2 className="truncate text-[13.5px] font-semibold text-fg">
+              {(!home || view !== "chat") && <h2 className="truncate text-[13.5px] font-semibold text-fg">
                 {view === "history" ? "Conversations" : view === "voice" ? "Speech" : "Assistant"}
-              </h2>
-              {view === "chat" && <><DocLink path="/product/assistant" /><WatchLink clip="assistant" /></>}
+              </h2>}
+              {view === "chat" && <>
+                {!home && <DocLink path="/product/assistant" />}
+                <WatchLink clip="assistant" />
+              </>}
             </div>
             <div className="flex items-center gap-1.5">
-              {view === "chat" && (
+              {(view === "chat" || (home && onCall && view !== "voice")) && (
                 <button
                   type="button"
                   onClick={() => setView("voice")}
                   title="Speech mode"
-                  aria-label="Speech mode"
-                  className={ctrl}
+                  aria-label={onCall ? "Return to live call" : "Speech mode"}
+                  className={control}
                 >
-                  <IconMic className="h-3.5 w-3.5" />
+                  <IconMic className="h-3.5 w-3.5" />{home && (onCall ? <span className="text-signal">Live call</span> : <span>Voice</span>)}
                 </button>
               )}
               {view === "chat" && !empty && (
@@ -558,21 +584,21 @@ export function Assistant() {
                   onClick={newChat}
                   title="New conversation"
                   aria-label="New conversation"
-                  className={ctrl}
+                  className={control}
                 >
-                  <IconPlus className="h-3.5 w-3.5" />
+                  <IconPlus className="h-3.5 w-3.5" />{home && <span>New chat</span>}
                 </button>
               )}
-              <span className="h-3.5 w-px bg-line" aria-hidden />
+              {!home && <><span className="h-3.5 w-px bg-line" aria-hidden />
               <button
                 type="button"
                 onClick={() => setOpen(false)}
                 title="Close"
                 aria-label="Close assistant"
-                className={ctrl}
+                className={control}
               >
                 <IconX className="h-3.5 w-3.5" />
-              </button>
+              </button></>}
             </div>
           </div>
 
@@ -617,7 +643,16 @@ export function Assistant() {
             </div>
           ) : (
             <>
-              <div
+              {home && empty ? (
+                <div className="mb-7 mt-auto text-center">
+                  <svg viewBox="0 0 48 48" aria-hidden className="mx-auto mb-5 h-12 w-12 text-signal" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinejoin="round">
+                    <path d="M24 3 45 24 24 45 3 24Z" />
+                    <path d="M12 24h7l4-9 4 18 3-9h6" strokeLinecap="round" />
+                  </svg>
+                  <h1 className="font-display text-[clamp(1.65rem,4vw,2.5rem)] font-bold tracking-tight">What would you like to do?</h1>
+                  <p className="mt-2 text-sm text-fg-muted">Ask about your agents, investigate a failure, or plan a change.</p>
+                </div>
+              ) : <div
                 ref={scroller}
                 className="flex-1 space-y-3 overflow-y-auto overflow-x-hidden px-4 py-3"
               >
@@ -656,10 +691,10 @@ export function Assistant() {
                     on the backend) and ask again.
                   </div>
                 )}
-              </div>
+              </div>}
 
               <div
-                className="border-t border-line p-2.5"
+                className={home ? "home-composer rounded-2xl border border-line-bright bg-ink-900 p-3 shadow-lg focus-within:border-signal/60" : "border-t border-line p-2.5"}
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={(e) => {
                   e.preventDefault();
@@ -717,12 +752,12 @@ export function Assistant() {
                       }
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey) {
+                      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                         e.preventDefault();
                         send(draft);
                       }
                     }}
-                    placeholder="Ask anything…"
+                    placeholder={home ? "Ask Tracely…" : "Ask anything…"}
                     aria-label="Message the assistant"
                     className="max-h-[120px] flex-1 resize-none bg-transparent px-1 py-1.5 text-[13px] leading-relaxed text-fg placeholder:text-fg-faint focus:outline-none"
                   />
@@ -749,12 +784,22 @@ export function Assistant() {
                   )}
                 </div>
               </div>
+              {home && empty && (
+                <div className="mb-auto mt-4 flex flex-wrap justify-center gap-2 pb-8">
+                  {starters.map(([Icon, label, prompt]) => (
+                    <button key={label} type="button" onClick={() => { setDraft(prompt); box.current?.focus(); }}
+                      className="inline-flex min-h-11 items-center gap-2 rounded-full border border-line px-3 text-[13px] text-fg-muted transition-colors hover:border-signal/40 hover:text-fg">
+                      <Icon aria-hidden className="h-4 w-4 text-signal" />{label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </>
           )}
         </div>
       )}
 
-      <button
+      {!home && <button
         type="button"
         onClick={() => {
           // Mid-call the launcher is the way BACK to the call, not a toggle that hides it.
@@ -789,7 +834,7 @@ export function Assistant() {
         ) : (
           <IconChat className="h-5 w-5" />
         )}
-      </button>
+      </button>}
     </>
   );
 }

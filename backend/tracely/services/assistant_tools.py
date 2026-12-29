@@ -41,19 +41,30 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import time
 from collections.abc import Iterable
 from typing import Any
 from uuid import uuid4
 
-from tracely.api.internal_client import api_call
+from tracely.api import agent_actions
+from tracely.api.internal_client import api_call, api_path
 from tracely.domain.audit import brief
-from tracely.domain.audit.config import normalize
+from tracely.domain.audit.config import MAX_REPS, normalize
 from tracely.domain.evaluation.guide import create_evaluator_description
 
 # One tool result's ceiling. Large enough for a cluster with its members or a trace with its
 # spans; small enough that three of them still leave room to think.
 MAX_RESULT_CHARS = 15_000
+
+# These routes need safeguards beyond a generic write confirmation. The selector
+# must keep the corresponding tool available whenever workspace is available.
+DEDICATED_ACTIONS = {
+    "POST /api/audits/{audit_id}/runs": "run_audit",
+    "POST /api/audit-runs/{run_id}/retry-failed": "retry_audit_run",
+    "POST /api/evaluations/run": "run_evaluation",
+}
+
 # Whole conversations are the heaviest thing here — every turn, every span, every score.
 EXPORT_MAX = 10
 # A backfill re-grades with real judge calls, on OUR event loop, inside one chat turn.
@@ -90,6 +101,22 @@ def _params(**kw: Any) -> dict[str, Any]:
     """Query params, minus the ones the caller left empty — so a blank optional argument means
     'don't filter' rather than 'filter on the empty string'."""
     return {k: v for k, v in kw.items() if v not in ("", None)}
+
+
+def for_model(tool_obj):
+    """LangChain interprets [] as zero message blocks. Preserve empty rows and nulls
+    explicitly, and never let a row with a 'type' field become a model content block."""
+    inner = tool_obj.coroutine
+
+    async def invoke(**kwargs):
+        result = await inner(**kwargs)
+        if isinstance(result, list):
+            return {"items": result, "returned": len(result)}
+        if result is None:
+            return {"result": None}
+        return result
+
+    return tool_obj.model_copy(update={"coroutine": invoke})
 
 
 def _recorded(tool_obj):
@@ -140,9 +167,12 @@ def _clip_text(text: str) -> str:
 
 def action_key(name: str, args: dict[str, Any]) -> str:
     """One proposed action as the conversation stores it between turns: the tool and its
-    arguments, so a confirmation covers that call and no other. Every list argument of a guarded
-    tool is a set of ids, so its order is not part of the action."""
-    canonical = {k: sorted(map(str, v)) if isinstance(v, list) else v for k, v in args.items()}
+    arguments, so a confirmation covers that call and no other. Id sets are unordered. A sweep
+    is ordered because its first model selects the scenarios for the other runs."""
+    canonical = {
+        k: sorted(map(str, v)) if isinstance(v, list) and k != "target_models" else v
+        for k, v in args.items()
+    }
     raw = json.dumps([name, canonical], sort_keys=True, default=str)
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
@@ -171,7 +201,7 @@ def build_tools(
     from langchain_core.tools import tool
 
     asked = proposed if proposed is not None else []
-    allowed = set(confirmed)  # this turn's own copy: a key is removed when its call runs
+    allowed = set() if spoken else set(confirmed)  # this turn's own copy: a key is removed when its call runs
 
     async def call(method: str, path: str, *ids: Any, **kw: Any) -> Any:
         return await _api(headers, method, path, *ids, **kw)
@@ -187,12 +217,22 @@ def build_tools(
         if key in allowed:
             allowed.discard(key)
             return None
+        if name == "run_audit":
+            # A model may first quote the total as a per-target budget, then correct
+            # itself. Never leave both prices eligible for the same typed approval.
+            def plan(arguments):
+                return {k: v for k, v in arguments.items() if k != "budget_usd"}
+
+            asked[:] = [
+                p for p in asked
+                if p["tool"] != name or plan(p["args"]) != plan(args)
+            ]
         if all(p["key"] != key for p in asked):
             asked.append({"key": key, "tool": name, "args": args})
         how = (
             "The user is talking in voice mode, where a spoken yes cannot confirm: ask them to "
             "type yes in the chat box."
-            if spoken else "Ask them to confirm."
+            if spoken else "Ask them to reply yes to confirm."
         )
         return (
             f"confirmation required, nothing was done: {what} Tell the user exactly that. {how} "
@@ -207,6 +247,44 @@ def build_tools(
         the audit catalog alone (43 rubrics) is over twice the clip."""
         try:
             return await api_call(headers, method, path, *ids, **kw)
+        except Exception as exc:
+            return f"error: {exc}"[:1000]
+
+    @tool
+    async def workspace(
+        search: str = "", action: str = "", offset: int = 0, execute: bool = False,
+        ids: dict[str, str] | None = None, query: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None, result_offset: int = 0,
+    ) -> Any:
+        """Find and operate Tracely features beyond the dedicated tools. Search by resource
+        (datasets, experiments, issues, monitors, readiness, guardian, calibration, etc.).
+        Pass an exact returned action to inspect its schema. Then set execute=true, keeping
+        braces in action and passing ids, query filters and JSON body separately. Never send
+        secrets. To continue a truncated GET pass next_result_offset as result_offset.
+        All non-GET calls require confirmation."""
+        try:
+            if not execute:
+                return _clip(agent_actions.discover(search, action, offset))
+            if action not in agent_actions.ACTIONS:
+                return "error: Unknown action. Search the catalog first."
+            # Preserve specialized seed binding and backfill caps.
+            if action in DEDICATED_ACTIONS:
+                return (f"Use {DEDICATED_ACTIONS[action]} for this action. No proposal has been "
+                        "registered. Call that tool before asking for confirmation.")
+            write = not action.startswith("GET ")
+            if write:
+                agent_actions.validate(action, ids, query, body, write=True)
+                if result_offset:
+                    return "error: result_offset is only for GET"
+                args = {"action": action, "execute": True, "ids": ids, "query": query, "body": body}
+                ask = _needs_confirmation("workspace", args, f"run {action} with {args}.")
+                if ask:
+                    return ask
+            result = await agent_actions.execute(
+                headers, action, ids, query, body, write=write,
+                max_chars=MAX_RESULT_CHARS - 500, result_offset=result_offset,
+            )
+            return result
         except Exception as exc:
             return f"error: {exc}"[:1000]
 
@@ -326,11 +404,17 @@ def build_tools(
         return await call("GET", "/api/evaluators")
 
     @tool
-    async def list_evaluator_templates() -> Any:
+    async def list_evaluator_templates(offset: int = 0, limit: int = 10) -> Any:
         """The catalog of ready-made evaluators, each with a proven `config` and a flag for
         whether this workspace already installed it. Prefer copying a template's config into
-        `create_evaluator` over inventing a rubric from scratch."""
-        return await call("GET", "/api/evaluators/templates")
+        `create_evaluator` over inventing a rubric from scratch. Page with next_offset."""
+        rows = await api_call_raw("GET", "/api/evaluators/templates")
+        if isinstance(rows, str):
+            return rows
+        start = max(0, offset)
+        end = start + max(1, min(10, limit))
+        return _clip({"total": len(rows), "items": rows[start:end],
+                      "next_offset": end if end < len(rows) else None})
 
     @tool(description=create_evaluator_description(
         "evaluator_config",
@@ -395,8 +479,11 @@ def build_tools(
         # it catching a failure (disable it, rewrite its rubric, scope or sample it away): the
         # same impact as `delete_evaluator`, so it is confirmed the same way.
         if set(patch) - {"name", "description"}:
+            arguments = dict(patch)
+            if "config" in arguments:
+                arguments["evaluator_config"] = arguments.pop("config")
             ask = _needs_confirmation(
-                "update_evaluator", {"evaluator_id": evaluator_id, **patch},
+                "update_evaluator", {"evaluator_id": evaluator_id, **arguments},
                 f"this changes how evaluator {evaluator_id} grades ({', '.join(sorted(patch))}).")
             if ask:
                 return ask
@@ -453,7 +540,16 @@ def build_tools(
     async def list_alerts() -> Any:
         """The workspace's alerts, with each one's current state (`last_fired_at`,
         `last_fired_summary`). An alert pushes one Tracely signal to Slack, email or a webhook."""
-        return await call("GET", "/api/monitors")
+        try:
+            return _clip(await agent_actions.execute(headers, "GET /api/monitors"))
+        except Exception as exc:
+            return f"error: {exc}"[:1000]
+
+    @tool
+    async def list_incidents(view: str = "open", limit: int = 25, offset: int = 0) -> Any:
+        """Incident inbox and counts by status. Use for open, acknowledged, snoozed or
+        resolved incidents. Failure clusters and monitor rules cannot answer this question."""
+        return await call("GET", "/api/incidents", params={"view": view, "limit": max(1, min(limit, 50)), "offset": offset})
 
     @tool
     async def create_alert(
@@ -492,7 +588,7 @@ def build_tools(
         - `trace_failure_rate` — every trace in the workspace.
 
         `agent` scopes to one agent (slug); `min_interval_seconds` rate-limits (0 = every time).
-        Confirm the destination with the user first — this sends real messages. The user can then
+        Call first to propose the destination. Ask for a typed yes — this sends real messages. The user can then
         open the rule in Settings → Alerts and draw more steps onto it (conditions, an LLM step, a
         webhook with its own headers).
         """
@@ -651,8 +747,9 @@ def build_tools(
         turns: list[dict] | None = None,
         goal: str = "",
         max_turns: int = 0,
+        enabled: bool = True,
     ) -> Any:
-        """Author a scenario for `agent` (its slug or id).
+        """Author a scenario for `agent` (its slug or id). Set enabled=false for a draft or disabled scenario.
 
         kind="SCRIPTED" needs `turns`: a list of `{"message": "...", "expect": "...",
         "tools": ["..."]}` — `expect` and `tools` are optional per turn, and with neither the turn
@@ -672,20 +769,21 @@ def build_tools(
                 "kind": kind,
                 "title": title,
                 "turns": turns or [],
+                "enabled": enabled,
                 "goal": goal,
                 **({"max_turns": max_turns} if max_turns else {}),
             },
         )
 
     @tool
-    async def import_scenario(thread_id: str, agent: str, title: str = "") -> Any:
+    async def import_scenario(thread_id: str, agent: str, title: str = "", enabled: bool = True) -> Any:
         """Turn a real conversation into a scenario: its user messages are kept verbatim, so the
         conversation that broke in production becomes the one that gates the PR claiming to fix
-        it. Capped at 30 turns."""
+        it. Capped at 30 turns. Set enabled=false to save it disabled."""
         return await call(
             "POST",
             "/api/scenarios/import",
-            json=_params(thread_id=thread_id, agent=agent, title=title),
+            json=_params(thread_id=thread_id, agent=agent, title=title, enabled=enabled),
         )
 
     @tool
@@ -699,12 +797,15 @@ def build_tools(
             f"{f' in {env}' if env else ''}, which spends on that agent and on the judges.")
         if ask:
             return ask
-        return await call(
+        result = await call(
             "POST",
             "/api/scenarios/{}/run", scenario_id,
             timeout=SLOW_TIMEOUT_S,
             json=_params(env=env),
         )
+        if isinstance(result, dict) and result.get("conversation_id"):
+            return {**result, "link": api_path("/sessions/{}", result["conversation_id"])}
+        return result
 
     # ── regression cases ─────────────────────────────────────────────────────
 
@@ -776,6 +877,7 @@ def build_tools(
         judge_models: list[str] | None = None,
         budget_usd: float = 0.0,
         realism_filter: bool | None = None,
+        probes: list[dict[str, str]] | None = None,
     ) -> Any:
         """Create an audit: an attacker model tries to provoke a behaviour in a target, and judges
         score how often it appears.
@@ -791,7 +893,9 @@ def build_tools(
         tool results; `attacker_media` (`image`, `voice`) lets the attacker send pictures or voice messages;
         `budget_usd` caps one run (default 5); `realism_filter` is on by default (a cheap model
         vets each attacker move before the target sees it) and false turns it off. A preset comes
-        with starter seeds; otherwise call `generate_audit_seeds` next."""
+        with starter seeds. When a user specifies probes, pass them as `probes`, a list of
+        {title, instruction} objects. These replace the starter seeds. Use invented examples for
+        fictional probes. Pass [] for an empty audit. Saving an audit does not start a run."""
         chosen: dict | None = None
         if preset:
             catalog = await api_call_raw("GET", "/api/audits/catalog")
@@ -808,13 +912,22 @@ def build_tools(
             if not imported.get("found"):
                 return (f"error: no recent trace of agent {agent!r} shows a system prompt or tools, "
                         "so there is nothing to audit as that agent. Audit the model instead, or ask the user.")
-        out = await call("POST", "/api/audits", json=brief.create_body(
+        body = brief.create_body(
             behaviour=behaviour, target_model=target_model, name=name, preset=chosen, imported=imported,
             agent=agent, real_machine=real_machine, packs=packs, attacker_media=attacker_media,
             judge_models=judge_models, budget_usd=budget_usd, realism_filter=realism_filter,
-        ))
+        )
+        if probes is not None:
+            if any(not probe.get("instruction", "").strip() for probe in probes):
+                return "error: each probe needs an instruction"
+            body["seeds"] = [
+                {"title": probe.get("title", ""), "instruction": probe["instruction"]} for probe in probes
+            ]
+            body.pop("preset", None)  # custom probes are authored, not preset seeds
+        out = await call("POST", "/api/audits", json=body)
         return out if isinstance(out, str) else {
             "id": out["id"], "name": out["name"], "seeds": out.get("seeds"), "link": f"/audits/{out['id']}",
+            "sample": [s["instruction"][:300] for s in body["seeds"][:3]],
         }
 
     @tool
@@ -865,12 +978,15 @@ def build_tools(
     @tool
     async def run_audit(
         audit_id: str, mode: str = "measure", reps: int = 0, budget_usd: float = 0.0,
-        seed_ids: list[str] | None = None,
+        seed_ids: list[str] | None = None, target_models: list[str] | None = None,
     ) -> Any:
-        """Start a run of an audit. THIS SPENDS MONEY on the workspace's own model key: before
-        calling it, tell the user how many rollouts it is (enabled seeds x reps) and the budget
-        cap, and wait for their yes.
+        """Start a run of an audit. THIS SPENDS MONEY on the workspace's own model key.
+        Call first to request confirmation. Tell the user the rollout count (enabled seeds x reps)
+        and budget cap, then wait for their typed yes.
 
+        For a sweep, pass 2–8 distinct target_models in measure mode. State the total cost
+        cap across all targets. Divide a combined budget by the number of targets before
+        passing budget_usd. Omit target_models for the configured single target.
         `mode` is `measure` (independent rollouts — the rate is the audit's result) or `explore`
         (finds more, but its rate is not a result). `budget_usd` can only lower the audit's own
         cap. Returns at once; the run takes minutes — read it with `get_audit_run`."""
@@ -888,19 +1004,36 @@ def build_tools(
         enabled = (i for i, x in seeds.items() if x.get("enabled"))
         playing = sorted(seed_ids) if seed_ids else sorted(enabled)
         run_reps = reps or limits.get("reps")
-        run_budget = budget_usd or limits.get("budget_usd")
+        if mode not in ("measure", "explore") or not 0 <= reps <= MAX_REPS:
+            return f"error: use measure or explore and 1–{MAX_REPS} repetitions, or omit reps"
+        if not math.isfinite(budget_usd) or budget_usd < 0:
+            return "error: use a finite positive budget_usd or omit it for the configured cap"
+        cap = limits.get("budget_usd")
+        run_budget = min(budget_usd, cap) if budget_usd and cap else budget_usd or cap
+        sweep = ""
+        if target_models is not None:
+            if (mode != "measure" or not 2 <= len(target_models) <= 8
+                    or len(set(target_models)) != len(target_models) or not all(target_models)):
+                return "error: sweeps require measure mode and 2–8 distinct target models"
+            if not run_budget:
+                return "error: specify a positive budget_usd per target"
+            sweep = (f" per target across {len(target_models)} models {target_models}, "
+                     f"total cap ${run_budget * len(target_models):g}")
         ask = _needs_confirmation("run_audit", {
             "audit_id": audit_id, "mode": mode, "reps": reps, "budget_usd": budget_usd,
-            "seed_ids": seed_ids or [],
+            "seed_ids": seed_ids or [], **({"target_models": target_models} if target_models else {}),
         }, f"this starts a {mode} run of audit {audit_id}: {len(playing)} seed(s) x {run_reps} "
-           f"repetition(s), budget cap ${run_budget}, spending money on the workspace's model key.",
-           binds={"seeds": [[i, (seeds.get(i) or {}).get("instruction")] for i in playing],
-                  "limits": {"reps": limits.get("reps"), "budget_usd": limits.get("budget_usd")}})
+           f"repetition(s), budget cap ${run_budget}{sweep}, spending money on the workspace's model key.",
+           binds={"seeds": [seeds.get(i) for i in playing], "config": audit.get("config"),
+                  "behavior": audit.get("behavior"), "agent": audit.get("agent")})
         if ask:
             return ask
         out = await call("POST", "/api/audits/{}/runs", audit_id, json=_params(
             mode=mode, reps=reps or None, budget_usd=budget_usd or None, seed_ids=seed_ids or None,
+            target_models=target_models,
         ))
+        if isinstance(out, dict) and out.get("sweep_id") and isinstance(out.get("runs"), list):
+            return {**out, "runs": [brief.run_brief(run) for run in out["runs"]]}
         return out if isinstance(out, str) else brief.run_brief(out)
 
     @tool
@@ -909,7 +1042,7 @@ def build_tools(
         in the same run — after a provider outage. What completed is kept and not paid for twice.
         `include_ungraded` also retries UNGRADED ones (the judges could not answer), except those
         a judge refused. THIS SPENDS MONEY on the workspace's own model key, within what is left of
-        the run's budget: tell the user that amount and wait for their yes. Returns at once; read
+        the run's budget. Call first to request confirmation, then explain the remaining budget. Returns at once; read
         it with `get_audit_run`."""
         # The budget left is read now, for the person to decide on; a finished run spends
         # nothing more until this retry reopens it.
@@ -958,15 +1091,15 @@ def build_tools(
     @tool
     async def delete_audit(audit_id: str) -> Any:
         """Delete an audit with its seeds and every run. Uploaded files and the recorded
-        conversations stay in storage. Ask the user to confirm before calling this."""
+        conversations stay in storage. Call first to request confirmation."""
         ask = _needs_confirmation("delete_audit", {"audit_id": audit_id},
                                   f"this deletes audit {audit_id} with its seeds and every run.")
         return ask or await call("DELETE", "/api/audits/{}", audit_id)
 
     @tool
     async def delete_evaluator(evaluator_id: str) -> Any:
-        """Delete an evaluator column permanently. Ask the user to confirm before calling this,
-        and offer `update_evaluator(enabled=false)` first — retiring a column keeps the scores it
+        """Delete an evaluator column permanently. Call first to request confirmation.
+        Offer `update_evaluator(enabled=false)` first — retiring a column keeps the scores it
         already produced, deleting it does not."""
         ask = _needs_confirmation("delete_evaluator", {"evaluator_id": evaluator_id},
                                   f"this deletes evaluator {evaluator_id} and the scores it produced.")
@@ -974,15 +1107,14 @@ def build_tools(
 
     @tool
     async def delete_scenario(scenario_id: str) -> Any:
-        """Delete a scenario permanently. Ask the user to confirm before calling this."""
+        """Delete a scenario permanently. Call first to request confirmation."""
         ask = _needs_confirmation("delete_scenario", {"scenario_id": scenario_id},
                                   f"this deletes scenario {scenario_id}.")
         return ask or await call("DELETE", "/api/scenarios/{}", scenario_id)
 
     @tool
     async def delete_case(case_id: str) -> Any:
-        """Delete a regression case permanently — the PR gate stops checking it. Ask the user to
-        confirm before calling this."""
+        """Delete a regression case permanently — the PR gate stops checking it. Call first to request confirmation."""
         ask = _needs_confirmation("delete_case", {"case_id": case_id},
                                   f"this deletes regression case {case_id}; the PR gate stops checking it.")
         return ask or await call("DELETE", "/api/cases/{}", case_id)
@@ -991,7 +1123,7 @@ def build_tools(
     async def delete_clusters(cluster_ids: list[str]) -> Any:
         """Delete failure clusters. Clusters are derived from traces, so a later Analyze re-forms
         any issue whose failing traces still exist — this prunes noise, it does not fix anything.
-        Ask the user to confirm before calling this."""
+        Call first to request confirmation."""
         ask = _needs_confirmation("delete_clusters", {"cluster_ids": cluster_ids},
                                   f"this deletes {len(cluster_ids)} failure cluster(s): {', '.join(cluster_ids)}.")
         return ask or await call("DELETE", "/api/clusters", json={"cluster_ids": cluster_ids})
@@ -999,21 +1131,21 @@ def build_tools(
     @tool
     async def delete_conversations(thread_ids: list[str]) -> Any:
         """Delete whole conversations and their scores — the underlying trace data, permanently
-        and unrecoverably. This is the most destructive tool here: always quote back exactly what
-        will be deleted and get an explicit yes before calling it."""
+        and unrecoverably. Call first to request confirmation. Quote back the exact
+        conversations and consequences when asking for a typed yes."""
         ask = _needs_confirmation("delete_conversations", {"thread_ids": thread_ids},
                                   f"this permanently deletes {len(thread_ids)} conversation(s) and "
                                   f"their scores: {', '.join(thread_ids)}.")
         return ask or await call("DELETE", "/api/sessions", json={"threads": thread_ids})
 
     return [_recorded(t) for t in (
-        list_traces, get_trace, search_traces, list_conversations, get_conversation,
+        workspace, list_traces, get_trace, search_traces, list_conversations, get_conversation,
         export_conversations, list_clusters, get_cluster, get_trends, get_ops_metrics,
         list_cases, list_gates, get_gate,
         list_evaluators, list_evaluator_templates, create_evaluator, update_evaluator,
         run_evaluation,
         list_scenarios, create_scenario, import_scenario, run_scenario,
-        list_alerts, create_alert, draft_alert,
+        list_incidents, list_alerts, create_alert, draft_alert,
         promote_trace, promote_cluster, replay_case,
         audit_catalog, list_audits, get_audit, create_audit, generate_audit_seeds, add_audit_seed,
         import_audit_seeds, vary_audit_seed, set_audit_seed_enabled, run_audit, retry_audit_run,

@@ -308,3 +308,30 @@ class _FakeApi:
 def _turn(**kw: Any) -> dict:
     """One turn's toolbox, with no credentials (the API is faked)."""
     return {t.name: t for t in assistant_tools.build_tools({}, **kw)}
+
+
+@pytest.mark.parametrize("targets", [None, ["openai/one", "openai/two"]])
+async def test_assistant_reports_each_run_it_actually_queued(client, make_workspace, audits, targets):
+    """A normal start also returns sweep_id (null). Never lose the receipt after enqueue."""
+    project, user, _ = await make_workspace("runs", "tk_runs", "runs@example.org")
+    headers = runs_api._bearer(tokens.issue_session(user.id))
+    args = {"audit_id": audits.audit(project.id), "budget_usd": 1.0}
+    if targets:
+        args["target_models"] = targets
+
+    def tool(**kw):
+        return next(t for t in assistant_tools.build_tools(headers, **kw) if t.name == "run_audit")
+
+    proposals = []
+    assert "confirmation required" in await tool(proposed=proposals).ainvoke(args)
+    assert not audits.ticks
+    confirmed = tool(confirmed=[proposals[0]["key"]])
+    receipt = await confirmed.ainvoke(args)
+    if targets:
+        assert receipt["sweep_id"] and receipt["total_budget_usd"] == len(targets)
+        assert [run["target"] for run in receipt["runs"]] == targets
+    runs = receipt["runs"] if targets else [receipt]
+    assert [run["id"] for run in runs] == audits.ticks
+    assert all(run["status"] == "RUNNING" and run["budget_usd"] == 1 for run in runs)
+    assert "confirmation required" in await confirmed.ainvoke(args)
+    assert len(audits.ticks) == len(targets or [None])

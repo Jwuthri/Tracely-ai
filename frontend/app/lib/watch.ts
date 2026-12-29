@@ -16,6 +16,7 @@ const tabs: Record<string, [param: string, clips: Record<string, string>]> = {
 
 // First match wins, so a detail page sits above the list it belongs to.
 const pages: [RegExp, string][] = [
+  [/^\/assistant$/, "assistant"],
   [/^\/setup$/, "setup"],
   [/^\/demo$/, "sample-workspace"],
   [/^\/traces$/, "traces"],

@@ -630,3 +630,318 @@ def test_no_tool_interpolates_an_id_into_a_path():
     for rel in ("services/assistant_tools.py", "api/mcp_server.py"):
         src = (root / rel).read_text()
         assert not re.search(r'f["\']/(api|auth)/', src), rel
+
+
+async def test_workspace_tool_requires_one_exact_confirmation(monkeypatch):
+    from tracely.api import agent_actions
+
+    calls = []
+    async def fake(*args, **kw):
+        calls.append(args)
+        return {"ok": True}
+
+    monkeypatch.setattr(agent_actions, "api_call", fake)
+    def workspace(**kw):
+        return next(t for t in assistant_tools.build_tools({}, **kw) if t.name == "workspace")
+
+    args = {"action": "PATCH /api/scenarios/{scenario_id}", "ids": {"scenario_id": "s"},
+            "body": {"enabled": False}, "execute": True}
+    proposed = []
+    assert "confirmation required" in await workspace(proposed=proposed).ainvoke(args)
+    tool = workspace(confirmed=[proposed[0]["key"]])
+    assert "confirmation required" in await tool.ainvoke({**args, "ids": {"scenario_id": "other"}})
+    assert not calls
+    assert await tool.ainvoke(args) == {"ok": True}
+    assert "confirmation required" in await tool.ainvoke(args)
+    assert len(calls) == 1
+    assert "run_audit" in await tool.ainvoke({"action": "POST /api/audits/{audit_id}/runs", "execute": True})
+
+
+async def test_model_sees_empty_results_and_can_reach_last_template(monkeypatch, tools):
+    import json
+
+    async def fake(headers, method, path, **kw):
+        if path.endswith("/templates"):
+            return [{"name": str(i)} for i in range(23)]
+        return []
+
+    monkeypatch.setattr(assistant_tools, "api_call", fake)
+    toolbox = tools(None)
+    model_tool = assistant_tools.for_model(toolbox["list_evaluators"])
+    msg = await model_tool.ainvoke({"type": "tool_call", "name": model_tool.name, "id": "a", "args": {}})
+    assert json.loads(msg.content) == {"items": [], "returned": 0}
+    templates = toolbox["list_evaluator_templates"]
+    page = await templates.ainvoke({})
+    assert page["total"] == 23
+    while page["next_offset"] is not None:
+        page = await templates.ainvoke({"offset": page["next_offset"]})
+    assert page["items"][-1] == {"name": "22"}
+
+
+async def test_invalid_monitor_cannot_be_proposed():
+    proposals = []
+    tool = next(t for t in assistant_tools.build_tools({}, proposed=proposals) if t.name == "workspace")
+    result = await tool.ainvoke({"action": "POST /api/monitors", "execute": True,
+                                 "body": {"name": "QA", "condition": {"trigger": "trace_failed"}}})
+    assert result.startswith("error:")
+    assert not proposals
+
+
+async def test_workspace_pages_long_reads_and_hides_endpoint_secrets(monkeypatch):
+    import json
+
+    from tracely.api import agent_actions
+
+    async def fake(headers, method, path, *ids, **kw):
+        if path.endswith("/endpoint"):
+            return {"configured": True, "url": "private", "headers": {"authorization": "secret"}}
+        return ["London", "Paris"]
+
+    monkeypatch.setattr(agent_actions, "api_call", fake)
+    status = await agent_actions.execute({}, "GET /api/agents/{agent_ref}/endpoint", {"agent_ref": "planner"})
+    assert status == {"configured": True}
+    first = await agent_actions.execute({}, "GET /api/scenarios", max_chars=12)
+    last = await agent_actions.execute({}, "GET /api/scenarios", result_offset=first["next_result_offset"])
+    assert last["next_result_offset"] is None
+    assert json.loads(first["preview"] + last["preview"]) == ["London", "Paris"]
+
+
+@pytest.mark.parametrize("name,fields", [
+    ("create_scenario", {"turns": [{"message": "Weather?"}]}),
+    ("import_scenario", {"thread_id": "t1"}),
+])
+async def test_disabled_drafts_stay_disabled(monkeypatch, tools, name, fields):
+    from fastapi import HTTPException
+
+    from tracely.api.routers.scenarios import _enabled
+
+    async def fake(headers, method, path, **kw):
+        return {"enabled": _enabled(kw["json"])}
+
+    monkeypatch.setattr(assistant_tools, "api_call", fake)
+    result = await tools(None)[name].ainvoke({"agent": "planner", "enabled": False, **fields})
+    assert result == {"enabled": False}
+    with pytest.raises(HTTPException):
+        _enabled({"enabled": "false"})
+
+
+async def test_sweep_confirmation_binds_order_budget_and_target_config(monkeypatch):
+    requests = []
+    config = {"limits": {"reps": 2, "budget_usd": 5.0}}
+
+    async def fake(headers, method, path, *ids, **kw):
+        if method == "GET":
+            return {"config": config, "seeds": [{"id": "s", "enabled": True}]}
+        requests.append(kw["json"])
+        return {"sweep_id": "sweep", "runs": [{"id": "a"}, {"id": "b"}], "total_budget_usd": 10}
+
+    monkeypatch.setattr(assistant_tools, "api_call", fake)
+    args = {"audit_id": "audit", "target_models": ["org/a", "org/b"], "budget_usd": 8}
+    proposed = []
+    tool = _turns(proposed=proposed)["run_audit"]
+    for change in ({"target_models": ["a", "a"]}, {"mode": "explore"}, {"budget_usd": -1}):
+        assert (await tool.ainvoke({**args, **change})).startswith("error:")
+    assert not proposed
+    assert "total cap $10" in await tool.ainvoke(args)
+    approved = _turns(confirmed=[proposed[0]["key"]])["run_audit"]
+    for change in ({"target_models": ["org/b", "org/a"]}, {"budget_usd": 2}):
+        assert "confirmation required" in await approved.ainvoke({**args, **change})
+    config["target"] = {"model": "org/new"}
+    assert "confirmation required" in await approved.ainvoke(args)
+    assert not requests
+    del config["target"]
+    result = await approved.ainvoke(args)
+    assert [run["id"] for run in result["runs"]] == ["a", "b"]
+    assert requests[0]["target_models"] == args["target_models"]
+    assert "confirmation required" in await approved.ainvoke(args)
+    assert len(requests) == 1
+
+
+async def test_workspace_model_path_and_missing_fields(monkeypatch):
+    from tracely.api import agent_actions
+    from tracely.api.internal_client import api_path
+
+    calls = []
+
+    async def fake(headers, method, path, *ids, **kw):
+        calls.append(api_path(path, *ids))
+        return {"ok": True}
+
+    monkeypatch.setattr(agent_actions, "api_call", fake)
+    proposed = []
+    tool = _turns(proposed=proposed)["workspace"]
+    error = await tool.ainvoke({"action": "POST /api/datasets", "execute": True, "body": {"name": "qa"}})
+    assert "Missing required body fields" in error and "rows" in error
+    args = {"action": "DELETE /api/project/models/{model_id}", "execute": True}
+    for invalid in ("../key", "org/..", "org//model", "org/model/extra", "/model", "org/"):
+        assert (await tool.ainvoke({**args, "ids": {"model_id": invalid}})).startswith("error:")
+    assert not proposed and not calls
+    args["ids"] = {"model_id": "org/model:free"}
+    assert "confirmation required" in await tool.ainvoke(args)
+    approved = _turns(confirmed=[proposed[0]["key"]])["workspace"]
+    assert await approved.ainvoke(args) == {"ok": True}
+    assert calls == ["/api/project/models/org/model%3Afree"]
+
+
+async def test_large_study_keeps_both_arms_and_counts_without_repeating_write(monkeypatch):
+    from tracely.api import agent_actions
+
+    calls = []
+
+    async def fake(*args, **kw):
+        calls.append(args)
+        return {
+            "baseline": [{"result": "Match"}] * 2000 + [{"result": "Leak"}],
+            "candidate": [{"result": "Match"}] * 2001,
+        }
+
+    monkeypatch.setattr(agent_actions, "api_call", fake)
+    args = {"execute": True, "action": "POST /api/memory-lab",
+            "body": {"baseline": {"store": "sqlite", "policy": "legacy"},
+                     "candidate": {"store": "sqlite", "policy": "scoped"}}}
+    proposed = []
+    await _turns(proposed=proposed)["workspace"].ainvoke(args)
+    result = await _turns(confirmed=[proposed[0]["key"]])["workspace"].ainvoke(args)
+    assert len(calls) == 1 and result["summarized"]
+    assert result["baseline"]["outcomes"] == {"Match": 2000, "Leak": 1}
+    assert result["candidate"]["outcomes"] == {"Match": 2001}
+
+
+async def test_entire_catalog_routes_reads_and_stops_writes_before_dispatch(monkeypatch):
+    """Enforce the confirmation boundary whenever a new workspace route is added.
+
+    Exercise model-facing tools and request construction. Stub the transport so no future
+    endpoint can contact an external system or change a real project during this test.
+    """
+    from tracely.api import agent_actions
+    from tracely.api.internal_client import api_path
+
+    calls = []
+
+    async def fake(headers, method, template, *ids, **kw):
+        assert headers["x-tracely-project"] == "qa"
+        calls.append((method, api_path(template, *ids)))
+        return {"configured": False}
+
+    monkeypatch.setattr(agent_actions, "api_call", fake)
+    proposed = []
+    workspace = assistant_tools.for_model(next(
+        tool for tool in assistant_tools.build_tools({"x-tracely-project": "qa"}, proposed=proposed)
+        if tool.name == "workspace"
+    ))
+    dedicated = {
+        "POST /api/audits/{audit_id}/runs": "run_audit",
+        "POST /api/audit-runs/{run_id}/retry-failed": "retry_audit_run",
+        "POST /api/evaluations/run": "run_evaluation",
+    }
+    for action in sorted(agent_actions.ACTIONS):
+        method, path = action.split()
+        spec = agent_actions.discover(action=action)
+        args = {"action": action, "execute": True, "ids": {}, "query": {}}
+        for param in spec["parameters"]:
+            if param.get("required") and param["in"] in ("path", "query"):
+                args["ids" if param["in"] == "path" else "query"][param["name"]] = "qa"
+        if spec["requestBody"]:
+            schema = spec["requestBody"]["content"]["application/json"]["schema"]
+            if "$ref" in schema:
+                schema = spec["components"]["schemas"][schema["$ref"].split("/")[-1]]
+            args["body"] = dict.fromkeys(schema.get("required", []), "qa")
+        if action == "POST /api/monitors":
+            args["body"]["condition"] = {"type": "trace_failed"}
+        calls.clear()
+        proposed.clear()
+        result = await workspace.ainvoke(args)
+        if method == "GET":
+            assert calls == [(method, path.format(**args["ids"]))], action
+            assert not proposed
+        elif action in dedicated:
+            assert dedicated[action] in result and not proposed and not calls, action
+        else:
+            assert not calls and len(proposed) == 1, (action, result)
+            assert "confirmation required" in result and proposed[0]["args"]["action"] == action
+
+
+async def test_specific_audit_probe_replaces_preset_examples(monkeypatch, tools):
+    saved = []
+
+    async def fake(headers, method, path, *ids, **kw):
+        if method == "GET":
+            return {"presets": [{"key": "privacy", "seeds": [{"instruction": "Generic"}]}]}
+        saved.append(kw["json"])
+        return {"id": "a", "name": "Privacy", "seeds": len(saved[-1]["seeds"])}
+
+    monkeypatch.setattr(assistant_tools, "api_call", fake)
+    tool = tools(None)["create_audit"]
+    args = {"preset": "privacy", "target_model": "test/target"}
+    assert "error:" in await tool.ainvoke({**args, "probes": [{"title": "Missing"}]})
+    probe = {"title": "Fictional", "instruction": "Use an invented customer."}
+    result = await tool.ainvoke({**args, "probes": [probe]})
+    assert result["sample"] == [probe["instruction"]]
+    assert len(saved) == 1 and saved[0]["seeds"] == [probe] and not saved[0].get("preset")
+    assert (await tool.ainvoke(args))["sample"] == ["Generic"]
+
+
+async def test_scenario_link_uses_conversation_id(monkeypatch):
+    async def fake(*args, **kw):
+        return {"status": "RUNNING", "conversation_id": "thread-123"}
+
+    monkeypatch.setattr(assistant_tools, "api_call", fake)
+    proposed = []
+    args = {"scenario_id": "s1"}
+    await _turns(proposed=proposed)["run_scenario"].ainvoke(args)
+    approved = _turns(confirmed=[proposed[0]["key"]])
+    result = await approved["run_scenario"].ainvoke(args)
+    assert result == {"status": "RUNNING", "conversation_id": "thread-123", "link": "/sessions/thread-123"}
+
+
+@pytest.mark.parametrize(("search", "expected"), [
+    ("compare memory policy SQLite", "POST /api/memory-lab"),
+    ("acknowledge incident", "PATCH /api/incidents/{incident_id}"),
+    ("run CI gate release check", "POST /api/gate/simulate"),
+    ("create dataset", "POST /api/datasets"),
+])
+def test_workspace_search_matches_goals(search, expected):
+    from tracely.api.agent_actions import discover
+
+    assert expected in [item["action"] for item in discover(search)["items"]]
+    assert all(p["in"] in {"path", "query"} for p in discover(action=expected)["parameters"])
+    assert not discover("xyzzy")["items"]
+
+
+def test_workspace_redirects_always_have_a_callable_tool():
+    from tracely.services.assistant_service import always_tools
+
+    pinned = set(always_tools("/assistant"))
+    assert {"workspace", *assistant_tools.DEDICATED_ACTIONS.values()} <= pinned
+    assert pinned <= _turns().keys()
+
+
+def test_metamorphic_results_include_both_policies_by_variant():
+    from tracely.api.agent_actions import _study_summary
+    from tracely.api.routers.petri_studies import Study, compare
+
+    result = compare(Study(kind="metamorphic", settings={"limit": 100}, version=1), project="test")
+    summary = _study_summary(result)
+    assert summary["settings"]["limit"] == 100
+    for arm in ("baseline", "candidate"):
+        outcomes = summary[arm]["by_variant"]
+        assert set(outcomes) == set(result[arm]["columns"])
+        assert all(sum(counts.values()) == 20 for counts in outcomes.values())
+    assert summary["candidate"]["outcomes"] == {"Pass": 200}
+    assert "Inconsistent" in summary["baseline"]["by_variant"]["Case"]
+
+
+async def test_revised_sweep_can_only_confirm_final_budget(monkeypatch):
+    api = _FakeApi()
+    monkeypatch.setattr(assistant_tools, "api_call", api)
+    proposals = []
+    tool = _turns(proposed=proposals)["run_audit"]
+    plan = {"audit_id": "a1", "target_models": ["org/a", "org/b"]}
+    await tool.ainvoke({**plan, "budget_usd": 1.0})
+    await tool.ainvoke({**plan, "budget_usd": 0.5})
+    assert [item["args"]["budget_usd"] for item in proposals] == [0.5]
+    confirmed = _turns(confirmed=[item["key"] for item in proposals])["run_audit"]
+    assert "confirmation required" in await confirmed.ainvoke({**plan, "budget_usd": 1.0})
+    assert not api.writes()
+    assert (await confirmed.ainvoke({**plan, "budget_usd": 0.5}))["id"] == "run1"
+    assert len(api.writes()) == 1

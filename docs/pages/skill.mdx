@@ -1,11 +1,36 @@
 ---
-title: Agent skill
+title: Agent skills
 description: "Teach Claude Code, Cursor or Copilot to instrument your agents, write evaluators and set up the CI gate with one command."
 ---
 
-# Agent skill
+# Agent skills
 
-These docs, packaged for your coding agent. Install the skill, then ask it to add tracing or set up the gate.
+Connect the [MCP server](/mcp) and choose a workflow from your client’s prompts. Enter your request as the `task`. For automatic selection in a coding agent, install the skills you need.
+
+```bash
+npx skills add https://github.com/Jwuthri/Tracely-ai --skill tracely-triage tracely-regression tracely-release
+```
+
+| Workflow | Try asking |
+|---|---|
+| `tracely-triage` | Why did support fail on refunds yesterday? Show the first wrong tool call. |
+| `tracely-regression` | Turn that failure into a case and check it against the candidate trace. |
+| `tracely-release` | Can we ship this commit? Which checks are missing? |
+| `tracely-scenarios` | Turn this conversation into a disabled test scenario. |
+| `tracely-grading` | Which evaluator disagrees most often with reviewers? |
+| `tracely-audits` | Show the evidence for the most recent audit finding. |
+| `tracely-coverage` | Which production workflows lack a test? |
+| `tracely-experiments` | Compare these two runs on the same dataset version. |
+| `tracely-simulations` | Reproduce this memory error with synthetic data. |
+| `tracely-incidents` | Did the monitor fail to fire or did delivery fail? |
+| `tracely-costs` | Did spend rise because of traffic or cost per request? |
+| `tracely-operations` | Why did traces stop arriving from staging? |
+
+These workflows use your workspace permissions. Keep client approval enabled for writes and paid tools.
+
+## Instrumentation and CI
+
+Install the original skill for code changes and CI setup.
 
 ```bash
 npx skills add https://github.com/Jwuthri/Tracely-ai --skill tracely
@@ -15,7 +40,7 @@ It works with every agent the open-source [`skills`](https://github.com/vercel-l
 
 It's plain Markdown, so you can also copy [`skills/tracely/`](https://github.com/Jwuthri/Tracely-ai/tree/master/skills/tracely) into your project.
 
-## What it knows
+### What it knows
 
 Your agent loads a short overview first, then opens a reference only when the task needs it.
 
