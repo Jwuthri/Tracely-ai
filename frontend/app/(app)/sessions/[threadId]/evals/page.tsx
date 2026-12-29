@@ -1,3 +1,4 @@
+import { WatchLink } from "@/app/components/WatchLink";
 import {
   getChainProgress,
   getSession,
@@ -40,7 +41,7 @@ export default async function ConversationEvalsPage({
         >
           <IconArrowLeft className="h-4 w-4" /> Conversation
         </a>
-        <h1 className="mt-4 font-display text-[22px] font-extrabold tracking-tight">Evaluations</h1>
+        <div className="mt-4 flex items-center gap-3"><h1 className="font-display text-[22px] font-extrabold tracking-tight">Evaluations</h1><WatchLink /></div>
         <div className="mt-2 flex flex-wrap items-center gap-3 font-mono text-[11.5px] text-fg-faint">
           <CopyId value={thread} label="thread id" />
           <span>

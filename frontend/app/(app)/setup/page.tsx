@@ -1,3 +1,4 @@
+import { WatchLink } from "@/app/components/WatchLink";
 import Link from "next/link";
 import { IconPlay } from "@/app/components/icons";
 import { getMe } from "@/app/lib/auth";
@@ -11,7 +12,7 @@ export default async function SetupPage() {
     <div className="mx-auto max-w-4xl space-y-5">
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div className="min-w-0">
-          <h1 className="font-display text-2xl font-bold tracking-tight sm:text-[28px]">Set up tracing</h1>
+          <div className="flex flex-wrap items-center gap-x-3"><h1 className="font-display text-2xl font-bold tracking-tight sm:text-[28px]">Set up tracing</h1><WatchLink /></div>
           <p className="mt-1 text-sm text-fg-muted [overflow-wrap:anywhere]">
             Follow a request from your agent to {me?.project_name || "this workspace"}.
           </p>

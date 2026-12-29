@@ -1,3 +1,4 @@
+import { WatchLink } from "@/app/components/WatchLink";
 import { getCaseForTrace, getTrace, type ConvNode, type FullTurn } from "@/app/lib/api";
 import { convUsage, fmtUsd } from "@/app/lib/usage";
 import { PromoteButton } from "@/app/components/PromoteButton";
@@ -91,7 +92,7 @@ export default async function TracePage({ params, searchParams }: {
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <div className="flex flex-wrap items-center gap-3">
-              <h1 className="font-display [overflow-wrap:anywhere] text-[24px] font-extrabold tracking-tight">{root?.name ?? "trace"}</h1>
+              <h1 className="font-display [overflow-wrap:anywhere] text-[24px] font-extrabold tracking-tight">{root?.name ?? "trace"}</h1><WatchLink />
               {hasError && <Badge variant="fail" dot>Execution error</Badge>}
               <Badge variant={grade === "PASS" ? "ok" : grade === "FAIL" ? "fail" : grade === "ERROR" ? "warn" : "neutral"} dot>
                 {gradeLabels[grade]}

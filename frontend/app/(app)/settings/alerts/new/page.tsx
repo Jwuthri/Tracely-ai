@@ -1,3 +1,4 @@
+import { WatchLink } from "@/app/components/WatchLink";
 import { notFound } from "next/navigation";
 import { RuleEditor } from "@/app/components/alerts/RuleEditor";
 import { DocLink } from "@/app/components/DocLink";
@@ -52,7 +53,7 @@ export default async function NewAlertPage({
           <h1 className="font-display text-[24px] font-extrabold tracking-tight">
             {picked ? picked.title : "New alert"}
           </h1>
-          <DocLink path="/product/alerts" />
+          <DocLink path="/product/alerts" /><WatchLink />
         </div>
         <p className="mt-1.5 max-w-3xl text-[13.5px] text-fg-muted">
           {picked ? picked.why : `Pick what fires it, then draw what happens. Trigger: ${TRIGGERS[draft.type].label}.`}

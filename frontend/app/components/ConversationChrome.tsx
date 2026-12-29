@@ -1,5 +1,6 @@
 "use client";
 
+import { WatchLink } from "./WatchLink";
 import clsx from "clsx";
 import Link from "next/link";
 import type { ReactNode } from "react";
@@ -33,7 +34,7 @@ export function ConversationHeader({
       </Link>
       <div className="mt-4 flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="font-display text-[22px] font-extrabold tracking-tight">Conversation</h1>
+          <div className="flex flex-wrap items-center gap-x-3"><h1 className="font-display text-[22px] font-extrabold tracking-tight">Conversation</h1><WatchLink /></div>
           <div className="mt-2 flex flex-wrap items-center gap-3 font-mono text-[11.5px] text-fg-faint">
             <CopyId value={threadId} label="thread id" />
             <span>{turns} turns</span>

@@ -23,6 +23,7 @@ import { AuditOptions, DEFAULT_OPTIONS } from "../AuditOptions";
 import { AuditRunView, heat } from "../AuditRunView";
 
 vi.mock("next/navigation", () => ({
+  usePathname: () => null,
   useRouter: () => ({ push: vi.fn(), prefetch: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
   notFound: () => {
     throw new Error("notFound");

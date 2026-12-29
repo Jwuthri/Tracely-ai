@@ -5,7 +5,7 @@ import { Rows } from "./Rows";
 import { DetailView } from "./[id]/DetailView";
 import type { Detail, Issue } from "./types";
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }) }));
+vi.mock("next/navigation", () => ({ usePathname: () => null, useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }) }));
 
 const issue: Issue = {
   id: "i",

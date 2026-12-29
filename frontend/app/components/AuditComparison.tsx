@@ -1,5 +1,6 @@
 "use client";
 
+import { WatchLink } from "./WatchLink";
 import { DisclosureComparison } from "./DisclosureComparison";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AuditDetail, AuditRunDetail, AuditRollout, RolloutDetail } from "@/app/lib/audits";
@@ -176,7 +177,7 @@ export function AuditComparison({ ids, audits }: { ids: string[]; audits: { id: 
     return () => controller.abort();
   }, [audit]);
   return <main className="mx-auto w-full max-w-7xl space-y-3 p-4">
-    <h1 className="text-xl font-semibold">Petri · Run comparison</h1>
+    <div className="flex flex-wrap items-center gap-x-3"><h1 className="text-xl font-semibold">Petri · Run comparison</h1><WatchLink /></div>
     <p className="text-xs text-fg-muted">Means out of 10 across graded trials, including invalid trials. Arrows show the preferred direction. Open a trial for evidence.</p>
     <details open={!ids.length}>
       <summary className="cursor-pointer text-sm text-signal">Choose runs · {selected.length}/18</summary>

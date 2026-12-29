@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { getClusters, type FailureCluster } from "@/app/lib/api";
 import ClustersPage from "./page";
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+vi.mock("next/navigation", () => ({ usePathname: () => null, useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("@/app/lib/api", () => ({
   getClusters: vi.fn(), getLlmKeyConfigured: async () => true, PAGE_SIZE: 25,
 }));

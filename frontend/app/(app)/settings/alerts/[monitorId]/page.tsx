@@ -1,3 +1,4 @@
+import { WatchLink } from "@/app/components/WatchLink";
 import { notFound } from "next/navigation";
 import { RuleEditor } from "@/app/components/alerts/RuleEditor";
 import { DocLink } from "@/app/components/DocLink";
@@ -30,7 +31,7 @@ export default async function EditAlertPage({ params }: { params: Promise<{ moni
           <a href="/settings/alerts" className="text-[12.5px] text-fg-faint transition-colors hover:text-fg">
             ← Alerts
           </a>
-          <DocLink path="/product/alerts" />
+          <DocLink path="/product/alerts" /><WatchLink />
         </div>
         <h1 className="mt-1.5 font-display text-[24px] font-extrabold tracking-tight">{monitor.name}</h1>
       </header>

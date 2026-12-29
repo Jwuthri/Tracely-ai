@@ -25,6 +25,18 @@ def mouse(*args):
     ).decode()
 
 
+# Every terminal opens with this, or a pasted batch prints as ^V.
+XTERM = (
+    "xterm",
+    "-xrm",
+    "XTerm*VT100.Translations: #override Ctrl <Key>v: insert-selection(CLIPBOARD)",
+    "-fa",
+    "monospace",
+    "-fs",
+    "12",
+)
+
+
 def ready():
     try:
         mouse("getmouselocation")
@@ -54,7 +66,7 @@ def main():
         spawn("openbox")
         time.sleep(0.35)
         if op == "screenshot":
-            spawn("xterm", "-fa", "monospace", "-fs", "12", "-geometry", "90x26+130+95")
+            spawn(*XTERM, "-geometry", "90x26+130+95")
             time.sleep(0.4)
 
     if op in ("launch", "browse"):
@@ -95,13 +107,7 @@ def main():
                     "editor": ["dbus-launch", "--exit-with-session", "mousepad"],
                     "files": ["dbus-launch", "--exit-with-session", "thunar"],
                     "terminal": [
-                        "xterm",
-                        "-xrm",
-                        "XTerm*VT100.Translations: #override Ctrl <Key>v: insert-selection(CLIPBOARD)",
-                        "-fa",
-                        "monospace",
-                        "-fs",
-                        "12",
+                        *XTERM,
                         *(["-geometry", "106x32+36+24", "-title", "Checkout · Fieldwork",
                            "-bg", "#172931", "-fg", "#f6f9ee", "-e", "bash", "--rcfile", ".checkout"]
                           if sys.argv[2:] == ["checkout"] else []),
@@ -119,7 +125,9 @@ def main():
         mouse("key", "--clearmodifiers", action["key"])
     elif op == "type":
         text = action["text"]
-        if text.isascii() and text.isprintable() and len(text) == 1:
+        # Fast typing arrives in short batches. Type those, so they work in any app and leave the
+        # clipboard alone. A long or multi-line text is pasted.
+        if text.isascii() and text.isprintable() and len(text) <= 100:
             mouse("type", "--clearmodifiers", "--delay", 3, "--", text)
         else:
             subprocess.run(
