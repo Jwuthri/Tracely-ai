@@ -14,8 +14,8 @@ import { ShareButton } from "./ShareButton";
 import { IconArrowLeft } from "./icons";
 import { Badge, verdictVariant } from "./ui";
 
-/* The chrome every lens of a conversation wears. Table and Timeline are client tabs on the
-   conversation page; Replay and Fleet are their own routes — but all four keep the same header
+/* The chrome every lens of a conversation wears. Conversation, Detailed and Timeline are client
+   state on the conversation page; Replay and Fleet are their own routes — but all of them keep the same header
    and the same strip, so switching lens never looks like landing in a different app. */
 
 export type ConvView = "table" | "timeline" | "replay" | "fleet";
@@ -67,20 +67,20 @@ export const TAB = "relative flex items-center gap-2 px-4 py-2.5 text-[13px] fon
 const underline = <span className="absolute inset-x-3 -bottom-px h-0.5 rounded bg-signal" />;
 
 /**
- * The strip. Table/Timeline are BUTTONS when the conversation page owns that state and LINKS
- * from Replay/Fleet (where switching back is a navigation); Replay/Fleet are always links.
- *
- * With `onMode` the strip opens with the Conversation | Detailed switch. Table and Timeline are
- * lenses of the detailed view, so they are not offered while the chat is showing.
+ * The strip, on three kinds of page:
+ *   - the conversation page (`onMode`): the Conversation | Detailed switch, then Timeline as a
+ *     client tab beside it, whichever of the two was showing;
+ *   - Replay / Fleet (no callbacks): the same strip, but every way back is a link;
+ *   - a share page or eval recording (`onSelect` alone): always detailed, so just Table |
+ *     Timeline. Replay and Fleet are signed-in routes those pages do not have.
  */
 export function ConversationTabs({
   threadId, active, spans, onSelect, right, mode, onMode,
 }: {
   threadId: string;
-  /** `null`: the page is showing the conversation view, so no lens is the active one. */
+  /** `null`: the page is showing the conversation view, so no tab is the active one. */
   active: ConvView | null;
   spans: number;
-  /** Provided by the conversation page, which toggles Table/Timeline client-side. */
   onSelect?: (view: "table" | "timeline") => void;
   right?: ReactNode;
   mode?: ViewMode | null;
@@ -88,24 +88,29 @@ export function ConversationTabs({
 }) {
   const base = `/sessions/${encodeURIComponent(threadId)}`;
   const cls = (v: ConvView) => clsx(TAB, active === v ? "text-fg" : "text-fg-faint hover:text-fg-muted");
-  // From Replay/Fleet the links name the view outright: "Table" must open the table, whatever
-  // view this browser prefers.
-  const local = (v: "table" | "timeline", label: ReactNode) =>
-    onSelect ? (
-      <button key={v} onClick={() => onSelect(v)} className={cls(v)}>{label}{active === v && underline}</button>
-    ) : (
-      <Link key={v} href={`${base}?view=${v === "table" ? "detailed" : "timeline"}`} className={cls(v)}>{label}</Link>
-    );
-  const lenses = !onMode || mode === "detailed";
+  const timeline = <>Timeline <span className="font-mono text-[11px] text-fg-faint">{spans}</span>{active === "timeline" && underline}</>;
+  const embedded = !!onSelect && !onMode;
   return (
     <div className="flex flex-wrap items-center justify-between gap-1 border-b border-line">
       <div className="flex flex-wrap items-center gap-1">
-        {onMode && <span className="mr-2"><ViewSwitch mode={mode ?? null} onChange={onMode} /></span>}
-        {lenses && local("table", "Table")}
-        {lenses && local("timeline", <>Timeline <span className="font-mono text-[11px] text-fg-faint">{spans}</span></>)}
-        {lenses && <span className="mx-1 hidden h-4 w-px bg-line sm:block" />}
-        <Link href={`${base}/replay`} className={cls("replay")}>▶ Replay{active === "replay" && underline}</Link>
-        <Link href={`${base}/fleet`} className={cls("fleet")}>⌂ Fleet{active === "fleet" && underline}</Link>
+        {embedded ? (
+          <button onClick={() => onSelect("table")} className={cls("table")}>Table{active === "table" && underline}</button>
+        ) : (
+          <span className="mr-2">
+            {onMode
+              ? <ViewSwitch mode={active === "timeline" ? null : mode ?? null} onChange={onMode} />
+              : <ViewSwitch mode={null} hrefFor={(m) => `${base}?view=${m}`} />}
+          </span>
+        )}
+        {onSelect
+          ? <button onClick={() => onSelect("timeline")} className={cls("timeline")}>{timeline}</button>
+          : <Link href={`${base}?view=timeline`} className={cls("timeline")}>{timeline}</Link>}
+        {!embedded && (
+          <>
+            <Link href={`${base}/replay`} className={cls("replay")}>▶ Replay{active === "replay" && underline}</Link>
+            <Link href={`${base}/fleet`} className={cls("fleet")}>⌂ Fleet{active === "fleet" && underline}</Link>
+          </>
+        )}
       </div>
       <div className="flex flex-wrap items-center gap-2">{right}</div>
     </div>

@@ -16,10 +16,10 @@ import { TraceRecording } from "./SessionRecording";
 import { Waterfall } from "./Waterfall";
 import { Badge, verdictVariant } from "./ui";
 
-// One trace = a single-turn conversation, shown two ways. Conversation is the turn as a chat.
+// One trace = a single-turn conversation, shown three ways. Conversation is the turn as a chat.
 // Detailed is the hierarchical table — evaluation results live INSIDE it as metric columns (with
-// per-row/per-column Run buttons), so there is no separate Evaluations tab — with the waterfall
-// timeline as its alternate lens.
+// per-row/per-column Run buttons), so there is no separate Evaluations tab. Timeline is the
+// waterfall, a tab beside the switch so it is one click from either.
 export function SingleTraceView({
   conv,
   spans,
@@ -51,17 +51,10 @@ export function SingleTraceView({
       <TraceRecording spans={spans} />
       <div className="flex flex-wrap items-center justify-between gap-1 border-b border-line">
         <div className="flex flex-wrap items-center gap-1">
-          <span className="mr-2"><ViewSwitch mode={view?.mode ?? null} onChange={setMode} /></span>
-          {detailed && (
-            <>
-              <TabButton active={tab === "table"} onClick={() => setTab("table")}>
-                Table
-              </TabButton>
-              <TabButton active={tab === "timeline"} onClick={() => setTab("timeline")}>
-                Timeline <span className="font-mono text-[11px] text-fg-faint">{spans.length}</span>
-              </TabButton>
-            </>
-          )}
+          <span className="mr-2"><ViewSwitch mode={tab === "timeline" ? null : view?.mode ?? null} onChange={setMode} /></span>
+          <TabButton active={tab === "timeline"} onClick={() => setTab("timeline")}>
+            Timeline <span className="font-mono text-[11px] text-fg-faint">{spans.length}</span>
+          </TabButton>
         </div>
         <div className="flex flex-wrap items-center gap-2 py-1.5">
           {verdict && (
