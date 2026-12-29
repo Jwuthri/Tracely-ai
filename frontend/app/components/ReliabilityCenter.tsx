@@ -274,7 +274,7 @@ function Dashboard({data:d,demo,workspace,selectTab}:{data:Report;demo:boolean;w
 export function ReliabilityCenter({demo,workspace,agent=""}:{demo:boolean;workspace?:string;agent?:string}) {
   const [slug,select]=useState(demo && !sampleAgents.some(a=>a.slug===agent)?"":agent);
   const [tab,setTab]=useState(workspace);
-  const overview=!["test","release","investigate"].includes(tab??"");
+  const overview=!["test","release","investigate","activity"].includes(tab??"");
   const [result,set]=useState<Report|null>();
   const [failed,fail]=useState(false);
   const [attempt,retry]=useState(0);
