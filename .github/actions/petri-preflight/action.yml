@@ -27,3 +27,4 @@ runs:
         report="$(mktemp -d "$RUNNER_TEMP/petri.XXXXXXXX")/preflight.json"
         echo "report=$report" >> "$GITHUB_OUTPUT"
         node "$GITHUB_ACTION_PATH/../../../scripts/petri-preflight.mjs" "$BASE_SHA" "$HEAD_SHA" "$DEPLOYED_SHA" > "$report"
+        test -s "$report"

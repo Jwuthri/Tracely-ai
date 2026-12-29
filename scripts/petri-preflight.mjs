@@ -1,7 +1,7 @@
 // Run with a trusted copy of this file, never the copy from a pull request.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { readFlow, simulate } from "../frontend/app/components/scenarioFlow.ts";
 
@@ -107,7 +107,7 @@ export function compare(base, head, run = isolated, baselineRef = base) {
   return {schema:"tracely.preflight.v1",base,baselineRef,head,verdict,decisions,elapsedMs:Date.now()-start,modelSpendUsd:0,results};
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     const report = compare(process.argv[2], process.argv[3], isolated, process.argv[4] || undefined);
     if (process.env.GITHUB_STEP_SUMMARY) {

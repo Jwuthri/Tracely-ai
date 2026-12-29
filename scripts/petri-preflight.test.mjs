@@ -66,3 +66,15 @@ print("execute")`,{}),"execute");
   assert.throws(()=>isolated('print("nothing")',{}));
   assert.throws(()=>isolated('import time; time.sleep(10)',{},500));
 });
+
+test("the CLI cannot silently pass when invoked via a symlink with no refs", async()=>{
+  const {symlinkSync} = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(),"petri-link-"));
+  try {
+    const link=join(dir,"preflight.mjs");
+    symlinkSync(join(import.meta.dirname,"petri-preflight.mjs"),link);
+    assert.throws(()=>execFileSync(process.execPath,[link],{stdio:"pipe"}),e=>e.status===2);
+  } finally {
+    rmSync(dir,{recursive:true,force:true});
+  }
+});
