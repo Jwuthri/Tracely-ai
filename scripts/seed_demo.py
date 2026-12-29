@@ -2,7 +2,8 @@
 
 ONE command populates every surface a visitor sees, in dependency order:
 
-  1. Observe / Triage  — a week of history (`seed_history.py`) and live SDK examples
+  1. Observe / Triage  — a week of history (`seed_history.py`), image / computer-use / video /
+     voice runs (`seed_media.py`) and live SDK examples
      (`seed_conversations.py`): every trace shape, plus the
      failures (tool error, hallucination, silent requested-but-not-executed tool, guardrail block)
   2. Triage            — cluster those failures into issues (`POST /api/clusters/rebuild`)
@@ -114,8 +115,12 @@ def _seed_conversations() -> None:
         if _rows(body):
             print(f"  {DIM}↷ traces already present — skipping (pass --force to add more){OFF}")
             return
-    # Check once for BOTH sources. Publish history before the slower real-time SDK walkthrough.
-    for script in (_HERE.with_name("seed_history.py"), _EXAMPLES / "seed_conversations.py"):
+    # Check once for ALL sources. Publish history before the slower real-time SDK walkthrough.
+    for script in (
+        _HERE.with_name("seed_history.py"),
+        _HERE.with_name("seed_media.py"),
+        _EXAMPLES / "seed_conversations.py",
+    ):
         if _run_script(script) != 0:
             print(f"  {WARN}{script.name} failed — continuing{OFF}", file=sys.stderr)
 
