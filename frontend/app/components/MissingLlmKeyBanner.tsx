@@ -7,7 +7,7 @@ import { usePathname } from "next/navigation";
 export function MissingLlmKeyBanner({ configured }: { configured: boolean }) {
   const path = usePathname();
   if (configured || path === "/issues" || path.startsWith("/issues/") || path === "/trends" || path === "/settings/ingestion"
-    || path === "/setup" || path.startsWith("/setup/") || path === "/demo") return null;
+    || path === "/setup" || path.startsWith("/setup/") || path === "/tour" || path === "/demo") return null;
   return (
     <div className="mx-auto w-full max-w-[1240px] px-4 pt-4 sm:px-6 lg:px-8">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border border-warn/30 bg-warn/10 px-4 py-3 text-[13px] text-warn">
