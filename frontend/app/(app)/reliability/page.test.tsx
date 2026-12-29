@@ -31,7 +31,7 @@ it("keeps the fictional workspace isolated and updates comparison data when swit
   expect(screen.getByRole("link",{name:/Memory lab/})).toHaveAttribute("href","/audits/memory-lab?demo=1");
   expect(screen.getByRole("link",{name:/Concurrent agents/})).toHaveAttribute("href","/assurance/concurrency?demo=1");
   choose("Release");
-  expect(screen.getByRole("link",{name:/Agent digital twin/})).toHaveAttribute("href","/reliability/twins?agent=refund-desk&demo=1");
+  expect(screen.getByRole("link",{name:/Agent digital twin/})).toHaveAttribute("href","/reliability/twins?agent=support-bot&demo=1");
   expect(screen.getByText("3.6%")).toBeVisible();
   fireEvent.click(screen.getByRole("button",{name:/Release evidence/}));
   fireEvent.click(screen.getByText("Reliability science"));

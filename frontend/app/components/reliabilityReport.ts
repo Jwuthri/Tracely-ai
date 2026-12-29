@@ -12,6 +12,7 @@ export type Report = {
   safety: { score: number | null; confidence: string; flagged: number; counted: number; reviewed: number };
   covered: number;
   trend: { at: string; counted: number; flagged: number }[];
+  activity?: Report["events"];
   events: { at: string; kind: string; title: string; detail: string; href: string }[];
   status: Verdict;
   checks: { name: string; status: Exclude<Verdict, "READY"> | "PASS"; detail: string; action: string }[];

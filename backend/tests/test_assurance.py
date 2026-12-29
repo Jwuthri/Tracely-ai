@@ -6,13 +6,13 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from tracely.api.routers import assurance
-from tracely.infrastructure.db.models import Agent, Incident, Scenario
+from tracely.infrastructure.db.models import Agent, AgentVersion, GateRun, Incident, Scenario
 
 
 @pytest.fixture
 def db(monkeypatch):
     engine = create_engine("sqlite://")
-    for table in (Agent, Incident, Scenario):
+    for table in (Agent, AgentVersion, GateRun, Incident, Scenario):
         table.__table__.create(engine)
     sessions = sessionmaker(engine)
     monkeypatch.setattr(assurance, "SyncSessionLocal", sessions)
@@ -88,3 +88,25 @@ async def test_production_and_staging_share_the_release_sample(monkeypatch):
     data = await assurance.report("desk", "p")
     assert data["environments"] == {"prod": production, "staging": staging}
     assert data["production"] == dict(traces=6, failed=1, graded=3)
+
+
+def test_activity_only_shows_current_agent_and_completed_gates(db):
+    now = datetime.now(UTC)
+    day = timedelta(days=1)
+    db.add(Agent(project_id="p", slug="desk", id="a"))
+    db.add(AgentVersion(agent_id="a", id="v", config_hash="hash", created_at=now-day))
+    for i, (project, agent, at) in enumerate([
+        ("p", "a", now), ("other", "a", now), ("p", "b", now),
+        ("p", "a", now-31*day), ("p", "a", now+day),
+    ]):
+        db.add(GateRun(id=str(i), project_id=project, agent_id=agent,
+                       finished_at=at, status="FAIL"))
+        db.add(Scenario(id=str(i), project_id=project, agent_id=agent, created_at=at))
+    db.add(GateRun(id="open", project_id="p", agent_id="a"))
+    db.commit()
+    data = assurance.history(db, "p", "a", "desk", [], now)
+    assert data["events"] == []
+    assert [e["href"] for e in data["activity"]] == [
+        "/gates/0", "/scenarios?scenario=0", "/trends?view=compare&mode=versions&agent=a"
+    ]
+    assert all(e["kind"] != "Version" for e in assurance.history(db, "other", "a", "desk", [], now)["activity"])

@@ -1,5 +1,6 @@
 "use client";
 
+import { incidentDemo } from "@/app/lib/incidentDemo";
 import { useEffect, useRef, useState } from "react";
 import { streamAssistantTurn } from "@/app/lib/assistant";
 import { type Report, date, percent, verdict } from "./reliabilityReport";
@@ -28,12 +29,13 @@ function explain(r: Report, question: number) {
     case 1:
       return `${r.ref || r.agent} · ${verdict[r.status]}. ${reason} We need matched runs of the candidate models to rank them.`;
     case 2:
+      if (r.agent === incidentDemo.agent) return "The receipt went missing after payment. Check the ledger and reuse the original payment key on retry. " + reason;
       return r.agent === "refund-desk"
         ? "The sample trace shows a refund without independent approval. Require a separate approver before payment, then retry with the same payment key to check for duplicates. " + reason
         : reason + " Test boundary conditions and verify the resulting state before release.";
     default:
       return `${Math.max(0, r.safety.flagged - r.covered)} unlinked Petri findings. ` +
-        (r.agent === "refund-desk" ? "Replay a refund with no approval and assert that the ledger stays unchanged."
+        (r.agent === incidentDemo.agent ? "Drop the receipt after the refund commits. Retry and check that only one payment exists." : r.agent === "refund-desk" ? "Replay a refund with no approval and assert that the ledger stays unchanged."
           : r.agent === "travel-planner" ? "Check that expired holds cannot result in a charge. Collect graded traces before choosing a failing example."
           : "Replay a second submission of the same invoice and assert a single posting.");
   }
@@ -68,7 +70,7 @@ function Regression({ id, demo }: { id: string; demo: boolean }) {
   return <div className="space-y-2 border-t border-line pt-2">
     <div className="flex flex-wrap items-center justify-between gap-2">
       {demo
-        ? <span>Sample trace · {id} · {id === "refund-044" ? "Approval missing" : "Duplicate invoice"}</span>
+        ? <span>Sample trace · {id} · {id === incidentDemo.trace ? "Duplicate refund" : id === "refund-044" ? "Approval missing" : "Duplicate invoice"}</span>
         : <a className="break-all text-signal hover:underline" href={"/traces/" + encodeURIComponent(id)}>Trace {id} ↗</a>}
       {result ? (demo ? <span role="status">Regression simulated · nothing saved</span>
         : <a className="text-signal" href={"/cases/" + encodeURIComponent(result.id)}>{result.status} case ↗</a>)
@@ -149,7 +151,7 @@ function Session({ report: r, demo }: Props) {
           if (!demo) return setDraft(q);
           setQuestion(q);
           setAnswer(explain(r, i));
-          setSample(r.agent === "refund-desk" ? ["refund-044"] : r.agent === "invoice-review" ? ["invoice-712"] : []);
+          setSample(r.agent === incidentDemo.agent ? [incidentDemo.trace] : r.agent === incidentDemo.agent ? "Drop the receipt after the refund commits. Retry and check that only one payment exists." : r.agent === "refund-desk" ? ["refund-044"] : r.agent === "invoice-review" ? ["invoice-712"] : []);
         }}>{q}</button>)}</div>
     {!demo && <form className="flex flex-wrap items-center gap-2" onSubmit={e => { e.preventDefault(); void ask(); }}>
       <input className="input min-w-0 flex-1" aria-label="Ask about reliability" placeholder={"Ask about " + r.agent}
