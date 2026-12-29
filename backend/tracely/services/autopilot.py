@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from collections import Counter
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -11,8 +12,44 @@ from tracely.domain.digests import digest
 from tracely.infrastructure.db.agent_queries import agent_ids_and_slugs
 from tracely.infrastructure.db.autopilot import Autopilot
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import Scenario
-from tracely.services.production_patterns import scan
+from tracely.infrastructure.db.models import Agent, AgentVersion, Scenario
+from tracely.services.production_patterns import scan as read_patterns
+
+
+async def scan(project):
+    return await read_patterns(project, attach_versions=True)
+
+
+def _attach_observed_versions(s, project, groups, patterns, history):
+    """Count newly observed matching traces only for known versions of this exact agent."""
+    evidence = {g["ref"]: g.get("_versions", {}) for g in groups}
+    keys = {key for versions in evidence.values() for key in versions.values()}
+    if not keys:
+        return
+    labels = {
+        (digest(project, agent_id), key): label or sha
+        for key, agent_id, label, sha in s.execute(
+            select(AgentVersion.id, Agent.id, AgentVersion.label, AgentVersion.git_sha)
+            .join(Agent, Agent.id == AgentVersion.agent_id)
+            .where(Agent.project_id == project, AgentVersion.id.in_(keys))
+        )
+        if label or sha
+    }
+    for item in patterns:
+        old = {
+            t
+            for scan in history
+            for row in scan["patterns"]
+            if row["ref"] == item["ref"]
+            for t in row["seen"]
+        }
+        fresh = set(item["seen"]) - old
+        counts = Counter(
+            labels[item["agent_key"], key]
+            for trace, key in evidence[item["ref"]].items()
+            if (item["agent_key"], key) in labels and digest(project, trace) in fresh
+        )
+        item["newVersions"] = dict(counts)
 
 
 class Stale(Exception):
@@ -145,6 +182,7 @@ def save(
             patterns = investigate(
                 project, groups, {k: v[1] for k, v in agents.items()}, row.history, row.budget
             )
+            _attach_observed_versions(s, project, groups, patterns, row.history)
             for item in patterns:
                 scenario = s.get(Scenario, item["ref"][-36:])
                 if scenario and scenario.project_id == project:

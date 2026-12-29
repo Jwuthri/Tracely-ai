@@ -102,6 +102,7 @@ export function PetriAutopilot({demo}:{demo:boolean}){
           </div>
           <p className="mt-2 text-xs text-fg-muted">Scanning now also saves your limit. Enabling schedules a scan on the next worker cycle.</p>
         </details>:<p>Only owners and admins can start scans and approve drafts.</p>}
+        <Link className="text-signal" href={demo?incidentDemo.verify:"/audits/verify"}>Verify a candidate →</Link>
         {!demo && reload}
       </div>
       {!demo && data.enabled&&<p className="mt-2 text-xs text-fg-muted">Next scan due {stamp(data.due)}</p>}

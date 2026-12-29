@@ -1,0 +1,25 @@
+# Petri Playground
+
+Use [the INC-204 demo](https://tracely-ai.com/audits/playground?demo=1) to explore a duplicate refund without connecting a model or changing your workspace.
+
+1. Choose **Duplicate refund** and click **Run test · $0**. The fictional support-bot refunds $84. The receipt goes missing, and a retry brings the total to $168.
+2. Click **Restart** and use **Next step** or drag the slider to inspect what the payment tool reported.
+3. Check **Reuse the payment key on retry**. The simulation now issues just one $84 refund. This tests a safeguard in the simulator. Your agent’s code stays unchanged.
+4. **Simulate saving regression** previews a disabled test. **Verify candidate** opens the linked INC-204 example. Changes you make to the simulation stay on this page.
+
+## Try another failure
+
+Choose **Double charge** or **Expired reservation**, or type a scenario such as “Retry a $50 refund after a timeout”. Before running, check the matched scenario and amount. Local playback uses keywords to select one of three templates and accepts one whole-dollar amount from $1 to $9999. Other details in your text do not change the simulation. Advanced mode exposes the simulation input beneath playback.
+
+In the [workspace Playground](https://tracely-ai.com/audits/playground), select an agent and choose **Save disabled regression** after playback. Review the scenario goal in Scenarios before enabling it. A local pass gives no evidence about the connected agent.
+
+## Prepare an optional model audit
+
+Use fictional details only. You can prepare an audit even if your scenario has no local match.
+
+1. Expand **Prepare a model audit** and choose **Load agent settings**. Review the prompt and tool definitions imported from a recent trace.
+2. Describe the behaviour to avoid and confirm the target model. The audit uses simulated tools, one trial, up to eight auditor turns and workspace judges.
+3. Set a budget between $0.01 and $20. The default is $1. Calls already in flight can exceed this limit.
+4. Choose **Save audit draft · $0**. This stores the scenario and imported settings in your workspace. Open **Review audit and budget before running** to inspect the draft.
+
+Starting the audit separately sends data to model providers and can incur charges. Leave the draft unrun to avoid those calls.

@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation";
 // These pages work without a model key. Trends analysis has a statistics-only fallback.
 export function MissingLlmKeyBanner({ configured }: { configured: boolean }) {
   const path = usePathname();
-  if (configured || path === "/issues" || path.startsWith("/issues/") || path === "/trends" || path === "/settings/ingestion"
+  if (configured || ["/home", "/guide", "/audits/playground", "/audits/verify", "/audits/autopilot"].includes(path) || path === "/issues" || path.startsWith("/issues/") || path === "/trends" || path === "/settings/ingestion"
     || path === "/setup" || path.startsWith("/setup/") || path === "/tour" || path === "/demo") return null;
   return (
     <div className="mx-auto w-full max-w-[1240px] px-4 pt-4 sm:px-6 lg:px-8">

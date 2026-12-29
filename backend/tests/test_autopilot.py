@@ -169,3 +169,37 @@ def test_dispose_worker_clickhouse_client_on_failed_scan(monkeypatch):
     with pytest.raises(TimeoutError):
         _run_async(AsyncMock(side_effect=TimeoutError())())
     close.assert_awaited_once()
+
+
+def test_version_recurrence_uses_new_matching_traces_for_this_agent_only(db):
+    ap.AgentVersion.__table__.create(db.kw["bind"])
+    with db() as s:
+        s.add(ap.Agent(id="b", slug="else", project_id="p"))
+        for key, agent in [("secret-a", "a"), ("secret-b", "b")]:
+            s.add(ap.AgentVersion(id=key, agent_id=agent, config_hash="hash", label="v43"))
+        s.commit()
+    rows = [
+        dict(
+            agent_id="a",
+            trace_id=f"trace-{i}",
+            tools=1,
+            failed=1,
+            error=True,
+            negative=False,
+            eval="FAIL",
+            spans=2,
+            versions=2 if i == 3 else 1,
+            version_key="secret-b" if i == 4 else "secret-a",
+        )
+        for i in range(5)
+    ]
+
+    def record(n, revision):
+        groups = candidates("p", rows[:n], attach_versions=True)
+        return ap.save("p", revision, sample=(n, groups))
+
+    original = record(2, "")
+    updated = record(5, original["revision"])
+    assert updated["history"][0]["patterns"][0]["newVersions"] == {"v43": 1}
+    assert "secret-a" not in str(updated) and "trace-0" not in str(updated)
+    assert record(5, updated["revision"])["history"][0]["patterns"][0]["newVersions"] == {}

@@ -15,6 +15,7 @@ vi.mock("next/link", () => ({
 vi.mock("../AccountMenu", () => ({ AccountMenu: () => null }));
 
 beforeEach(() => {
+  localStorage.removeItem("tracely.advanced.v1");
   path = "/trends";
   push.mockClear();
   // jsdom doesn't implement the native dialog methods or close event.
@@ -33,8 +34,14 @@ afterEach(() => {
 });
 
 describe("Workspace navigation", () => {
-  it("opens setup directly from the topbar without a progress request", () => {
+  it("keeps onboarding and help in the sidebar without a progress request", () => {
     render(<Topbar me={null} />);
+    expect(screen.queryByRole("link", {name:/^Setup$|^Tour$/})).toBeNull();
+    render(<Sidebar me={null} />);
+    fireEvent.click(screen.getByText("Help"));
+    expect(screen.getByRole("link", {name:"Product tour"})).toHaveAttribute("href", "/tour");
+    expect(screen.getByRole("link", {name:"Documentation"})).toHaveAttribute("target", "_blank");
+    fireEvent.click(screen.getByText("Settings"));
     expect(screen.getByRole("link", { name: "Setup" })).toHaveAttribute("href", "/setup");
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -45,12 +52,13 @@ describe("Workspace navigation", () => {
     const settings = screen.getByText("Settings").closest("details");
     expect(petri).not.toHaveAttribute("open");
     expect(settings).not.toHaveAttribute("open");
-    for (const name of ["Dashboard", "Agents", "Guided workflows"]) {
+    for (const name of ["Home", "Agents"]) {
       expect(screen.getByRole("link", { name }).closest("details")).toBeNull();
     }
     expect(Array.from(document.querySelectorAll("summary"), el => el.textContent)).toEqual([
-      "Observability","Investigations","Petri","Testing","Releases","Settings",
+      "Activity","Petri","Releases","Settings","Help",
     ]);
+    fireEvent.click(screen.getByText("Help"));
     expect(screen.getByRole("link",{name:"Guided workflows"})).toHaveAttribute("href","/guide");
     path = "/audits/autopilot";
     rerender(<Sidebar me={null} />);
@@ -68,6 +76,22 @@ describe("Workspace navigation", () => {
     expect(screen.getByRole("link", { current: "page" })).toHaveTextContent("Alerts");
     expect(screen.getByText("Settings").closest("details")).toHaveAttribute("open");
     expect(screen.getByText("Petri").closest("details")).not.toHaveAttribute("open");
+  });
+
+  it("defaults to simple and respects mode changes while keeping the active page reachable", () => {
+    path = "/audits/playground";
+    const view = render(<Sidebar me={null} />);
+    expect(screen.getByRole("link",{current:"page"})).toHaveTextContent("Playground");
+    expect(screen.getByRole("button",{name:"Simple", pressed:true})).toBeVisible();
+    expect(screen.queryByText("Datasets")).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"Advanced"}));
+    expect(screen.getByText("Datasets")).toBeInTheDocument();
+    expect(localStorage.getItem("tracely.advanced.v1")).toBe("1");
+    path = "/datasets";
+    view.rerender(<Sidebar me={null}/>);
+    fireEvent.click(screen.getByRole("button",{name:"Simple"}));
+    expect(screen.getByRole("link",{current:"page"})).toHaveTextContent("Datasets");
+    expect(screen.queryByText("Evaluators")).toBeNull();
   });
 
   it.each([
@@ -98,11 +122,11 @@ describe("Workspace search", () => {
     await user.click(screen.getByRole("button", { name: "Search workspace" }));
     const input = screen.getByRole("combobox");
     expect(input).toHaveFocus();
-    expect(screen.getAllByRole("option")).toHaveLength(9);
+    expect(screen.getAllByRole("option")).toHaveLength(7);
     await user.keyboard("{ArrowUp}");
-    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Setup");
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Guided workflows");
     await user.keyboard("{ArrowDown}");
-    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Dashboard");
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Home");
     await user.keyboard("llm{Enter}");
     expect(push).toHaveBeenCalledWith("/settings/api-keys");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -127,7 +151,11 @@ describe("Workspace search", () => {
     ["red team", "/audits"],
     ["autopilot", "/audits/autopilot"],
     ["guided", "/guide"],
-    ["inc-204", "/guide?demo=1"],
+    ["inc-204", "/home?demo=1"],
+    ["playground","/audits/playground"],
+    ["verify a fix","/audits/verify"],
+    ["observability","/traces"],
+    ["investigations","/issues"],
     ["benchmark", "/calibration?view=benchmark"],
     ["verify a release", "/reliability?tab=release"],
     ["investigate a failure", "/findings?tab=investigate&autopilot=1"],
@@ -156,7 +184,7 @@ describe("Workspace search", () => {
     fireEvent.change(input, { target: { value: "judge" } });
     expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Judge calibration");
     fireEvent.change(input, { target: { value: "petri" } });
-    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Audits");
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Playground");
     fireEvent.keyDown(input, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.keyDown(window, { key: "k", metaKey: true });
