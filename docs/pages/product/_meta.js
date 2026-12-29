@@ -21,6 +21,7 @@ export default {
   "study-history": "Continuous testing",
   builder: "Scenario builder",
   "scenario-ci": "Scenario suites in CI",
+  preflight: "Pre-deployment sandbox",
   causes: "Counterfactual analysis",
   twins: "Agent digital twin",
   chaos: "Chaos engineering",
