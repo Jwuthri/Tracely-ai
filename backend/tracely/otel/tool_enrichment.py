@@ -88,30 +88,46 @@ def _extract_tool_calls(output_str: str) -> list[dict[str, Any]]:
 
 def _tool_results_from_input(input_str: str) -> dict[str, str]:
     """Pull `{tool_call_id -> result_content}` from a GENERATION span's input (conversation
-    history). Results may be tool messages or Anthropic tool_result blocks in a user turn."""
+    history). Results may be tool messages, Anthropic tool_result blocks, or Gemini
+    function_response blocks."""
     if not input_str:
         return {}
     try:
         parsed = json.loads(input_str)
     except (json.JSONDecodeError, ValueError):
         return {}
-    msgs = parsed if isinstance(parsed, list) else []
+    msgs = parsed if isinstance(parsed, list) else [parsed]
     out: dict[str, str] = {}
-    pending: list[str] = []
+    pending: list[str | None] = []
     for m in msgs:
         if not isinstance(m, dict):
             continue
         role = str(m.get("role") or "").lower()
         content = m.get("content")
-        if role == "user" and isinstance(content, list):
+        if role in ("user", "tool", "function") and isinstance(content, list):
+            handled_blocks = False
             for block in content:
-                if not isinstance(block, dict) or block.get("type") != "tool_result":
+                if not isinstance(block, dict):
                     continue
-                cid = block.get("tool_use_id")
-                result = _to_str(block.get("content"))
-                if cid and result is not None:
-                    out[str(cid)] = result
-        elif role == "tool":
+                btype = block.get("type")
+                if btype == "tool_result" and role == "user":
+                    handled_blocks = True
+                    cid = block.get("tool_use_id")
+                    result = _to_str(block.get("content"))
+                    if cid and result is not None:
+                        out[str(cid)] = result
+                elif btype == "function_response":
+                    handled_blocks = True
+                    cid = block.get("id")
+                    result = _to_str(block.get("response"))
+                    if cid:
+                        if result is not None:
+                            out[str(cid)] = result
+                    else:
+                        pending.append(result)
+            if handled_blocks:
+                continue
+        if role == "tool":
             if isinstance(content, list):
                 content = json.dumps(content)
             elif not isinstance(content, str):
@@ -125,7 +141,8 @@ def _tool_results_from_input(input_str: str) -> dict[str, str]:
         # Anonymous tool results — keep them in order under positional keys so the caller can
         # match by index when no `tool_call_id` is available.
         for i, c in enumerate(pending):
-            out[f"__pos_{i}"] = c
+            if c is not None:
+                out[f"__pos_{i}"] = c
     return out
 
 

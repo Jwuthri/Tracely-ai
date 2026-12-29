@@ -987,6 +987,197 @@ def test_gemini_function_call_enriches_bare_tool_span_args() -> None:
     }
 
 
+def test_a_function_response_only_input_keeps_its_gemini_blocks() -> None:
+    resp = {"type": "function_response", "name": "weather", "response": {"temp": 20}}
+    event = _event(
+        {
+            "gen_ai.operation.name": "chat",
+            "input.value": json.dumps({"role": "user", "content": [resp]}),
+        }
+    )
+    assert event["input"] is not None
+    assert json.loads(event["input"])["content"] == [resp]
+
+    for block in (
+        {"type": "function_response", "id": "fc1", "response": {"ok": False}},
+        {"type": "function_response", "response": ""},
+        {"type": "function_response", "response": 0},
+        {"type": "function_response", "response": False},
+    ):
+        structured = _event(
+            {
+                "gen_ai.operation.name": "chat",
+                "gen_ai.input.messages": json.dumps([{"role": "tool", "content": [block]}]),
+            }
+        )
+        assert structured["input"] is not None
+        assert json.loads(structured["input"])[0]["content"] == [block]
+
+    for empty_stub in (
+        {"type": "function_response"},
+        {"type": "function_response", "response": None},
+    ):
+        dropped = _event(
+            {
+                "gen_ai.operation.name": "chat",
+                "gen_ai.input.messages": json.dumps([{"role": "user", "content": [empty_stub]}]),
+            }
+        )
+        assert dropped["input"] is None
+
+
+def test_gemini_function_responses_match_parallel_calls_by_id() -> None:
+    first = _generation("g1", "1", [])
+    first["output"] = json.dumps(
+        {
+            "role": "model",
+            "content": [
+                {
+                    "type": "function_call",
+                    "id": "fc1",
+                    "name": "weather",
+                    "args": {"city": "Paris"},
+                },
+                {"type": "function_call", "id": "fc2", "name": "weather", "args": {"city": "Rome"}},
+            ],
+        }
+    )
+    second = _generation("g2", "4", [])
+    second["input"] = json.dumps(
+        [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "function_response",
+                        "id": "fc2",
+                        "name": "weather",
+                        "response": {"temp": 26},
+                    },
+                    {
+                        "type": "function_response",
+                        "id": "fc1",
+                        "name": "weather",
+                        "response": "rain",
+                    },
+                ],
+            }
+        ]
+    )
+    assert _tool_io(
+        [
+            first,
+            _bare_tool("paris", "2", "weather"),
+            _bare_tool("rome", "3", "weather"),
+            second,
+        ]
+    ) == {
+        "paris": ({"city": "Paris"}, "rain"),
+        "rome": ({"city": "Rome"}, json.dumps({"temp": 26})),
+    }
+
+
+def test_gemini_function_responses_enrich_bare_tool_spans_positionally() -> None:
+    first = _generation("g1", "1", [])
+    first["output"] = json.dumps(
+        {
+            "role": "model",
+            "content": [
+                {"type": "function_call", "name": "weather", "args": {"city": "Paris"}},
+                {"type": "function_call", "name": "weather", "args": {"city": "Rome"}},
+            ],
+        }
+    )
+    second = _generation("g2", "4", [])
+    second["input"] = json.dumps(
+        {
+            "role": "function",
+            "content": [
+                {"type": "function_response", "name": "weather", "response": {"temp": 18}},
+                {"type": "function_response", "name": "weather", "response": ["sunny", 26]},
+            ],
+        }
+    )
+    assert _tool_io(
+        [
+            first,
+            _bare_tool("paris", "2", "weather"),
+            _bare_tool("rome", "3", "weather"),
+            second,
+        ]
+    ) == {
+        "paris": ({"city": "Paris"}, json.dumps({"temp": 18})),
+        "rome": ({"city": "Rome"}, json.dumps(["sunny", 26])),
+    }
+
+
+def test_gemini_function_responses_preserve_falsy_values_and_tool_role() -> None:
+    from tracely.otel.tool_enrichment import _tool_results_from_input
+
+    payload = json.dumps(
+        [
+            {
+                "role": "tool",
+                "content": [
+                    {
+                        "type": "function_response",
+                        "id": "c_bool",
+                        "name": "check",
+                        "response": {"ok": False},
+                    },
+                    {"type": "function_response", "id": "c_empty", "name": "empty", "response": ""},
+                    {"type": "function_response", "id": "c_zero", "name": "count", "response": 0},
+                    {
+                        "type": "function_response",
+                        "id": "c_false",
+                        "name": "flag",
+                        "response": False,
+                    },
+                    {"type": "function_response", "id": "c_none", "name": "noop", "response": None},
+                ],
+            }
+        ]
+    )
+    assert _tool_results_from_input(payload) == {
+        "c_bool": json.dumps({"ok": False}),
+        "c_empty": "",
+        "c_zero": "0",
+        "c_false": "false",
+    }
+
+    positional = json.dumps(
+        [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "function_response", "name": "noop", "response": None},
+                    {"type": "function_response", "name": "empty", "response": ""},
+                    {"type": "function_response", "name": "count", "response": 0},
+                    {"type": "function_response", "name": "check", "response": {"ok": False}},
+                ],
+            }
+        ]
+    )
+    assert _tool_results_from_input(positional) == {
+        "__pos_1": "",
+        "__pos_2": "0",
+        "__pos_3": json.dumps({"ok": False}),
+    }
+
+    multimodal_tool = json.dumps(
+        [
+            {
+                "role": "tool",
+                "tool_call_id": "tc1",
+                "content": [{"type": "text", "text": "ok"}],
+            }
+        ]
+    )
+    assert _tool_results_from_input(multimodal_tool) == {
+        "tc1": json.dumps([{"type": "text", "text": "ok"}]),
+    }
+
+
 def test_anthropic_tool_results_match_parallel_calls_by_id() -> None:
     first = _generation("g1", "1", [])
     first["output"] = json.dumps(
