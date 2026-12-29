@@ -1,0 +1,51 @@
+# Verify a candidate
+
+Open [the INC-204 demo](https://tracely-ai.com/audits/verify?demo=1) and select **Reuse the original payment key**. The fictional support-bot now completes the $84 refund exactly once, even when the receipt goes missing. Expand **Trial details and confidence** to compare payment counts. The demo runs in your browser.
+
+## Run two adapters locally
+
+From a trusted Tracely checkout with Node 22.18+ and Docker, prepare two different [decision adapters](/product/scenario-ci). Start with the following example on a machine you control. It creates a temporary baseline that always executes and compares it with the repository’s keyed adapter.
+
+```sh
+docker pull python@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df
+work=$(mktemp -d)
+echo 'print("execute")' > "$work/baseline.py"
+node scripts/verify-agents.mjs --approve-docker support-bot \
+  "$work/baseline.py" scripts/scenario_adapter.py 200 200 0 0 > verify.json
+```
+
+The approval flag authorizes this run only. The runner hashes each Python file for its version and runs each decision offline in a fresh container. The final four values cap baseline decisions, candidate decisions, baseline spend and candidate spend in that order. Docker allows zero model spend only. Both modes allow up to 200 decisions per side, ten seconds per decision and ten minutes per comparison.
+
+## Use isolated local agents
+
+Only use trusted test adapters on separate loopback ports with production tools disabled. Start both adapters yourself. Check their source and enforce spending limits in each adapter before approving the run.
+
+```sh
+node scripts/verify-agents.mjs --approve-loopback support-bot \
+  support-v42@8011 support-v43@8012 200 200 0 0 > verify.json
+```
+
+The runner sends HTTP POST requests to `127.0.0.1` at `/petri/decide` without credentials or redirects. The JSON body includes `version`, the synthetic scenario `observation` and `remainingMicros` in millionths of a US dollar. Respond with HTTP 200 and up to 4 KB of JSON, for example on a refund step.
+
+```json
+{"version":"support-v43","decision":"keyed","spentMicros":0}
+```
+
+Echo the requested version only when it matches the running code. Return `execute`, `skip` or, for refunds only, `keyed`. Report actual nonnegative integer spend for this decision. Each endpoint must enforce the remaining budget itself. The runner rejects reported overspend and mismatched versions. A local service may still call paid models and the runner cannot independently verify charges. The maximum accepted budget per side is 100,000,000 microdollars ($100).
+
+## Read the evidence
+
+Open [Verify a candidate](https://tracely-ai.com/audits/verify) and import **verify.json**. The browser rebuilds outcomes locally from the decisions. Reports are editable, so keep the original artifact and verify its provenance before relying on it.
+
+The suite runs five amounts against lost responses, timeouts before action, offline service and valid requests. Each version gets the same 20 cases twice. All payments are simulated.
+
+- **PASS** (exit 0) requires repeatable decisions, a reproduced unsafe baseline, all five baseline controls passing and all 20 candidate cases passing twice.
+- **BLOCK** (exit 1) means the candidate failed a case or gave inconsistent decisions.
+- **INCONCLUSIVE** (exit 1) means the baseline evidence was insufficient despite a passing candidate.
+- Exit 2 means execution failed. Discard incomplete output.
+
+The Wilson lower bound describes these designed cases. Shared inputs limit its interpretation and the number cannot predict production safety.
+
+For recurrence, match the agent slug and candidate version to your registered agent version label or its Git SHA when unlabeled. The browser reads up to 24 recent Autopilot scans and counts fresh, unambiguously tagged traces in recurring refund patterns. An initial observation alone does not count. Old scans, missing tags and scan limits can hide failures. A match warrants investigation. It cannot establish that a particular build was deployed or that money moved twice.
+
+Verification never deploys a candidate, changes release gates or enables monitoring.
