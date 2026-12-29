@@ -24,7 +24,7 @@ it("checks the latest agent on demand, preserving missing evidence and hiding ed
   open();
   expect(await screen.findByText("Run more seeds.")).toBeVisible();
   expect(fetch.mock.calls[0][0]).toBe("/api/readiness?agent=plan&ref=");
-  expect(screen.getByText(/Gate · PASS/)).toHaveAttribute("href","/gates/gate1");
+  expect(screen.getByText(/Gate · Passed/)).toHaveAttribute("href","/gates/gate1");
   expect(screen.getByText("Ungraded")).toBeVisible();
   expect(screen.getByText("No matching traces")).toBeVisible();
   expect(screen.queryByText("Edit release policy")).toBeNull();

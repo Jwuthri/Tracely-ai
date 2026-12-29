@@ -10,27 +10,19 @@ import {
   PAGE_SIZE,
   type GateRun,
 } from "@/app/lib/api";
-import { Badge } from "@/app/components/ui";
+import { GateBadge } from "@/app/components/GateResult";
 import { Pager, pageParam } from "@/app/components/Pager";
 import { RowLink } from "@/app/components/RowLink";
 import { RunGateButton } from "@/app/components/RunGateButton";
 import { TimeAgo } from "@/app/components/TimeAgo";
 import { IconChevron } from "@/app/components/icons";
 
-function gateVariant(s: string): "ok" | "fail" | "warn" | "info" | "neutral" {
-  if (s === "PASS") return "ok";
-  if (s === "FAIL") return "fail";
-  if (s === "NO_COVERAGE" || s === "INCOMPLETE" || s === "INCONCLUSIVE") return "warn"; // blocking non-pass, not green
-  if (s === "RUNNING") return "info";
-  return "neutral";
-}
-
 function Counts({ g }: { g: GateRun }) {
   return (
-    <span className="flex items-center gap-2.5 font-mono text-[11.5px]">
-      <span className="text-ok">{g.passed}✓</span>
-      <span className={g.failed ? "text-fail" : "text-fg-faint"}>{g.failed}✗</span>
-      <span className="text-fg-faint">{g.skipped}–</span>
+    <span className="flex items-center gap-2.5 text-xs tabular-nums flex-wrap">
+      <span className={g.passed ? "text-ok" : "text-fg-muted"}>{g.passed} passed</span>
+      <span className={g.failed ? "text-fail" : "text-fg-faint"}>{g.failed} failed</span>
+      <span className="text-fg-faint">{g.skipped} skipped</span>
     </span>
   );
 }
@@ -78,9 +70,9 @@ export default async function GatesPage({
         />
       </div>
       <div className="overflow-x-auto">
-      <div className="min-w-[680px]">
+      <div className="min-w-[760px]">
       <div className="reveal card overflow-hidden" style={{ animationDelay: "80ms" }}>
-        <div className="grid grid-cols-[122px_1fr_150px_120px_28px] items-center gap-3 border-b border-line bg-ink-900/50 px-4 py-2.5 font-mono text-[10.5px] uppercase tracking-wider text-fg-faint">
+        <div className="grid grid-cols-[122px_1fr_220px_120px_28px] items-center gap-3 border-b border-line bg-ink-900/50 px-4 py-2.5 text-xs font-medium text-fg-muted">
           <span>Result</span>
           <span>Agent / ref</span>
           <span>Cases</span>
@@ -97,18 +89,16 @@ export default async function GatesPage({
             <RowLink
               key={g.id}
               href={`/gates/${g.id}`}
-              className="group grid grid-cols-[122px_1fr_150px_120px_28px] items-center gap-3 border-b border-line/50 px-4 py-3 transition-colors last:border-0 hover:bg-hilite/[0.025]"
+              className="group grid grid-cols-[122px_1fr_220px_120px_28px] items-center gap-3 border-b border-line/50 px-4 py-3 transition-colors last:border-0 hover:bg-hilite/[0.025]"
             >
-              <Badge variant={gateVariant(g.status)} dot>
-                {g.status}
-              </Badge>
-              <span className="flex min-w-0 items-center gap-2 font-mono text-[12.5px]">
+              <GateBadge status={g.status} />
+              <span className="flex min-w-0 items-center gap-2 text-sm">
                 <span className="text-fg">{g.agent}</span>
-                <span className="rounded bg-ink-700 px-1.5 py-0.5 text-[10.5px] text-fg-faint">{g.env}</span>
-                {g.git_ref && <span className="truncate text-fg-faint">{g.git_ref.slice(0, 8)}</span>}
+                <span className="rounded bg-ink-700 px-1.5 py-0.5 text-xs text-fg-muted">{g.env}</span>
+                {g.git_ref && <span className="truncate text-fg-muted">{g.git_ref}</span>}
               </span>
               <Counts g={g} />
-              <TimeAgo ts={g.created_at} className="text-right font-mono text-[11.5px] text-fg-faint" />
+              <TimeAgo ts={g.created_at} className="text-right text-xs tabular-nums text-fg-faint" />
               <IconChevron className="h-4 w-4 justify-self-end text-fg-faint transition-colors group-hover:text-signal" />
             </RowLink>
           ))
