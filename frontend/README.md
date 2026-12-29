@@ -64,12 +64,12 @@ All are **Server Components** unless noted; each lists the `lib/api.ts` calls it
 | `/` | — | **Public marketing landing page** (`(marketing)/`) — no auth, no app shell. Client component animated with GSAP; all motion behind `gsap.matchMedia("(prefers-reduced-motion: no-preference)")`. |
 | `/dashboard` | — | **Not a page** — `next.config.mjs` 307s it to `/trends` (the landing page), so login, register, invites and the marketing CTAs keep a stable front door. |
 | `/traces` | `getSessions` | `TracesExplorer` (filter + search + date range) wrapping the hierarchical **TraceTable** in list mode. |
-| `/traces/[traceId]` | `getTrace` | Single trace header (spans/latency/**usage totals**, `PromoteButton` if failing) + `SingleTraceView`: the Conversation \| Detailed switch, and under Detailed the Table / Timeline tabs + an Agents drawer. `?view=` picks the view (see [Conversation view](#conversation-view)). |
+| `/traces/[traceId]` | `getTrace` | Single trace header (spans/latency/**usage totals**, `PromoteButton` if failing) + `SingleTraceView`: the Conversation \| Detailed switch with a Timeline tab beside it, + an Agents drawer. `?view=` picks the view (see [Conversation view](#conversation-view)). |
 | `/sessions/[threadId]` | `loadConversation` (`lib/conversation.ts`) | A conversation: builds a `ConvNode` with all turns + spans and renders it as a chat (Conversation) or as the pre-expanded **TraceTable** in detail mode (Detailed). `?view=conversation \| detailed \| timeline` picks the view. |
 | `/sessions/[threadId]/replay` | `loadConversation` + client → `/api/session-replay` | Conversation replay — the thread acted out on one scrubable clock: a lane per agent (sub-agents nested), step log following the playhead, containers drawn as hollow envelopes. |
 | `/sessions/[threadId]/fleet` | `loadConversation` + client → `/api/session-replay` | Conv fleet — the same script as a pixel office: a desk per agent, skills at the library, tools at the wall, delegations walking over with speech bubbles, thought clouds while thinking; click a character for its personnel file (declared agent-definition + observed models/tools), or a book on the library / a tool on the wall for its card (declared description, who used it, last result). |
 
-**Conversation chrome.** Table, Timeline, Replay and Fleet are four lenses on one thread, so all four pages call `loadConversation` and render the same `ConversationHeader` + `ConversationTabs` (`components/ConversationChrome.tsx`): identical header, identical tab strip, only the body changes. Table/Timeline stay client-side tabs; Replay/Fleet are routes, linked from the same strip. The evals verdict pill in that strip is the link to `/evals`.
+**Conversation chrome.** Conversation, Detailed, Timeline, Replay and Fleet are lenses on one thread, so all three pages call `loadConversation` and render the same `ConversationHeader` + `ConversationTabs` (`components/ConversationChrome.tsx`): identical header, identical tab strip, only the body changes. The first three are client state on `/sessions/[threadId]` (links from Replay/Fleet); Replay/Fleet are routes, linked from the same strip. The share page and eval recordings show only Table / Timeline. The evals verdict pill in that strip is the link to `/evals`.
 | `/sessions/[threadId]/evals` | `getChainProgress` + `getSession`/`getTrace` per eval level | How Tracely graded this conversation: the sequential-chain status card (per column: turns chained, up-to-date/behind, last payload) above one tab per eval level (`eval:<thread>:step\|msg\|conv` recordings). |
 | `/clusters` | `getClusters` | Failure-cluster table + `RebuildButton` ("Analyze failures"). |
 | `/clusters/[clusterId]` | `getCluster` | Issue detail — histogram, description, proposed fix, suggested evaluator (`CodeBlock`), member traces, `ClusterActions`. |
@@ -116,7 +116,7 @@ All are **Server Components** unless noted; each lists the `lib/api.ts` calls it
 | Component | Role |
 |---|---|
 | `TracesExplorer.tsx` | `/traces` filter (All/Failing/Multi-turn) + search + `DateRangePicker`, wrapping `TraceTable` (list mode). |
-| `SingleTraceView.tsx` | One trace, two ways: Conversation (`chat-view/ConversationView`) or Detailed — tabs Table (`TraceTable` detail) / Timeline (`Waterfall`), plus an Agents drawer button (evaluations are inline columns now — no Evaluations tab). |
+| `SingleTraceView.tsx` | One trace, two ways: Conversation (`chat-view/ConversationView`) or Detailed (`TraceTable` detail), with Timeline (`Waterfall`) as a tab beside the switch, plus an Agents drawer button (evaluations are inline columns now — no Evaluations tab). |
 | `SessionView.tsx` | Conversation-level view: the same switch, with Detailed wrapping `TraceTable` (detail mode) + the Agents drawer (`AgentsSidePanel`). The switch is offered only with `views` (the real conversation page); the share page and eval recordings stay detailed. |
 | `chat-view/` | The Conversation view. `bubbles.ts` is the pure mapping (turn → user bubble, tool lines with their caller, assistant bubble with its model, the Steps waterfall, verdict in plain words; tested in `bubbles.test.ts`), `ConversationView.tsx` draws it, `ViewSwitch.tsx` is the segmented control. |
 | `Waterfall.tsx` | Gantt-style span timeline (bars by type, depth-indented, I/O on expand). |
@@ -162,7 +162,7 @@ All are **Server Components** unless noted; each lists the `lib/api.ts` calls it
 A trace or a conversation can be read two ways, picked with the **Conversation | Detailed** switch on `/traces/[traceId]` and `/sessions/[threadId]`:
 
 - **Conversation** — a chat. User and assistant messages are bubbles in order; each tool call is one line (`gpt-4o called search_orders 250ms`) that opens to its arguments and result; the verdict sits on the turn it belongs to, in words ("Failed 1 of 3 checks", then each failed check and its reason). Shown without asking: the **model** that wrote each reply, the model that **called** each tool, and how **long** each model call and tool took — plus a per-turn **Steps** strip. Token counts, cost and span ids stay hidden until **Show details**, which also adds "Open this turn in the detailed view" — that switches view and scrolls to the turn's row (`data-turn` on the table's message rows).
-- **Detailed** — the table and the timeline, unchanged.
+- **Detailed** — the table. **Timeline** is a tab beside the switch, offered from both; while it shows, neither side of the switch is pressed.
 
 How it is built:
 

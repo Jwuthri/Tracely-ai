@@ -87,7 +87,7 @@ export function useTraceView(
 
   const setMode = useCallback((mode: ViewMode) => {
     remember(mode);
-    setView((v) => ({ mode, tab: v?.tab ?? "table" }));
+    setView({ mode, tab: "table" }); // either side of the switch also leaves the timeline
   }, []);
   const setTab = useCallback((tab: DetailTab) => setView({ mode: "detailed", tab }), []);
 

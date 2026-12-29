@@ -14,13 +14,12 @@ import { TraceTable } from "./TraceTable";
 import { TraceRecording } from "./SessionRecording";
 import { Waterfall } from "./Waterfall";
 
-// A whole multi-turn conversation, two ways:
+// A whole multi-turn conversation, three ways:
 //   • Conversation — the thread as a chat (messages, one line per tool call, the verdict in
 //                    plain words). Offered only with `views`, on the real conversation page.
-//   • Detailed     — the same two lenses a single trace gets:
-//       · Table    — the hierarchical conversation → message → step tree (pre-expanded), with
+//   • Detailed     — the hierarchical conversation → message → step table (pre-expanded), with
 //                    evaluation results as metric columns (run buttons per row/column)
-//       · Timeline — a waterfall across every span of every turn, with idle think-time between
+//   • Timeline     — a waterfall across every span of every turn, with idle think-time between
 //                    turns collapsed (so an hour-later reply doesn't render an hour of empty track)
 export function SessionView({
   conv,
@@ -76,7 +75,7 @@ export function SessionView({
         threadId={conv.thread}
         active={chat ? null : tab}
         spans={allSpans.length}
-        onSelect={views ? setTab : undefined}
+        onSelect={setTab}
         mode={view?.mode ?? null}
         onMode={views ? setMode : undefined}
         right={!detailed ? (

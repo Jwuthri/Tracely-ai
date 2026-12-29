@@ -280,6 +280,20 @@ describe("the Conversation | Detailed switch", () => {
     expect(window.location.search).toBe("?view=timeline");
   });
 
+  it("offers Timeline beside both views, with no Table tab, and the switch leads back out", async () => {
+    view("conversation");
+    expect(screen.queryByRole("button", { name: "Table" })).toBeNull();
+    for (const [name, body] of [["Conversation", "conversation-view"], ["Detailed", "detailed-table"]]) {
+      fireEvent.click(screen.getByRole("button", { name: /Timeline/ }));
+      expect(screen.getByTestId("timeline")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name })).toHaveAttribute("aria-pressed", "false");
+      fireEvent.click(screen.getByRole("button", { name }));
+      expect(screen.getByTestId(body)).toBeInTheDocument();
+      expect(screen.queryByTestId("timeline")).toBeNull();
+      expect(screen.getByRole("button", { name: /Timeline/ })).toBeInTheDocument();
+    }
+  });
+
   it("lets the URL override the stored choice without replacing it", () => {
     localStorage.setItem(MODE_KEY, "conversation");
     view("detailed");
