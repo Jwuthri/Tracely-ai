@@ -1,4 +1,4 @@
-import {fireEvent,render,screen,within} from "@testing-library/react";
+import {fireEvent,render,screen,waitFor,within} from "@testing-library/react";
 import {afterEach,expect,it,vi} from "vitest";
 import {StudyHistory} from "./StudyHistory";
 
@@ -39,7 +39,7 @@ it("requires renewed approval after changing the budget and refreshes the exact 
   fireEvent.click(schedule);
   expect(await screen.findByText("Schedule saved.")).toBeVisible();
   expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({approve:true,measurement:"m",runs:7,days:1,budget:0.5,kind:"chaos"});
-  expect(fetch.mock.calls[2][0]).toBe("/api/study-history?agent=a%20%26%20b");
+  await waitFor(()=>expect(fetch.mock.calls[2]?.[0]).toBe("/api/study-history?agent=a%20%26%20b"));
 });
 
 it("does not compare incompatible SDK evidence or incomplete runs",async()=>{
