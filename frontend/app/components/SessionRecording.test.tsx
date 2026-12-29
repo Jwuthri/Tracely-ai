@@ -45,10 +45,24 @@ it("resolves Petri trace metadata back to the original rollout", async () => {
   });
   vi.stubGlobal("fetch", fetcher);
   render(
-    <TraceRecording expanded spans={[{ ...spans[0], metadata: { "tracely.metadata.rollout_id": id } }]} />,
+    <TraceRecording expanded spans={[{ ...spans[0], name: "computer", metadata: { "tracely.metadata.rollout_id": id } }]} />,
   );
   expect(await screen.findByText("Download MP4")).toHaveAttribute("href", "/api/replay-media/" + asset);
   expect(fetcher).toHaveBeenCalledWith("/api/audit-rollouts/" + id, expect.anything());
+});
+
+it("shows only for a recording or a desktop agent, not for plain LLM and tool traces", () => {
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  const id = "a219c11f-00ed-4161-8751-77b73a326889";
+  const at = (name: string, metadata = {}) => [{ ...spans[0], name, metadata }] as SpanOut[];
+  const { container, rerender } = render(<TraceRecording expanded spans={at("gpt-4o")} />);
+  expect(container).toBeEmptyDOMElement();
+  rerender(<TraceRecording expanded spans={at("bash", { "tracely.metadata.rollout_id": id })} />);
+  expect(container).toBeEmptyDOMElement();
+  expect(fetcher).not.toHaveBeenCalled();
+  rerender(<TraceRecording expanded spans={at("computer")} />);
+  expect(screen.getByText("Open local video")).toBeInTheDocument();
 });
 
 it("anchors tool actions at generation completion and retains voice evidence", () => {

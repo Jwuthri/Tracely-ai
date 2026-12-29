@@ -179,3 +179,4 @@ Set the returned asset hash and the recording start time on the span as
 `tracely.metadata.replay_asset` and `tracely.metadata.replay_start_ms` (Unix milliseconds).
 Keep clocks synchronized across machines. For a one-off review, open a local MP4 or WebM
 in a trace's Session replay panel and adjust the first event offset. Local files stay in the tab.
+The panel appears only on traces with a recording or a `computer` tool span.
