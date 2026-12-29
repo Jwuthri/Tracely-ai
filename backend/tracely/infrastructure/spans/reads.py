@@ -717,7 +717,7 @@ async def search_threads(project_id: str, q: str, limit: int = 8) -> list[dict]:
         f"FROM traces WHERE project_id = :p AND {_REAL} AND thread_id IN ("
         f"  SELECT thread_id FROM traces WHERE project_id = :p AND {_REAL} AND root_input ILIKE :q) "
         "GROUP BY thread_id ORDER BY last_ts DESC LIMIT :n",
-        {"p": project_id, "q": like(q), "n": limit},
+        {"p": project_id, "q": like(q), "n": max(limit, 0)},
     )
     return [
         {"thread": th, "first_input": fi, "last_trace": lt, "turns": _int(n)}
