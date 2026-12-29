@@ -1,3 +1,4 @@
+import { Preflight } from "./Preflight";
 import { ReleaseScience } from "./ReleaseComparison";
 import Link from "next/link";
 import type { ReactNode } from "react";
@@ -69,6 +70,7 @@ function Release({data,demo}:{data:Report;demo:boolean}) {
       ]}/>
     </div>
     <div className="min-w-0 lg:col-span-2">
+      <Preflight demo={demo}/>
       <ReleaseScience demo={demo} version={data.ref} agent={data.agent}/>
     </div>
   </>;
