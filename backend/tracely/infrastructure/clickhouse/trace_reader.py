@@ -155,7 +155,7 @@ class TraceReader:
             "AND env = {e:String} AND internal_kind = '' "
             "GROUP BY trace_id HAVING countIf(name = 'emulated.turn') = 0 "
             "ORDER BY max(start_time) DESC LIMIT {n:UInt32}",
-            parameters={"p": project_id, "a": agent_id, "e": env, "n": limit},
+            parameters={"p": project_id, "a": agent_id, "e": env, "n": max(limit, 0)},
         ).result_rows
         return [tid for (tid,) in rows]
 
@@ -167,7 +167,7 @@ class TraceReader:
             "anyIf(level, is_app_root) FROM events FINAL WHERE project_id = {p:String} "
             "AND agent_id = {a:String} AND internal_kind = '' AND is_app_root AND input = {i:String} "
             "GROUP BY trace_id ORDER BY max(start_time) DESC LIMIT {n:UInt32}",
-            parameters={"p": project_id, "a": agent_id, "i": input_text, "n": limit},
+            parameters={"p": project_id, "a": agent_id, "i": input_text, "n": max(limit, 0)},
         ).result_rows
         return [
             {"trace_id": tid, "env": env, "ts": ts.isoformat() if hasattr(ts, "isoformat") else str(ts), "run_id": run_id or "", "level": level or ""}
@@ -181,7 +181,7 @@ class TraceReader:
             "SELECT trace_id FROM events FINAL WHERE project_id = {p:String} AND agent_id = {a:String} "
             "AND internal_kind = '' AND metadata['tracely.replay.run_id'] = {r:String} "
             "GROUP BY trace_id ORDER BY max(start_time) DESC LIMIT {n:UInt32}",
-            parameters={"p": project_id, "a": agent_id, "r": run_id, "n": limit},
+            parameters={"p": project_id, "a": agent_id, "r": run_id, "n": max(limit, 0)},
         ).result_rows
         return [tid for (tid,) in rows]
 
@@ -199,7 +199,7 @@ class TraceReader:
             # not drop tombstoned ones, so without this a deleted score still names a failure.
             "AND is_deleted = 0 "
             "LIMIT {n:UInt32}",
-            parameters={"p": project_id, "n": limit},
+            parameters={"p": project_id, "n": max(limit, 0)},
         ).result_rows
         by_tid: dict[str, list[tuple[str, str]]] = defaultdict(list)
         for tid, name, comment in rows:
@@ -225,7 +225,7 @@ class TraceReader:
             ") s ON s.trace_id = e.trace_id "
             "WHERE e.project_id = {p:String} AND e.internal_kind = '' "
             "GROUP BY e.trace_id ORDER BY ts DESC LIMIT {n:UInt32}",
-            parameters={"p": project_id, "n": limit},
+            parameters={"p": project_id, "n": max(limit, 0)},
         ).result_rows
         return [
             {"trace_id": tid, "ts": str(ts), "agent_id": aid, "input": inp}

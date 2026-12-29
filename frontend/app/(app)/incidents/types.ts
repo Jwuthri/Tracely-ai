@@ -32,5 +32,4 @@ export type Inbox<T = Incident> = {
   now: string;
 };
 
-export type Attention = Inbox<Headline>;
 export const severityTone = { high: "text-fail", medium: "text-warn", low: "text-fg-muted" };

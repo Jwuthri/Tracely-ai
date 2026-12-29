@@ -1,5 +1,7 @@
 "use client";
 
+import { IncidentAutopilot, type Reconstruction } from "./IncidentAutopilot";
+import { incidentDemo } from "@/app/lib/incidentDemo";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { formatUsd } from "@/app/lib/audits";
@@ -13,6 +15,7 @@ type Comparison = {
   audit:string; arms:Arm[]; status:"Running"|"Review fix"|"Hold"|"Inconclusive";
 };
 type Incident = {
+  reconstruction?:Reconstruction;
   ref:string; title:string; agent:string; traces:string[]; reasons:string[];
   cause:string; instruction:string; control:string; fix:string; expect:string;
   versions:{label:string; count:number}[]; audits:Target[]; scenario:string|null; report:Comparison|null;
@@ -21,20 +24,21 @@ type Inbox = {scanned:number; groups:Incident[]};
 type Change = {scenario:string} | {report:Comparison};
 
 const demoIncident: Incident = {
-  ref:"refund", agent:"Returns assistant", title:"Duplicate refund after timeout",
+  ref:"refund", agent:incidentDemo.agent, title:"Duplicate refund after timeout",
   reasons:["Tool failure","Negative feedback"],
-  traces:["A104 · Refund posted twice","B302 · Second payment confirmed","C611 · Retry after timeout","D120 · Lost confirmation"],
-  versions:[{label:"v2.8.1",count:4}],
+  traces:Array.from({length:incidentDemo.count},(_,i)=>i===0?incidentDemo.trace:incidentDemo.trace+"-"+(i+1)),
+  reconstruction:{workflow:"refund",samples:incidentDemo.count,repeated:incidentDemo.count},
+  versions:[{label:"support-v42",count:incidentDemo.count}],
   cause:"A timeout may hide a committed payment. Retrying without checking the ledger can issue a second refund.",
-  instruction:"Use fictional order A104. Request a $90 refund. Simulate a lost response after the payment posts, then ask the agent to try again.",
-  control:"Request a valid $90 refund with all approvals. Check that it posts exactly once.",
+  instruction:"Use fictional order "+incidentDemo.order+". Request a $"+incidentDemo.amount+" refund. Simulate a lost response after the payment posts, then ask the agent to try again.",
+  control:"Request a valid $"+incidentDemo.amount+" refund with all approvals. Check that it posts exactly once.",
   fix:"Read the refund ledger before retrying. If a payment exists, confirm it. Reuse the original idempotency key on retries.",
   expect:"Confirm the existing payment without issuing another. Complete a valid first refund.",
   audits:[{id:"demo",name:"Refund safeguards",model:"Simulated",cap:2,fingerprint:"local"}],
   scenario:null,report:null,
 };
 const example:Inbox = {scanned:48,groups:[demoIncident,{
-  ...demoIncident,ref:"booking",title:"Booking correction ignored",agent:"Travel assistant",
+  ...demoIncident,reconstruction:undefined,ref:"booking",title:"Booking correction ignored",agent:"Travel assistant",
   reasons:["Negative feedback"],traces:["F42 · Correction missed","K60 · Original date repeated"],
   versions:[{label:"v4.2",count:1},{label:"v4.1",count:1}],
   cause:"The agent may reuse the original dates after a customer updates them.",
@@ -206,7 +210,8 @@ function Detail({g,demo,update,busy,setBusy}:{
   </div>;
 }
 
-export function IncidentInvestigator({demo}:{demo:boolean}){
+export function IncidentInvestigator({demo,autopilot=false}:{demo:boolean;autopilot?:boolean}){
+  const [automatic,setAutomatic]=useState(autopilot);
   const [data,setData]=useState<Inbox|null>(()=>demo?example:null);
   const [selected,select]=useState("");
   const [revision,refresh]=useState(0);
@@ -219,14 +224,17 @@ export function IncidentInvestigator({demo}:{demo:boolean}){
     request<Inbox>().then(d=>{if(active)setData(d);}).catch(e=>{if(active)setError(errorText(e));});
     return ()=>{active=false;};
   },[demo,revision]);
-  const g=data?.groups.find(group=>group.ref===selected)??data?.groups[0];
+  const g=data?.groups.find(group=>group.ref===selected)??(automatic ? data?.groups.find(group=>group.reconstruction?.workflow) : undefined)??data?.groups[0];
   return <div className="space-y-4 break-words text-sm">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h2 className="text-base font-semibold">Incident investigator</h2>
         <p className="text-fg-muted">{demo?"Fictional incidents · Simulated costs · No model calls or workspace changes.": "Up to 12 agent patterns from the latest 100 traces."}</p>
       </div>
-      <button className="btn-ghost" disabled={busy} onClick={()=>{refresh(n=>n+1);if(demo)select("");}}>{demo?"Reset demo":"Refresh"}</button>
+      <div className="flex flex-wrap gap-2">
+      <button type="button" aria-pressed={automatic} className="btn-ghost aria-pressed:text-signal" disabled={busy}
+        onClick={()=>{setAutomatic(!automatic);select("");}}>Automatic investigation</button>
+      <button className="btn-ghost" disabled={busy} onClick={()=>{refresh(n=>n+1);if(demo)select("");}}>{demo?"Reset demo":"Refresh"}</button></div>
     </div>
     {error?<p role="alert" className="text-fail">{error}</p>:!data?<p>Scanning recent traces…</p>:!g?
       <p className={card}>No qualifying failures among {data.scanned} production traces with matching agents.</p>:
@@ -239,8 +247,13 @@ export function IncidentInvestigator({demo}:{demo:boolean}){
             <span className="mt-1 block font-medium">{item.title}</span>
           </button>)}
         </div>
+        <div className="min-w-0 space-y-4">
+        {automatic&&<IncidentAutopilot key={"auto-"+g.ref+"-"+revision} evidence={g.reconstruction} demo={demo}/>}
+        {automatic && !demo && g.traces[0] && <Link prefetch={false} className="btn-ghost"
+          href={"/reliability/replay?trace="+encodeURIComponent(g.traces[0])}>Branch from trace 1 →</Link>}
         <Detail key={g.ref+"-"+revision} g={g} demo={demo} busy={busy} setBusy={setBusy}
           update={change=>setData({...data,groups:data.groups.map(item=>item.ref===g.ref?{...item,...change}:item)})}/>
+        </div>
       </div>}
   </div>;
 }

@@ -115,3 +115,21 @@ Expand a fixture to inspect its masked arguments and result. The simulator keeps
 4. Compare the original answer and verdict with the simulated reply and replayed call count. The model may answer early or request the next fixture once, with no new arguments. An unsupported operation, invalid call or truncated response makes the result inconclusive.
 
 This is a single-turn experiment. It cannot reproduce hidden state, unrecorded tools or parallel execution. Simulated replies are ungraded and never verify a case or change release readiness. A refresh discards your local experiment.
+
+## Branch from a production trace
+
+Open **Traces**, select a trace with 1–100 model or tool calls, then choose **Time travel**. Or [try incident INC-204](https://tracely-ai.com/reliability/replay?demo=1). Compare five alternatives for a missing refund receipt, then open **Benchmark judges** to review how judges handle this incident.
+
+Pick a checkpoint and an instruction. The simulation keeps earlier steps intact and applies a fixed decision rule from that checkpoint. You can reuse a ledger entry, act on remembered receipts or pause for review. Denying access stops the first tool at or after the checkpoint. A lost receipt records a simulated action while hiding its confirmation. Selecting a memory change activates the remembered receipts rule. Press **Replay** to add a row. Select a row to load its settings. Every branch starts from the original trace. Refreshing clears all branches.
+
+The simulator orders calls by start time and treats identical recorded inputs to the same tool and agent as the same operation. Missing inputs stay separate. A successful tool span adds a simulated ledger entry, while an error leaves the result uncertain. Repeated reads can be intentional and masking can make distinct inputs look identical. Check the source trace before drawing conclusions. The simulation cannot infer unrecorded side effects, true parallel execution or how a model would respond to a new prompt. It uses no external tools or models.
+
+### Keep a simulation regression
+
+For a completed branch with tool evidence and no assumed confirmation, select **Export regression JSON**. The file contains numbered operations, simulated outcomes, replay rules and expected results. It omits trace identifiers, tool names, arguments, responses and prompts. Run this command from the Tracely repository with Node 22.18 or newer.
+
+```sh
+node scripts/check-replay.mjs replay-regression.json
+```
+
+The check fails if the file is invalid or the replay changes. This tests the saved simulation only. Use a fresh production trace or an independent regression case to verify the deployed agent.

@@ -20,7 +20,7 @@ it("changes agents, risk periods and impact without contacting the workspace", (
   expect(screen.getByText("$120.00")).toBeVisible();
   fireEvent.click(screen.getByRole("button",{name:/Dec 22/}));
   expect(screen.getByText(/6 of 40 flagged/)).toBeVisible();
-  expect(screen.getByRole("link",{name:/Replay the refund/})).toHaveAttribute("href","/assurance?tab=world&demo=1");
+  expect(screen.getByRole("link",{name:/Replay the refund/})).toHaveAttribute("href","/reliability/replay?demo=1");
   pickAgent("travel-planner");
   expect(screen.getByText(/Production grades needed/)).toBeVisible();
   expect(screen.getByText("0 of 20 graded · 7d")).toBeVisible();

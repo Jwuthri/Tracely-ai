@@ -15,11 +15,11 @@ The quickest start is a template from the gallery: paste your Slack URL, save an
 
 ## Incident inbox
 
-Open **Incidents** in the sidebar to triage alerts. **Needs attention** on Overview shows the first three open incidents by severity and the total waiting for review. Select one to see the latest measurement, the opening evidence, duration and timeline in UTC.
+Open **Incidents** in the sidebar to triage alerts. Select one to see the latest measurement, the opening evidence, duration and timeline in UTC.
 
 An enabled rule groups repeated matches for the same agent into one incident. Workspace-wide thresholds share one incident per rule. The count is the number of matching events or checks that crossed the threshold. Overlapping checks can include the same traces. A matched trigger still appears if its notification is rate limited or a later step in the flow filters it out. Test runs do not create incidents.
 
-- **Acknowledge** moves a reviewed incident off Overview. The rule keeps running.
+- **Acknowledge** marks an incident as reviewed. The rule keeps running.
 - Choose a current teammate to assign the incident. Assignment is recorded in the timeline without sending a message.
 - Set **Severity** to change the priority. Agent inactivity, failure spikes and failed gates start at high. Other rules start at medium.
 - **Snooze** for 1, 4 or 24 hours to pause repeat notifications. Observations continue and recovery notifications still go out. **Unsnooze** or let the timer expire to return to the previous state.

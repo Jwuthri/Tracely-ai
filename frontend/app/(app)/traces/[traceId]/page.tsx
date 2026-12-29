@@ -124,6 +124,8 @@ export default async function TracePage({ params, searchParams }: {
             <a href={`/sessions/${encodeURIComponent(thread_id || traceId)}/fleet`} className="btn-ghost">
               ⌂ Fleet
             </a>
+            {spans.some(s=>s.type==="TOOL" || s.type==="GENERATION") &&
+              <a href={"/reliability/replay?trace="+encodeURIComponent(traceId)} className="btn-ghost">Time travel</a>}
             <a href={compareUrl(traceId, "")} className="btn-ghost">Compare</a>
             {promotedCase ? (
               <>

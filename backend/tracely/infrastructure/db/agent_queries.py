@@ -263,3 +263,33 @@ async def versions_of_agents(s: AsyncSession, agent_ids, version_ids):
             AgentVersion.agent_id.in_(agent_ids), AgentVersion.id.in_(version_ids)
         )
     )
+
+
+def recent_activity(s: Session, project_id: str, agent_id: str, since, now):
+    """Bound each stream independently. Do not load case payloads or gate warnings."""
+    gates = s.execute(
+        select(GateRun.finished_at, GateRun.id, GateRun.status, GateRun.git_ref)
+        .where(
+            GateRun.project_id == project_id, GateRun.agent_id == agent_id,
+            GateRun.finished_at.between(since, now),
+        )
+        .order_by(GateRun.finished_at.desc(), GateRun.id.desc()).limit(12)
+    ).all()
+    scenarios = s.execute(
+        select(Scenario.created_at, Scenario.id, Scenario.title)
+        .where(
+            Scenario.project_id == project_id, Scenario.agent_id == agent_id,
+            Scenario.created_at.between(since, now),
+        )
+        .order_by(Scenario.created_at.desc(), Scenario.id.desc()).limit(12)
+    ).all()
+    versions = s.execute(
+        select(AgentVersion.created_at, AgentVersion.label, AgentVersion.git_sha)
+        .join(Agent, Agent.id == AgentVersion.agent_id)
+        .where(
+            Agent.project_id == project_id, Agent.id == agent_id,
+            AgentVersion.created_at.between(since, now),
+        )
+        .order_by(AgentVersion.created_at.desc(), AgentVersion.id.desc()).limit(12)
+    ).all()
+    return gates, scenarios, versions

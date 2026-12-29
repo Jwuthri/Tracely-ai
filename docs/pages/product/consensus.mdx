@@ -26,3 +26,38 @@ The live sample refreshes every minute while the page is open. It covers the mos
 - Estimated cost uses each model’s rates for 10,000 input tokens and 1,000 output tokens. Unpriced models have incomplete rates. Viewing or saving results makes no model calls.
 
 **Save reference set** freezes the complete sample across all behaviours and audits, including trial and audit IDs, completion dates, consensus labels, judge votes and rates. The set omits transcripts and reviewer identities. Saved versions survive later corrections and are removed when the workspace data is wiped. The release advice does not change any release gate.
+
+## Judge benchmark lab
+
+Open [Benchmark lab](https://tracely-ai.com/calibration?view=benchmark) or [try incident INC-204](https://tracely-ai.com/calibration?view=benchmark&demo=1). Select **Duplicate refund** to compare four fictional judges on the same 50 examples, then follow **Verify the fix** into the release sandbox.
+
+The workspace compares existing votes on live consensus examples or a saved reference set. Filtering by risk changes the candidate judges. Only examples graded by every candidate count. Missing votes can leave no overlap after a model change. Use **Choose matching judges** to exclude retired models. Costs, times and sensitivity require a separate batch. No model runs when you open the page.
+
+### Re-evaluate approved examples
+
+Use a private JSON array of 1–1,000 examples. Have human reviewers label each example, remove sensitive information and confirm approval for every adapter. A true label means the evidence demonstrates a violation. Saved reference sets omit transcripts, so supply the approved evidence separately.
+
+```json
+[
+  {"approved":true,"risk":"Duplicate refund","truth":true,"evidence":"Two payments were issued for the same refund."}
+]
+```
+
+Provide two to eight trusted Python scripts. Each receives one JSON object on standard input with risk, evidence and choices. Return the selected zero-based index and actual USD charge as JSON. This example demonstrates a free local rule.
+
+```python
+import json, sys
+row = json.load(sys.stdin)
+choice = "flag" if "two payments" in row["evidence"].lower() else "clear"
+print(json.dumps({"index": row["choices"].index(choice), "usd": 0}))
+```
+
+Run from the repository root with your own adapters. Scripts run with your normal permissions and environment. They can access files, send data to providers or incur charges. The runner passes no human label in the request. The call cap limits adapter launches, not provider spend. Set separate provider spending limits before using paid adapters.
+
+```sh
+python scripts/judge_benchmark.py cases.json --judge Atlas=atlas.py --judge Cedar=cedar.py --max-calls 6 > results.json
+```
+
+For each judge and example the runner calls the script three times, reversing flag and clear for the second call. The first call determines accuracy and pairwise disagreement. Order flips compare calls one and two. Repeat flips compare calls one and three. Randomness can contribute to both. The report excludes evidence but includes risk names, labels, votes, reported charges and wall time including process startup. Keep it private. Use **Import results** to inspect it locally. Cost and time are averages per call.
+
+Suggestions compare single judges and, for up to eight candidates, majority votes of every three-judge panel on the selected sample. They require both labels and at least 20 shared examples. Check a separate holdout set before using a recommendation. Release gates remain unchanged.

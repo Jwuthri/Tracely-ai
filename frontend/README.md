@@ -30,9 +30,10 @@ There are **two** ways the UI talks to the backend, and which one you use depend
 | File | Role |
 |---|---|
 | `app/layout.tsx` | Root layout: `_providers` (auth context) + `Sidebar` + content (`Topbar` + `<main>`) + `CommandPalette`. Loads display/sans/mono fonts. `<main>` is capped at `max-w-[1240px]` (the trace table can break out of this — see Enlarge). |
-| `components/Sidebar.tsx` | Left nav (244px), from `workspaceNavigation.ts`. The core loop is always visible (Overview, Traces, Issues, Regression cases, CI gates, Evaluators); **Production**, **Testing**, **Red team** and **Settings** are collapsible groups that open on the current page. Footer shows the project + `prod` env. |
+| `components/Sidebar.tsx` | Left nav (244px), from `workspaceNavigation.ts`. The core loop is always visible (Trends, Traces, Issues, Regression cases, CI gates, Evaluators); **Production**, **Testing**, **Red team** and **Settings** are collapsible groups that open on the current page. Footer shows the project + `prod` env. |
 | `components/DocLink.tsx` | The **Docs ↗** pill next to every page/panel title — deep-links into the docs site's product guide (`DOCS_URL` from `lib/site.ts` + a path such as `/product/trends#cross-metric-analysis`). Add one whenever a new screen or non-obvious panel ships, and a matching section under `docs/pages/product/`. |
-| `components/Topbar.tsx` | Breadcrumbs + the ⌘K trigger + the onboarding-quest launcher + the theme picker. |
+| `components/Topbar.tsx` | Breadcrumbs + the ⌘K trigger + links to the product tour and Setup + the theme picker. |
+| `components/TourBar.tsx` | The guided product tour, docked under the screen it explains. Its chapters and stops are data in `lib/tour.ts`, `/tour` lists them all, and progress is per person in `localStorage` (restartable from `/tour`). A new sidebar destination or `docs/pages/product/` guide needs a stop: `lib/tour.test.tsx` fails without one. |
 | `components/CommandPalette.tsx` | ⌘K/Ctrl-K global search → `/api/search`; result types trace / issue / case / gate with keyboard nav. |
 | `components/AccountMenu.tsx` | User avatar menu (top-right) — profile, sign out, links to settings. Renders only in `local`/`clerk` auth modes. |
 | `components/ClerkOrgSwitcher.tsx` | Clerk mode only (dynamic import): Clerk's `OrganizationSwitcher`. The backend opens a Clerk org's workspaces only to a token naming that org, so changing org goes through Clerk; a change reloads the page so every fetch carries the new token. |

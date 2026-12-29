@@ -29,3 +29,13 @@ Choose **Refresh** to load the latest comparison for the pattern. Follow **Inspe
 ## Keep a regression
 
 Review the probe and expected behaviour. Choose **Save disabled regression** after separate approval. Open the saved adversarial scenario in **Scenarios** and review it before enabling it for CI. Saving alone starts no run. Repeated saves for the same pattern return the same scenario.
+
+## Automatic investigation
+
+[Investigate INC-204](https://tracely-ai.com/findings?tab=investigate&autopilot=1&demo=1). Choose **Retry immediately** to see two payments after a lost receipt, then **Reuse payment key** to see the original receipt recovered. Expand **Regression checks** for the five outcomes. **Explore timelines** opens the same fictional incident in replay.
+
+In the workspace, **Automatic investigation** selects the most frequent eligible pattern on opening or refresh. Petri needs at least two distinct traces with errors and a common refund or booking signal. Repeated tool names can include legitimate reads. Inspect trace evidence to establish what actually happened. For other patterns use the manual investigation below the panel.
+
+The browser builds a synthetic cancellation or booking using the matching category. It compares four retry policies across receipt loss, timeout before payment, an unavailable ledger after timeout, supervisor approval and a normal request. A suggestion requires an unsafe baseline and one completed payment in each candidate check. These are policy simulations. They cannot establish production causality, verify provider support for payment keys or certify your actual agent.
+
+**Download adapter tests** exports the five synthetic scenarios for [pre-deployment checks](/product/preflight). Automatic investigation makes no model calls and changes no agent settings. Paid comparisons and saving regressions still require approval.

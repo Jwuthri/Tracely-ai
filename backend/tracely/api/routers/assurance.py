@@ -61,7 +61,25 @@ def history(s, project, agent_id, slug, evidence, now):
         count = event.pop("count")
         event["detail"] = "1 flagged trial" if count == 1 else f"{count} flagged trials"
         events.append(event)
+    gates, scenarios, versions = agent_queries.recent_activity(
+        s, project, agent_id, now - timedelta(days=30), now
+    )
+    activity = events + [
+        dict(at=_utc(at), kind="Release", title="Regression gate · " + status,
+             detail=ref or "No release reference", href="/gates/" + quote(key, safe=""))
+        for at, key, status, ref in gates
+    ] + [
+        dict(at=_utc(at), kind="Scenario", title=title or "Untitled scenario",
+             detail="Scenario created", href="/scenarios?scenario=" + quote(key, safe=""))
+        for at, key, title in scenarios
+    ] + [
+        dict(at=_utc(at), kind="Version", title=label or "Agent version registered",
+             detail=sha[:12] or "No commit recorded",
+             href="/trends?view=compare&mode=versions&agent=" + quote(agent_id, safe=""))
+        for at, label, sha in versions
+    ]
     return dict(
+        activity=sorted(activity, key=lambda e: e["at"], reverse=True)[:48],
         covered=covered,
         trend=trend,
         events=sorted(events, key=lambda e: e["at"], reverse=True)[:12],

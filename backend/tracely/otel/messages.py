@@ -286,7 +286,7 @@ def _has_text(v: Any) -> bool:
         for k in ("text", "content", "value"):
             if k in v and _has_text(v[k]):
                 return True
-        if v.get("type") == "tool_use" and v.get("name"):
+        if v.get("type") in ("tool_use", "function_call") and v.get("name"):
             return True
         if "tool_calls" in v and v.get("tool_calls"):
             return True

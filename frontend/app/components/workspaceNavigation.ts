@@ -1,6 +1,6 @@
 import {
-  IconActivity, IconBell, IconBolt, IconCard, IconCheck, IconDatabase, IconGate,
-  IconGrid, IconHome, IconPlay, IconKey, IconLayers, IconScale, IconSearch, IconSettings, IconShield, IconTrend, IconUsers,
+  IconActivity, IconBell, IconBolt, IconBook, IconCard, IconCheck, IconDatabase, IconGate,
+  IconGrid, IconPlay, IconKey, IconLayers, IconScale, IconSearch, IconSettings, IconShield, IconTrend, IconUsers,
 } from "./icons";
 
 export type Destination = {
@@ -10,10 +10,10 @@ export type Destination = {
   keywords?: string;
 };
 
-// The product's own loop, in order: a trace fails, failures group into an issue, an issue becomes a
+// Trends is the workspace home. Then the product's own loop, in order: a trace fails, failures group into an issue, an issue becomes a
 // regression case, the case gates a pull request. Always visible; everything else is grouped below.
 export const primary: Destination[] = [
-  { href: "/overview", label: "Overview", Icon: IconHome, keywords: "home dashboard priorities" },
+  { href: "/trends", label: "Trends", Icon: IconTrend, keywords: "home dashboard overview analytics performance" },
   { href: "/traces", label: "Traces", Icon: IconActivity, keywords: "sessions conversations" },
   { href: "/issues", label: "Issues", Icon: IconLayers, keywords: "failure clusters triage" },
   { href: "/cases", label: "Regression cases", Icon: IconShield, keywords: "tests" },
@@ -23,7 +23,6 @@ export const primary: Destination[] = [
 
 const production: Destination[] = [
   { href: "/reliability", label: "Agent reliability", Icon: IconShield, keywords: "workspace readiness" },
-  { href: "/trends", label: "Trends", Icon: IconTrend, keywords: "analytics performance" },
   { href: "/incidents", label: "Incidents", Icon: IconBell, keywords: "inbox active alerts snoozed" },
   { href: "/monitoring", label: "Monitoring", Icon: IconActivity, keywords: "production automation" },
 ];
@@ -44,6 +43,7 @@ const redTeam: Destination[] = [
 
 const settings: Destination[] = [
   { href: "/setup", label: "Setup", Icon: IconPlay, keywords: "onboarding connect get started quickstart" },
+  { href: "/tour", label: "Product tour", Icon: IconBook, keywords: "onboarding features guide learn restart redo walkthrough" },
   { href: "/settings/ingestion", label: "Ingestion health", Icon: IconActivity, keywords: "diagnostics connection test sdk otlp inactivity" },
   { href: "/settings/alerts", label: "Alerts", Icon: IconBell, keywords: "monitors notifications" },
   { href: "/settings/api-keys", label: "API keys", Icon: IconKey, keywords: "llm openrouter ingest" },

@@ -120,3 +120,35 @@ def test_recover_atomic_scoped_idempotent_postgres(monkeypatch):
             monthly = conn.execute(text(spending._PG_APP),
                                    dict(p="p", since=start, until=end, month=start, lo=start, hi=end)).mappings()
             assert sum(r["estimated_usd"] for r in monthly if r["monthly"]) == pytest.approx(1.03)
+def test_plan_honors_zero_rate_on_one_side(monkeypatch):
+    monkeypatch.setattr(
+        provider,
+        "resolve_rate",
+        lambda m: {
+            "free-out": (1.0, 0.0),
+            "free-in": (0.0, 2.0),
+            "partial-out": (1.0, None),
+            "partial-in": (None, 2.0),
+        }.get(m),
+    )
+    monkeypatch.setattr(provider, "resolve_cache_rate", lambda m: (None, None))
+    base = dict(
+        usage_details={"input": 1000, "output": 500},
+        cached="0",
+        written="0",
+        trace_id="t",
+        span_id="s",
+        monthly=True,
+    )
+    rows = [
+        dict(base, model_id=m)
+        for m in ("free-out", "free-in", "workspace-free-out", "partial-out", "partial-in")
+    ]
+    totals, updates = recovery.plan(rows, {"workspace-free-out": {"input": 2.0, "output": 0.0}})
+    assert totals["eligible"] == 3
+    assert [u["details"] for u in updates] == [
+        {"input": 0.001},
+        {"output": 0.001},
+        {"input": 0.002},
+    ]
+    assert [m["model"] for m in totals["models"]] == ["free-out", "free-in", "workspace-free-out"]
