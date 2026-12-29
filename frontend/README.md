@@ -30,7 +30,7 @@ There are **two** ways the UI talks to the backend, and which one you use depend
 | File | Role |
 |---|---|
 | `app/layout.tsx` | Root layout: `_providers` (auth context) + `Sidebar` + content (`Topbar` + `<main>`) + `CommandPalette`. Loads display/sans/mono fonts. `<main>` is capped at `max-w-[1240px]` (the trace table can break out of this — see Enlarge). |
-| `components/Sidebar.tsx` | Left nav (244px), from `workspaceNavigation.ts`. The core loop is always visible (Overview, Traces, Issues, Regression cases, CI gates, Evaluators); **Production**, **Testing**, **Red team** and **Settings** are collapsible groups that open on the current page. Footer shows the project + `prod` env. |
+| `components/Sidebar.tsx` | Left nav (244px), from `workspaceNavigation.ts`. The core loop is always visible (Trends, Traces, Issues, Regression cases, CI gates, Evaluators); **Production**, **Testing**, **Red team** and **Settings** are collapsible groups that open on the current page. Footer shows the project + `prod` env. |
 | `components/DocLink.tsx` | The **Docs ↗** pill next to every page/panel title — deep-links into the docs site's product guide (`DOCS_URL` from `lib/site.ts` + a path such as `/product/trends#cross-metric-analysis`). Add one whenever a new screen or non-obvious panel ships, and a matching section under `docs/pages/product/`. |
 | `components/Topbar.tsx` | Breadcrumbs + the ⌘K trigger + the onboarding-quest launcher + the theme picker. |
 | `components/CommandPalette.tsx` | ⌘K/Ctrl-K global search → `/api/search`; result types trace / issue / case / gate with keyboard nav. |

@@ -5,7 +5,7 @@ import { CommandPalette } from "../CommandPalette";
 import { Sidebar } from "../Sidebar";
 import { Topbar } from "../Topbar";
 
-let path = "/overview";
+let path = "/trends";
 const push = vi.fn();
 vi.mock("next/navigation", () => ({ usePathname: () => path, useRouter: () => ({ push }) }));
 vi.mock("next/link", () => ({
@@ -15,7 +15,7 @@ vi.mock("next/link", () => ({
 vi.mock("../AccountMenu", () => ({ AccountMenu: () => null }));
 
 beforeEach(() => {
-  path = "/overview";
+  path = "/trends";
   push.mockClear();
   // jsdom doesn't implement the native dialog methods or close event.
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
@@ -45,7 +45,7 @@ describe("Workspace navigation", () => {
     const settings = screen.getByText("Settings").closest("details");
     expect(redTeam).not.toHaveAttribute("open");
     expect(settings).not.toHaveAttribute("open");
-    for (const name of ["Overview", "Traces", "Issues", "Regression cases", "CI gates", "Evaluators"]) {
+    for (const name of ["Trends", "Traces", "Issues", "Regression cases", "CI gates", "Evaluators"]) {
       expect(screen.getByRole("link", { name }).closest("details")).toBeNull();
     }
     path = "/audits/123/runs/456";
@@ -91,7 +91,7 @@ describe("Workspace search", () => {
     await user.keyboard("{ArrowUp}");
     expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Usage & billing");
     await user.keyboard("{ArrowDown}");
-    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Overview");
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Trends");
     await user.keyboard("llm{Enter}");
     expect(push).toHaveBeenCalledWith("/settings/api-keys");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -99,7 +99,7 @@ describe("Workspace search", () => {
   });
 
   it.each([
-    ["dashboard", "/overview"],
+    ["dashboard", "/trends"],
     ["reliability", "/reliability"],
     ["command center", "/assurance"],
     ["policy", "/assurance?tab=policy"],
