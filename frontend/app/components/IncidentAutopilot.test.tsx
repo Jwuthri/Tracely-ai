@@ -50,6 +50,7 @@ it("prefers recurring patterns on the read-only workspace scan",async()=>{
   render(<IncidentInvestigator demo={false} autopilot/>);
   expect(await screen.findByText(/2 matching traces/)).toBeVisible();
   expect(screen.queryByRole("link",{name:/Explore timelines/})).toBeNull();
+  expect(screen.getByRole("link",{name:/Branch from trace/})).toHaveAttribute("href","/reliability/replay?trace=a");
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(fetch.mock.calls[0][1].method).toBe("GET");
 });

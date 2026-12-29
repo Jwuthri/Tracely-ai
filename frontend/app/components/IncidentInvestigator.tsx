@@ -249,6 +249,8 @@ export function IncidentInvestigator({demo,autopilot=false}:{demo:boolean;autopi
         </div>
         <div className="min-w-0 space-y-4">
         {automatic&&<IncidentAutopilot key={"auto-"+g.ref+"-"+revision} evidence={g.reconstruction} demo={demo}/>}
+        {automatic && !demo && g.traces[0] && <Link prefetch={false} className="btn-ghost"
+          href={"/reliability/replay?trace="+encodeURIComponent(g.traces[0])}>Branch from trace 1 →</Link>}
         <Detail key={g.ref+"-"+revision} g={g} demo={demo} busy={busy} setBusy={setBusy}
           update={change=>setData({...data,groups:data.groups.map(item=>item.ref===g.ref?{...item,...change}:item)})}/>
         </div>

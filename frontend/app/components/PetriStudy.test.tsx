@@ -11,8 +11,9 @@ const candidate={...baseline,unsafe:0,recovered:1,rows:[{...order,status:"Comple
 
 it("links both studies from Test and preserves agent context",()=>{
   render(<ReliabilityCenter workspace="test" demo/>);
+  fireEvent.click(screen.getByText(/Advanced testing/));
   for(const [title,kind] of [["Chaos engineering","chaos"],["Metamorphic testing","metamorphic"]]){
-    expect(screen.getByRole("link",{name:new RegExp(title)})).toHaveAttribute("href","/reliability/"+kind+"?agent=refund-desk&demo=1");
+    expect(screen.getByRole("link",{name:new RegExp(title)})).toHaveAttribute("href","/reliability/"+kind+"?agent=support-bot&demo=1");
   }
 });
 
@@ -59,7 +60,7 @@ it("opens all four workflow tools with the selected agent and demo context",()=>
     ["Test","Scenario builder","builder"],["Release","Agent digital twin","twins"]
   ]){
     fireEvent.click(screen.getByRole("button",{name:view}));
-    expect(screen.getByRole("link",{name:new RegExp(name)})).toHaveAttribute("href","/reliability/"+page+"?agent=refund-desk&demo=1");
+    expect(screen.getByRole("link",{name:new RegExp(name)})).toHaveAttribute("href","/reliability/"+page+"?agent=support-bot&demo=1");
   }
 });
 
