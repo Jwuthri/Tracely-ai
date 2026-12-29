@@ -26,13 +26,12 @@ export default async function Assurance({searchParams}: {searchParams: Promise<{
   const recording = recordings && !demo && typeof params.recording==="string" ? params.recording : "";
   const url = (id: string, preview = demo) => "/assurance?tab=" + id + "&demo=" + Number(preview) + (id === "world" && studio ? "&studio=1" : id === "world" && recordings ? "&recordings=1" : "");
   return <div className="min-w-0 space-y-5">
-    <PageHeader title="Assurance" docs={"/product/" + (recordings ? "recordings" : studio ? "custom-world" : selected.docs)}>
+    <PageHeader title="Assurance" description="Check which workflows your tests cover and simulate failures before release." docs={"/product/" + (recordings ? "recordings" : studio ? "custom-world" : selected.docs)}>
       <Link className="btn-ghost" href={"/audits?demo=" + Number(demo)}>Audits</Link>
       <Link className="btn-primary" href={url(selected.id, !demo)}>{demo ? "View workspace" : "Explore demo"}</Link>
     </PageHeader>
-    <nav aria-label="Assurance tools" className="flex flex-wrap gap-x-6 gap-y-2 border-b border-line text-sm">
-      {tabs.map(t => <Link key={t.id} href={url(t.id)} aria-current={selected === t ? "page" : undefined}
-        className={"border-b-2 pb-3 font-medium " + (selected === t ? "border-signal text-signal" : "border-transparent text-fg-muted hover:text-fg")}>{t.name}</Link>)}
+    <nav aria-label="Assurance tools" className="workspace-tabs">
+      {tabs.map(t => <Link key={t.id} href={url(t.id)} aria-current={selected === t ? "page" : undefined}>{t.name}</Link>)}
     </nav>
     {demo && <aside className="rounded-xl border border-signal/25 bg-signal/5 px-4 py-3 text-[13px]">
       <strong className="mr-2 text-signal">Demo</strong>Fictional data. Changes stay here and reset when you leave. No model calls or charges.

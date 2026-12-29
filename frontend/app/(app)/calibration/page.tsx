@@ -54,7 +54,7 @@ export default async function CalibrationPage({
       </PageHeader>
       <nav
         aria-label="Calibration source"
-        className="flex flex-wrap gap-x-6 gap-y-2 border-b border-line text-sm"
+        className="workspace-tabs"
       >
         {tabs.map(([view, label, url]) => (
           <Link
@@ -69,7 +69,6 @@ export default async function CalibrationPage({
                 : "")
             }
             aria-current={active === view ? "page" : undefined}
-            className={`-mb-px border-b-2 pb-3 font-medium transition-colors ${active === view ? "border-signal text-fg" : "border-transparent text-fg-muted hover:text-fg"}`}
           >
             {label}
           </Link>

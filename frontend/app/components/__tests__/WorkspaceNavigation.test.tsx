@@ -41,22 +41,33 @@ describe("Workspace navigation", () => {
 
   it("keeps primary links visible and opens the group for the current route", () => {
     const { rerender } = render(<Sidebar me={null} />);
-    const redTeam = screen.getByText("Red team").closest("details");
+    const petri = screen.getByText("Petri").closest("details");
     const settings = screen.getByText("Settings").closest("details");
-    expect(redTeam).not.toHaveAttribute("open");
+    expect(petri).not.toHaveAttribute("open");
     expect(settings).not.toHaveAttribute("open");
-    for (const name of ["Trends", "Traces", "Issues", "Regression cases", "CI gates", "Evaluators"]) {
+    for (const name of ["Dashboard", "Agents", "Guided workflows"]) {
       expect(screen.getByRole("link", { name }).closest("details")).toBeNull();
     }
+    expect(Array.from(document.querySelectorAll("summary"), el => el.textContent)).toEqual([
+      "Observability","Investigations","Petri","Testing","Releases","Settings",
+    ]);
+    expect(screen.getByRole("link",{name:"Guided workflows"})).toHaveAttribute("href","/guide");
+    path = "/audits/autopilot";
+    rerender(<Sidebar me={null} />);
+    expect(screen.getByRole("link",{current:"page"})).toHaveTextContent("Autopilot");
+    path = "/experiments/shadow";
+    rerender(<Sidebar me={null} />);
+    expect(screen.getByRole("link",{current:"page"})).toHaveTextContent("Shadow testing");
+    expect(screen.getByText("Releases").closest("details")).toHaveAttribute("open");
     path = "/audits/123/runs/456";
     rerender(<Sidebar me={null} />);
     expect(screen.getByRole("link", { current: "page" })).toHaveTextContent("Audits");
-    expect(screen.getByText("Red team").closest("details")).toHaveAttribute("open");
+    expect(screen.getByText("Petri").closest("details")).toHaveAttribute("open");
     path = "/settings/alerts/new";
     rerender(<Sidebar me={null} />);
     expect(screen.getByRole("link", { current: "page" })).toHaveTextContent("Alerts");
     expect(screen.getByText("Settings").closest("details")).toHaveAttribute("open");
-    expect(screen.getByText("Red team").closest("details")).not.toHaveAttribute("open");
+    expect(screen.getByText("Petri").closest("details")).not.toHaveAttribute("open");
   });
 
   it.each([
@@ -87,19 +98,39 @@ describe("Workspace search", () => {
     await user.click(screen.getByRole("button", { name: "Search workspace" }));
     const input = screen.getByRole("combobox");
     expect(input).toHaveFocus();
-    expect(screen.getByRole("option", { name: /Judge calibration/ })).toBeVisible();
+    expect(screen.getAllByRole("option")).toHaveLength(9);
     await user.keyboard("{ArrowUp}");
-    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Usage & billing");
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Setup");
     await user.keyboard("{ArrowDown}");
-    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Trends");
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Dashboard");
     await user.keyboard("llm{Enter}");
     expect(push).toHaveBeenCalledWith("/settings/api-keys");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("shows the full page catalog when advanced mode is enabled", () => {
+    localStorage.setItem("tracely.advanced.v1", "1");
+    try {
+      render(<CommandPalette />);
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      expect(screen.getByRole("option", { name: /Judge calibration/ })).toBeVisible();
+      expect(screen.getByRole("option", { name: /Autopilot/ })).toBeVisible();
+    } finally {
+      localStorage.removeItem("tracely.advanced.v1");
+    }
+  });
+
   it.each([
     ["dashboard", "/trends"],
+    ["trends", "/trends"],
+    ["red team", "/audits"],
+    ["autopilot", "/audits/autopilot"],
+    ["guided", "/guide"],
+    ["inc-204", "/guide?demo=1"],
+    ["benchmark", "/calibration?view=benchmark"],
+    ["verify a release", "/reliability?tab=release"],
+    ["investigate a failure", "/findings?tab=investigate&autopilot=1"],
     ["reliability", "/reliability"],
     ["command center", "/assurance"],
     ["policy", "/assurance?tab=policy"],
@@ -125,7 +156,7 @@ describe("Workspace search", () => {
     fireEvent.change(input, { target: { value: "judge" } });
     expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Judge calibration");
     fireEvent.change(input, { target: { value: "petri" } });
-    expect(screen.getByRole("option")).toHaveTextContent("Audits");
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Audits");
     fireEvent.keyDown(input, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.keyDown(window, { key: "k", metaKey: true });

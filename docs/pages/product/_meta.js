@@ -1,6 +1,8 @@
 // Daily screens first, then testing and audits, then Settings.
 export default {
   index: "Overview",
+  guide: "Guided workflows",
+  autopilot: "Petri Autopilot",
   reliability: "Agent reliability",
   trends: "Trends",
   traces: "Traces and conversations",

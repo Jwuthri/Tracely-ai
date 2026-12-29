@@ -4,7 +4,9 @@ import clsx from "clsx";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 import { IconPlay, IconSearch, IconTrend, IconX } from "./icons";
-import { primary, secondary, type Destination } from "./workspaceNavigation";
+import { useAdvancedMode } from "@/app/lib/advancedMode";
+import { incidentDemo } from "@/app/lib/incidentDemo";
+import { guide, primary, secondary, type Destination } from "./workspaceNavigation";
 
 type Result = { type: string; label: string; sub: string; href: string; Icon?: Destination["Icon"] };
 
@@ -16,21 +18,31 @@ const TYPE_CLR: Record<string, string> = {
 };
 
 const pages = [
-  { label: "Workspace", items: primary },
+  { label: "Workspace", items: [...primary, guide] },
   ...secondary,
 ].flatMap(({ label: sub, items }) => items.map((item) => ({ ...item, type: "page", sub })));
 
 // Subviews stay out of the unfiltered menu and appear when searched for directly.
 const shortcuts = [
+  { type: "page", sub: "Investigations", label: "Investigate a failure", href: "/findings?tab=investigate&autopilot=1", Icon: IconSearch, keywords: "incident investigator" },
+  { type: "page", sub: "Releases", label: "Verify a release", href: "/reliability?tab=release", Icon: IconTrend, keywords: "preflight deployment" },
+  { type: "page", sub: "Testing", label: "Judge benchmark lab", href: "/calibration?view=benchmark", Icon: IconTrend, keywords: "bias accuracy" },
+  { type: "page", sub: "Investigations", label: "Failure clusters", href: "/clusters", Icon: IconSearch, keywords: "grouped failures" },
   { type: "page", sub: "Assurance", label: "Adaptive testing", href: "/assurance?tab=adaptive", Icon: IconTrend, keywords: "red teaming" },
   { type: "page", sub: "Assurance", label: "Policy studio", href: "/assurance?tab=policy", Icon: IconSearch, keywords: "clauses compliance" },
   { type: "page", sub: "Assurance", label: "World simulator", href: "/assurance?tab=world", Icon: IconPlay, keywords: "tool effects" },
   { type: "page", sub: "Trends", label: "Compare versions", href: "/trends?view=compare&mode=versions", Icon: IconTrend, keywords: "releases version comparison" },
   { type: "page", sub: "Setup", label: "Explore demo", href: "/demo", Icon: IconPlay, keywords: "sample workspace" },
+  { type: "page", sub: "Guided workflows", label: "Refund demo · "+incidentDemo.id, href: incidentDemo.guide, Icon: IconPlay, keywords: incidentDemo.agent+" duplicate refund" },
 ];
+
+// Start with one direct destination per area. Typing searches the full catalog.
+const suggestions = pages.filter(page => page.sub === "Workspace" ||
+  secondary.some(group => group.items[0].href === page.href));
 
 function Search({ close }: { close: () => void }) {
   const router = useRouter();
+  const [advanced] = useAdvancedMode();
   const input = useRef<HTMLInputElement>(null);
   const selected = useRef<HTMLDivElement>(null);
   const listId = useId();
@@ -41,8 +53,11 @@ function Search({ close }: { close: () => void }) {
   const query = q.trim();
   const needle = query.toLowerCase();
   // Prefer visible names to aliases, so "judge" opens Judge calibration before Evaluators.
-  const candidates = needle.length > 1 ? [...pages, ...shortcuts] : pages;
+  const candidates = !needle && !advanced ? suggestions : needle.length > 1 ? [...pages, ...shortcuts] : pages;
   const matches = candidates.filter(({ label }) => label.toLowerCase().includes(needle));
+  // Prefer a leading match over words in the middle of a label.
+  if (needle) matches.sort((a, b) =>
+    Number(b.label.toLowerCase().startsWith(needle)) - Number(a.label.toLowerCase().startsWith(needle)));
   if (needle.length > 1) {
     for (const page of candidates) {
       const terms = `${page.sub} ${page.label} ${page.keywords ?? ""} ${page.href}`;
@@ -119,7 +134,7 @@ function Search({ close }: { close: () => void }) {
               go(results[active]);
             }
           }}
-          placeholder="Find a page, trace, issue, case or gate"
+          placeholder="Find a task, page or record"
           className="my-1 min-w-0 flex-1 rounded bg-transparent py-2 text-base text-fg placeholder:text-fg-faint sm:text-sm"
         />
         <button type="button" onClick={close} aria-label="Close search" className="rounded-lg p-3 text-fg-muted hover:bg-ink-700 hover:text-fg">

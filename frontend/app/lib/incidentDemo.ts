@@ -6,6 +6,8 @@ export const incidentDemo = {
   order: "ORD-204",
   amount: 84,
   count: 12,
+  guide: "/guide?demo=1",
+  autopilot: "/audits/autopilot?demo=1",
   investigate: "/findings?tab=investigate&autopilot=1&demo=1",
   replay: "/reliability/replay?demo=1",
   benchmark: "/calibration?view=benchmark&demo=1",

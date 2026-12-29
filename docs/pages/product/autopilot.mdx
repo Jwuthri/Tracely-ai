@@ -1,0 +1,36 @@
+# Petri Autopilot
+
+Open **Petri → Autopilot** to review repeated failure patterns in recent production traces. The scanner compares two synthetic policies for each selected pattern. It cannot prove the cause of a production failure or verify changes to your agent.
+
+## Follow the demo
+
+1. [Open the fictional workspace](https://tracely-ai.com/audits/autopilot?demo=1). INC-204 groups twelve traces from support-bot, including three new matches. A lost receipt prompted an $84 refund retry.
+2. Choose **Review regression**. Read the fictional probe and expected behaviour, then select **Simulate approval**.
+3. Select **Simulate next scan** to see another match. Use **Scan history** to compare earlier samples. Demo approvals and schedule changes reset when you leave.
+4. [Investigate the incident](https://tracely-ai.com/findings?tab=investigate&autopilot=1&demo=1), [compare timelines](https://tracely-ai.com/reliability/replay?demo=1) or [try the safeguard](https://tracely-ai.com/reliability?demo=1&tab=release#preflight).
+
+## Set a scan budget
+
+Owners and admins can select **Scan now** for a single scan or open **Schedule and limits** to enable hourly scans. Other members can review results. Monitoring starts paused. Choose one to ten patterns per scan. A manual scan also saves this limit. Each selected pattern gets three synthetic checks for each of two policies.
+
+Autopilot has a fixed $0 model budget. Scans use storage and worker resources but do not call models, invoke production tools, enable tests or change deployments. Running a separately enabled regression or a paid investigator comparison can incur charges.
+
+Hourly monitoring requires a running worker and Celery beat. The scheduler checks for due work every five minutes, taking up to ten workspaces at a time. After a successful scan, the next check is due an hour later. A failed scheduled scan records an error and becomes eligible for retry after 15 minutes. Refresh the page to retrieve new results. Pausing stops future scheduled scans and preserves history.
+
+## Interpret evidence
+
+The scanner groups matching [production patterns](/product/production-scenarios) from up to 100 recent traces. It requires at least two distinct traces for the same registered agent and generated probe. Patterns with the most previously unseen traces take priority. A pattern recurs only when it appeared before and has new matches. Unchanged samples do not count as recurrences.
+
+The latest 24 scans retain synthetic instructions, aggregate counts, agent names and project-specific digests of matching trace IDs. The report excludes raw trace inputs and outputs. A match outside the retained history or the selected pattern budget can appear new again. Clearing workspace data removes the schedule and history.
+
+Each check tests the leading signal in a fictional exercise.
+
+- Tool and runtime errors compare an immediate retry with consulting a ledger before repeating a write.
+- Negative feedback and failed evaluations compare replacing a request with merging corrections while preserving unchanged details.
+- Unusually long traces compare unrestricted attempts with a three-attempt limit and a handoff.
+
+## Review the proposed scenario
+
+Only the latest scan accepts approvals. Review the generated probe and safeguard before choosing **Approve disabled draft**. This saves one disabled adversarial scenario for that pattern. If the investigator already created one, Autopilot links to it. A concurrent scan or approval may require a refresh.
+
+Inspect the source evidence in [Investigations](/product/incidents) and run the scenario against an isolated candidate with your normal approvals and limits. A passing synthetic comparison alone cannot authorize a release.

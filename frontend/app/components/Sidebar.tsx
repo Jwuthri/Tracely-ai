@@ -3,30 +3,31 @@
 import clsx from "clsx";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { Me } from "@/app/lib/auth/types";
 import { DOCS_URL } from "@/app/lib/site";
 import { AccountMenu } from "./AccountMenu";
-import { IconBook, IconChevron, IconX } from "./icons";
-import { currentDestination, primary, secondary, type Destination } from "./workspaceNavigation";
+import { IconChevron, IconStack, IconX } from "./icons";
+import { currentDestination, guide, primary, secondary, type Destination } from "./workspaceNavigation";
 
 type Props = { me: Me | null };
 
-const row = "flex min-h-11 items-center gap-3 rounded-lg px-3 text-[14px] transition-colors md:min-h-9";
+const row = "flex min-h-11 items-center gap-3 rounded-lg px-3 transition-colors motion-reduce:transition-none md:min-h-10";
 const idle = "text-fg-muted hover:bg-hilite/[0.05] hover:text-fg";
 const selected = "bg-signal/10 font-semibold text-fg";
 
 function Navigation({ me, close }: Props & { close?: () => void }) {
   const path = usePathname();
   const destination = currentDestination(path);
+  const accordion = useId();
 
-  function item(link: Destination) {
+  function item(link: Destination, nested = false) {
     const { href, label, Icon } = link;
     const current = destination === link;
     return (
       <Link key={href} href={href} onNavigate={close} aria-current={current ? "page" : undefined}
-        className={clsx(row, current ? selected : idle)}>
-        <Icon aria-hidden className={clsx("h-4 w-4", current && "text-signal")} />
+        className={clsx(row, nested ? "text-[13px]" : "text-sm", current ? selected : idle)}>
+        {!nested && <Icon aria-hidden className={clsx("h-4 w-4", current && "text-signal")} />}
         {label}
       </Link>
     );
@@ -44,26 +45,27 @@ function Navigation({ me, close }: Props & { close?: () => void }) {
         </a>
         {close && <button onClick={close} aria-label="Close navigation" className="rounded-md p-3 text-fg-muted hover:bg-ink-700 hover:text-fg"><IconX className="h-5 w-5" /></button>}
       </div>
-      <nav aria-label="Workspace" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-3 pb-3 pt-4">
-        <div className="space-y-0.5">{primary.map(item)}</div>
-        <div key={path} className="border-t border-line pt-3">
+      <nav aria-label="Workspace" className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-3 pb-3 pt-4">
+        <div className="space-y-0.5">{primary.map(link => item(link))}</div>
+        <div key={path} className="space-y-0.5">
           {secondary.map(({ label, Icon, items }) => {
             const current = destination && items.includes(destination);
             return (
-              <details key={label} open={current} className="group">
-                <summary className={clsx(row, idle, "cursor-pointer list-none [&::-webkit-details-marker]:hidden",
+              <details name={accordion} key={label} open={current} className="group">
+                <summary className={clsx(row, idle, "text-sm cursor-pointer list-none [&::-webkit-details-marker]:hidden",
                   current && "font-medium text-fg group-[:not([open])]:bg-signal/10")}>
                   <Icon aria-hidden className={clsx("h-4 w-4", current && "text-signal")} />
                   {label}
                   <IconChevron aria-hidden className="ml-auto h-3.5 w-3.5 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
                 </summary>
-                <div className="my-1 ml-5 border-l border-line pl-1">{items.map(item)}</div>
+                <div className="my-1 ml-5 border-l border-line pl-1">{items.map(link => item(link, true))}</div>
               </details>
             );
           })}
         </div>
-        <a href={`${DOCS_URL}/product`} target="_blank" rel="noreferrer" className={clsx(row, idle, "mt-auto")}>
-          <IconBook aria-hidden className="h-4 w-4" /> Documentation <span className="ml-auto" aria-hidden>↗</span>
+        <div className="mt-auto border-t border-line pt-2">{item(guide)}</div>
+        <a href={`${DOCS_URL}/product`} target="_blank" rel="noreferrer" className={clsx(row, idle, "text-sm")}>
+          <IconStack aria-hidden className="h-4 w-4" /> Documentation <span className="ml-auto" aria-hidden>↗</span>
         </a>
       </nav>
       <div className="shrink-0 border-t border-line p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">

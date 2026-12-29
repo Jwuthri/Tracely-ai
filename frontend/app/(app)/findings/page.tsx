@@ -24,7 +24,7 @@ export default async function FindingsPage({
   );
   return (
     <div className="space-y-5">
-      <PageHeader title="Audit findings" docs={investigating ? "/product/incidents" : "/product/audits"}>
+      <PageHeader title="Audit findings" description={investigating ? "Investigate recurring failures and compare a proposed fix." : "Review flagged behaviour and decide which failures need regression tests."} docs={investigating ? "/product/incidents" : "/product/investigations"}>
         {investigating && <Link className="btn-primary" href={"/findings?tab=investigate&autopilot="+(autopilot==="1"?"1":"0")+"&demo="+(demo==="1"?"0":"1")}>
           {demo==="1"?"View workspace":"Explore demo"}
         </Link>}
@@ -32,20 +32,20 @@ export default async function FindingsPage({
           Production issues →
         </Link>
       </PageHeader>
-      <nav className="flex gap-5 border-b border-line text-sm">
+      <nav aria-label="Audit findings" className="workspace-tabs">
         <Link
-          className={"pb-3 " + (!investigating && tab !== "defences" ? "border-b-2 border-signal" : "text-fg-muted")}
+          aria-current={!investigating && tab !== "defences" ? "page" : undefined}
           href="/findings"
         >
           Inbox
         </Link>
         <Link
-          className={"pb-3 " + (tab === "defences" ? "border-b-2 border-signal" : "text-fg-muted")}
+          aria-current={tab === "defences" ? "page" : undefined}
           href="/findings?tab=defences"
         >
           Defences
         </Link>
-        <Link className={"pb-3 " + (investigating ? "border-b-2 border-signal" : "text-fg-muted")}
+        <Link aria-current={investigating ? "page" : undefined}
           href="/findings?tab=investigate">Investigate</Link>
       </nav>
       {investigating ? <IncidentInvestigator key={demo+"-"+autopilot} autopilot={autopilot==="1"} demo={demo==="1"} /> : <FindingsRefresh>

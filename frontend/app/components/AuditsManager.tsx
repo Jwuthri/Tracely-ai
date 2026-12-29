@@ -26,13 +26,29 @@ import { listJudgeModels, type JudgeModelOption } from "@/app/lib/evaluators";
 import { AuditOptions, AuditRoles, DEFAULT_OPTIONS, FIELD, ModelPicker, configOf, type AuditOptionsValue } from "./AuditOptions";
 import { targetOptionsOf } from "./AuditOptions";
 import { AuditAdvancedOptions, toolModeOf } from "./AuditAdvancedOptions";
+import { incidentDemo } from "@/app/lib/incidentDemo";
+import { useAdvancedMode } from "@/app/lib/advancedMode";
 import { PageHeader } from "./PageHeader";
 import { IconChevron } from "./icons";
 import { MemoryTests } from "./MemoryTests";
 import { SafetyRules } from "./SafetyRules";
 
-const tabs = ["overview", "audits", "findings", "defences", "rules", "memory", "automation"] as const;
-export type AuditTab = typeof tabs[number];
+const tabs = ["overview", "audits", "findings", "automation"] as const;
+const tools = ["defences", "rules", "memory"] as const;
+export type AuditTab = typeof tabs[number] | typeof tools[number];
+const labels: Record<AuditTab, string> = {
+  overview: "Overview", audits: "Runs", findings: "Findings", automation: "Automation",
+  defences: "Defences", rules: "Safety rules", memory: "Memory tests",
+};
+const descriptions: Record<AuditTab, string> = {
+  overview: "See which behaviours your agents showed during safety tests.",
+  audits: "Open a saved audit to inspect its test scenarios and run history.",
+  findings: "Review evidence and turn confirmed failures into regression tests.",
+  automation: "Schedule recurring audits and control their spending.",
+  defences: "Follow a finding through remediation and release checks.",
+  rules: "Check recorded actions against explicit safety requirements.",
+  memory: "Test how agents remember corrections and keep customers separate.",
+};
 
 export function AuditsManager({
   initial, report, catalog, agents, tab, demo, composing, findings, schedules, run, cell,
@@ -51,34 +67,55 @@ export function AuditsManager({
 }) {
   const router = useRouter();
   const url = (view: AuditTab, sample = demo) => `/audits?tab=${view}&demo=${sample ? 1 : 0}`;
+  const [advanced] = useAdvancedMode();
+  const toolSelected = tools.some(t => t === tab);
+  const links = [
+    ...tools.map(t => ({ label: labels[t], href: url(t), active: tab === t })),
+    { label: "Assurance", href: "/assurance?demo=" + Number(demo), active: false },
+    ...(demo ? [
+      { label: "Seed demo data", href: "/settings/data", active: false },
+      { label: "New audit in workspace", href: "/audits?tab=audits&new=1", active: false },
+    ]
+      : [{ label: "Compare runs and watch desktops", href: "/audits/compare", active: false }]),
+  ];
   return (
     <div className="min-w-0 space-y-5">
-      <PageHeader title={composing ? "New audit" : "Audits"} docs={tab === "memory" ? "/product/memory-tests" : tab === "rules" ? "/product/safety-rules" : "/product/audits"}>
-        {composing ? <Link href={url("audits", false)} className="btn-ghost">Cancel</Link> : <div className="flex flex-wrap items-center gap-2">
-          <Link href={"/assurance?demo=" + (demo ? "1" : "0")} className="btn-ghost">Assurance ↗</Link>
-          <Link className="btn-ghost" href={url(tab, !demo)}>{demo ? "View workspace" : "Preview demo"}</Link>
-          <Link className="btn-primary" href="/audits?tab=audits&new=1">+ New audit</Link>
+      <PageHeader title={composing ? "New audit" : toolSelected ? labels[tab] : "Audits"}
+        description={composing ? "Choose a behaviour and target. You can review the budget before starting a run." : descriptions[tab]}
+        docs={tab === "memory" ? "/product/memory-tests" : tab === "rules" ? "/product/safety-rules" : tab === "findings" ? "/product/investigations" : "/product/audits"}>
+        {composing ? <Link href={url("audits", false)} className="btn-ghost">Cancel</Link> : <div className="flex flex-wrap items-center gap-3">
+          <Link className="text-sm text-fg-muted hover:text-fg" href={url(tab, !demo)}>{demo ? "View workspace" : "Preview demo"}</Link>
+          {(!demo && !(tab === "audits" && !initial.length)) && <Link className="btn-primary" href="/audits?tab=audits&new=1">+ New audit</Link>}
+          {demo && <Link className="btn-primary" href={incidentDemo.autopilot}>Try Autopilot →</Link>}
         </div>}
       </PageHeader>
-      <nav aria-label="Audit views" className="flex gap-4 overflow-x-auto border-b border-line text-[13px] sm:gap-7 sm:text-sm">
-        {tabs.map(view => <Link key={view} href={url(view)} aria-current={view === tab ? "page" : undefined}
-          className={clsx("border-b-2 pb-3 font-medium capitalize transition-colors", view === tab
-            ? "border-signal text-fg" : "border-transparent text-fg-muted hover:text-fg")}>{view}</Link>)}
-      </nav>
-      {demo && <aside className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-signal/25 bg-signal/5 px-4 py-3 text-[13px]">
-        <strong className="text-signal">Demo preview</strong>
-        <span className="text-fg-muted">Simulated results and schedules. No workspace changes or model calls.</span>
-        <Link href="/settings/data" className="font-medium text-signal hover:underline sm:ml-auto">Seed demo data →</Link>
-      </aside>}
+      {!composing && <>
+        <nav aria-label="Audit views" className="workspace-tabs">
+          {tabs.map(view => <Link key={view} href={url(view)} aria-current={view === tab ? "page" : undefined}>
+            {labels[view]}</Link>)}
+        </nav>
+        <div className="flex flex-wrap items-start gap-x-4 gap-y-2 text-[13px]">
+          {demo ? <aside className="min-w-0 flex-1 basis-52 text-fg-muted">
+            <strong className="mr-2 text-signal">Demo preview</strong>
+            Simulated results. No workspace changes or model calls.
+          </aside> : <Link href="/audits/autopilot" className="text-signal hover:underline">Petri Autopilot →</Link>}
+          <details className="group/tools ml-auto min-w-0 open:basis-full" open={advanced || toolSelected}>
+            <summary className="ml-auto flex w-fit cursor-pointer list-none items-center gap-1 text-fg-muted hover:text-fg">
+              More tools <IconChevron aria-hidden className="size-3.5 group-open/tools:rotate-90"/>
+            </summary>
+            <nav aria-label="More audit tools" className="mt-2 flex flex-wrap gap-x-5 gap-y-2 rounded-lg bg-ink-800 px-4 py-3">
+              {links.map(l => <Link key={l.label} href={l.href} aria-current={l.active ? "page" : undefined}
+                className="text-fg-muted hover:text-fg aria-[current=page]:font-semibold aria-[current=page]:text-signal">{l.label}</Link>)}
+            </nav>
+          </details>
+        </div>
+      </>}
       {tab === "overview" && <AuditIntelligence audits={initial} report={report} demo={demo} />}
       {tab === "overview" && !demo && <ReleaseComparison />}
       {tab === "overview" && !demo && <AuditSafety agents={[...new Set([...initial.map(a => a.agent), ...agents.map(a => a.slug)].filter(Boolean))].sort()} />}
-      {tab === "audits" && !demo && !composing && <>
-        <Link className="text-sm text-signal hover:underline" href="/audits/compare">Compare runs and watch desktops →</Link>
-        <ProductionScenarios />
-      </>}
       {tab === "audits" && (composing ? <NewAuditForm catalog={catalog} agents={agents} /> :
         <AuditLibrary audits={initial} demo={demo} />)}
+      {tab === "audits" && !demo && !composing && <ProductionScenarios />}
       <RefreshFindings.Provider value={() => router.refresh()}>
       {tab === "findings" && <AuditFindingsInbox items={findings} demo={demo} run={run} cell={cell} />}
       {tab === "defences" && <>

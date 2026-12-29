@@ -444,6 +444,19 @@
   .card {
     @apply rounded-xl border border-line bg-ink-800/70 backdrop-blur-sm;
   }
+  /* Local navigation uses native links or buttons and a single current-state signal. */
+  .workspace-tabs {
+    @apply flex min-w-0 gap-5 overflow-x-auto border-b border-line text-sm sm:gap-7;
+  }
+  .workspace-tabs > :is(a, button) {
+    @apply inline-flex min-h-11 shrink-0 items-center border-b-2 border-transparent font-medium text-fg-muted transition-colors hover:text-fg;
+  }
+  .workspace-tabs > :is([aria-current="page"], [aria-pressed="true"]) {
+    @apply border-signal text-fg;
+  }
+  .workspace-shell .workspace-tabs > :focus-visible {
+    outline-offset: -2px;
+  }
   .hairline {
     @apply border-b border-line/70;
   }

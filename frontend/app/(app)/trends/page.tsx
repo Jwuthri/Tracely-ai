@@ -19,7 +19,7 @@ import { SavedViews } from "./SavedViews";
 import { ReleaseHealth } from "./ReleaseHealth";
 import { getReleases } from "@/app/lib/releases";
 
-export const metadata = { title: "Trends" };
+export const metadata = { title: "Dashboard" };
 const views = ["Overview", "Performance", "Costs", "Compare", "Analysis"];
 
 
@@ -45,9 +45,9 @@ export default async function TrendsPage({ searchParams }: {
     : `/trends?view=${v.toLowerCase()}&${selected.params}`;
   return (
     <div className="space-y-5">
-      <PageHeader title="Trends" docs="/product/trends" description={fixed
+      <PageHeader title="Dashboard" docs="/product/trends" description={fixed
         ? `${dates[0]} – ${dates.at(-1)} UTC${query.asof ? " · Fixed window ending " + now.slice(0, 16).replace("T", " ") + " UTC" : ""}`
-        : undefined}>
+        : view === "Overview" ? "Track agent performance, spot failures and check release health." : undefined}>
         {view !== "Analysis" && (
           <nav aria-label="Time range" className="flex flex-wrap rounded-lg border border-line bg-ink-900 p-1 text-[13px] font-medium tabular-nums">
             {ranges.map(d => (
@@ -62,10 +62,9 @@ export default async function TrendsPage({ searchParams }: {
           </nav>
         )}
       </PageHeader>
-      <nav className="flex flex-wrap gap-x-4 gap-y-1 border-b border-line text-[13px] sm:justify-start sm:gap-7 sm:text-sm" aria-label="Trends views">
+      <nav className="workspace-tabs" aria-label="Trends views">
         {views.map(v => (
-          <Link key={v} prefetch={false} scroll={false} href={tab(v)} aria-current={view === v ? "page" : undefined}
-            className={`-mb-px border-b-2 pb-3 pt-1 font-medium transition-colors ${v === view ? "border-signal text-fg" : "border-transparent text-fg-muted hover:text-fg"}`}>
+          <Link key={v} prefetch={false} scroll={false} href={tab(v)} aria-current={view === v ? "page" : undefined}>
             {v}
           </Link>
         ))}
