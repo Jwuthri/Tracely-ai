@@ -821,7 +821,7 @@ sequenceDiagram
     WK->>CH: replay -> events_full span tree + fixtures
     WK->>WK: trajectory match (+ LLM judge if rubric)
     WK->>CH: write Score (source=EVAL, deterministic id)
-    WK->>ORCH: GateCase verdict (PASS/FAIL/SKIP; ERROR on status)
+    WK->>ORCH: GateCase verdict (PASS/FAIL/SKIP#59; ERROR on status)
   end
   ORCH->>ORCH: decide_gate(regression, score-delta, cost, latency)
   ORCH->>API: GateRun terminal status PASS/FAIL + GateReport
@@ -832,7 +832,7 @@ sequenceDiagram
     API->>API: AgentVersion.status=DEPLOYABLE
     opt canary
       Dev->>API: POST /promote (to=canary, pct=5)
-      API->>CH: route 5% live traffic -> new version; gate canary metrics vs prod
+      API->>CH: route 5% live traffic -> new version#59; gate canary metrics vs prod
       API->>API: auto-promote to PRODUCTION if canary clean, else ROLLED_BACK
     end
   else verdict FAIL

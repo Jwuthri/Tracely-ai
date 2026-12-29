@@ -389,7 +389,7 @@ sequenceDiagram
 
     Dev->>GH: open / update PR (agent changed)
     GH->>Gate: webhook (pull_request) OR Action → POST /api/gate
-    Gate->>PG: upsert AgentVersion(gitSha); create GateRun(status=queued)
+    Gate->>PG: upsert AgentVersion(gitSha)#59; create GateRun(status=queued)
     Gate->>PG: create GateCase per active EvaluationCase
     Gate->>GH: create check-run (in_progress)  %% <5s, control plane
     loop per EvaluationCase
