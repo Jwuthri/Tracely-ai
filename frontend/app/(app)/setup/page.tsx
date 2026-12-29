@@ -21,6 +21,15 @@ export default async function SetupPage() {
           <p className="mt-1.5 text-xs text-fg-muted">Separate, read-only sample workspace</p>
         </div>
       </header>
+      <section className="card flex flex-wrap items-center justify-between gap-4 p-4 sm:px-6">
+        <div>
+          <h2 className="text-base font-semibold">New to Tracely?</h2>
+          <p className="mt-1 text-sm text-fg-muted">
+            The tour opens each screen, says what it is for and gives you one thing to try. You don’t need an agent yet.
+          </p>
+        </div>
+        <Link href="/tour" className="btn-primary">Take the tour →</Link>
+      </section>
       <Setup key={me?.project_id} projectId={me?.project_id} ingestKey={me?.ingest_keys?.[0]} />
     </div>
   );
