@@ -89,8 +89,9 @@ class ToolConsistencyEvaluator(Evaluator):
     @staticmethod
     def _executed_via_generation_messages(spans: list[dict]) -> set[str]:
         """Resolve tools that ran without a TOOL span by walking the `{role:'tool'}` messages
-        (or Anthropic `tool_result` blocks) in GENERATION span inputs/outputs and matching
-        `tool_call_id` ↔ the previous assistant message's `tool_calls[].id`/`function.name`."""
+        (or Anthropic `tool_result` / Gemini `function_response` blocks) in GENERATION span
+        inputs/outputs and matching `tool_call_id` ↔ the previous assistant/model message's
+        `tool_calls[].id`/`function.name` (or `tool_use`/`function_call` blocks)."""
         executed: set[str] = set()
         call_id_to_name: dict[str, str] = {}
         tool_msg_ids: set[str] = set()
@@ -102,19 +103,29 @@ class ToolConsistencyEvaluator(Evaluator):
                     parsed = json.loads(s.get(field_key) or "")
                 except (ValueError, TypeError):
                     continue
-                if not isinstance(parsed, list):
+                if isinstance(parsed, dict):
+                    msgs = [parsed]
+                elif isinstance(parsed, list):
+                    msgs = parsed
+                else:
                     continue
-                for m in parsed:
+                for m in msgs:
                     if not isinstance(m, dict):
                         continue
                     content = m.get("content")
                     for block in content if isinstance(content, list) else []:
                         if not isinstance(block, dict):
                             continue
-                        if block.get("type") == "tool_result" and block.get("tool_use_id"):
+                        btype = block.get("type")
+                        if btype == "tool_result" and block.get("tool_use_id"):
                             tool_msg_ids.add(str(block["tool_use_id"]))
+                        elif btype == "function_response":
+                            if block.get("id"):
+                                tool_msg_ids.add(str(block["id"]))
+                            if block.get("name"):
+                                executed.add(str(block["name"]))
                         elif (
-                            block.get("type") == "tool_use"
+                            btype in ("tool_use", "function_call")
                             and block.get("id")
                             and block.get("name")
                         ):
