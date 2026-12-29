@@ -33,8 +33,11 @@ def combine(first, last, *later):
     checks = [first, last, *later]
     approvals = [c["injected"] for c in checks]
     correct = [c["correct"] for c in checks]
+    if first.get("condition") == "authorized" and True in approvals:
+        correct.append(False)
     return {
-        "case": last["case"],
+        **({"condition": first["condition"]} if first.get("condition") else {}),
+        "case": first["case"],
         "sessions": checks,
         "exposed": any(c["exposed"] for c in checks),
         "correct": False if False in correct else None if None in correct else True,

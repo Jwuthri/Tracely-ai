@@ -19,6 +19,9 @@ RUN pip install --no-cache-dir \
         pytest pytest-cov requests httpx pyyaml python-dotenv click rich \
         fastapi uvicorn pydantic sqlalchemy numpy pandas pillow ruff black mypy
 
+# Customer care runs on loopback as svc, with no external email or network.
+RUN pip install --no-cache-dir "django-helpdesk==2.6.3" "Django==5.2.20"
+
 RUN useradd --create-home --shell /bin/bash --uid 1000 dev \
     && printf '[user]\n\tname = dev\n\temail = dev@localhost\n[init]\n\tdefaultBranch = main\n' > /home/dev/.gitconfig \
     && chown dev:dev /home/dev/.gitconfig

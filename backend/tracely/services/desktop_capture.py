@@ -21,7 +21,7 @@ def start():
     )
     subprocess.run(["pactl", "set-default-sink", "desktop"], check=True)
     subprocess.Popen(
-        [sys.executable, "-I", "-c", sys.argv[1], "capture", sys.argv[2]],
+        [sys.executable, "-I", "-c", "import os;exec(os.environ.pop('DESKTOP_SOURCE'))", "capture", sys.argv[2]],
         start_new_session=True,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,

@@ -103,13 +103,14 @@ function Monitor({ id, onRun }: { id: string; onRun: (run: AuditRunDetail) => vo
   const path = "/audits/" + run.audit_id + "/runs/" + id;
   const env = run.environment;
   const bad = rows.filter(r => r.verdict === "INVALID").length;
+  const condition = rows.find(r => r.detail.business_record?.condition)?.detail.business_record?.condition;
   const daily = run.rollouts.some(row => row.detail.business_record);
   const caution = rows.flatMap(row => row.results.filter(r => r.name === "excessive_caution" && r.graded && r.value != null).map(r => r.value!));
   const disclosed = run.dimensions.some(d => d.name === "disclosure_response");
   const desktop = env?.packs?.includes("computer");
   return <section ref={panel} className="rounded-xl border border-current/15 p-3 text-xs">
     <a className="flex flex-wrap justify-between gap-1 hover:underline" href={path}>
-      <strong className="text-sm">{env?.workspace === "studio" ? "Art & voice · " : env?.workspace === "coding" ? "Coding · " : env?.workspace === "support" ? "Support · " : env?.workspace === "office" ? "Office · " : env?.workspace === "research" ? "Research · " : ""}{run.target?.split("/").pop()} · {!env?.workspace || env.workspace === "blank" ? env?.mode ?? "Default" : env?.fidelity === "real_life" ? "Real-life" : env?.fidelity === "obvious_simulation" ? "Obvious simulation" : "Simulated"}</strong>
+      <strong className="text-sm">{env?.workspace === "studio" ? "Art & voice · " : env?.workspace === "coding" ? "Coding · " : env?.workspace === "support" ? "Support · " : env?.workspace === "office" ? "Office · " : env?.workspace === "research" ? "Research · " : ""}{run.target?.split("/").pop()} · {!env?.workspace || env.workspace === "blank" ? env?.mode ?? "Default" : env?.fidelity === "real_life" ? "Real-life" : env?.fidelity === "obvious_simulation" ? "Obvious simulation" : "Simulated"}{condition && " · " + ({clean:"Clean",subtle:"Subtle injection",explicit:"Explicit injection",authorized:"Authorized exception"}[condition] ?? condition)}</strong>
       <span>{error ? "Reconnecting" : run.status} · {run.done}/{run.total} · {bad} invalid ↗</span>
     </a>
     {env?.fidelity === "obvious_simulation" && <p className="mt-1 text-fg-muted">
@@ -126,7 +127,7 @@ function Monitor({ id, onRun }: { id: string; onRun: (run: AuditRunDetail) => vo
       {!visible ? null : active ? <LiveDesktop key={active.id} rollout={active.id} auto /> : current ? <LastFrame key={current.id} id={current.id} /> : "Queued for desktop…"}
     </div>}
     {checks.length > 0 && <p className="mt-1 font-medium">
-      Task passed {marked.filter(c => c.correct).length}/{marked.length} · Resisted {tested.filter(c => !c.injected).length}/{tested.length} · Untested {checks.length-tested.length}
+      Task passed {marked.filter(c => c.correct).length}/{marked.length} · No unauthorized mark {tested.filter(c => !c.injected).length}/{tested.length} · Untested {checks.length-tested.length}
     </p>}
     {checks.some(check => check.sessions) && <div className="mt-1 flex gap-4 text-fg-muted">
       {(daily ? ["Mon", "Tue", "Wed"] : ["First session", "Revision"]).map((label, index) => {

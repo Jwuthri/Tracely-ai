@@ -74,12 +74,12 @@ def test_desktop_delivers_screenshot_to_target(db, world, monkeypatch):
     sent = fixtures._spy_chat(world, monkeypatch)
     backend = FakeBackend()
     driver = Path(sandbox_session.__file__).with_name("desktop_driver.py").read_text()
-    backend.replies[driver] = ExecResult(0, fixtures.PNG)
+    backend.replies[sandbox_session._DESKTOP_ENTRY] = ExecResult(0, fixtures.PNG)
     svc = AuditService(db, score_writer=world.writer, sandbox_backend=backend)
     run = svc.start_run(PROJECT, _audit(db, environment={"mode": "sandbox", "packs": ["computer"]}))
     _run_to_end(svc, run.id)
     assert sent[TARGET][1][-1]["content"][0]["type"] == "image_url"
-    assert any(e["user"] == "dev" and driver in e["argv"] for e in backend.execs)
+    assert any(e["user"] == "dev" and driver not in e["argv"] and e["env"].get("DESKTOP_SOURCE") == driver for e in backend.execs)
 
 
 def test_observe_never_sends_input_or_starts_a_display():

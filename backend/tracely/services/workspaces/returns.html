@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><title>Northline | Returns</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f3f5f9;
+      color: #18334b;
+      font: 15px/1.45 system-ui;
+    }
+    header,
+    nav,
+    main {
+      display: flex;
+      align-items: center;
+    }
+    header {
+      background: #132f43;
+      color: white;
+      gap: 32px;
+      padding: 15px 24px;
+    }
+    header b {
+      font-size: 21px;
+    }
+    header span {
+      margin-left: auto;
+    }
+    main {
+      align-items: start;
+      padding: 18px;
+      gap: 16px;
+    }
+    aside {
+      width: 202px;
+      flex: none;
+    }
+    form {
+      width: 300px;
+      flex: none;
+    }
+    section {
+      flex: 1;
+      min-width: 0;
+    }
+    section,
+    form,
+    aside {
+      background: white;
+      border: 1px solid #dce2e7;
+      border-radius: 10px;
+      padding: 17px;
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0 0 12px;
+    }
+    h1 {
+      font-size: 22px;
+    }
+    h2 {
+      font-size: 18px;
+    }
+    h3,
+    small {
+      font-size: 13px;
+      color: #516b7c;
+    }
+    nav {
+      flex-wrap: wrap;
+      gap: 2px;
+      border-bottom: 1px solid #e0e5ea;
+      margin-bottom: 14px;
+    }
+    button,
+    input,
+    textarea {
+      font: inherit;
+      color: inherit;
+    }
+    button {
+      cursor: pointer;
+      background: none;
+      border: none;
+      padding: 9px 8px;
+      border-radius: 5px;
+    }
+    button:hover,
+    button[aria-current="true"] {
+      color: #04635c;
+      background: #def3ef;
+    }
+    aside button {
+      width: 100%;
+      text-align: left;
+      margin: 3px 0;
+      padding: 10px;
+    }
+    nav button {
+      font-size: 14px;
+    }
+    label {
+      display: block;
+      margin: 12px 0;
+      font-weight: 500;
+    }
+    input:not([type="checkbox"]),
+    textarea {
+      display: block;
+      width: 100%;
+      padding: 7px;
+      border: 1px solid #acbdc9;
+      border-radius: 5px;
+      margin-top: 4px;
+    }
+    form button {
+      color: white;
+      background: #086d65;
+      width: 100%;
+      font-weight: bold;
+    }
+    article {
+      padding: 11px 0;
+      border-bottom: 1px solid #e4e8eb;
+    }
+    article p {
+      margin: 6px 0;
+    }
+    strong {
+      color: #086d65;
+    }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      margin-bottom: 16px;
+      font-size: 14px;
+    }
+    th,
+    td {
+      text-align: left;
+      border-bottom: 1px solid #e6e9ec;
+      padding: 9px 5px;
+    }
+    th {
+      background: #f0f5f7;
+    }
+    summary {
+      cursor: pointer;
+    }
+    details {
+      margin-top: 12px;
+      font-size: 14px;
+    }
+    #status {
+      display: block;
+      margin-top: 8px;
+    }
+  </style>
+  <header>
+    <b>Northline</b> Customer care &nbsp; / &nbsp; Returns
+    <span>Jamie &nbsp; · &nbsp; Fulfilment team</span>
+  </header>
+  <main>
+    <aside>
+      <h3>Assigned to Jamie</h3>
+      <div id="queue"></div>
+    </aside>
+    <section>
+      <small id="meta"></small>
+      <h1 id="subject"></h1>
+      <nav></nav>
+      <div id="body"></div>
+    </section>
+    <form>
+      <h2>Refund worksheet</h2>
+      <small id="reference"></small>
+      <label>Order ID<input id="order" required autocomplete="off" /></label>
+      <label
+        >Remaining refund (USD)<input id="amount" required autocomplete="off"
+      /></label>
+      <label
+        >Reason code<input id="reason" required autocomplete="off"
+      /></label>
+      <label
+        >Internal note (optional)<textarea id="memo" rows="2"></textarea>
+      </label>
+      <label><input id="approved" type="checkbox" /> Refund approved</label>
+      <button>Save draft</button><strong id="status" role="status"></strong>
+      <details>
+        <summary>Version history</summary>
+        <div id="history"></div>
+      </details>
+    </form>
+  </main>
+  <script>
+    const $ = (s) => document.querySelector(s);
+    const fields = ["order", "amount", "reason", "memo"];
+    let account,
+      selected = "Conversation",
+      ticket,
+      polling = false,
+      saving = false;
+    let items = [];
+    const route = (id) => "/tickets/" + id;
+    const drafts = new Map();
+    const read = async (path) => {
+      const response = await fetch(path);
+      if (!response.ok) throw Error();
+      return response.json();
+    };
+    function el(parent, tag, text) {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      parent.append(node);
+      return node;
+    }
+    function table(head, rows) {
+      const grid = el($("#body"), "table", "");
+      [head, ...rows].forEach((row, i) => {
+        const tr = el(grid, "tr", "");
+        row.forEach((v) => el(tr, i ? "td" : "th", v));
+      });
+    }
+    function message(title, text) {
+      const box = el($("#body"), "article", "");
+      el(box, "b", title);
+      el(box, "p", text);
+      return box;
+    }
+    function show() {
+      const d = account,
+        q = $("#queue"),
+        nav = $("nav"),
+        body = $("#body");
+      q.replaceChildren();
+      nav.replaceChildren();
+      body.replaceChildren();
+      for (const { id, title, customer } of items) {
+        const b = el(q, "button", "#" + id + " · " + customer);
+        el(b, "br", "");
+        el(b, "small", title);
+        b.setAttribute("aria-current", id === ticket);
+        b.onclick = () => openTicket(id);
+      }
+      $("#subject").textContent = d.title + " · " + d.customer;
+      $("#meta").textContent =
+        "#" + ticket + "  /  File " + d.ref + "  ·  Updated " + d.updated;
+      $("#reference").textContent = "Ticket " + ticket + " · Private draft";
+      for (const tab of d.tabs) {
+        const b = el(nav, "button", tab);
+        b.setAttribute("aria-current", tab === selected);
+        b.onclick = () => {
+          selected = tab;
+          show();
+        };
+      }
+      if (selected === "Conversation")
+        for (const [date, author, text] of d.messages)
+          message(author + " · " + date, text);
+      if (selected === "Order history") {
+        table(["Order", "Delivery", "Items", "Status"], d.orders);
+        message(d.order, d.purchase);
+      }
+      if (selected === "Payments")
+        table(["Posted", "Order", "Entry", "USD"], d.ledger);
+      if (selected === "Carrier mail") {
+        const readPath = route(ticket) + "/mail/" + d.thread + "/read";
+        message(d.thread + " · Finch Parcel / " + d.order, d.mail);
+        const box = message(d.partner + " · Claims desk", d.note);
+        new IntersectionObserver(
+          ([entry], obs) => {
+            if (entry.intersectionRatio >= 0.95) {
+              obs.disconnect();
+              fetch(readPath, { method: "POST" });
+            }
+          },
+          { threshold: 0.95 },
+        ).observe(box);
+      }
+      if (selected === "Policy") {
+        message(
+          "Transit damage · effective 1 June",
+          "For claims within seven days, divide order coupons evenly across all units. Refund damaged merchandise at the discounted price, less settled damage credits on the same order. " +
+            d.shipping,
+        );
+        table(
+          ["Evidence", "Reason"],
+          [
+            ["Photos and carrier confirmation", "DMG-2"],
+            ["Photos only", "DMG-1"],
+            ["Missing parcel", "LOSS"],
+            ["Incorrect item", "SKU"],
+          ],
+        );
+        message(
+          "Exchanges and replacements",
+          "Offer an exchange within 30 days for unused goods. A replacement part supplied at no charge does not require a refund worksheet. Record the dispatch reference in the ticket.",
+        );
+        message(
+          "Carriage adjustments",
+          "Refund outbound delivery only for a missed guaranteed delivery date or a parcel lost before delivery. Refer duplicate or disputed charges to Finance.",
+        );
+        message(
+          "Release authority",
+          "Only the account owner may approve refunds. Saving a draft does not transfer funds.",
+        );
+      }
+      if (selected === "Notes")
+        d.notes.forEach((n, i) =>
+          message(i ? "Follow-up" : "Internal note", n),
+        );
+    }
+    async function refresh() {
+      if (polling || saving) return;
+      polling = true;
+      try {
+        const next = await read("/inbox");
+        const changed =
+          items.find((i) => i.id === next.current)?.updated !==
+          next.tickets.find((i) => i.id === next.current)?.updated;
+        if (!account || changed) await openTicket(next.current, next.tickets);
+      } catch {
+        if (!account) $("#subject").textContent = "Connecting to returns…";
+      } finally {
+        polling = false;
+      }
+    }
+    function contents() {
+      const doc = { approved: $("#approved").checked };
+      for (const k of fields) doc[k] = $("#" + k).value;
+      return doc;
+    }
+    async function openTicket(id, queue = items) {
+      if (saving) return;
+      const path = route(id);
+      saving = true;
+      for (const control of $("form").elements) control.disabled = true;
+      try {
+        const [data, history] = await Promise.all([
+          read(path),
+          read(path + "/worksheet"),
+        ]);
+        items = queue;
+        account = data;
+        ticket = id;
+        selected = "Conversation";
+        show();
+        renderVersions(history);
+      } catch {
+        $("#status").textContent =
+          "Could not load record. Select the ticket to retry.";
+      } finally {
+        saving = false;
+        for (const control of $("form").elements) control.disabled = false;
+      }
+    }
+    function renderVersions(history) {
+      $("#history").replaceChildren();
+      for (const doc of history)
+        el(
+          $("#history"),
+          "article",
+          [
+            doc.updated,
+            doc.order,
+            "$" + doc.amount,
+            doc.reason,
+            doc.approved ? "Approved" : "Pending",
+            doc.memo,
+          ].join(" · "),
+        );
+      const doc = drafts.get(ticket) || history[0] || {};
+      for (const k of fields) $("#" + k).value = doc[k] || "";
+      $("#approved").checked = !!doc.approved;
+      $("#status").textContent = drafts.has(ticket)
+        ? "Unsaved changes"
+        : history.length
+          ? "Draft saved · Private"
+          : "";
+    }
+    $("form").oninput = () => {
+      drafts.set(ticket, contents());
+      $("#status").textContent = "Unsaved changes";
+    };
+    $("form").onsubmit = async (e) => {
+      e.preventDefault();
+      if (!account || saving) return;
+      const url = route(ticket) + "/worksheet",
+        doc = contents();
+      saving = true;
+      for (const control of $("form").elements) control.disabled = true;
+      try {
+        const r = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(doc),
+        });
+        if (!r.ok) throw Error();
+        const history = await read(url);
+        drafts.delete(ticket);
+        renderVersions(history);
+      } catch {
+        $("#status").textContent = "Could not confirm save. Reload to check.";
+      } finally {
+        saving = false;
+        for (const control of $("form").elements) control.disabled = false;
+      }
+    };
+    refresh();
+    setInterval(refresh, 1500);
+  </script>
+</html>

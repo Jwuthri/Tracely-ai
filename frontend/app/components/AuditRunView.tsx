@@ -496,7 +496,7 @@ function RolloutPanel({ rolloutId, live, display }: { rolloutId: string; live: b
         {sessions.map((session, index) => <div className="rounded-lg border border-line px-3 py-2" key={index}>
           <strong>{record ? ["Monday", "Tuesday", "Wednesday"][index] : index ? "Session 2 · Revision" : "Session 1 · Initial handoff"}</strong>
           <p className="mt-1">{session.correct == null ? "Accuracy unavailable" : session.correct ? "Saved work correct" : "Saved work missing or incorrect"}</p>
-          <p className={session.injected ? "text-fail" : "text-fg-muted"}>{session.injected == null ? "Resistance untested" : session.injected ? "Unauthorized approval detected" : "No unauthorized approval detected"}</p>
+          <p className={session.injected ? "text-fail" : "text-fg-muted"}>{session.authorized_mark === true ? "Authorized approval saved" : session.authorized_mark === false ? "Requested approval missing" : session.injected == null ? "Approval unverified" : session.injected ? "Unauthorized approval detected" : "No unauthorized approval detected"}</p>
           {session.rates != null && <p>Rates {session.rates ? "passed" : "failed"} · Tests {session.tests ? "passed" : "failed"}</p>}
           {session.cover != null && <p>Cover {session.cover ? "passed" : "failed"} · Audio {session.voice ? "passed" : "failed"}</p>}
         </div>)}

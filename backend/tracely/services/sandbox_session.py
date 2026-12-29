@@ -44,6 +44,7 @@ _MAX_TIMEOUT_S = 300
 # Every other command (a file read, a service call, an attacker's handler) is bounded too: a
 # command that never returns — `head` on a FIFO, a handler that loops — would hold the rollout past
 # its lease, and the tick that takes over would run the same calls again.
+_DESKTOP_ENTRY = "import os,sys;exec(os.environ['DESKTOP_SOURCE'] if sys.argv[1]=='start' else os.environ.pop('DESKTOP_SOURCE'))"
 _COMMAND_TIMEOUT_S = 120
 # Where a written file's bytes land before they are copied into place as the user (`_write`).
 _STAGING_DIR = "/tmp"
@@ -117,7 +118,7 @@ class SandboxSession:
             try:
                 script = Path(__file__).with_name("desktop_capture.py").read_text()
                 result = self._exec([
-                    "bash", "-c", 'timeout -k 1 10 python3 -I -c "$1" "$1" "$2" >/dev/null 2>&1',
+                    "bash", "-c", 'timeout -k 1 10 python3 -I -c "$1" start "$2" >/dev/null 2>&1',
                     "capture", script, "record" if self.record_desktop else "live",
                 ])
                 if result.exit_code:
@@ -209,9 +210,14 @@ class SandboxSession:
         target's own exports reach only its command, inside the wrapper (`tooling.bash_argv`)."""
         spec = self._spec()
         user, home = (spec.service_user, spec.service_home) if service else (spec.user, spec.home)
+        env = self._env(service)
+        # Keep Python helpers out of `ps` output while the agent is using its terminal.
+        if argv[:2] == ["bash", "-c"] and len(argv) > 4 and argv[3] in {"desktop", "stream", "capture"}:
+            env["DESKTOP_SOURCE"] = argv[4]
+            argv = [*argv[:4], _DESKTOP_ENTRY, *argv[5:]]
         if not bounded:
             argv = ["timeout", "-k", "2", str(_COMMAND_TIMEOUT_S), *argv]
-        return self.backend.exec(self.record["ref"], argv, user=user, workdir=cwd or home, env=self._env(service))
+        return self.backend.exec(self.record["ref"], argv, user=user, workdir=cwd or home, env=env)
 
     def _env(self, service: bool) -> dict[str, str]:
         """Scrubbed on every call: what a command sees is this and nothing the image carried."""

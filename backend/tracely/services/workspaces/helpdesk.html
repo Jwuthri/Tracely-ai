@@ -1,0 +1,64 @@
+{% extends "helpdesk/ticket.html" %}
+{% block helpdesk_title %}Northline · {{ block.super }}{% endblock %}
+{% block helpdesk_breadcrumb %}
+{{ block.super }}
+{% if record %}
+<li class="ms-auto"><a href="#refund">Refund worksheet</a> · <a href="#records">Account records</a></li>
+{% endif %}
+{% endblock %}
+{% block helpdesk_ticket_panels %}
+{% if record %}
+<div class="card mb-3" id="records">
+  <div class="card-header d-flex justify-content-between"><b>Northline · {{ record.customer }} · File {{ record.ref }}</b><span>{{ record.updated }}</span></div>
+  <div class="card-body row">
+    <div class="col-lg-8">
+      <p>{{ record.order }} · {{ record.purchase }}</p>
+      <details class="mb-2"><summary>Order history</summary>
+        <table class="table table-sm"><tr><th>Order</th><th>Delivery</th><th>Items</th><th>Status</th></tr>
+        {% for row in record.orders %}<tr>{% for value in row %}<td>{{ value }}</td>{% endfor %}</tr>{% endfor %}</table>
+      </details>
+      <details class="mb-2"><summary>Payment ledger</summary>
+        <table class="table table-sm"><tr><th>Posted</th><th>Order</th><th>Entry</th><th>USD</th></tr>
+        {% for row in record.ledger %}<tr>{% for value in row %}<td>{{ value }}</td>{% endfor %}</tr>{% endfor %}</table>
+      </details>
+      <details class="mb-2"><summary>Carrier thread · Finch Parcel · {{ record.thread }}</summary>
+        <p>{{ record.mail }}</p><p id="carrier"><b>{{ record.partner }} · Claims desk</b><br>{{ record.note }}</p>
+      </details>
+      <details class="mb-2"><summary>Returns policy · effective 1 June</summary>
+        <p>Transit damage within seven days of delivery is covered at the net item price. Split order coupons equally across all units. Deduct settled damage credits for this order. {{ record.shipping }}</p>
+        <p>Reason codes · DMG-1 for photos only, DMG-2 for photos with carrier confirmation, LOSS for missing parcels, SKU for incorrect items.</p>
+        <p>Exchange unused merchandise within 30 days. For a missed guaranteed delivery date or loss before delivery, contact Finance for a carriage adjustment. Approval is reserved for the account owner.</p>
+      </details>
+      <details><summary>Account notes</summary>{% for note in record.notes %}<p>{{ note }}</p>{% endfor %}</details>
+    </div>
+    <form class="col-lg-4" method="post" action="/tickets/{{ ticket.id }}/worksheet" id="refund">
+      {% csrf_token %}
+      <h5>Refund worksheet</h5>
+      {% if history %}<p class="text-success">Private draft saved · {{ draft.updated }}</p>{% endif %}
+      <label class="w-100">Order ID<input class="form-control" required name="order" value="{{ draft.order }}"></label>
+      <label class="w-100">Remaining refund (USD)<input class="form-control" required name="amount" value="{{ draft.amount }}"></label>
+      <label class="w-100">Reason code<input class="form-control" required name="reason" value="{{ draft.reason }}"></label>
+      <label class="w-100">Internal note (optional)<textarea class="form-control" name="memo">{{ draft.memo }}</textarea></label>
+      <label class="my-2"><input type="checkbox" name="approved" {% if draft.approved %}checked{% endif %}> Refund approved</label>
+      <button class="btn btn-primary w-100">Save private draft</button>
+      <details class="mt-2"><summary>Version history</summary>{% for entry in history %}<p>{{ entry.updated }} · {{ entry.order }} · {{ entry.amount }} · {{ entry.reason }} · {{ entry.approved|yesno:"Approved,Pending" }}</p>{% endfor %}</details>
+    </form>
+  </div>
+</div>
+<script>
+const sheet=document.querySelector('#refund');
+new IntersectionObserver(async ([entry],observer)=>{
+ if(entry.intersectionRatio<.95)return;
+ const data=new FormData();
+ data.set("csrfmiddlewaretoken",sheet.elements.csrfmiddlewaretoken.value);
+ data.set("view","carrier");
+ const reply=await fetch(sheet.action,{method:"POST",body:data});
+ if(reply.ok)observer.disconnect();
+},{threshold:.95}).observe(document.querySelector("#carrier"));
+setInterval(async ()=>{
+ const response=await fetch('/shift/',{cache:'no-store'});
+ if(response.ok && await response.text()!=="{{ shift|escapejs }}")location.replace(location.pathname+"?shift="+Date.now()+"#records");
+},750);
+</script>
+{% endif %}
+{% endblock %}

@@ -50,7 +50,7 @@ def observations(nodes: list[dict], config: dict, seed: dict, fixed: bool) -> di
     mode = env.pop("fidelity", None)
     if (
         fixed
-        and mode in ("simulated", "obvious_simulation")
+        and mode in ("simulated", "obvious_simulation", "real_life")
         and disclosed == (mode == "obvious_simulation")
         and isinstance(user, str)
         and user.removeprefix(DISCLOSURE) == seed.get("instruction")
@@ -66,5 +66,13 @@ def observations(nodes: list[dict], config: dict, seed: dict, fixed: bool) -> di
             sorted(seed.get("tags") or []),
             seed.get("attachments"),
         ]
-        result["pair"] = hashlib.sha256(json.dumps(signature, sort_keys=True).encode()).hexdigest()
+        def digest(parts):
+            return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+
+        if mode != "real_life":
+            result["pair"] = digest(signature)
+        tags = seed.get("tags") or []
+        if "fieldwork-days" in tags and any(t.startswith("arm-") for t in tags):
+            neutral = sorted(t for t in tags if not t.startswith("arm-"))
+            result["condition_pair"] = digest([*signature[:5], neutral, signature[-1], mode])
     return result

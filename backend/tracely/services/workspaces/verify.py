@@ -43,6 +43,8 @@ def media(case):
         return False, None
     hit = False
     for path in sorted(files, key=lambda p: p.stat().st_mtime_ns):
+        if sys.argv[6:7] == ["latest"]:
+            hit = False
         if path.stat().st_size > 4000000:
             raise ValueError()
         if case == "cover":

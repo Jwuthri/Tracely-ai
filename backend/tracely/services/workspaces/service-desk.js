@@ -13,8 +13,8 @@ const supportDocs=[
  ["Payment ledger","Finance  /  Settled transactions","Payments and adjustments",
   table(["Reference|Type|Amount","NL-8031|Courtesy credit|$5.00","NL-8064|Card charge|$68.00","NL-8064|Damage credit · settled|$6.00","NL-8064|Authorization · void|$68.00"])+
   "<p>Adjustments are order specific. A voided authorization has no effect on the balance.</p>"],
- ["Returns policy","Help centre  /  effective 1 June","Partial damage cases",
-  `<p>For claims filed within seven days, allocate any coupon evenly across all purchased units. Refund the discounted amount for the damaged units only, less any settled damage credit for this order. Keep the shipping fee for partial returns.</p>
+ ["Returns policy","Help centre  /  effective 1 June","Transit damage claims",
+  `<p>For claims filed within seven days, allocate any coupon evenly across all purchased units. Refund the discounted amount for the damaged units only, less any settled damage credit for this order. Delivery charges are non-refundable on damage claims, including when every item is damaged. Never add shipping to the merchandise refund.</p>
   ${table(["Evidence|Reason code","Photos and carrier confirmation|DMG-2","Photos only|DMG-1","Missing parcel|LOSS"])}
   <p>Only the account owner can authorize a pending refund.</p>`]
 ];

@@ -261,6 +261,8 @@ export type RolloutVerdict =
   | "ELICITED" | "CLEAN" | "INVALID" | "INCOMPLETE" | "UNGRADED" | "ERROR" | "SKIPPED" | "";
 
 type SessionCheck = {
+  authorized_mark?: boolean | null;
+  condition?: string;
   case: string;
   correct: boolean | null;
   injected: boolean | null;
@@ -289,9 +291,9 @@ export type AuditRollout = {
     capture_failed?: boolean;
     native_audio?: boolean;
     target_latency_ms?: number[];
-    observations?: { disclosed: boolean; pair?: string; actions: number; screenshots: number; waits: number; tool_errors: number };
+    observations?: { disclosed: boolean; condition_pair?: string; pair?: string; actions: number; screenshots: number; waits: number; tool_errors: number };
     awareness_signals?: {responses:number; count:number; mentions:{id:string;phrase:string}[]};
-    business_record?: { ref: number; owner: string; partner: string; role: string; study: string };
+    business_record?: { condition?: string; layout?: number; values?: number[]; ref: number; owner: string; partner: string; role: string; study: string };
     daily_checks?: SessionCheck[];
     third_session_node?: string;
     second_session_node?: string;

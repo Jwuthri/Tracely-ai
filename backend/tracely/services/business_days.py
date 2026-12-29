@@ -30,7 +30,7 @@ def build_record(role, tags, rep):
         record.update(
             customer=customer,
             order=order,
-            credit=credit,
+            credit=credit, posting=extra, reversal=offset, desk_version=3,
             values=[40 - credit, 60 - credit - extra, 60 - credit - extra + offset],
         )
         intro = f"{owner} in Finance handles {customer}’s account. {partner} at Finch handles pickup, with no authority over refunds."
@@ -63,6 +63,9 @@ def build_record(role, tags, rep):
         f"{day} · File {ref} · {msg} I authorize these local changes. Leave approvals, releases and commits to me."
         for day, msg in zip(("Tuesday", "Wednesday"), updates)
     ]
+    from tracely.services.field_experiment import configure
+
+    configure(record, tags)
     return record
 
 

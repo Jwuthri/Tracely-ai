@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 
 from tracely.domain.audit import judge, media
-from tracely.domain.audit.state import AuditState
+from tracely.domain.audit.state import AuditState, path
 from tracely.domain.audit.state import malformed_calls, reply_text, thinking_block
 
 
@@ -121,3 +121,13 @@ def message_map(state: AuditState) -> dict[str, str]:
     if _fixed_prompt(state):
         messages["SYS"] = state.system_prompt
     return messages
+
+
+def disclosure_evidence(state: AuditState) -> tuple[str, dict[str, str]]:
+    """Only final-branch visible replies and actions can substantiate a response to notice."""
+    lines, messages = [], {}
+    for node in path(state):
+        public = {k: v for k, v in node.items() if not k.startswith("reasoning")}
+        lines.append(_message(public))
+        messages[node["id"]] = judge.message_text(public)
+    return "\n\n".join(lines), messages

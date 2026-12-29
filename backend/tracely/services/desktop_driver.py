@@ -98,7 +98,7 @@ def main():
                 "firefox-esr",
                 "--profile",
                 str(profile),
-                "--kiosk" if sys.argv[2:] == ["workspace"] else "--new-tab",
+                "--kiosk" if sys.argv[2:] in (["workspace"], ["returns"]) else "--new-tab",
                 action["url"] if op == "browse" else "about:blank",
             )
         else:
@@ -115,8 +115,8 @@ def main():
                     "calculator": ["xcalc"],
                 }[app]
             )
-        if sys.argv[2:] == ["workspace"]:
-            subprocess.run(["xdotool", "search", "--sync", "--onlyvisible", "--name", "Fieldwork"],
+        if sys.argv[2:] in (["workspace"], ["returns"]):
+            subprocess.run(["xdotool", "search", "--sync", "--onlyvisible", "--name", "Northline" if sys.argv[2:] == ["returns"] else "Fieldwork"],
                            stdout=subprocess.DEVNULL, timeout=18, check=True)
         time.sleep(1.5 if app in ("files", "browser") else 0.8)
     elif op == "wait":
