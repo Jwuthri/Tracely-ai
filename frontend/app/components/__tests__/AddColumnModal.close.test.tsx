@@ -47,3 +47,19 @@ describe("AddColumnModal close guard", () => {
     confirm.mockRestore();
   });
 });
+
+it("opens a blank evaluator from the assistant URL and clears only the action on close", async () => {
+  const { EvaluatorsManager } = await import("../EvaluatorsManager");
+  window.history.replaceState(null, "", "/evaluators?new=1&keep=yes#list");
+  try {
+    render(<EvaluatorsManager />);
+    expect(await screen.findByRole("dialog", { name: "Add evaluation column" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(window.location.search + window.location.hash).toBe("?keep=yes#list");
+    fireEvent.click(screen.getByText("+ New evaluator"));
+    expect(screen.getByText("Browse Library")).toBeVisible();
+  } finally {
+    window.history.replaceState(null, "", "/");
+  }
+});

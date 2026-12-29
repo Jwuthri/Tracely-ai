@@ -13,6 +13,7 @@ const terms = [
   ["Issue", "A group of similar failures that may have the same cause."],
   ["Incident", "An event that crossed an alert threshold and needs attention."],
   ["Petri", "Tracely’s safety testing tools. An audit checks how an agent responds to challenging scenarios."],
+  ["Evaluator", "A check that grades a conversation, turn or step. Each evaluator adds a score column in Traces."],
   ["Judge", "A model that grades what happened. Compare its decisions with human reviews in the benchmark."],
   ["Regression case", "A repeatable test that checks whether a previous failure has returned."],
   ["CI gate", "A release check that can block a code change when required tests fail or cannot run."],

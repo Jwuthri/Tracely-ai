@@ -8,7 +8,11 @@ import { createElement, type ReactNode } from "react";
 // Inline: **bold**, *italic*, `code`, [links](url). Emphasis is ASTERISK-only — underscores are
 // left literal so identifiers (tool_call_names, snake_case) in prompts don't get italicised.
 
-type Props = { content: string; className?: string };
+type Props = {
+  content: string;
+  className?: string;
+  renderAction?: (line: string) => ReactNode;
+};
 
 const INLINE_RE = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\n]+\*)|(\[[^\]]+\]\([^)]+\))/g;
 
@@ -50,13 +54,27 @@ function inline(text: string, keyp: string): ReactNode[] {
 
 // A paragraph keeps its internal single newlines as <br/> — prompt previews are line-oriented
 // (User: … / Assistant: … on their own lines), so collapsing them to spaces reads worse.
-function multiline(text: string, keyp: string): ReactNode[] {
+function multiline(text: string, keyp: string, renderAction?: Props["renderAction"]): ReactNode[] {
   const lines = text.split("\n");
   const out: ReactNode[] = [];
+  let hasAction = false;
   lines.forEach((ln, idx) => {
     if (idx > 0) out.push(<br key={`${keyp}br${idx}`} />);
-    out.push(...inline(ln, `${keyp}l${idx}`));
+    const action = renderAction?.(ln.trim());
+    if (action) {
+      hasAction = true;
+      out.push(<span key={`${keyp}a${idx}`}>{action}</span>);
+    } else out.push(...inline(ln, `${keyp}l${idx}`));
   });
+  // A model may put directions in a sentence. Keep the sentence intact and
+  // surface a single clear destination without turning a report into a wall of buttons.
+  if (renderAction && !hasAction) {
+    const links = Array.from(text.matchAll(INLINE_RE)).filter(match => match[4]);
+    if (links.length === 1) {
+      const action = renderAction(links[0][0]);
+      if (action) out.push(<span className="block" key={`${keyp}action`}>{action}</span>);
+    }
+  }
   return out;
 }
 
@@ -91,7 +109,7 @@ export function messagePreview(text: string, limit: number): string {
   return summary.length > limit ? summary.slice(0, limit).trimEnd() + "…" : summary;
 }
 
-function parseBlocks(src: string, depth = 0): ReactNode[] {
+function parseBlocks(src: string, depth = 0, renderAction?: Props["renderAction"]): ReactNode[] {
   if (depth >= 10) return [src];
   const lines = src.replace(/\r\n/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
@@ -235,7 +253,7 @@ function parseBlocks(src: string, depth = 0): ReactNode[] {
     if (!buf.length) buf.push(lines[i++]);
     blocks.push(
       <p key={k++} className="text-[11px] leading-relaxed text-fg-muted">
-        {multiline(buf.join("\n"), `p${k}`)}
+        {multiline(buf.join("\n"), `p${k}`, renderAction)}
       </p>,
     );
   }
@@ -243,6 +261,6 @@ function parseBlocks(src: string, depth = 0): ReactNode[] {
   return blocks;
 }
 
-export function Markdown({ content, className }: Props) {
-  return <div className={className}>{parseBlocks(content || "")}</div>;
+export function Markdown({ content, className, renderAction }: Props) {
+  return <div className={className}>{parseBlocks(content || "", 0, renderAction)}</div>;
 }

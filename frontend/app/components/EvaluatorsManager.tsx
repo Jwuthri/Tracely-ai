@@ -17,6 +17,21 @@ export function EvaluatorsManager() {
   const reload = () => void listEvaluators().then(setRows);
   useEffect(reload, []);
 
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("new") === "1") {
+      setModal({ open: true, editing: null });
+    }
+  }, []);
+
+  function closeModal() {
+    setModal({ open: false, editing: null });
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("new") === "1") {
+      url.searchParams.delete("new");
+      window.history.replaceState(null, "", url);
+    }
+  }
+
   async function toggle(ev: EvaluatorDef, enabled: boolean) {
     try {
       const d = await updateEvaluator(ev.id, { enabled, expected_revision: ev.revision });
@@ -110,7 +125,7 @@ export function EvaluatorsManager() {
       <AddColumnModal
         open={modal.open}
         editing={modal.editing}
-        onClose={() => setModal({ open: false, editing: null })}
+        onClose={closeModal}
         onSaved={reload}
       />
     </section>

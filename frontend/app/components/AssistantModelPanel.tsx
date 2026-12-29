@@ -45,7 +45,7 @@ export function AssistantModelPanel() {
   const label = (id: string) => cfg?.models.find((m) => m.id === id)?.label ?? id;
 
   return (
-    <section className="card overflow-hidden">
+    <section id="assistant-model" className="card scroll-mt-6 overflow-hidden">
       <div className="hairline px-4 py-3 text-[13px] font-semibold text-fg">Assistant model</div>
       <div className="space-y-4 p-5">
         <p className="text-[13.5px] leading-relaxed text-fg-muted">

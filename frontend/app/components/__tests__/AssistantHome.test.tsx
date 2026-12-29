@@ -30,3 +30,57 @@ it("starts a fresh conversation, lets people edit a suggestion and keeps the cha
   fireEvent.click(screen.getByLabelText("New conversation"));
   expect(screen.getByRole("heading", {name:"What would you like to do?"})).toBeInTheDocument();
 });
+
+it("shows a copyable full URL and a direct action for workspace directions", async () => {
+  const reply = [
+    "[Add evaluation column](/evaluators?new=1)",
+    "Choose Manual.",
+    "/traces",
+    "[Outside](https://example.org/traces)",
+    "```",
+    "/issues",
+    "```",
+  ].join("\n");
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/assistant"
+    ? new Response(`data: ${JSON.stringify({ type: "done", reply, chat_id: "a", title: "Help" })}\n\n`)
+    : Response.json([])));
+  render(<Assistant />);
+  fireEvent.change(screen.getByLabelText("Message the assistant"), { target: { value: "Where do I add an eval column?" } });
+  fireEvent.click(screen.getByLabelText("Send"));
+  const url = window.location.origin + "/evaluators?new=1";
+  const link = await screen.findByRole("link", { name: "Add evaluation column" });
+  expect(link).toHaveAttribute("href", url);
+  expect(screen.getByText(url)).toBeVisible();
+  expect(screen.getByTitle(`Copy URL: ${url}`)).toBeVisible();
+  expect(screen.getByRole("link", { name: "Open Traces" })).toHaveAttribute("href", window.location.origin + "/traces");
+  expect(screen.getByRole("link", { name: "Outside" })).not.toHaveClass("btn-primary");
+  expect(screen.queryByRole("link", { name: "Open Issues" })).toBeNull();
+});
+
+it("keeps a link inside a sentence and offers the full destination below it", async () => {
+  const url = window.location.origin + "/settings/alerts/new";
+  const reply = `Start in the [alert editor](${url}).\n\n\`/settings/api-keys#assistant-model\``;
+  vi.stubGlobal("fetch", vi.fn(async (route: string) => route === "/api/assistant"
+    ? new Response(`data: ${JSON.stringify({ type: "done", reply, chat_id: "b", title: "Setup" })}\n\n`)
+    : Response.json([])));
+  render(<Assistant />);
+  expect(screen.getByRole("link", { name: "Guided workflows" })).toHaveAttribute("href", "/guide");
+  fireEvent.click(screen.getByText("Explain costs"));
+  fireEvent.click(screen.getByLabelText("Send"));
+  expect(await screen.findByText(url)).toBeVisible();
+  expect(screen.getByText(/Start in the/)).toBeVisible();
+  expect(screen.getByRole("link", { name: "Choose the assistant model" })).toHaveAttribute(
+    "href", window.location.origin + "/settings/api-keys#assistant-model",
+  );
+});
+
+it("offers key setup and guided help when a model is unavailable", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response('data: {"type":"disabled"}\n\n')));
+  render(<Assistant />);
+  fireEvent.click(screen.getByText("Find failures"));
+  fireEvent.click(screen.getByLabelText("Send"));
+  expect(await screen.findByRole("link", { name: "Set up OpenRouter" })).toHaveAttribute(
+    "href", window.location.origin + "/settings/api-keys#openrouter-key",
+  );
+  expect(screen.getByRole("link", { name: "Guided workflows" })).toHaveAttribute("href", "/guide");
+});
