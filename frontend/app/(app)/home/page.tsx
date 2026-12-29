@@ -1,3 +1,4 @@
+import { IncidentJourney } from "@/app/components/IncidentJourney";
 import Link from "next/link";
 import { getOps } from "@/app/lib/api";
 import { PageHeader } from "@/app/components/PageHeader";
@@ -17,6 +18,7 @@ export default async function Home({searchParams}: {searchParams: Promise<{demo?
       : "See what needs attention and choose where to start."}>
       <Link className="btn-ghost" href={demo ? "/home" : incidentDemo.home}>{demo ? "View workspace" : "Try demo"}</Link>
     </PageHeader>
+    {demo && <IncidentJourney/>}
     <Inbox demo={demo} key={String(demo)} metrics={metrics}/>
   </div>;
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { useRememberAgent } from "@/app/lib/focusAgent";
 import { incidentDemo } from "@/app/lib/incidentDemo";
 import Link from "next/link";
 import { AgentPicker } from "./AgentPicker";
@@ -273,6 +274,7 @@ function Dashboard({data:d,demo,workspace,selectTab}:{data:Report;demo:boolean;w
 }
 
 export function ReliabilityCenter({demo,workspace,agent=""}:{demo:boolean;workspace?:string;agent?:string}) {
+  const remember = useRememberAgent();
   const [slug,select]=useState(demo && !sampleAgents.some(a=>a.slug===agent)?"":agent);
   const [tab,setTab]=useState(workspace);
   const overview=!["test","release","investigate","activity"].includes(tab??"");
@@ -289,9 +291,10 @@ export function ReliabilityCenter({demo,workspace,agent=""}:{demo:boolean;worksp
         if(controller.signal.aborted) return;
         if(slug && value.agent!==slug) throw Error();
         set(value.agents.length?value:null);
+        if (slug && value.agents.length) remember({slug,id:value.agent_id});
       }).catch(()=>{if(!controller.signal.aborted) fail(true)});
     return ()=>controller.abort();
-  },[demo,slug,attempt]);
+  },[demo,slug,attempt,remember]);
   const data=demo?example(slug||sampleAgents[0].slug):result;
   function change(agent:string, next=tab) {
     if (next===undefined) return;
@@ -300,7 +303,7 @@ export function ReliabilityCenter({demo,workspace,agent=""}:{demo:boolean;worksp
     if(demo) params.set("demo","1");
     window.history.replaceState(null,"","/reliability?"+params);
   }
-  if(failed) return <p role="alert" className="card p-5">Couldn’t load reliability data. <button className="text-signal" onClick={()=>{change("");select("");fail(false);retry(n=>n+1)}}>Reload agents</button></p>;
+  if(failed) return <p role="alert" className="card p-5">Couldn’t load reliability data. <button className="text-signal" onClick={()=>{change("");remember(null);select("");fail(false);retry(n=>n+1)}}>Reload agents</button></p>;
   if(data===null) return <div className="card p-5 text-sm">No registered agents. <Link className="text-signal" href="/setup">Connect an agent →</Link></div>;
   if(!data) return <p role="status" className="card p-5 text-sm">Loading reliability data…</p>;
   return <div className="space-y-4">

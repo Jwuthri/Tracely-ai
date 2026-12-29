@@ -1,5 +1,6 @@
 "use client";
 
+import { FocusPanel } from "@/app/components/FocusPanel";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { WorkflowPanel } from "@/app/components/WorkflowPanel";
@@ -16,7 +17,7 @@ const example: InboxData = {
       title:"Duplicate refunds after a timeout", action:"Try in Playground", href:demoCase.playground,
       detail:`${demoCase.id} · ${demoCase.count} traces match a lost receipt. Test the $${demoCase.amount} refund for ${demoCase.order}.`},
     {id:"gate", agent:demoCase.agent, priority:"high", kind:"Regression",
-      title:"Release support-v42 blocked", detail:"Two regression checks failed. Compare the retry fix with the original behaviour.",
+      title:"Check release "+demoCase.candidate, detail:"Compare the retry fix with the original behaviour.",
       action:"Verify a fix", href:demoCase.verify},
     {id:"judge", agent:"", priority:"medium", kind:"Judge",
       title:"Orion 2 agreement fell 18 points", detail:"Agreement with human reviewers dropped from 94% to 76%.",
@@ -105,14 +106,16 @@ export function Inbox({demo,metrics}: {demo:boolean; metrics:{traces:number;cost
     ["High priority",urgent],
   ];
   return <div className="space-y-5 text-sm">
-    <dl className="grid grid-cols-2 gap-y-5 rounded-xl border border-line bg-ink-800/50 py-5 sm:grid-cols-4">
+    {advanced && <dl className="grid grid-cols-2 gap-y-5 rounded-xl border border-line bg-ink-800/50 py-5 sm:grid-cols-4">
       {stats.map(([title,value],i)=><div key={title} className={"px-4 sm:px-6 "+(i%2?"border-l border-line":i?"sm:border-l sm:border-line":"")}>
         <dt className="text-xs text-fg-muted">{title}</dt>
         <dd className={"mt-1 break-words font-display text-2xl font-semibold tabular-nums "+(i===3&&urgent?"text-fail":"")}>{value}</dd>
       </div>)}
-    </dl>
-    {!metrics && <p className="text-fg-muted">Usage metrics unavailable. Inbox items are still available.</p>}
-    <WorkflowPanel title="Inbox" action={advanced && <select aria-label="Filter by source" className="input sm:w-48" value={kind} onChange={e=>setKind(e.target.value)}>
+    </dl>}
+    {advanced && !metrics && <p className="text-fg-muted">Usage metrics unavailable. Inbox items are still available.</p>}
+    <WorkflowPanel title="Inbox" description={advanced ? undefined : urgent
+      ? urgent + (urgent===1?" high-priority item needs attention.":" high-priority items need attention.")
+      : "No high-priority items open."} action={advanced && <select aria-label="Filter by source" className="input sm:w-48" value={kind} onChange={e=>setKind(e.target.value)}>
       <option value="">All sources</option>
       {Array.from(new Set([...data.items.map(i=>i.kind),...(kind?[kind]:[])])).sort().map(k=><option key={k}>{k}</option>)}
     </select>}>
@@ -121,7 +124,7 @@ export function Inbox({demo,metrics}: {demo:boolean; metrics:{traces:number;cost
           {v} <span className="ml-2 text-xs tabular-nums text-fg-muted">{filtered.filter(i=>status(i,now)===v).length}</span>
         </button>)}
       </nav>
-      <p role="status" className="mt-3 text-xs text-signal empty:hidden">{message}</p>
+      {!expanded && <p role="status" className="mt-3 text-xs text-signal empty:hidden">{message}</p>}
       {!rows.length && <div className="py-8 text-center text-fg-muted">
         <p>{view==="Open"?"No open items in this view.":"No "+view.toLowerCase()+" items in this view."}</p>
         {!demo && !data.agents && <Link className="btn-primary mt-3" href="/setup">Connect an agent →</Link>}
@@ -131,7 +134,7 @@ export function Inbox({demo,metrics}: {demo:boolean; metrics:{traces:number;cost
         const owner=data.members.find(m=>m.id===item.owner);
         return <li key={item.id} className="py-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <button type="button" aria-expanded={open} aria-label={"Manage "+item.title} onClick={()=>setExpanded(open?"":item.id)}
+            <button type="button" aria-expanded={open} aria-label={"Manage "+item.title} aria-haspopup="dialog" onClick={()=>{setMessage("");setExpanded(open?"":item.id)}}
               className="group flex min-w-0 flex-1 basis-72 items-start gap-3 text-left">
               <IconChevron aria-hidden className={"mt-1 size-4 shrink-0 text-fg-muted "+(open?"rotate-90":"")}/>
               <span className="min-w-0 [overflow-wrap:anywhere]">
@@ -142,30 +145,38 @@ export function Inbox({demo,metrics}: {demo:boolean; metrics:{traces:number;cost
                   {advanced && <span>{date(item.at)}</span>}
                 </span>
                 <span className="mt-1 block font-semibold group-hover:text-signal">{item.title}</span>
-                {(advanced||open||(!i && view==="Open")) && <span className="mt-1 block text-fg-muted">{item.detail}</span>}
+                {(advanced||(!i && view==="Open")) && <span className="mt-1 block text-fg-muted">{item.detail}</span>}
                 {view==="Snoozed" && item.snoozedUntil && <span className="mt-1 block text-xs text-fg-muted">Until {date(item.snoozedUntil)}</span>}
               </span>
             </button>
-            <Link prefetch={false} href={item.href} className={"ml-auto "+(!i&&view==="Open"?"btn-primary":"text-signal hover:underline")}>{item.action} →</Link>
+            {(advanced || (!i && view==="Open")) && <Link prefetch={false} href={item.href} className={"ml-auto "+(!i&&view==="Open"?"btn-primary":"text-signal hover:underline")}>{item.action} →</Link>}
           </div>
-          {open && <fieldset disabled={busy} className="ml-7 mt-4 flex min-w-0 flex-wrap items-center gap-3 rounded-lg bg-ink-900 p-3">
-            <label className="flex min-w-0 items-center gap-2">Owner
-              <select className="input min-w-0 sm:w-48" value={owner?.id??""} onChange={e=>change(item,"assign",e.target.value)}>
-                <option value="">Unassigned</option>
-                {data.members.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
-              </select>
-            </label>
-            {!item.resolved && <button type="button" className="btn-ghost" onClick={()=>change(item,"snooze",view==="Snoozed"?"0":"24")}>{view==="Snoozed"?"Unsnooze":"Snooze 24 hours"}</button>}
-            <button type="button" className="btn-ghost" onClick={()=>change(item,item.resolved?"reopen":"resolve")}>{item.resolved?"Reopen":"Resolve in inbox"}</button>
-            <p className="w-full text-xs text-fg-muted">These changes only organize the inbox. Original checks and incidents stay unchanged.</p>
-          </fieldset>}
+          {open && <FocusPanel title={item.title} close={()=>setExpanded("")}>
+            <div className="mb-6 space-y-3 [overflow-wrap:anywhere]">
+              <p className="text-xs text-fg-muted">{[item.kind,item.agent].filter(Boolean).join(" · ")}</p>
+              <p className="text-sm">{item.detail}</p>
+              <Link prefetch={false} href={item.href} className="btn-primary">{item.action} →</Link>
+            </div>
+            <fieldset disabled={busy} className="flex min-w-0 flex-wrap items-center gap-3 border-t border-line pt-5">
+              <label className="flex min-w-0 items-center gap-2">Owner
+                <select className="input min-w-0 sm:w-48" value={owner?.id??""} onChange={e=>change(item,"assign",e.target.value)}>
+                  <option value="">Unassigned</option>
+                  {data.members.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
+                </select>
+              </label>
+              {!item.resolved && <button type="button" className="btn-ghost" onClick={()=>change(item,"snooze",view==="Snoozed"?"0":"24")}>{view==="Snoozed"?"Unsnooze":"Snooze 24 hours"}</button>}
+              <button type="button" className="btn-ghost" onClick={()=>change(item,item.resolved?"reopen":"resolve")}>{item.resolved?"Reopen":"Resolve in inbox"}</button>
+              <p className="w-full text-xs text-fg-muted">These changes only organize the inbox. Original checks and incidents stay unchanged.</p>
+            </fieldset>
+            <p role="status" className="mt-3 text-xs text-signal">{message}</p>
+          </FocusPanel>}
         </li>;
       })}</ul>
     </WorkflowPanel>
-    <div className="flex flex-wrap gap-5 text-fg-muted">
+    {advanced && <div className="flex flex-wrap gap-5 text-fg-muted">
       <Link href={demo?demoCase.workspace:"/reliability"} className="hover:text-signal">Agent health →</Link>
       <Link href={demo?demoCase.autopilot:"/trends"} className="hover:text-signal">{demo?"Review Autopilot":"Trends"} →</Link>
       <Link href={demo?demoCase.guide:"/guide"} className="hover:text-signal">Guided workflows →</Link>
-    </div>
+    </div>}
   </div>;
 }

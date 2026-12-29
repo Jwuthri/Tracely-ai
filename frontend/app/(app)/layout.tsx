@@ -1,3 +1,4 @@
+import { FocusAgentProvider } from "@/app/lib/focusAgent";
 import { GuideSession } from "@/app/components/GuideSession";
 import { Assistant } from "@/app/components/Assistant";
 import { CommandPalette } from "@/app/components/CommandPalette";
@@ -25,6 +26,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     getBillingUsage(),
   ]);
   return (
+    <FocusAgentProvider scope={me ? JSON.stringify([me.project_id, me.user_id]) : undefined}>
     <div className="workspace-shell flex min-h-screen bg-ink">
       <a href="#workspace-content" className="sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:not-sr-only focus:rounded-lg focus:bg-ink-700 focus:px-4 focus:py-2">
         Skip to content
@@ -43,5 +45,6 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       <CommandPalette />
       <Assistant />
     </div>
+    </FocusAgentProvider>
   );
 }

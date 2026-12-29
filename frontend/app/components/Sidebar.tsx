@@ -1,5 +1,7 @@
 "use client";
 
+import { focusHref, useFocusAgent, useRememberAgent } from "@/app/lib/focusAgent";
+import { AreaTools } from "./AreaTools";
 import clsx from "clsx";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -20,6 +22,8 @@ const selected = "bg-signal/10 font-semibold text-fg";
 function Navigation({ me, close }: Props & { close?: () => void }) {
   const path = usePathname();
   const destination = currentDestination(path);
+  const agent = useFocusAgent();
+  const remember = useRememberAgent();
   const accordion = useId();
   const [advanced, setAdvanced] = useAdvancedMode();
 
@@ -27,7 +31,7 @@ function Navigation({ me, close }: Props & { close?: () => void }) {
     const { href, label, Icon } = link;
     const current = destination === link;
     return (
-      <Link key={href} href={href} onNavigate={close} aria-current={current ? "page" : undefined}
+      <Link key={href} href={focusHref(href,agent)} onNavigate={close} aria-current={current ? "page" : undefined}
         className={clsx(row, nested ? "text-[13px]" : "text-sm", current ? selected : idle)}>
         {!nested && <Icon aria-hidden className={clsx("h-4 w-4", current && "text-signal")} />}
         {label}
@@ -48,10 +52,27 @@ function Navigation({ me, close }: Props & { close?: () => void }) {
         {close && <button onClick={close} aria-label="Close navigation" className="rounded-md p-3 text-fg-muted hover:bg-ink-700 hover:text-fg"><IconX className="h-5 w-5" /></button>}
       </div>
       <nav aria-label="Workspace" className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-3 pb-3 pt-4">
+        {agent && <div className="mb-3 flex items-center gap-2 rounded-lg border border-line px-3 py-1 text-sm">
+          <span className="min-w-0 flex-1 truncate" title={agent.slug}>
+            <span className="block text-xs text-fg-muted">Open pages for</span>{agent.slug}
+          </span>
+          <button aria-label="Forget selected agent" title="Forget selected agent" className="rounded p-2 text-fg-muted hover:text-fg" onClick={()=>remember(null)}>
+            <IconX className="size-4" aria-hidden/>
+          </button>
+        </div>}
         <div className="space-y-0.5">{primary.map(link => item(link))}</div>
         <div key={path} className="flex flex-1 flex-col gap-0.5">
-          {secondary.map(({ label, Icon, items, footer }) => {
+          {secondary.map(area => {
+            const { label, Icon, items, footer } = area;
             const current = destination && items.includes(destination);
+            if (!advanced) {
+              const style = clsx(row, "text-sm", current ? selected : idle, label==="Settings" && "mt-auto");
+              const title = <><Icon aria-hidden className={clsx("size-4",current && "text-signal")}/>{label}</>;
+              return footer
+                ? <AreaTools key={label} area={area} path={path} onNavigate={close} className={style}>{title}</AreaTools>
+                : <Link key={label} className={style} href={focusHref(items[0].href,agent)}
+                    onNavigate={close} aria-current={current?"page":undefined}>{title}</Link>;
+            }
             return (
               <details name={accordion} key={label} open={current} className={clsx("group", footer && label==="Settings" && "mt-auto border-t border-line pt-2")}>
                 <summary className={clsx(row, idle, "text-sm cursor-pointer list-none [&::-webkit-details-marker]:hidden",
@@ -61,7 +82,7 @@ function Navigation({ me, close }: Props & { close?: () => void }) {
                   <IconChevron aria-hidden className="ml-auto h-3.5 w-3.5 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
                 </summary>
                 <div className="my-1 ml-5 border-l border-line pl-1">
-                  {items.filter(link => advanced || !link.advanced || destination === link).map(link => item(link, true))}
+                  {items.map(link => item(link, true))}
                   {label === "Help" && (
                     <a href={`${DOCS_URL}/product`} target="_blank" rel="noreferrer" className={clsx(row, idle, "text-[13px]")}>
                       Documentation <span aria-hidden>↗</span>

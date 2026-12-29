@@ -1,5 +1,7 @@
 "use client";
 
+import { useAdvancedMode } from "@/app/lib/advancedMode";
+import { AreaTools } from "./AreaTools";
 import clsx from "clsx";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -8,7 +10,7 @@ import type { Me } from "@/app/lib/auth/types";
 import { IconChevron, IconSearch } from "./icons";
 import { MobileNavigation } from "./Sidebar";
 import { ThemePicker } from "./ThemePicker";
-import { currentDestination, type Destination } from "./workspaceNavigation";
+import { currentDestination, secondary, type Destination } from "./workspaceNavigation";
 
 const views: Record<string, string> = { evals: "Evaluations", replay: "Replay", fleet: "Fleet" };
 
@@ -37,6 +39,8 @@ function Breadcrumbs({ path, page }: { path: string; page: Destination }) {
 export function Topbar({ me }: { me: Me | null }) {
   const path = usePathname();
   const page = currentDestination(path);
+  const [advanced] = useAdvancedMode();
+  const area = !advanced && page && secondary.find(group => !group.footer && group.items.includes(page));
   const detail = page && path !== page.href;
   const [shortcut, setShortcut] = useState("Ctrl K");
   useEffect(() => {
@@ -46,9 +50,13 @@ export function Topbar({ me }: { me: Me | null }) {
   return (
     <header className="sticky top-0 z-20 flex h-14 items-center gap-1 border-b border-line bg-ink/95 px-2 sm:gap-3 sm:px-6 lg:px-8">
       <MobileNavigation me={me} />
+      {area && <AreaTools key={path} path={path} area={area}
+        className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[13px] font-medium text-fg hover:bg-ink-700">
+        <span className={detail?"max-sm:sr-only":undefined}>{area.label}</span> tools <IconChevron aria-hidden className="size-3.5 rotate-90"/>
+      </AreaTools>}
       {detail ? (
         <Breadcrumbs path={path} page={page} />
-      ) : (
+      ) : !area && (
         <span className="truncate text-sm font-medium md:hidden">{page?.label ?? "Tracely"}</span>
       )}
       <button

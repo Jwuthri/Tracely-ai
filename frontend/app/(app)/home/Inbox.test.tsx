@@ -1,10 +1,14 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { incidentDemo } from "@/app/lib/incidentDemo";
 import { Inbox } from "./Inbox";
 
 const click = (name:RegExp) => fireEvent.click(screen.getByRole("button",{name}));
 const manage = /Manage Duplicate refunds/;
+beforeEach(()=>{
+  HTMLDialogElement.prototype.showModal = function(){this.open=true;};
+  HTMLDialogElement.prototype.close = function(){this.open=false;};
+});
 afterEach(()=>{
   vi.unstubAllGlobals();
   localStorage.removeItem("tracely.advanced.v1");
@@ -17,7 +21,12 @@ it("links the refund investigation and allows reversible triage without writes",
   expect(screen.queryByLabelText("Filter by source")).toBeNull();
   expect(screen.getByText(/INC-204/)).toBeVisible();
   expect(screen.getByText(/Try in Playground/)).toHaveAttribute("href",incidentDemo.playground);
+  expect(screen.queryByText(/Verify a fix/)).toBeNull();
+  click(/Manage Check release/);
+  expect(screen.getByRole("dialog")).toBeVisible();
   expect(screen.getByText(/Verify a fix/)).toHaveAttribute("href",incidentDemo.verify);
+  click(/Close panel/);
+  expect(screen.queryByRole("dialog")).toBeNull();
   click(manage);
   fireEvent.change(screen.getByLabelText(/Owner/),{target:{value:"sam"}});
   click(/Snooze 24 hours/);
