@@ -1167,7 +1167,7 @@ async def search_threads(project_id: str, q: str, limit: int = 8) -> list[dict]:
         GROUP BY thread HAVING max(matched) > 0
         ORDER BY last_ts DESC LIMIT {n:UInt32}
         """,
-        parameters={"p": project_id, "q": q, "n": limit},
+        parameters={"p": project_id, "q": q, "n": max(limit, 0)},
     )
     return [
         {

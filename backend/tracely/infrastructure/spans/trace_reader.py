@@ -79,7 +79,7 @@ class TraceReader:
             "AND internal_kind = '' GROUP BY trace_id "
             "HAVING count(*) FILTER (WHERE name = 'emulated.turn') = 0 "
             "ORDER BY max(start_time) DESC LIMIT :n",
-            {"p": project_id, "a": agent_id, "e": env, "n": limit},
+            {"p": project_id, "a": agent_id, "e": env, "n": max(limit, 0)},
         )
         return [tid for (tid,) in rows]
 
@@ -91,7 +91,7 @@ class TraceReader:
             "max(level) FROM events WHERE project_id = :p AND agent_id = :a AND internal_kind = '' "
             "AND is_app_root AND md5(input) = md5(:i) AND input = :i "
             "GROUP BY trace_id ORDER BY max(start_time) DESC LIMIT :n",
-            {"p": project_id, "a": agent_id, "i": input_text, "n": limit},
+            {"p": project_id, "a": agent_id, "i": input_text, "n": max(limit, 0)},
         )
         return [
             {
@@ -111,7 +111,7 @@ class TraceReader:
             "SELECT trace_id FROM events WHERE project_id = :p AND agent_id = :a AND internal_kind = '' "
             "AND metadata ? 'tracely.replay.run_id' AND metadata->>'tracely.replay.run_id' = :r "
             "GROUP BY trace_id ORDER BY max(start_time) DESC LIMIT :n",
-            {"p": project_id, "a": agent_id, "r": run_id, "n": limit},
+            {"p": project_id, "a": agent_id, "r": run_id, "n": max(limit, 0)},
         )
         return [tid for (tid,) in rows]
 
@@ -123,7 +123,7 @@ class TraceReader:
         rows = _pg.query_rows(
             "SELECT trace_id, name, comment FROM scores WHERE project_id = :p AND source = 'EVAL' "
             "AND verdict = 'FAIL' AND evaluation_case_id = '' LIMIT :n",
-            {"p": project_id, "n": limit},
+            {"p": project_id, "n": max(limit, 0)},
         )
         by_tid: dict[str, list[tuple[str, str]]] = defaultdict(list)
         for tid, name, comment in rows:
@@ -136,7 +136,7 @@ class TraceReader:
             "WHERE t.project_id = :p AND t.internal_kind = '' AND t.trace_id IN ("
             "  SELECT trace_id FROM scores WHERE project_id = :p AND verdict = 'FAIL') "
             "ORDER BY t.ts_max DESC LIMIT :n",
-            {"p": project_id, "n": limit},
+            {"p": project_id, "n": max(limit, 0)},
         )
         return [
             {"trace_id": tid, "ts": str(ts), "agent_id": aid, "input": inp}
