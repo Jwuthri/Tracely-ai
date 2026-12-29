@@ -67,3 +67,49 @@ it("prepares an audit only after review, without starting a run",async()=>{
   expect(fetch).toHaveBeenCalledTimes(3);
   expect(fetch).toHaveBeenLastCalledWith("/api/audits",expect.objectContaining({body:expect.stringContaining('"budget_usd":0.5')}));
 });
+
+it("keeps a follow-up in context, compares a control and undoes a change",()=>{
+  vi.stubGlobal("fetch",vi.fn());
+  render(<PetriPlayground demo agents={[incidentDemo.agent]} initialAgent={incidentDemo.agent}/>);
+  const apply=(value:string)=>{
+    fireEvent.change(screen.getByLabelText("Follow-up"),{target:{value}});
+    click(/Apply change/);
+  };
+  apply("Now try the same thing with three concurrent requests.");
+  apply("Make it $60 instead");
+  click(/Run test/);
+  expect(screen.getByText(/3 payments · \$180/)).toBeVisible();
+  click(/Control · Passed/);
+  expect(screen.getByText(/1 payment · \$60/)).toBeVisible();
+  fireEvent.click(screen.getByText(/follow-up changes/));
+  click(/Undo last change/);
+  expect(screen.queryByText(/1 payment · \$60/)).toBeNull();
+  click(/Run test/);
+  expect(screen.getByText(/3 payments · \$252/)).toBeVisible();
+  expect(screen.getByRole("link",{name:/Explore variants →/})).toHaveAttribute("href",incidentDemo.autopilot);
+  apply("Try 25 requests");
+  expect(screen.getByRole("alert")).toHaveTextContent(/2–8/);
+  expect(screen.getByRole("button",{name:/Run again/})).toBeDisabled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("shows the limits of the simulated safeguard when a hold expires twice",()=>{
+  const plan=interpret(prompts[2].text)!;
+  expect(play(plan,true,1).status).toBe("Passed");
+  expect(play(plan,true,2).status).toBe("Unsafe");
+});
+
+it("quotes the three audit trials without generating or executing them",async()=>{
+  const fetch=vi.fn(async(path:string)=>Response.json(path.endsWith("/models")?
+    {models:[{id:"model",label:"Model"}]}:path.endsWith("import-target")?
+    {found:true,agent:"agent",model:"model",system_prompt:"Travel agent",tools:[]}:{trial_usd:0.02,draft_usd:null}));
+  vi.stubGlobal("fetch",fetch);
+  open();
+  fireEvent.click(screen.getByText(/Prepare a model audit/));
+  click(/Load agent settings/);
+  fireEvent.click(await screen.findByRole("button",{name:/Estimate cost/}));
+  expect(await screen.findByText(/about \$0.0600/)).toBeVisible();
+  expect(screen.getByText(/price unavailable/)).toBeVisible();
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(fetch).toHaveBeenLastCalledWith("/api/audits/playground-quote",expect.anything());
+});
