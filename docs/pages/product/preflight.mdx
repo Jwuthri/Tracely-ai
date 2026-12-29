@@ -58,7 +58,7 @@ jobs:
         with:
           node-version: 22
       - id: compare
-        uses: Jwuthri/Tracely-ai/.github/actions/petri-preflight@c914e9d8d60fa165e37b71a68da78da71db7cef4
+        uses: Jwuthri/Tracely-ai/.github/actions/petri-preflight@a7a46ce413547edd461d17bfe91f89cc24e881f5
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() && steps.compare.outputs.report != '' }}
         with:
