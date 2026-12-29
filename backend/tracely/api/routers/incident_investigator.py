@@ -102,7 +102,23 @@ def report(s, runs):
     return dict(status=status, audit=runs[0].audit_id, arms=arms)
 
 
-def enrich(p, groups, versions):
+def reconstruction(group, evidence):
+    # Repeated tool names can represent legitimate reads. Preserve uncertainty
+    # and never present a payment retry as a fact inferred from a tool count.
+    rows = [evidence[t] for t in set(group["trace_ids"]) if t in evidence]
+    result = dict(samples=len(rows), repeated=0, workflow=None)
+    result["repeated"] = sum(
+        r.get("tools", 0) > len(r["tool_set"]) for r in rows if r.get("tool_set")
+    )
+    if len(rows) >= 2 and all(r.get("failed") or r.get("error") for r in rows):
+        for key in ("refund", "booking"):
+            if all(r.get(key) for r in rows):
+                result["workflow"] = key
+                break
+    return result
+
+
+def enrich(p, groups, evidence):
     result = []
     with SyncSessionLocal() as s:
         agents = {digest(p, a.id): a for a in repositories.agents_list(s, p)}
@@ -110,7 +126,11 @@ def enrich(p, groups, versions):
             agent = agents.get(g["agent_key"])
             if not agent:
                 continue
-            counts = Counter(versions[t] for t in g["trace_ids"] if t in versions)
+            counts = Counter(
+                evidence[t]["version_key"]
+                for t in g["trace_ids"]
+                if t in evidence and evidence[t]["versions"] == 1 and evidence[t].get("version_key")
+            )
             labels = {
                 v.id: v.label or v.git_sha or v.id
                 for v in agent_queries.agent_versions(s, agent.id, list(counts))
@@ -119,6 +139,7 @@ def enrich(p, groups, versions):
             result.append(
                 dict(
                     ref=g["ref"],
+                    reconstruction=reconstruction(g, evidence),
                     title=g["title"],
                     agent=agent.slug,
                     traces=g["trace_ids"],
@@ -143,12 +164,11 @@ async def preview(caller: Principal = Depends(require_user)):
     p = caller.project_id
     scanned, groups = await prod._scan(p)
     groups = groups[:12]
-    versions = {
-        r["trace_id"]: r["version_key"]
+    evidence = {
+        r["trace_id"]: r
         for r in await signals(p, [t for g in groups for t in g["trace_ids"]])
-        if r["versions"] == 1 and r.get("version_key")
     }
-    return dict(scanned=scanned, groups=await run_in_threadpool(enrich, p, groups, versions))
+    return dict(scanned=scanned, groups=await run_in_threadpool(enrich, p, groups, evidence))
 
 
 class Action(BaseModel):

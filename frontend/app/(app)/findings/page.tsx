@@ -10,9 +10,9 @@ import { FindingsRefresh } from "@/app/components/ExperimentTools";
 export default async function FindingsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string; demo?: string; run?: string; finding?: string }>;
+  searchParams: Promise<{ autopilot?: string; tab?: string; demo?: string; run?: string; finding?: string }>;
 }) {
-  const { tab, run, finding, demo } = await searchParams;
+  const { autopilot, tab, run, finding, demo } = await searchParams;
   const investigating = tab === "investigate";
   const items = investigating ? [] : await getJson<InboxItem[]>(
     "/api/audit-inbox" +
@@ -25,7 +25,7 @@ export default async function FindingsPage({
   return (
     <div className="space-y-5">
       <PageHeader title="Audit findings" docs={investigating ? "/product/incidents" : "/product/audits"}>
-        {investigating && <Link className="btn-primary" href={"/findings?tab=investigate&demo="+(demo==="1"?"0":"1")}>
+        {investigating && <Link className="btn-primary" href={"/findings?tab=investigate&autopilot="+(autopilot==="1"?"1":"0")+"&demo="+(demo==="1"?"0":"1")}>
           {demo==="1"?"View workspace":"Explore demo"}
         </Link>}
         <Link href="/issues" className="btn-ghost">
@@ -48,7 +48,7 @@ export default async function FindingsPage({
         <Link className={"pb-3 " + (investigating ? "border-b-2 border-signal" : "text-fg-muted")}
           href="/findings?tab=investigate">Investigate</Link>
       </nav>
-      {investigating ? <IncidentInvestigator key={demo} demo={demo==="1"} /> : <FindingsRefresh>
+      {investigating ? <IncidentInvestigator key={demo+"-"+autopilot} autopilot={autopilot==="1"} demo={demo==="1"} /> : <FindingsRefresh>
         {tab === "defences" ? (
           <>
             <Defences items={items} demo={false} finding={finding} />
