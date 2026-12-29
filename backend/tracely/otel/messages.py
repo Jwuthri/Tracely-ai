@@ -288,6 +288,10 @@ def _has_text(v: Any) -> bool:
                 return True
         if v.get("type") in ("tool_use", "function_call") and v.get("name"):
             return True
+        if v.get("type") == "function_response" and (
+            v.get("name") or v.get("id") or v.get("response") is not None
+        ):
+            return True
         if "tool_calls" in v and v.get("tool_calls"):
             return True
     return False
