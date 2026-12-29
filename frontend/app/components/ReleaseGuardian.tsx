@@ -1,5 +1,6 @@
 "use client";
 
+import { WatchLink } from "./WatchLink";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { PetriReview, verifiedChecks, type ReviewResult } from "./PetriReview";
@@ -93,7 +94,7 @@ export function ReleaseGuardian({demo}:{demo:boolean}) {
     <Link className="text-signal" href="/gates">← CI gates</Link>
     <div className="flex flex-wrap items-center gap-3">
       <h1 className="font-display text-2xl font-bold">Release Guardian</h1>
-      <DocLink path="/product/guardian"/>
+      <DocLink path="/product/guardian"/><WatchLink />
       <Link className="btn-ghost ml-auto" href={demo?"/gates?guardian=1":"/gates?demo=1"}>{demo?"View workspace":"Explore demo"}</Link>
     </div>
     <p className="text-fg-muted">{demo?"Fictional support releases. Thresholds update the decision locally. No workspace changes.":"Compare a versioned canary to the prior measured deployment. Run your CI gate and version-triggered audits first."}</p>

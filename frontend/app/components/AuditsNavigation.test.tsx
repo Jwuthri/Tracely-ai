@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { AuditsManager } from "./AuditsManager";
 import { incidentDemo } from "@/app/lib/incidentDemo";
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({refresh: vi.fn()}) }));
+vi.mock("next/navigation", () => ({ usePathname: () => null, useRouter: () => ({refresh: vi.fn()}) }));
 afterEach(() => {
   localStorage.removeItem("tracely.advanced.v1");
   vi.unstubAllGlobals();

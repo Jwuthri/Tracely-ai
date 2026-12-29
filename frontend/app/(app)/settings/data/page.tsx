@@ -1,3 +1,4 @@
+import { WatchLink } from "@/app/components/WatchLink";
 import { ReplayStorage } from "@/app/components/ReplayStorage";
 import { DocLink } from "@/app/components/DocLink";
 import { getStats } from "@/app/lib/api";
@@ -20,7 +21,7 @@ export default async function DataSettingsPage() {
   return (
     <div className="space-y-7">
       <header className="reveal">
-        <div className="flex items-center gap-3"><h1 className="font-display text-[24px] font-extrabold tracking-tight">Data</h1><DocLink path="/product/settings#data" /></div>
+        <div className="flex items-center gap-3"><h1 className="font-display text-[24px] font-extrabold tracking-tight">Data</h1><DocLink path="/product/settings#data" /><WatchLink /></div>
         <p className="mt-1.5 text-[14px] text-fg-muted">
           Review this project’s data and manage what you keep.
         </p>

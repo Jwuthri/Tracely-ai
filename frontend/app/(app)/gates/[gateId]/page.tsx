@@ -1,3 +1,4 @@
+import { WatchLink } from "@/app/components/WatchLink";
 import { RunActions } from "@/app/components/ExperimentTools";
 import clsx from "clsx";
 import { getGate } from "@/app/lib/api";
@@ -37,9 +38,12 @@ export default async function GatePage({ params }: { params: Promise<{ gateId: s
   return (
     <div className="space-y-6">
       <header className="reveal flex flex-wrap items-start justify-between gap-3">
-        <a href="/gates" className="inline-flex items-center gap-1.5 text-[13px] text-fg-muted transition-colors hover:text-signal">
-          <IconArrowLeft className="h-4 w-4" /> CI gates
-        </a>
+        <div className="flex items-center gap-4">
+          <a href="/gates" className="inline-flex items-center gap-1.5 text-[13px] text-fg-muted transition-colors hover:text-signal">
+            <IconArrowLeft className="h-4 w-4" /> CI gates
+          </a>
+          <WatchLink />
+        </div>
         {/* The CLI mints one of these for every PR comment; this is the same link, by hand. */}
         <RunActions kind="gate" id={gateId} />
         <ShareButton kind="gate" id={gateId} label="this gate result" />

@@ -4,6 +4,7 @@ import type { ConvNode } from "../../lib/api";
 import { TracesExplorer, viewFromParams } from "../TracesExplorer";
 
 vi.mock("next/navigation", () => ({
+  usePathname: () => null,
   useRouter: () => ({ push: vi.fn() }),
   useSearchParams: () => new URLSearchParams(window.location.search),
 }));

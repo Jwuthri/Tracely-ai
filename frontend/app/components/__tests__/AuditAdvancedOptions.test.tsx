@@ -7,6 +7,7 @@ import { SettingsForm } from "../AuditDetail";
 import { AuditsManager } from "../AuditsManager";
 
 vi.mock("next/navigation", () => ({
+  usePathname: () => null,
   useRouter: () => ({ push: vi.fn(), prefetch: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
 }));
 

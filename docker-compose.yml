@@ -412,6 +412,7 @@ services:
     command: ["pnpm", "exec", "next", "dev", "-H", "0.0.0.0"]
     volumes:
       - ./frontend/app:/app/app           # live source -> next dev hot-reload (node_modules/.next stay baked)
+      - ./frontend/public:/app/public     # the short page videos behind "Watch me"
       - ./frontend/middleware.ts:/app/middleware.ts   # the auth guard lives outside app/ — without this, edits to it silently never reach the container
       - ./frontend/tailwind.config.ts:/app/tailwind.config.ts   # theme tokens also live outside app/ — a new token used by app/ code fails the build without this
     environment:

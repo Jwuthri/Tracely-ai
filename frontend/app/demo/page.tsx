@@ -1,3 +1,4 @@
+import { WatchLink } from "@/app/components/WatchLink";
 import { IconArrowLeft } from "@/app/components/icons";
 import { Badge } from "@/app/components/ui";
 import { requireSession } from "@/app/lib/auth";
@@ -14,7 +15,7 @@ export default async function DemoPage() {
       <header className="mb-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="font-display text-2xl font-bold tracking-tight sm:text-[28px]">Sample workspace</h1>
+            <h1 className="font-display text-2xl font-bold tracking-tight sm:text-[28px]">Sample workspace</h1><WatchLink />
             <Badge variant="signal">Read only</Badge>
           </div>
           <a href="/setup" className="btn-ghost min-h-11">

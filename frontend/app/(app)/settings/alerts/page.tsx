@@ -1,3 +1,4 @@
+import { WatchLink } from "@/app/components/WatchLink";
 import Link from "next/link";
 import { AlertsList } from "@/app/components/alerts/AlertsList";
 import { DocLink } from "@/app/components/DocLink";
@@ -12,7 +13,7 @@ export default async function AlertsPage() {
       <header className="reveal">
         <div className="flex items-center gap-3">
           <h1 className="font-display text-[26px] font-extrabold tracking-tight">Alerts</h1>
-          <DocLink path="/product/alerts" />
+          <DocLink path="/product/alerts" /><WatchLink />
         </div>
         <p className="mt-1.5 text-sm text-fg-muted">
           Choose when an incident opens and what happens next.{" "}

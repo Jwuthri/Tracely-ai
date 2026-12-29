@@ -1,3 +1,4 @@
+import { WatchLink } from "@/app/components/WatchLink";
 import { getCase, getCaseCandidates, getCaseCompare, type CaseCompare, type EvalCase, type Replay } from "@/app/lib/api";
 import { describeExpectations, type Assertions } from "@/app/lib/expectations";
 import { DeleteCaseButton } from "@/app/components/DeleteCaseButton";
@@ -74,7 +75,7 @@ export default async function CasePage({
             </Badge>
           )}
           <span className="ml-auto flex items-center gap-2">
-            <DocLink path="/product/cases" />
+            <DocLink path="/product/cases" /><WatchLink />
             <DeleteCaseButton caseId={c.id} title={c.title} />
           </span>
         </div>

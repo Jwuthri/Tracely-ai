@@ -1,3 +1,4 @@
+import { WatchLink } from "@/app/components/WatchLink";
 import { Insights, Events, money, type Evidence, type Metrics } from "@/app/components/ExperimentInsights";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -136,7 +137,7 @@ export default async function Results({
       </Link>
       <header className="flex flex-wrap items-center gap-4">
         <div className="min-w-0 flex-1 basis-60">
-          <h1 className="break-words font-display text-2xl font-bold">{r.title}</h1>
+          <div className="flex flex-wrap items-center gap-x-3"><h1 className="break-words font-display text-2xl font-bold">{r.title}</h1><WatchLink /></div>
           <div className="mt-2 flex gap-2 text-xs text-fg-muted">
             {kind} · {r.status} {r.status === "RUNNING" && <Live />}
           </div>

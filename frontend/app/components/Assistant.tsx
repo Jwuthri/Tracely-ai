@@ -1,5 +1,6 @@
 "use client";
 
+import { WatchLink } from "./WatchLink";
 import { DocLink } from "@/app/components/DocLink";
 import clsx from "clsx";
 import { usePathname } from "next/navigation";
@@ -537,7 +538,7 @@ export function Assistant() {
               <h2 className="truncate text-[13.5px] font-semibold text-fg">
                 {view === "history" ? "Conversations" : view === "voice" ? "Speech" : "Assistant"}
               </h2>
-              {view === "chat" && <DocLink path="/product/assistant" />}
+              {view === "chat" && <><DocLink path="/product/assistant" /><WatchLink clip="assistant" /></>}
             </div>
             <div className="flex items-center gap-1.5">
               {view === "chat" && (

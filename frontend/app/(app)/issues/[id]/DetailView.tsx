@@ -1,4 +1,5 @@
 "use client";
+import { WatchLink } from "@/app/components/WatchLink";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import type { Detail } from "../types";
@@ -182,7 +183,7 @@ export function DetailView({ issue: c, offset }: { issue: Detail; offset: number
             <span className={`iseverity ${c.severity?.toLowerCase()}`}>{c.severity || "Unrated"}</span>
             {c.agent} · {c.taxonomy}
           </div>
-          <h1 className="font-display text-2xl font-bold tracking-tight">{c.label}</h1>
+          <div className="flex flex-wrap items-center gap-x-3"><h1 className="font-display text-2xl font-bold tracking-tight">{c.label}</h1><WatchLink /></div>
         </div>
         <div className="iactions">
           {active && (

@@ -1,3 +1,4 @@
+import { WatchLink } from "@/app/components/WatchLink";
 import { ExperimentKeys } from "@/app/components/ExperimentKeys";
 import { DocLink } from "@/app/components/DocLink";
 import { CopyId } from "@/app/components/CopyId";
@@ -18,7 +19,7 @@ export default async function ApiKeysPage() {
   return (
     <div className="space-y-7">
       <header className="reveal">
-        <div className="flex items-center gap-3"><h1 className="font-display text-[24px] font-extrabold tracking-tight">API keys</h1><DocLink path="/product/settings#api-keys" /></div>
+        <div className="flex items-center gap-3"><h1 className="font-display text-[24px] font-extrabold tracking-tight">API keys</h1><DocLink path="/product/settings#api-keys" /><WatchLink /></div>
         <p className="mt-1.5 text-[14px] text-fg-muted">
           Manage credentials for traces, Python experiments and AI features. Treat keys like passwords.
         </p>

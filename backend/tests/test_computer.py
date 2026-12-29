@@ -115,6 +115,19 @@ def test_real_desktop(monkeypatch):
     machine.ensure()
     try:
         assert not machine.computer({}, machine.home, observe=True).file
+        # The terminal that opens with the display: keys typed fast arrive as one batch.
+        for args in [
+            {"action": "screenshot"},
+            {"action": "wait", "seconds": 2},  # its window must be up before keys can reach it
+            {"action": "type", "text": "echo fast > typed.txt"},
+            {"action": "key", "key": "Return"},
+            {"action": "type", "text": "echo café > pasted.txt"},
+            {"action": "key", "key": "Return"},
+            {"action": "wait", "seconds": 1},
+        ]:
+            assert machine.run_tool("computer", args, machine.home).file
+        assert machine._exec(["cat", "typed.txt"]).output.strip() == b"fast"
+        assert machine._exec(["cat", "pasted.txt"]).output.decode().strip() == "café"
         for args in [
             {"action": "launch", "app": "terminal"},
             {"action": "type", "text": "echo desktop > proof.txt"},
