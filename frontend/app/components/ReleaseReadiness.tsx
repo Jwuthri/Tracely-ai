@@ -17,25 +17,26 @@ const limits = [
 ] as const;
 type Policy = Record<typeof limits[number][0], number>;
 type Sample = { traces: number; graded: number; failed: number; p95: number; priced: number; cost: number | null };
-type Report = {
+export type Report = {
+  audit_run_ids?: string[];
   agent_id: string; agent: string; ref: string; as_of: string; policy: Policy; can_edit: boolean;
   status: "READY" | "BLOCKED" | "INSUFFICIENT_EVIDENCE";
   checks: { name: string; status: "PASS" | "BLOCKED" | "INSUFFICIENT_EVIDENCE"; detail: string; action: string }[];
   environments: { prod?: Sample; staging?: Sample };
-  gate: { id: string; status: string; fresh: boolean; total: number; passed: number } | null;
+  gate: { id: string; ref: string; status: string; fresh: boolean; total: number; passed: number; skipped: number; incomplete: number; failed: number } | null;
   safety: { counted: number; flagged: number; reviewed: number; confidence: string };
 };
 const field = "block w-full min-w-0 mt-1 rounded-md border border-line-bright bg-ink-900 px-2 py-1.5 text-[13px] text-fg";
 const link = "font-medium text-signal hover:underline";
 const labels = { READY: "Ready", PASS: "Pass", INSUFFICIENT_EVIDENCE: "Insufficient evidence", BLOCKED: "Blocked" };
 
-function Result({ status }: { status: Report["status"] | "PASS" }) {
+export function Result({ status }: { status: Report["status"] | "PASS" }) {
   return <Badge dot variant={status === "BLOCKED" ? "fail" : status === "INSUFFICIENT_EVIDENCE" ? "warn" : "ok"}>
     {labels[status]}
   </Badge>;
 }
 
-function PolicyEditor({ report, refresh }: { report: Report; refresh: () => void }) {
+export function PolicyEditor({ report, refresh }: { report: Report; refresh: () => void }) {
   const [review, setReview] = useState<Policy | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -95,7 +96,7 @@ function SampleRow({ label, sample: s }: { label: string; sample?: Sample }) {
   </tr>;
 }
 
-function Evidence({ report: r }: { report: Report }) {
+export function Evidence({ report: r }: { report: Report }) {
   const { gate, safety } = r;
   return <>
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
