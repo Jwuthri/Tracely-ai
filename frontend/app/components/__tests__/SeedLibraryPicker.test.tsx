@@ -170,6 +170,19 @@ describe("run start options", () => {
 
   beforeEach(() => serve(() => new Response(JSON.stringify({ id: "r1" }), { status: 200 })));
 
+  it("opens AI authoring without billing until the user requests a batch", async () => {
+    serve(() => new Response(JSON.stringify([seed({})]), { status: 200 }));
+    render(<AuditDetail audit={{ ...audit, seeds: [] }} catalog={catalog} initialPanel="generate" />);
+    expect(posts()).toHaveLength(0);
+    const count = screen.getByLabelText("Number of scenarios");
+    expect((count as HTMLSelectElement).value).toBe("1");
+    fireEvent.change(count, { target: { value: "3" } });
+    fireEvent.change(screen.getByLabelText(/What kind of situations/), { target: { value: "Late refunds" } });
+    fireEvent.click(screen.getByRole("button", { name: /Generate 3 with AI/ }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(bodyOf(posts()[0])).toEqual({ n: 3, guidance: "Late refunds" });
+  });
+
   it("sends only what was set", async () => {
     render(<AuditDetail audit={audit} catalog={catalog} />);
     fireEvent.click(screen.getByRole("button", { name: "Run audit" }));

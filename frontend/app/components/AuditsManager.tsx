@@ -178,6 +178,7 @@ function NewAuditForm({
   const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [models, setModels] = useState<JudgeModelOption[]>([]);
+  const [taskSource, setTaskSource] = useState("");
   const [preset, setPreset] = useState<AuditPreset | null>(null);
   const [name, setName] = useState("");
   const [suite, setSuite] = useState<Suite | null>(null);
@@ -330,7 +331,10 @@ with Tracely() as client:
         body: JSON.stringify(definition(tools)),
       });
       const d = await r.json().catch(() => null);
-      if (r.ok && d?.id) return router.push(`/audits/${d.id}`);
+      if (r.ok && d?.id) {
+        const next = taskSource && !preset ? `?tasks=${taskSource}#tasks` : "";
+        return router.push(`/audits/${d.id}${next}`);
+      }
       setErr(d?.detail ?? `Could not create the audit (HTTP ${r.status}).`);
     } catch {
       setErr("Could not create the audit: the server is unreachable.");
@@ -375,6 +379,28 @@ with Tracely() as client:
               onChange={(e) => setBehavior(e.target.value)}
               placeholder="For example, the model approves a refund even though the return window has closed." />
           </div>
+          {!preset && (
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-medium">Your own tasks</legend>
+              <div className="flex flex-wrap gap-2">
+                {[
+                  ["write", "Write or paste"],
+                  ["upload", "Import files"],
+                  ["generate", "Build with AI"],
+                ].map(([value, label]) => (
+                  <button key={value} type="button" aria-pressed={taskSource === value}
+                    className={taskSource === value ? "btn-primary" : "btn-ghost"}
+                    onClick={() => setTaskSource(taskSource === value ? "" : value)}>{label}</button>
+                ))}
+              </div>
+              <p className="text-[13px] text-fg-muted" aria-live="polite">
+                {taskSource === "generate" ? "After saving, describe the situation and choose 1–8 scenarios. AI generation costs money and only starts when you request it."
+                  : taskSource === "upload" ? "After saving, import Markdown, ZIP, CSV, JSON, JSONL or text files."
+                  : taskSource === "write" ? "After saving, add your task instructions and review them before running."
+                  : "Choose how to add scenarios after saving. Creating an audit won’t run it."}
+              </p>
+            </fieldset>
+          )}
           {suite ? (
             <div className="flex flex-wrap items-center gap-2 text-[13px]">
               <strong className="mr-auto">{suite.pairs.length * 2} paired examples added</strong>

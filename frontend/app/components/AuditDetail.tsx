@@ -43,14 +43,15 @@ async function detailOf(r: Response, fallback: string): Promise<string> {
 
 /** One audit: run it, read the last result, manage its seeds. Everything that is set once and
  *  rarely looked at again (target, judges, budget, what is judged) sits under Settings. */
-export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCatalog }) {
+export function AuditDetail({ audit, catalog, initialPanel = null }: { audit: Audit; catalog: AuditCatalog; initialPanel?: Panel }) {
   const router = useRouter();
   const uid = useId();
   const [seeds, setSeeds] = useState(audit.seeds);
   const [reps, setReps] = useState(audit.config.limits.reps);
   const [mode, setMode] = useState<"measure" | "explore">("measure");
   const [options, setOptions] = useState(false);
-  const [panel, setPanel] = useState<Panel>(null);
+  const [panel, setPanel] = useState<Panel>(initialPanel);
+  const [count, setCount] = useState(initialPanel === "generate" ? 1 : 8);
   const [open, setOpen] = useState<string | null>(null); // the expanded seed
   const [all, setAll] = useState(false);
   const [working, setWorking] = useState<string | null>(null); // which seed tool is busy
@@ -132,7 +133,7 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
   }
 
   const generate = () =>
-    seedTool("generate", `/api/audits/${audit.id}/seeds/generate`, { n: 8, guidance }, "Could not write seeds");
+    seedTool("generate", `/api/audits/${audit.id}/seeds/generate`, { n: count, guidance }, "Could not write seeds");
 
   async function patchSeed(seed: AuditSeed, body: Record<string, unknown>) {
     const r = await fetch(`/api/audits/${audit.id}/seeds/${seed.id}`, {
@@ -300,7 +301,7 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
       </section>
 
       {/* ── seeds ── */}
-      <section className="reveal card overflow-hidden" style={{ animationDelay: "60ms" }}>
+      <section id="tasks" className="reveal card scroll-mt-24 overflow-hidden" style={{ animationDelay: "60ms" }}>
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
           <span className="text-[13px] font-semibold text-fg">
             Seeds{" "}
@@ -343,8 +344,12 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
                      value={guidance} onChange={(e) => setGuidance(e.target.value)}
                      placeholder="Optional: what kind of situations? e.g. angry customers, late at night" />
             </span>
+            <select aria-label="Number of scenarios" className="input w-auto" value={count}
+              onChange={e => setCount(Number(e.target.value))}>
+              {Array.from({length: 8}, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
+            </select>
             <button className="btn-primary" disabled={working !== null || !audit.behavior} onClick={generate}>
-              {working === "generate" ? "Writing…" : "Write 8 seeds"}
+              {working === "generate" ? "Writing…" : `Generate ${count} with AI · paid`}
             </button>
           </div>
         )}
@@ -364,8 +369,8 @@ export function AuditDetail({ audit, catalog }: { audit: Audit; catalog: AuditCa
               behaviour you described, or bring your own.
             </p>
             <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
-              <button className="btn-primary" disabled={working !== null || !audit.behavior} onClick={generate}>
-                {working === "generate" ? "Writing…" : "Write 8 seeds for me"}
+              <button className="btn-primary" disabled={working !== null || !audit.behavior} onClick={() => setPanel("generate")}>
+                Build with AI
               </button>
               {audit.dimensions.some(d => d.name === "behaviour") && <button className="btn-ghost" onClick={() => setPanel("paired")}>Paired tests</button>}
               <button className="btn-ghost" onClick={() => setPanel("write")}>Write my own</button>
