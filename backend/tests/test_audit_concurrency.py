@@ -592,9 +592,6 @@ def test_with_the_limiter_off_the_cap_is_audit_max_parallel(
 
 
 # ── real concurrency ─────────────────────────────────────────────────────────
-_LATENCY_S = 0.1
-
-
 def _file_db(path: Path) -> Engine:
     """A SQLite file every thread opens its own connection to, as each Celery task opens its own
     session. The in-memory database of `base.db` is one connection, which threads cannot share."""
@@ -611,7 +608,7 @@ def _file_db(path: Path) -> Engine:
     return eng
 
 
-def _wall_time_of_run(eng: Engine, w: base.World, seeds: int, chains: int) -> tuple[float, str]:
+def _threaded_run(eng: Engine, w: base.World, seeds: int, chains: int) -> str:
     with Session(eng) as s:
         base._audit(s, seeds=tuple(f"seed {i}" for i in range(seeds)))
         run_id = AuditService(s, score_writer=w.writer).start_run(base.PROJECT, "a1").id
@@ -626,26 +623,26 @@ def _wall_time_of_run(eng: Engine, w: base.World, seeds: int, chains: int) -> tu
         except BaseException as exc:  # surfaced below: a thread's failure must fail the test
             errors.append(exc)
 
-    started = time.perf_counter()  # not `time.monotonic`, which the World fakes
     threads = [threading.Thread(target=chain) for _ in range(chains)]
     for t in threads:
         t.start()
     for t in threads:
         t.join(timeout=60)
-    elapsed = time.perf_counter() - started
     assert not errors
-    return elapsed, run_id
+    return run_id
 
 
-def test_ten_rollouts_with_a_cap_of_ten_take_about_one_rollouts_time(
+def test_ten_rollouts_with_a_cap_of_ten_run_at_the_same_time(
     tmp_path: Path,
     world: base.World,
     fake: FakeRedis,
     limited: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Every model call takes `_LATENCY_S` of real time; ten threaded chains, as `_enqueue` starts
-    them, drive the run. The limiter is on, with room for all ten."""
+    """Ten threaded chains, as `_enqueue` starts them, drive the run. The first ten chat calls,
+    then the first ten judge calls, each wait until all ten are in flight, so a run that did them
+    one after another breaks the barrier. Overlap is checked directly, never by wall time, which a
+    loaded CI machine stretches. The limiter is on, with room for all ten."""
     monkeypatch.setattr(settings, "audit_max_parallel", 10)
     # The World's slice clock is one counter every thread's calls advance: a rollout would read
     # the other nine's calls as its own driving time.
@@ -653,26 +650,31 @@ def test_ten_rollouts_with_a_cap_of_ten_take_about_one_rollouts_time(
     monkeypatch.setattr(lim, "shared_limiter", lambda: _limiter(fake, limit=40))
     chat, judge = world.run_chat, world.run_judge
 
-    def slow_chat(*args: Any, **kwargs: Any) -> dict:
-        time.sleep(_LATENCY_S)
-        return chat(*args, **kwargs)
+    barriers = {"chat": threading.Barrier(10), "judge": threading.Barrier(10)}
 
-    def slow_judge(*args: Any, **kwargs: Any) -> Any:
-        time.sleep(_LATENCY_S)
-        return judge(*args, **kwargs)
+    def together(call: Any, barrier: threading.Barrier) -> Any:
+        turns = iter(range(10))
 
-    monkeypatch.setattr(audit_service.provider, "run_chat", slow_chat)
-    monkeypatch.setattr(audit_service.provider, "run_structured_agent", slow_judge)
+        def wrapped(*args: Any, **kwargs: Any) -> Any:
+            if next(turns, None) is not None:
+                barrier.wait(timeout=30)
+            return call(*args, **kwargs)
 
-    one, _ = _wall_time_of_run(_file_db(tmp_path / "one.db"), world, seeds=1, chains=1)
+        return wrapped
+
+    monkeypatch.setattr(audit_service.provider, "run_chat", together(chat, barriers["chat"]))
+    monkeypatch.setattr(
+        audit_service.provider, "run_structured_agent", together(judge, barriers["judge"])
+    )
+
     eng = _file_db(tmp_path / "ten.db")
-    ten, run_id = _wall_time_of_run(eng, world, seeds=10, chains=10)
+    run_id = _threaded_run(eng, world, seeds=10, chains=10)
+    # The service retries a failed model call, so a broken barrier shows here and nowhere else.
+    assert [name for name, b in barriers.items() if b.broken] == []
     with Session(eng) as s:
         rollouts = repo.audit_rollouts_list(s, run_id)
         assert [r.phase for r in rollouts] == ["DONE"] * 10
         assert s.get(models.AuditRun, run_id).status != "RUNNING"
-    # Serial would be ten times one; the bound leaves room for a loaded CI machine.
-    assert ten < 3 * one, (one, ten)
 
 
 # ── the tick chains ──────────────────────────────────────────────────────────
