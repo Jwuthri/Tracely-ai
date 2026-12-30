@@ -112,19 +112,81 @@
   color: rgb(var(--c-ok));
 }
 .ifilters {
-  gap: 8px;
+  gap: 10px 8px;
   color: var(--muted);
   font-size: 12px;
 }
 .ifilters .isearch {
-  flex: 1 1 295px;
+  flex: 1 1 280px;
+}
+.issues .ifilters :is(select, .isearch) {
+  height: 36px;
+  border-color: var(--line);
+  transition: border-color 0.15s, background-color 0.15s;
 }
 .issues .ifilters select {
-  max-width: 180px;
-  flex: 0 1 auto;
+  appearance: none;
+  max-width: 200px;
+  padding: 0 30px 0 12px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  /* The chevron is two gradients so it follows the theme. An SVG url() cannot read a token. */
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(-45deg, transparent 50%, var(--muted) 50%);
+  background-position:
+    right 15px center,
+    right 11px center;
+  background-size: 4px 4px;
+  background-repeat: no-repeat;
 }
-.ifilters .btn-ghost {
-  min-height: 37px;
+.issues .ifilters :is(select, .isearch, .isort button):hover {
+  border-color: rgb(var(--c-line-bright));
+}
+.issues .ifilters select[data-active] {
+  color: var(--accent);
+  border-color: rgb(var(--c-signal) / 0.45);
+  background-color: rgb(var(--c-signal) / 0.08);
+}
+.issues .ifilters option {
+  color: rgb(var(--c-fg));
+  background: rgb(var(--c-ink-800));
+}
+.isort {
+  display: flex;
+}
+.issues .isort select {
+  border-radius: 7px 0 0 7px;
+}
+.isort button {
+  width: 36px;
+  height: 36px;
+  margin-left: -1px;
+  border: 1px solid var(--line);
+  border-radius: 0 7px 7px 0;
+  background: rgb(var(--c-ink-900));
+  font-size: 14px;
+}
+.isort button:hover {
+  color: var(--accent);
+}
+.ifacets {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.issues .ifacets select {
+  height: 32px;
+  font-size: 12.5px;
+}
+.ifacets .ilink {
+  padding: 0 6px;
+  font-size: 12.5px;
+}
+.ifilters[aria-busy="true"] + * {
+  opacity: 0.55;
 }
 .ilink {
   color: var(--accent);
@@ -307,8 +369,8 @@
   .ifilters .isearch {
     flex-basis: 100%;
   }
-  .issues .ifilters select {
-    flex-basis: 42%;
+  .issues .ifilters :is(select, .isort) {
+    flex: 1 1 42%;
     max-width: 100%;
   }
   .itabs {

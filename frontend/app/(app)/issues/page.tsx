@@ -2,6 +2,7 @@ import { PageHeader } from "@/app/components/PageHeader";
 import { RebuildButton } from "@/app/components/RebuildButton";
 import { getJson, getLlmKeyConfigured, ApiError } from "@/app/lib/api";
 import Legacy from "../clusters/page";
+import { Filters } from "./Filters";
 import { Rows } from "./Rows";
 import type { Inbox } from "./types";
 import "./issues.css";
@@ -17,7 +18,6 @@ const sorts = {
   impact: "Failure share",
   severity: "Severity",
 };
-const options = (values: string[]) => Object.fromEntries(values.map((v) => [v, v]));
 export default async function Issues({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const sp = await searchParams;
   const page = Math.max(1, Math.floor(Number(sp.page) || 1));
@@ -42,7 +42,7 @@ export default async function Issues({ searchParams }: { searchParams: Promise<R
   const days = [2, 7, 14, 30, 90, 365].includes(Number(sp.days)) ? Number(sp.days) : 30;
   params.set("days", String(days));
   if (!Object.hasOwn(sorts, sp.sort)) params.delete("sort");
-  if (!/^[1-9][0-9]{0,8}$/.test(sp.min_size)) params.delete("min_size");
+  if (!/^[1-9][0-9]{0,8}$/.test(sp.min_size) || sp.min_size === "1") params.delete("min_size");
   const result = await getJson<Inbox>(`/api/issues?${params}&offset=${(page - 1) * 25}`).catch((e) => {
     if (e instanceof ApiError && e.status === 404) return null;
     throw e;
@@ -55,22 +55,6 @@ export default async function Issues({ searchParams }: { searchParams: Promise<R
     if (p > 1) q.set("page", String(p));
     return "/issues?" + q;
   }
-  function select(name: string, title: string, entries: Record<string, string>, fallback = "") {
-    return (
-      <select name={name} aria-label={title} defaultValue={params.get(name) || fallback}>
-        {!fallback && <option value="">{title}</option>}
-        {params.get(name) && !Object.hasOwn(entries, params.get(name)!) && (
-          <option value={params.get(name)!}>{params.get(name)}</option>
-        )}
-        {Object.entries(entries).map(([k, v]) => (
-          <option key={k} value={k}>
-            {v}
-          </option>
-        ))}
-      </select>
-    );
-  }
-  const filters = [sp.env, sp.agent, sp.model, sp.version, Number(sp.min_size) > 1].filter(Boolean).length;
   const key = await getLlmKeyConfigured();
   return (
     <div className="issues space-y-5">
@@ -99,58 +83,7 @@ export default async function Issues({ searchParams }: { searchParams: Promise<R
           </a>
         ))}
       </nav>
-      <form className="ifilters" key={params.toString()}>
-        <input type="hidden" name="status" value={status} />
-        <input
-          className="isearch"
-          type="search"
-          name="q"
-          aria-label="Search issues"
-          placeholder="Search issues, tools, reasons or owners"
-          defaultValue={sp.q}
-        />
-        {select(
-          "days",
-          "Time range",
-          {
-            "2": "Last 48 hours",
-            "7": "Last 7 days",
-            "14": "Last 14 days",
-            "30": "Last 30 days",
-            "90": "Last 90 days",
-            "365": "Last year",
-          },
-          "30"
-        )}
-        {select("sort", "Sort by", sorts, "priority")}
-        {select("direction", "Sort direction", { desc: "Highest first", asc: "Lowest first" }, "desc")}
-        <button className="btn-ghost">Apply</button>
-        <a className="ilink" href="/issues">
-          Reset
-        </a>
-        <details className="w-full" open={filters > 0}>
-          <summary>
-            Filters {filters ? `(${filters})` : "· Agent, environment, model, version and minimum"}
-          </summary>
-          <div className="ifilters">
-            {select("agent", "All agents", agents)}
-            {select("env", "All environments", options(envs))}
-            {select("model", "All models", options(models))}
-            {select("version", "All versions", versions)}
-            <label className="flex items-center gap-2">
-              Min{" "}
-              <input
-                className="w-16"
-                name="min_size"
-                min={1}
-                type="number"
-                aria-label="Minimum occurrences"
-                defaultValue={sp.min_size || 1}
-              />
-            </label>
-          </div>
-        </details>
-      </form>
+      <Filters query={params.toString()} sorts={sorts} {...{ agents, envs, models, versions }} />
       <Rows key={href(status, page)} items={result.items} days={days} />
       <div className="flex flex-wrap justify-between gap-3 text-xs text-fg-muted">
         <span>{total ? `${(page - 1) * 25 + 1}–${Math.min(total, page * 25)} of ${total}` : "0"} issues</span>

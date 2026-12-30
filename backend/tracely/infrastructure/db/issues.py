@@ -1,5 +1,6 @@
 """Issue identity and curation. Callers own the transaction."""
 
+from collections import Counter
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -49,14 +50,12 @@ def listing(s, project):
     ).all()
 
 
-def inbox_members(s, project, agent, query):
+def inbox_members(s, project, query):
     """Stream identifiers only unless matching the search against member evidence."""
     cols = [ClusterMember.trace_id, ClusterMember.cluster_id]
     if query:
         cols.extend([ClusterMember.summary, ClusterMember.evidence])
     q = select(*cols).join(FailureCluster).where(FailureCluster.project_id == project)
-    if agent:
-        q = q.where(FailureCluster.agent_id == agent)
     for row in s.execute(q.execution_options(yield_per=1000)):
         match = bool(
             query and query in (row.summary + " " + (row.evidence or {}).get("signature", "")).casefold()
@@ -255,11 +254,15 @@ def edit(s: Session, project, cid, action, value="", tids=(), *, automatic=False
 def versions(s, agents, ids):
     if not ids:
         return {}
+    rows = s.scalars(
+        select(AgentVersion).where(AgentVersion.agent_id.in_(agents), AgentVersion.id.in_(ids))
+    ).all()
+    names = {v.id: v.label or v.config_hash for v in rows}
+    seen = Counter(names.values())
+    # Every agent can have its own "v1". Add the agent when the name alone is ambiguous.
     return {
-        v.id: v.label or v.config_hash
-        for v in s.scalars(
-            select(AgentVersion).where(AgentVersion.agent_id.in_(agents), AgentVersion.id.in_(ids))
-        )
+        v.id: f"{names[v.id]} · {agents[v.agent_id]}" if seen[names[v.id]] > 1 else names[v.id]
+        for v in rows
     }
 
 
