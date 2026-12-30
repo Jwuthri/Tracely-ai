@@ -3,7 +3,7 @@ import type { SpanOut } from "./api";
 import { mergeMeta, spanMeta } from "./meta";
 
 function span(value: string) {
-  return { metadata: { "tracely.metadata.value": value } } as SpanOut;
+  return { metadata: { "tracely.metadata.value": value } } as unknown as SpanOut;
 }
 
 it.each(["NaN", "Infinity", "-Infinity", "0098231", "1.0", "0x10", "1e3", "-0"])(
