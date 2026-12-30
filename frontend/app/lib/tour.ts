@@ -180,8 +180,8 @@ export const chapters: Chapter[] = [
     intro: "Look for bad behaviour on purpose. Real audits use your OpenRouter key and cost money. These demos don’t.",
     stops: [
       { id: "playground", title: "Petri Playground", href: "/audits/playground?demo=1", docs: "/product/playground",
-        what: "Try a scenario on a simulated agent and inspect each decision.",
-        tryIt: "Try the duplicate refund, then ask Copilot to try three concurrent requests." },
+        what: "Play back a scripted refund failure and inspect each step. In your workspace, this page tests a real agent’s prompt.",
+        tryIt: "Try the duplicate refund, then follow up with three concurrent requests." },
       { id: "verify", title: "Candidate verification", href: "/audits/verify?demo=1", docs: "/product/verify",
         what: "Compare the original and proposed behaviour across matching test cases.",
         tryIt: "Check whether duplicate refunds stopped and ordinary requests still succeeded." },

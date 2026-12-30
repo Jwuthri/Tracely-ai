@@ -32,6 +32,8 @@ it("picks the video for the open tab", () => {
   expect(pick("/gates/abc")).toBe("gates");
   expect(pick("/calibration?view=benchmark")).toBe("judge-benchmark");
   expect(pick("/audits/verify?demo=1")).toBe("verify-fix");
+  expect(pick("/audits/playground")).toBe("new-audit");
+  expect(pick("/audits/playground?demo=1")).toBe("playground");
 });
 
 it("ships no video that no page plays", () => {
@@ -42,6 +44,6 @@ it("ships no video that no page plays", () => {
 function clipNames() {
   const queries = ["", ...["audits", "findings", "defences", "rules", "memory", "automation", "coverage", "quality",
     "adaptive", "world", "policy"].map(t => "tab=" + t), ...["performance", "compare", "monitor", "benchmark"].map(v => "view=" + v),
-    "new=1", "guardian=1", "tab=world&studio=1", "tab=world&recordings=1"];
+    "new=1", "demo=1", "guardian=1", "tab=world&studio=1", "tab=world&recordings=1"];
   return [...routes, "/demo"].flatMap(r => queries.map(q => clipFor(r, q)));
 }

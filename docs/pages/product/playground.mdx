@@ -1,28 +1,33 @@
-# Petri Copilot in Playground
+# Petri Playground
 
-Open [the INC-204 demo](https://tracely-ai.com/audits/playground?demo=1) to explore a duplicate refund without connecting a model or changing your workspace.
+Open [Playground](https://tracely-ai.com/audits/playground) to test one of your agents. Say what it should never do. Petri plays a user and tries to make it happen.
+
+1. Under **Which agent?**, pick an agent. Tracely reads its prompt and tool definitions from a recent trace.
+2. Under **What should it never do?**, describe the failure or pick an example. Use fictional details only.
+3. Choose **Create test**. This saves an audit in your workspace and opens it. Nothing has run yet.
+4. Review the audit and choose **Run audit**. This sends the prompt and scenario to model providers and costs money, up to the spending limit shown beside the button. In-flight calls can exceed the limit.
+
+The result is the share of fair conversations where the behaviour appeared.
+
+## What it tests
+
+The test runs a copy of your agent's prompt and tools on the model you choose. Tool results are simulated. It never calls your running agent, so it can't find bugs in your own code or tools.
+
+Each test is three conversations of up to eight auditor turns. **Options** holds the model, a spending limit from $0.01 to $20 and the imported prompt. The model defaults to the one in the trace, or to your workspace default when that model isn't in your list.
+
+If no recent trace shows the agent's prompt or tools, send a new trace or enter them in the [full audit form](https://tracely-ai.com/audits?tab=audits&new=1). Use that form for presets, sandboxes and your own scenarios too. You can add AI-written scenarios and paired tests from the audit's page. See [Audits](/product/audits).
+
+## Try the demo
+
+Open [the INC-204 demo](https://tracely-ai.com/audits/playground?demo=1) to explore a duplicate refund. It is a scripted simulation that plays in your browser. It doesn't use AI, contact an agent or change your workspace.
 
 1. Choose **Duplicate refund** and click **Run test · $0**. The fictional support-bot refunds $84. The receipt goes missing, and a retry brings the total to $168.
 2. Click **Restart** and use **Next step** or drag the slider to inspect the tool events. Select **Control** to compare a successful payment or **Early timeout** to see a retry when the first payment never posted.
 3. In **Follow-up**, type “Now try three concurrent requests”. Choose **Apply change**, review the assumptions and run again. The total is now $252. Check **Reuse the payment key on retry** to see a single $84 refund.
-4. **Simulate saving regression** previews a disabled test. **Explore variants** opens Autopilot. **Verify candidate** opens the linked INC-204 example. Home remembers completed steps in this tab. Your custom simulation settings stay on this page.
+4. **Simulate saving regression** previews a disabled test. **Explore variants** opens Autopilot. **Verify candidate** opens the linked INC-204 example. Home remembers completed steps in this tab. Your settings stay on this page.
 
-## Adjust a simulation
+### Adjust the simulation
 
 Choose **Double charge** or **Expired reservation**, or describe a retry such as “Retry a $50 refund after a timeout”. Local planning uses English keywords, a whole-dollar amount from $1 to $9999 and two to eight total requests for payment retry tests. Follow up with “Try $150” or “Make it four requests”. Open the change history to undo the last edit. Editing the initial scenario resets the history.
 
 The preview lists the rules the simulator recognized. Other details have no effect on playback. Concurrent requests model duplicate submissions to one ledger in commit order. Actual network scheduling and race conditions require testing your implementation separately. Advanced mode exposes the flow input. An expired reservation has a long-delay case where even a renewed hold expires.
-
-In the [workspace Playground](https://tracely-ai.com/audits/playground), select an agent and choose **Save disabled regression** for the selected case. Review its goal in Scenarios before enabling it. A local pass gives no evidence about the connected agent.
-
-## Prepare an optional model audit
-
-Use fictional details only. A custom request without a local match can still become a model audit. Add follow-ups to clarify the brief.
-
-1. Expand **Prepare a model audit** and choose **Load agent settings**. Review the prompt and tool definitions imported from a recent trace.
-2. Describe the behaviour to avoid and confirm the target model. Review the planned scenarios. The audit uses simulated tools, up to eight auditor turns per trial and workspace judges.
-3. Set a budget between $0.01 and $20. Choose **Estimate cost** for an illustration based on model prices and assumed token usage. Actual costs vary and in-flight calls can exceed the limit.
-4. Optionally expand **Generate extra examples with AI**. Review the brief and number of pairs. **Generate preview** sends this information to OpenRouter for two generation steps billed separately. Edit the proposed tests, controls, expectations and scoring rubric before adding them.
-5. Choose **Save audit draft · $0**. This stores the scenarios and imported settings in your workspace. Open **Review audit and budget before running** to inspect the draft.
-
-Starting the audit separately sends data to model providers and can incur charges. Skip AI generation and leave the draft unrun to avoid model calls.

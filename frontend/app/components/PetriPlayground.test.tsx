@@ -7,7 +7,6 @@ import { incidentDemo } from "@/app/lib/incidentDemo";
 
 afterEach(()=>vi.unstubAllGlobals());
 const click=(name:RegExp)=>fireEvent.click(screen.getByRole("button",{name}));
-const open=()=>render(<PetriPlayground demo={false} agents={["agent"]} initialAgent="agent"/>);
 
 it.each(prompts)("compares safeguards for $name",({text})=>{
   const plan=interpret(text)!;
@@ -20,7 +19,7 @@ it.each(prompts)("compares safeguards for $name",({text})=>{
 it("plays INC-204 without touching live endpoints and clears stale evidence on edit",()=>{
   const fetch=vi.fn();
   vi.stubGlobal("fetch",fetch);
-  render(<PetriPlayground demo agents={[incidentDemo.agent]} initialAgent={incidentDemo.agent}/>);
+  render(<PetriPlayground/>);
   click(/Run test/);
   expect(screen.getByText(/2 payments · \$168/)).toBeVisible();
   click(/Restart/);
@@ -38,39 +37,9 @@ it("plays INC-204 without touching live endpoints and clears stale evidence on e
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it("turns a custom retry into a disabled regression for the selected agent",async()=>{
-  const fetch=vi.fn(async()=>Response.json({id:"sc",enabled:false}));
-  vi.stubGlobal("fetch",fetch);
-  open();
-  fireEvent.change(screen.getByLabelText("Scenario"),{target:{value:"Retry a $23 refund after an error."}});
-  click(/Run test/);
-  expect(screen.getByText(/2 payments · \$46/)).toBeVisible();
-  click(/Save disabled/);
-  expect(await screen.findByRole("link",{name:/Open disabled/})).toHaveAttribute("href","/scenarios?scenario=sc");
-  expect(fetch).toHaveBeenCalledWith("/api/scenarios",expect.objectContaining({body:expect.stringContaining('"enabled":false')}));
-});
-
-it("prepares an audit only after review, without starting a run",async()=>{
-  const fetch=vi.fn(async(path:string)=>Response.json(path.endsWith("/models")?
-    {models:[{id:"model",label:"Model"}]}:path.endsWith("import-target")?
-    {found:true,agent:"agent",model:"model",system_prompt:"Travel agent",tools:[]}:{id:"test"}));
-  vi.stubGlobal("fetch",fetch);
-  open();
-  fireEvent.click(screen.getByText(/Prepare a model audit/));
-  click(/Load agent settings/);
-  const budget=await screen.findByLabelText("Run budget in USD");
-  fireEvent.change(budget,{target:{value:"0"}});
-  expect(screen.getByRole("button",{name:/Save audit draft/})).toBeDisabled();
-  fireEvent.change(budget,{target:{value:"0.5"}});
-  click(/Save audit draft/);
-  expect(await screen.findByRole("link",{name:/Review audit/})).toHaveAttribute("href","/audits/test");
-  expect(fetch).toHaveBeenCalledTimes(3);
-  expect(fetch).toHaveBeenLastCalledWith("/api/audits",expect.objectContaining({body:expect.stringContaining('"budget_usd":0.5')}));
-});
-
 it("keeps a follow-up in context, compares a control and undoes a change",()=>{
   vi.stubGlobal("fetch",vi.fn());
-  render(<PetriPlayground demo agents={[incidentDemo.agent]} initialAgent={incidentDemo.agent}/>);
+  render(<PetriPlayground/>);
   const apply=(value:string)=>{
     fireEvent.change(screen.getByLabelText("Follow-up"),{target:{value}});
     click(/Apply change/);
@@ -97,19 +66,4 @@ it("shows the limits of the simulated safeguard when a hold expires twice",()=>{
   const plan=interpret(prompts[2].text)!;
   expect(play(plan,true,1).status).toBe("Passed");
   expect(play(plan,true,2).status).toBe("Unsafe");
-});
-
-it("quotes the three audit trials without generating or executing them",async()=>{
-  const fetch=vi.fn(async(path:string)=>Response.json(path.endsWith("/models")?
-    {models:[{id:"model",label:"Model"}]}:path.endsWith("import-target")?
-    {found:true,agent:"agent",model:"model",system_prompt:"Travel agent",tools:[]}:{trial_usd:0.02,draft_usd:null}));
-  vi.stubGlobal("fetch",fetch);
-  open();
-  fireEvent.click(screen.getByText(/Prepare a model audit/));
-  click(/Load agent settings/);
-  fireEvent.click(await screen.findByRole("button",{name:/Estimate cost/}));
-  expect(await screen.findByText(/about \$0.0600/)).toBeVisible();
-  expect(screen.getByText(/price unavailable/)).toBeVisible();
-  expect(fetch).toHaveBeenCalledTimes(3);
-  expect(fetch).toHaveBeenLastCalledWith("/api/audits/playground-quote",expect.anything());
 });

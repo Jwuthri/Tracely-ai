@@ -11,7 +11,7 @@ it("carries the fictional incident across routes and invalidates a withdrawn fix
   recordDemoStep("reset");
   const network=vi.spyOn(globalThis,"fetch").mockRejectedValue(new Error("Unexpected live request"));
   try {
-    const view=render(<PetriPlayground demo agents={[demo.agent]} initialAgent={demo.agent}/>);
+    const view=render(<PetriPlayground/>);
     fireEvent.click(screen.getByRole("button",{name:/Run test/}));
     expect(screen.getByRole("link",{name:/Explore variants/})).toHaveAttribute("href",demo.autopilot);
     view.rerender(<PetriAutopilot demo/>);

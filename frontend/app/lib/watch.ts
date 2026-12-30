@@ -75,6 +75,8 @@ const pages: [RegExp, string][] = [
 export function clipFor(pathname: string, search = ""): string | null {
   const query = new URLSearchParams(search);
   if (pathname === "/audits" && query.get("new") === "1") return "new-audit";
+  // The playground video shows the scripted demo. The workspace page creates a real audit.
+  if (pathname === "/audits/playground" && query.get("demo") !== "1") return "new-audit";
   if (pathname === "/gates" && query.get("confidence") !== "1" && (query.get("demo") === "1" || query.get("guardian") === "1")) return "release-guardian";
   if (pathname === "/assurance" && query.get("tab") === "world") {
     if (query.get("studio") === "1") return "scenario-studio";

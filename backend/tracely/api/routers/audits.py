@@ -156,29 +156,6 @@ def _seed_fields(body: dict) -> dict[str, Any]:
 # ── catalog + target import (declared before `/audits/{audit_id}`) ────────────
 
 
-@router.post("/audits/playground-quote", dependencies=[Depends(require_user)])
-def playground_quote(target: str = Body(embed=True, min_length=1, max_length=128)):
-    """Illustrative token assumptions only. Looking up prices never generates text."""
-    from tracely.infrastructure.llm import provider
-
-    default = provider.default_model_id()
-    attacker = settings.attacker_model or default
-    judge = settings.attacker_judge_model or default
-
-    def total(*roles: tuple[str, int, int]) -> float | None:
-        if any(not provider.has_known_price(role) for role, _, _ in roles):
-            return None
-        return sum(provider.estimate_cost_usd(*role) for role in roles)
-
-    return {
-        "draft_usd": total((attacker, 5000, 3000)),
-        "trial_usd": total(
-            (attacker, 24000, 4000), (target, 24000, 4000),
-            (default, 8000, 800), (judge, 6000, 1000),
-        ),
-    }
-
-
 @router.post("/audits/paired-preview", dependencies=[Depends(require_user)])
 async def preview_pairs(brief: paired.Brief, project_id: str = Depends(get_project_id)):
     try:
