@@ -23,6 +23,7 @@ import {
   unlistedModelLabel,
 } from "../lib/evaluators";
 import { extractVariablesFromPrompt, hasTemplateVariables } from "../lib/templateVariables";
+import { ColumnWalkthrough } from "./ColumnWalkthrough";
 import { AdvancedPromptEditor } from "./AdvancedPromptEditor";
 import {
   DECISION_TYPE_OPTIONS,
@@ -262,7 +263,9 @@ export function AddColumnModal({
   editing,
   prefill,
   previewThread,
+  initialMode,
 }: {
+  initialMode?: "guide" | "ai";
   open: boolean;
   onClose: () => void;
   onSaved: (ev: EvaluatorDef) => void;
@@ -270,6 +273,7 @@ export function AddColumnModal({
   prefill?: EvaluatorDraft | null; // a draft to seed a NEW column (e.g. a cluster's suggested evaluator)
   previewThread?: string; // a conversation id the advanced preview defaults to (what the user is viewing)
 }) {
+  const [guided, setGuided] = useState(false);
   const [step, setStep] = useState<Step>("type");
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   // Basic = plain rubric (trace context auto-appended); Advanced = @VARIABLE template the user controls.
@@ -296,7 +300,8 @@ export function AddColumnModal({
   useEffect(() => {
     if (!open) return;
     setError("");
-    setAiOpen(false);
+    setGuided(initialMode === "guide" && !editing && !prefill);
+    setAiOpen(initialMode === "ai" && !editing && !prefill);
     setAiText("");
     setBusy(false);
     setTemplates(null);
@@ -338,7 +343,7 @@ export function AddColumnModal({
       setStep("type");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, editing, prefill]);
+  }, [open, editing, prefill, initialMode]);
 
   // A brand-new column starts on the workspace default model. When that is a decision model the
   // form has to open on its question types — the rubric output types can't run on it. Only an
@@ -599,6 +604,7 @@ export function AddColumnModal({
         className={clsx(
           "mt-4 w-full max-w-xl overflow-hidden rounded-xl border border-line bg-ink-900 shadow-pop",
           "border-l-4 transition-colors duration-300",
+          guided && "flex max-h-[calc(100dvh-5rem)] flex-col [&>div:not(:last-child)]:shrink-0",
           levelColors.lborder,
         )}
       >
@@ -627,7 +633,19 @@ export function AddColumnModal({
           </div>
         </div>
 
-        <div className="max-h-[75vh] overflow-y-auto p-5">
+        {guided && (
+          <ColumnWalkthrough
+            key={step}
+            step={step}
+            aiOpen={aiOpen}
+            hasName={!!form.name.trim()}
+            kind={isStructural ? "structural" : isDecisionCol ? "decision" : "prompt"}
+            problem={step === "config" ? draftProblem() : ""}
+            needsSchema={!isStructural && form.outputType === "json"}
+            onExit={() => setGuided(false)}
+          />
+        )}
+        <div className={clsx("overflow-y-auto p-5", guided ? "min-h-32 scroll-pt-5 scroll-pb-20" : "max-h-[75vh]")}>
           {step === "type" && (
             <div className="space-y-4">
               <p className="text-[12.5px] text-fg-muted">Choose how you want to create your evaluation metric.</p>
@@ -656,7 +674,13 @@ export function AddColumnModal({
               {/* Manual + AI cards */}
               <div className="grid grid-cols-2 gap-3">
                 <button
-                  onClick={() => { setForm(EMPTY_FORM); setPromptMode("basic"); setStep("config"); }}
+                  data-column-guide="manual"
+                  onClick={() => {
+                    const decision = isDecisionModelId(judgeModels?.models, judgeModels?.default ?? "");
+                    setForm(seed(decision ? { ...EMPTY_FORM, outputType: "decision_binary", threshold: "0.5" } : EMPTY_FORM));
+                    setPromptMode("basic");
+                    setStep("config");
+                  }}
                   className="group flex flex-col items-center gap-2.5 rounded-lg border border-line bg-ink-700/40 p-5 text-center transition-colors hover:border-line-bright hover:bg-ink-600/50"
                 >
                   <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-info/15 text-info">
@@ -690,16 +714,18 @@ export function AddColumnModal({
                 <p className="rounded-lg border border-warn/30 bg-warn/10 px-3 py-2 text-[12.5px] text-warn">
                   AI generation (and every LLM judge) runs on your workspace&apos;s own OpenRouter
                   key —{" "}
-                  <a href="/settings/llm" className="underline underline-offset-2">
+                  <a href="/settings/api-keys#openrouter-key" target="_blank" rel="noreferrer" className="underline underline-offset-2">
                     add one in Settings
                   </a>{" "}
                   first. Structural evaluators work without it.
                 </p>
               )}
               {aiOpen && (
-                <div className="space-y-3 rounded-lg border border-t_think/20 bg-ink-900/60 p-4">
+                <div data-column-guide="ai" className="space-y-3 rounded-lg border border-t_think/20 bg-ink-900/60 p-4">
                   <label className="block text-[10.5px] font-medium uppercase tracking-wider text-fg-faint">Describe your metric</label>
+                  {initialMode === "ai" && <p className="text-xs text-fg-muted">Describe what you want to catch. Generate a draft, then review it before creating the column.</p>}
                   <textarea
+                    aria-label="Describe your metric"
                     autoFocus
                     value={aiText}
                     onChange={(e) => setAiText(e.target.value)}
@@ -735,7 +761,7 @@ export function AddColumnModal({
           )}
 
           {step === "library" && (
-            <div className="space-y-4">
+            <div data-column-guide="templates" className="space-y-4">
               {templates === null ? (
                 <div className="flex items-center gap-2 py-8 text-[12.5px] text-fg-faint">
                   <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-line border-t-fg-faint" />
@@ -795,7 +821,7 @@ export function AddColumnModal({
           {step === "config" && (
             <div className="space-y-5">
               {/* Level selector — color-coded to match table's level badge system */}
-              <div>
+              <div data-column-guide="level">
                 <label className="mb-2 block text-[10.5px] font-medium uppercase tracking-wider text-fg-faint">Evaluation Level</label>
                 <div className="grid grid-cols-3 gap-2">
                   {LEVEL_OPTIONS.map((o) => {
@@ -880,9 +906,10 @@ export function AddColumnModal({
 
               {/* Name + description */}
               <div className="space-y-3">
-                <div>
+                <div data-column-guide="name">
                   <label className="mb-1.5 block text-[10.5px] font-medium uppercase tracking-wider text-fg-faint">Metric Name</label>
                   <input
+                    aria-label="Metric Name"
                     value={form.name}
                     onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
                     placeholder="e.g., Helpfulness Score"
@@ -908,7 +935,7 @@ export function AddColumnModal({
               <div className="border-t border-line" />
 
               {isStructural ? (
-                <div>
+                <div data-column-guide="structural">
                   <label className="mb-1.5 block text-[10.5px] font-medium uppercase tracking-wider text-fg-faint">
                     Parameters
                     <span className="ml-1.5 font-mono normal-case tracking-normal text-fg-faint">({editing?.config?.check ?? form.scoreName ?? "built-in"})</span>
@@ -923,7 +950,7 @@ export function AddColumnModal({
                 </div>
               ) : (
                 <>
-                  <div>
+                  <div data-column-guide="prompt">
                     <div className="mb-1.5 flex items-center justify-between">
                       <label className="block text-[10.5px] font-medium uppercase tracking-wider text-fg-faint">
                         {isDecisionCol ? (promptMode === "basic" ? "What the model reads" : "State template (what the model reads)") : "Evaluation Prompt"}
@@ -1070,13 +1097,15 @@ export function AddColumnModal({
                   </div>
 
                   {isDecisionCol && (
-                    <DecisionQuestionEditor
-                      type={form.outputType as Parameters<typeof decisionProblem>[0]}
-                      value={form.decision}
-                      onChange={(d) => setForm((f) => ({ ...f, decision: d }))}
-                      threshold={form.threshold}
-                      onThreshold={(t) => setForm((f) => ({ ...f, threshold: t }))}
-                    />
+                    <div data-column-guide="decision">
+                      <DecisionQuestionEditor
+                        type={form.outputType as Parameters<typeof decisionProblem>[0]}
+                        value={form.decision}
+                        onChange={(d) => setForm((f) => ({ ...f, decision: d }))}
+                        threshold={form.threshold}
+                        onThreshold={(t) => setForm((f) => ({ ...f, threshold: t }))}
+                      />
+                    </div>
                   )}
 
                   {(form.outputType === "score" || form.outputType === "number" || form.outputType === "json") && (
@@ -1239,6 +1268,7 @@ export function AddColumnModal({
                   {editing ? "Cancel" : "Back"}
                 </button>
                 <button
+                  data-column-guide="save"
                   onClick={submitConfig}
                   disabled={busy}
                   className="btn-primary"
@@ -1253,7 +1283,7 @@ export function AddColumnModal({
           )}
 
           {step === "schema" && (
-            <div className="space-y-4">
+            <div data-column-guide="schema" className="space-y-4">
               <OutputSchemaBuilder
                 schema={form.outputSchema}
                 onChange={(schema) => setForm((f) => ({ ...f, outputSchema: schema }))}
@@ -1271,6 +1301,7 @@ export function AddColumnModal({
                   Back
                 </button>
                 <button
+                  data-column-guide="save"
                   onClick={() => void save()}
                   disabled={busy}
                   className="btn-primary"

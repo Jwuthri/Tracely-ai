@@ -7,7 +7,7 @@ import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   IconArrowLeft, IconActivity, IconGate, IconTrend, IconShield,
-  IconBook,
+  IconBook, IconBolt, IconPlay,
   IconChat,
   IconClip,
   IconMic,
@@ -151,7 +151,6 @@ function Attachments({ list }: { list: Attachment[] }) {
 }
 
 const actionLabels: Record<string, string> = {
-  "/evaluators?new=1": "Add evaluation column",
   "/settings/alerts/new": "Create an alert",
   "/settings/api-keys#openrouter-key": "Set up OpenRouter",
   "/settings/api-keys#assistant-model": "Choose the assistant model",
@@ -167,14 +166,26 @@ function navigationAction(line: string) {
   const url = new URL(path, window.location.origin);
   const page = currentDestination(url.pathname);
   if (!page) return null;
-  const label = link?.[1] ?? actionLabels[path] ?? `Open ${page.label}`;
+  const evaluator = url.pathname === "/evaluators" && url.searchParams.get("new") === "1";
+  const label = evaluator ? "Open editor" : link?.[1] ?? actionLabels[path] ?? `Open ${page.label}`;
   return (
     <span className="my-1 inline-flex max-w-full flex-col items-start gap-1.5 align-middle">
-      <a href={url.href} target="_blank" rel="noreferrer" className="btn-primary max-w-full focus-visible:outline-2 focus-visible:outline-signal">
-        <page.Icon className="h-4 w-4 shrink-0" />
-        {label}
-        <span aria-hidden="true">↗</span>
-      </a>
+      {evaluator && <strong className="text-sm font-semibold text-fg">Add evaluation column</strong>}
+      <span className="flex max-w-full flex-wrap gap-2">
+        <a href={url.href} target="_blank" rel="noreferrer" className="btn-primary max-w-full focus-visible:outline-2 focus-visible:outline-signal">
+          <page.Icon aria-hidden className="h-4 w-4 shrink-0" />
+          {label}
+          <span aria-hidden="true">↗</span>
+        </a>
+        {evaluator && <>
+          <a href="/evaluators?new=1&mode=guide" target="_blank" rel="noreferrer" className="btn-ghost min-h-10">
+            <IconPlay aria-hidden className="h-4 w-4 text-signal" />Show me how
+          </a>
+          <a href="/evaluators?new=1&mode=ai" target="_blank" rel="noreferrer" className="btn-ghost min-h-10">
+            <IconBolt aria-hidden className="h-4 w-4 text-t_think" />Create it for me
+          </a>
+        </>}
+      </span>
       <span className="flex max-w-full items-center gap-2">
         <span className="min-w-0 select-all font-mono text-[11.5px] text-fg-muted">{url.href}</span>
         <CopyId value={url.href} label="URL" text="Copy" className="shrink-0" />
@@ -183,8 +194,21 @@ function navigationAction(line: string) {
   );
 }
 
-function Bubble({ message }: { message: ChatMessage }) {
+// Keep the actions available for older replies that only describe the menu.
+function asksForColumn(question: string) {
+  return /\b(how|where|url|link|show me|walk me through)\b/i.test(question)
+    && /\b(add|create|new|make|set up)\b/i.test(question)
+    && /\b(evals?|evaluators?|evaluation columns?|(?:add|create|new) (?:a )?columns?)\b/i.test(question);
+}
+
+function Bubble({ message, question }: { message: ChatMessage; question?: string }) {
   const mine = message.role === "user";
+  const wantsColumn = !mine && question && asksForColumn(question);
+  // Keep one action group above the instructions even when a reply buries the
+  // link in a list. Leave references inside sentences as ordinary links.
+  const content = wantsColumn
+    ? message.content.replace(/^ *(?:[-*] |\d+\. )?\[[^\]\n]+\]\(\/evaluators\?new=1\)[.!]? *$/m, "").trimStart()
+    : message.content;
   // One branch, not stacked utilities: `text-fail` and `text-fg-muted` are both single-class
   // rules, so which one wins is Tailwind's emit order, not the order they appear in here.
   const skin = message.error
@@ -204,7 +228,16 @@ function Bubble({ message }: { message: ChatMessage }) {
       {mine || message.error ? (
         <span className="whitespace-pre-wrap">{message.content}</span>
       ) : (
-        <Markdown content={message.content} className="assistant-md" renderAction={navigationAction} />
+        <>
+          {wantsColumn && navigationAction("/evaluators?new=1")}
+          <Markdown
+            content={content}
+            className="assistant-md"
+            renderAction={wantsColumn
+              ? line => line.includes("/evaluators?new=1") ? null : navigationAction(line)
+              : navigationAction}
+          />
+        </>
       )}
       {!!message.attachments?.length && <Attachments list={message.attachments} />}
     </div>
@@ -709,11 +742,19 @@ export function Assistant() {
                     </div>
                   </div>
                 ) : (
-                  messages.map((m, i) => <Bubble key={i} message={m} />)
+                  messages.map((m, i) => (
+                    <Bubble key={i} message={m} question={messages[i - 1]?.role === "user" ? messages[i - 1].content : undefined} />
+                  ))
                 )}
                 {busy && (
                   <div className="flex flex-col gap-1.5">
                     {activity.length ? <ActivityLog items={activity} /> : <Thinking />}
+                  </div>
+                )}
+                {noKey && asksForColumn(messages.at(-1)?.content ?? "") && (
+                  <div className="rounded-xl border border-line bg-ink-800 px-3 py-2">
+                    {navigationAction("/evaluators?new=1")}
+                    <p className="text-xs text-fg-muted">The editor and walkthrough work without AI. Generating a draft requires an OpenRouter key.</p>
                   </div>
                 )}
                 {noKey && (

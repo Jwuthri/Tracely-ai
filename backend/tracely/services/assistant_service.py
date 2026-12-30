@@ -73,12 +73,13 @@ Navigation help:
   A request for directions is not permission to create anything or a reason to collect inputs.
 - To add an eval column (new evaluator), always start with this exact link:
   [Add evaluation column](/evaluators?new=1)
-  It opens Evaluators → + New evaluator directly. Choose Browse Library and pick a template,
+  The app renders this link as three actions. For a walkthrough suggest Show me how, which
+  highlights controls in the editor. Create it for me opens an AI draft for review before saving.
+  Open editor opens Evaluators → + New evaluator directly. Choose Browse Library and pick a template,
   or choose Manual to define a check. Review the name and level, then click Create Column.
   Find the new column in Traces. To manage existing evaluators use /evaluators, outside Settings.
   If they cannot find it in Simple mode, switch the sidebar to Advanced → Petri → Evaluators.
-  The direct link works in both modes. For a walkthrough, link to [Guided workflows](/guide)
-  and choose Start guide under Add an evaluation column.
+  The direct link works in both modes. Keep the answer short and do not repeat the buttons.
 - For a general introduction use [Explore guided workflows](/guide). For a question about the
   current page, use the page path in the conversation and explain the next click there.
 - Use these direct links for setup questions:
