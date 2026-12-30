@@ -17,7 +17,7 @@ print(json.dumps(run["evidence"]))
 
 ## Run a Python experiment
 
-Install `python -m pip install tracely-ai==0.7.0` with Python 3.10 or later. From a checkout, run `python -m pip install -e ./sdk` at the repository root. The [script](https://github.com/Jwuthri/Tracely-ai/blob/master/sdk/examples/playground.py) and [notebook](https://github.com/Jwuthri/Tracely-ai/blob/master/sdk/examples/playground.ipynb) work without a model account.
+Install `python -m pip install tracely-ai==0.7.1` with Python 3.10 or later. From a checkout, run `python -m pip install -e ./sdk` at the repository root. The [script](https://github.com/Jwuthri/Tracely-ai/blob/master/sdk/examples/playground.py) and [notebook](https://github.com/Jwuthri/Tracely-ai/blob/master/sdk/examples/playground.ipynb) work without a model account.
 
 ```python
 import tracely_sdk as tr
@@ -311,7 +311,10 @@ duplicate spans (override with an explicit list). Full guide: the docs [Automati
 
 ### Manual / custom spans (the escape hatch)
 
-For anything the auto path doesn't cover. Each `with` block is a span; nesting builds the tree.
+Each `with` block creates a span. Inside `agent()`, manual spans and automatically instrumented
+provider calls inherit the agent name, conversation, turn, user and trace name. Use `turn()`
+to set a turn ID and index for a group of calls. Nested scopes restore the previous context
+on exit. Pass `agent=` on a single call to override its label.
 
 ```python
 import tracely_sdk as tracely
@@ -321,12 +324,12 @@ tracely.init(endpoint="http://localhost:8000", api_key="tracely_dev_key",
 
 with tracely.agent("support-agent", version="v3", conversation="conv-1", turn=0) as a:  # AGENT span = run root
     tracely.set_io(a, input=user_msg, output=answer)                 # what the agent received / returned
-    with tracely.thinking(agent="support-agent") as th:             # THINKING span (reasoning)
+    with tracely.thinking() as th:  # THINKING span (reasoning)
         tracely.set_io(th, output=reasoning); tracely.set_usage(th, thinking_tokens=120)
-    with tracely.llm("gpt-4o", agent="support-agent") as g:          # GENERATION span
+    with tracely.llm("gpt-4o") as g:  # GENERATION span
         tracely.set_io(g, input=messages, output=completion)
         tracely.set_usage(g, input_tokens=812, output_tokens=96)
-    with tracely.tool("get_order", agent="support-agent") as t:      # TOOL span
+    with tracely.tool("get_order") as t:  # TOOL span
         try:
             result = get_order(order_id)
             tracely.set_io(t, input={"order_id": order_id}, output=result)

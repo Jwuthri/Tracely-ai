@@ -1024,29 +1024,22 @@ def agent(
     handoff_from: str | None = None,
     edge: str = "delegate",
 ) -> Iterator[Span]:
-    """An agent run. `conversation` groups runs into a thread (a multi-turn session); `version`
-    is auto-registered for the regression gate. On the run's root, set `user` (end-user id) and
-    `trace_name` (a human label). For a sub-agent invoked by another, pass `handoff_from` (the
-    caller's slug) to record the delegation edge (caller → this agent, `edge` = relationship)."""
-    with _t().start_as_current_span(slug) as span:
-        span.set_attribute("tracely.agent.id", slug)
+    """An agent run. The agent, conversation, turn, user and trace name flow to child
+    spans, including instrumented provider calls. A nested agent overrides the agent label
+    for its scope. Version, run ID, role and handoff describe this agent span alone.
+    Pass `handoff_from` to record the calling agent. The regression gate registers
+    `version` automatically."""
+    with (
+        trace(agent=slug, conversation=conversation, turn=turn, user=user, trace_name=trace_name),
+        _t().start_as_current_span(slug) as span,
+    ):
         span.set_attribute("tracely.observation.type", "AGENT")
-        # tracely.env is stamped by TracelyContextSpanProcessor (run-ctx value, else init() default)
         if version:
             span.set_attribute("tracely.agent.version", version)
         if run_id:
             span.set_attribute("tracely.agent.run_id", run_id)
         if role:
             span.set_attribute("tracely.agent.role", role)
-        if conversation:  # groups runs into a thread (session)
-            span.set_attribute("tracely.conversation.id", conversation)
-            span.set_attribute("session.id", conversation)
-        if turn is not None:
-            _set_turn(span, turn)
-        if user:
-            span.set_attribute("tracely.user.id", user)
-        if trace_name:
-            span.set_attribute("tracely.trace.name", trace_name)
         if handoff_from:  # this agent was delegated to by `handoff_from` (a handoff edge)
             span.set_attribute("tracely.handoff.caller_agent_id", handoff_from)
             span.set_attribute("tracely.handoff.callee_agent_id", slug)
@@ -1056,10 +1049,8 @@ def agent(
 
 @contextmanager
 def turn(turn_id: str, *, index: int | None = None) -> Iterator[Span]:
-    with _t().start_as_current_span(f"turn:{turn_id}") as span:
-        span.set_attribute("tracely.turn.id", turn_id)
-        if index is not None:
-            span.set_attribute("tracely.turn.index", index)
+    """Mark a turn and propagate its ID and optional index to spans inside it."""
+    with trace(turn_id=turn_id, turn=index), _t().start_as_current_span(f"turn:{turn_id}") as span:
         yield span
 
 
