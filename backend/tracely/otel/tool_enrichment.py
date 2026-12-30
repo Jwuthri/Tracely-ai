@@ -57,7 +57,7 @@ def _extract_tool_calls(output_str: str) -> list[dict[str, Any]]:
             if not isinstance(block, dict) or not block.get("name"):
                 continue
             btype = block.get("type")
-            if btype == "tool_use":
+            if btype in ("tool_use", "server_tool_use"):
                 out.append({
                     "id": block.get("id"),
                     "name": str(block["name"]),

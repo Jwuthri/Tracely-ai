@@ -39,9 +39,12 @@ def _capture(span: Any, resp: Any) -> None:
             btype = getattr(b, "type", None)
             if btype == "text":
                 blocks.append({"type": "text", "text": b.text})
-            elif btype == "tool_use":
-                blocks.append({"type": "tool_use", "id": b.id, "name": b.name, "input": b.input})
-                tool_names.append(b.name)
+            elif btype == "thinking":
+                blocks.append({"type": "thinking", "thinking": b.thinking})
+            elif btype in ("tool_use", "server_tool_use"):
+                blocks.append({"type": btype, "id": b.id, "name": b.name, "input": b.input})
+                if b.name:
+                    tool_names.append(b.name)
             else:
                 blocks.append({"type": str(btype)})
         out: dict[str, Any] = {"role": "assistant", "content": blocks}
