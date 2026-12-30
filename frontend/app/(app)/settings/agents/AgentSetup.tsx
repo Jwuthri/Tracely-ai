@@ -154,7 +154,7 @@ export function AgentSetup({ dev, devKey, workspace, api }: {
           {showKey && <input className="input ph-no-capture min-h-11 font-mono" aria-label="Private key" readOnly value={secret} onFocus={e => e.target.select()} />}
           <span>{dev ? "Keep this key private." : "Save this key now. You won’t see it again."}</span>
         </div>}
-        <Link href="/settings/api-keys" className="inline-block text-signal hover:underline">Manage API keys →</Link>
+        <Link href="/settings/api-keys" className="block w-fit text-signal hover:underline">Manage API keys →</Link>
       </div>
       <div className="space-y-3 border-t border-line pt-5">
         <h2 className="text-base font-semibold text-fg">3. Add Tracely to {json ? "your client" : client}</h2>

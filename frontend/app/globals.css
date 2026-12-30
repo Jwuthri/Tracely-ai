@@ -786,7 +786,9 @@ body:has(.workspace-shell dialog[open]) {
 }
 .assistant-home .home-composer textarea {
   min-width: 0;
-  min-height: 4rem;
+  /* One line is as tall as the 44px buttons beside it, so text and icons share a centre line. */
+  min-height: 44px;
+  padding-block: 9px;
   font-size: 1rem;
 }
 .assistant-home .home-composer button[aria-label] {
