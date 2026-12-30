@@ -6,6 +6,7 @@ provider per process). The real-instrumentor end-to-end test is skipped unless
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import types
 
@@ -132,6 +133,67 @@ def test_trace_decorator_and_nested_merge(exporter: InMemorySpanExporter) -> Non
     a = _attrs(exporter, "inner")
     assert a["tracely.agent.id"] == "outer" and a["tracely.conversation.id"] == "C"
     assert a["tracely.turn.index"] == 5
+
+
+def test_agent_context_reaches_manual_and_provider_spans(exporter: InMemorySpanExporter) -> None:
+    with tracely.agent(
+        "planner", conversation="c1", turn=0, user="ada", trace_name="checkout", version="v2"
+    ):
+        with tracely.llm("model"):
+            pass
+        with tracely.tool("lookup"):
+            with tracely._t().start_as_current_span("provider"):
+                pass
+    for name in ("planner", "model", "lookup", "provider"):
+        attrs = _attrs(exporter, name)
+        assert attrs["tracely.agent.id"] == "planner"
+        assert attrs["tracely.conversation.id"] == attrs["session.id"] == "c1"
+        assert attrs["tracely.turn.index"] == 0
+        assert attrs["tracely.user.id"] == "ada"
+        assert attrs["tracely.trace.name"] == "checkout"
+        assert attrs.get("tracely.agent.version") == ("v2" if name == "planner" else None)
+
+
+def test_nested_agent_and_turn_restore_context_after_error(exporter: InMemorySpanExporter) -> None:
+    with tracely.trace(agent="outer", conversation="original", tenant="org", turn=1):
+        with tracely.agent("router", conversation="order", turn=2):
+            with pytest.raises(RuntimeError, match="timeout"):
+                with tracely.turn("refund", index=3):
+                    with tracely.agent("billing", handoff_from="router"):
+                        with tracely.tool("check", agent="payments"):
+                            pass
+                        with tracely.llm("billing-model"):
+                            raise RuntimeError("timeout")
+            with tracely.llm("router-model"):
+                pass
+        with tracely.tool("outside"):
+            pass
+    assert _attrs(exporter, "check")["tracely.agent.id"] == "payments"
+    inner = _attrs(exporter, "billing-model")
+    assert inner["tracely.agent.id"] == "billing"
+    assert inner["session.id"] == "order" and inner["tracely.tenant.id"] == "org"
+    assert inner["tracely.turn.id"] == "refund" and inner["tracely.turn.index"] == 3
+    assert "tracely.handoff.caller_agent_id" not in inner
+    router = _attrs(exporter, "router-model")
+    assert router["tracely.agent.id"] == "router" and router["tracely.turn.index"] == 2
+    assert "tracely.turn.id" not in router
+    outer = _attrs(exporter, "outside")
+    assert outer["tracely.agent.id"] == "outer" and outer["session.id"] == "original"
+    assert outer["tracely.turn.index"] == 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_agents_isolate_context(exporter: InMemorySpanExporter) -> None:
+    async def run(name: str) -> None:
+        with tracely.agent(name, conversation=f"session-{name}"):
+            await asyncio.sleep(0)
+            with tracely.llm(f"model-{name}"):
+                pass
+
+    await asyncio.gather(run("one"), run("two"))
+    for name in ("one", "two"):
+        attrs = _attrs(exporter, f"model-{name}")
+        assert attrs["tracely.agent.id"] == name and attrs["session.id"] == f"session-{name}"
 
 
 # ── @observe (R8) ────────────────────────────────────────────────────────────

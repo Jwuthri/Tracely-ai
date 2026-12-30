@@ -61,14 +61,6 @@ seeded: list[str] = []
 
 
 # ── thin wrappers over the SDK (each models latency so spans have real durations) ────────────────
-@contextmanager
-def agent_span(slug: str, *, conversation: str, turn: int | None = None, **kwargs):
-    """Stamp the thread and turn on every child span so session reads include model inputs."""
-    with tracely.trace(conversation=conversation, turn=turn):
-        with tracely.agent(slug, **kwargs) as span:
-            yield span
-
-
 def think(agent: str, text: str, tokens: int = 90, *, model: str = "gpt-4o"):
     with tracely.thinking(agent=agent, model=model) as t:
         # Reasoning as a structured message object so the UI renders it as a clean message pill.
@@ -219,7 +211,7 @@ def hand_off(
     callee's agent run. Nest another `hand_off` inside to get a sub-agent (depth 3+)."""
     with tracely.delegate(to, agent=caller, task=task) as d:
         tracely.set_io(d, input=brief, output=result)
-        with agent_span(to, role=role, conversation=conv, handoff_from=caller):
+        with tracely.agent(to, role=role, conversation=conv, handoff_from=caller):
             yield d
 
 
@@ -227,7 +219,7 @@ def hand_off(
 # Exercises every observation type in one trace: GUARDRAIL, EMBEDDING, RETRIEVER, CHAIN, GENERATION.
 def seed_rag():
     conv = "conv-" + uuid.uuid4().hex[:8]
-    with agent_span(
+    with tracely.agent(
         SUPPORT, version="v4", conversation=conv, turn=0, user="u_7741", trace_name="docs Q&A (RAG)"
     ) as a:
         u = "How do I rotate my API key without downtime?"
@@ -277,7 +269,7 @@ def seed_rag():
         )
 
     # turn 1 — the follow-up a real user asks straight after: the edge case the docs gloss over.
-    with agent_span(SUPPORT, version="v4", conversation=conv, turn=1, user="u_7741") as a:
+    with tracely.agent(SUPPORT, version="v4", conversation=conv, turn=1, user="u_7741") as a:
         u1 = "What about a cron job that still has the old key baked into its env?"
         ans1 = (
             "It keeps working until you revoke — the overlap is what buys you time. Redeploy the "
@@ -311,7 +303,7 @@ def seed_rag():
         )
 
     # turn 2 — "just show me" · the agent reaches for a tool instead of prose.
-    with agent_span(SUPPORT, version="v4", conversation=conv, turn=2, user="u_7741") as a:
+    with tracely.agent(SUPPORT, version="v4", conversation=conv, turn=2, user="u_7741") as a:
         u2 = "Can you check whether anything used the old key in the last 24h?"
         ans2 = (
             "Nothing has. The old key's last use was 31 days ago (`worker-eu` at 02:14 UTC), so "
@@ -341,7 +333,7 @@ def seed_rag():
 def seed_laptop():
     conv = "conv-" + uuid.uuid4().hex[:8]
 
-    with agent_span(
+    with tracely.agent(
         SHOP,
         version="v3",
         conversation=conv,
@@ -412,7 +404,7 @@ def seed_laptop():
 
     time.sleep(1.4)
 
-    with agent_span(SHOP, version="v3", conversation=conv, turn=1, user="u_3310") as a:
+    with tracely.agent(SHOP, version="v3", conversation=conv, turn=1, user="u_3310") as a:
         u1 = "How's the battery on the Aero compared to the Vertex?"
         ans1 = "The Aero 14 Air lasts ~18 h vs ~11 h on the Vertex 15 Pro — clear win for the Aero."
         turn_io(a, u1, ans1)
@@ -450,7 +442,7 @@ def seed_laptop():
 
     time.sleep(1.1)
 
-    with agent_span(SHOP, version="v3", conversation=conv, turn=2, user="u_3310") as a:
+    with tracely.agent(SHOP, version="v3", conversation=conv, turn=2, user="u_3310") as a:
         u2 = "Great — add the Aero to my cart."
         ans2 = "Done! The Aero 14 Air is in your cart (CART-5582) — subtotal $949.00."
         turn_io(a, u2, ans2)
@@ -508,7 +500,7 @@ SUPPORT_TEAM = [
 def seed_order_issue():
     conv = "conv-" + uuid.uuid4().hex[:8]
 
-    with agent_span(
+    with tracely.agent(
         "router",
         version="v2",
         role="orchestrator",
@@ -536,7 +528,7 @@ def seed_order_issue():
         # gradeable separately from "did that agent do the job?".
         with tracely.delegate("shipping-agent", agent="router", task="shipment status") as d_ship:
             tracely.set_io(d_ship, input={"intent": "where is my order", "order_id": "ORD-4471"})
-            with agent_span(
+            with tracely.agent(
                 "shipping-agent", role="specialist", conversation=conv, handoff_from="router"
             ):
                 # A SKILL span names the capability the specialist ran, rather than leaving it as
@@ -572,7 +564,7 @@ def seed_order_issue():
             "billing-agent", agent="router", task="verify duplicate charge"
         ) as d_bill:
             tracely.set_io(d_bill, input={"intent": "charged twice", "order_id": "ORD-4471"})
-            with agent_span(
+            with tracely.agent(
                 "billing-agent", role="specialist", conversation=conv, handoff_from="router"
             ):
                 use_tool(
@@ -593,7 +585,7 @@ def seed_order_issue():
 
     time.sleep(1.8)
 
-    with agent_span(
+    with tracely.agent(
         "billing-agent", version="v2", role="specialist", conversation=conv, turn=1, user="u_9920"
     ) as a:
         u1 = "Please just refund the duplicate $49.99 charge."
@@ -614,7 +606,7 @@ def seed_order_issue():
 # ── 4) Multimodal return — single turn · user sends text + image + file ──
 def seed_multimodal():
     conv = "conv-" + uuid.uuid4().hex[:8]
-    with agent_span(
+    with tracely.agent(
         SUPPORT,
         version="v4",
         conversation=conv,
@@ -682,7 +674,7 @@ def seed_multimodal():
 
     # turn 1 — the user picks one of the options the agent offered, so the turn is a decision
     # the agent has to act on rather than another question.
-    with agent_span(SHOP, version="v3", conversation=conv, turn=1, user="u_9043") as a:
+    with tracely.agent(SHOP, version="v3", conversation=conv, turn=1, user="u_9043") as a:
         u1 = "Refund rather than replace, please."
         ans1 = (
             "Refunded **$129.00** to your Visa ending 4242 — it lands in 3-5 business days. The "
@@ -723,7 +715,7 @@ def seed_attachments():
     conv = "conv-" + uuid.uuid4().hex[:8]
     img_url = "https://picsum.photos/seed/tracely-damage/320/200"
     doc_url = "https://files.tracely.dev/uploads/warranty-claim-ORD-4471.pdf"
-    with agent_span(
+    with tracely.agent(
         SUPPORT, version="v4", conversation=conv, turn=0, user="u_5582", trace_name="warranty claim"
     ) as a:
         user_msg = as_content(
@@ -788,7 +780,7 @@ def seed_attachments():
 
     # turn 1 — the agent needed something it couldn't see in the photo; the user supplies it.
     # A second attachment mid-thread is the shape a support UI has to render correctly.
-    with agent_span(SUPPORT, version="v4", conversation=conv, turn=1, user="u_5582") as a:
+    with tracely.agent(SUPPORT, version="v4", conversation=conv, turn=1, user="u_5582") as a:
         u1 = as_content(
             "Here's the serial plate you asked for.",
             images=["https://picsum.photos/seed/tracely-serial/320/200"],
@@ -821,7 +813,7 @@ def seed_attachments():
         )
 
     # turn 2 — resolution, and a tool that has a real-world side effect.
-    with agent_span(SUPPORT, version="v4", conversation=conv, turn=2, user="u_5582") as a:
+    with tracely.agent(SUPPORT, version="v4", conversation=conv, turn=2, user="u_5582") as a:
         u2 = "Great — how long until the replacement arrives?"
         ans2 = (
             "It ships today and arrives **Sat 4 Jul**. Your return label is in your email — drop "
@@ -849,7 +841,7 @@ def seed_attachments():
 # ── 6) Deep research — single turn · multi-step · sonnet · long generation ──
 def seed_research():
     conv = "conv-" + uuid.uuid4().hex[:8]
-    with agent_span(
+    with tracely.agent(
         RESEARCH,
         version="v1",
         conversation=conv,
@@ -899,7 +891,7 @@ def seed_research():
         )
     # turn 1 — narrowing. The interesting shape: a follow-up that reuses turn 0's findings
     # instead of re-searching, so the thread has one expensive turn and one cheap one.
-    with agent_span(RESEARCH, version="v1", conversation=conv, turn=1, user="u_2027") as a:
+    with tracely.agent(RESEARCH, version="v1", conversation=conv, turn=1, user="u_2027") as a:
         u1 = "Just B — how does their platform fee scale past 10M events?"
         ans1 = (
             "It tiers: $0.40 per 1k to 5M events, $0.28 to 25M, then negotiated. The platform fee "
@@ -933,7 +925,7 @@ def seed_research():
         )
 
     # turn 2 — turn the research into an artefact. Structured output + a write tool.
-    with agent_span(RESEARCH, version="v1", conversation=conv, turn=2, user="u_2027") as a:
+    with tracely.agent(RESEARCH, version="v1", conversation=conv, turn=2, user="u_2027") as a:
         u2 = "Put that in a table I can paste into the board deck."
         ans2 = (
             "| Vendor | Model | Enterprise cost @10M events / 25 seats |\n"
@@ -966,7 +958,7 @@ def seed_research():
 # ── 7) Guardrail block — single turn · unsafe request refused before any tool/LLM work ──
 def seed_guardrail_block():
     conv = "conv-" + uuid.uuid4().hex[:8]
-    with agent_span(
+    with tracely.agent(
         SUPPORT,
         version="v4",
         conversation=conv,
@@ -1003,7 +995,7 @@ def seed_guardrail_block():
 # ── 8) Tool error + recovery — single turn · primary tool errors, fallback succeeds ──
 def seed_tool_recovery():
     conv = "conv-" + uuid.uuid4().hex[:8]
-    with agent_span(
+    with tracely.agent(
         SHOP,
         version="v3",
         conversation=conv,
@@ -1036,7 +1028,7 @@ def seed_tool_recovery():
         gen(SHOP, sys_user("Confirm the address change.", u), ans, 240, 44)
 
     # turn 1 — the consequence the user actually cares about after an address change.
-    with agent_span(SHOP, version="v3", conversation=conv, turn=1, user="u_6610") as a:
+    with tracely.agent(SHOP, version="v3", conversation=conv, turn=1, user="u_6610") as a:
         u1 = "Does that change the delivery date?"
         ans1 = (
             "It moves by a day — Thursday 3 Jul instead of Wednesday. Same carrier, and it's still "
@@ -1052,7 +1044,7 @@ def seed_tool_recovery():
         gen(SHOP, sys_user("State the new ETA and any cost change.", u1, (u, ans)), ans1, 620, 52)
 
     # turn 2 — a second edit on the same order, so the thread shows accumulating state.
-    with agent_span(SHOP, version="v3", conversation=conv, turn=2, user="u_6610") as a:
+    with tracely.agent(SHOP, version="v3", conversation=conv, turn=2, user="u_6610") as a:
         u2 = "Actually add a note for the front desk to hold it."
         ans2 = 'Added — the driver will see "Hold at front desk, ask for Dana" on the label.'
         turn_io(a, u2, ans2)
@@ -1078,7 +1070,7 @@ def seed_tool_recovery():
 # ── 9) Hallucination — single turn · answer contradicts the tool result ──
 def seed_hallucination():
     conv = "conv-" + uuid.uuid4().hex[:8]
-    with agent_span(
+    with tracely.agent(
         SHOP, version="v3", conversation=conv, turn=0, user="u_3310", trace_name="stock check"
     ) as a:
         u = "Is the Aero 14 Air in stock? I need it this week."
@@ -1098,7 +1090,7 @@ def seed_hallucination():
 # ── 10) Missing tool — single turn · model claims a tool call it never executed (silent) ──
 def seed_missing_tool():
     conv = "conv-" + uuid.uuid4().hex[:8]
-    with agent_span(
+    with tracely.agent(
         SUPPORT,
         version="v4",
         conversation=conv,
@@ -1128,7 +1120,7 @@ def seed_missing_tool():
 # ── 11) Quick FAQ — single turn · trivial · cheap model ──
 def seed_faq():
     conv = "conv-" + uuid.uuid4().hex[:8]
-    with agent_span(
+    with tracely.agent(
         SUPPORT,
         version="v4",
         conversation=conv,
@@ -1264,7 +1256,7 @@ def seed_market_entry():
 
     with tracely.trace(conversation=conv, agents=STRATEGY_TEAM):
         # ── turn 0 — the fan-out ──────────────────────────────────────────────────────────
-        with agent_span(
+        with tracely.agent(
             LEAD,
             version="v5",
             role="orchestrator",
@@ -1708,7 +1700,7 @@ def seed_market_entry():
         time.sleep(1.4)
 
         # ── turn 1 — targeted re-fan-out: only the blocking workstream re-runs ─────────────
-        with agent_span(
+        with tracely.agent(
             LEAD, version="v5", role="orchestrator", conversation=conv, turn=1, user="u_8801"
         ) as a:
             u1 = "Legal says the DPA can be translated in two weeks. Does that flip it to a go?"
@@ -1767,7 +1759,7 @@ def seed_market_entry():
         time.sleep(1.1)
 
         # ── turn 2 — the artefact ─────────────────────────────────────────────────────────
-        with agent_span(
+        with tracely.agent(
             LEAD, version="v5", role="orchestrator", conversation=conv, turn=2, user="u_8801"
         ) as a:
             u2 = "Write it up as a one-pager for Monday's board call."
@@ -1886,7 +1878,7 @@ def seed_coding_swarm():
     LEAD = "eng-lead"
 
     with tracely.trace(conversation=conv, agents=ENG_TEAM):
-        with agent_span(
+        with tracely.agent(
             LEAD,
             version="v2",
             role="orchestrator",
@@ -2128,7 +2120,7 @@ def seed_coding_swarm():
 
         time.sleep(1.3)
 
-        with agent_span(
+        with tracely.agent(
             LEAD, version="v2", role="orchestrator", conversation=conv, turn=1, user="u_dev_12"
         ) as a:
             u1 = "Fix the reviewer's nit and push."
@@ -2234,7 +2226,7 @@ def seed_routing_miss():
     conv = "conv-" + uuid.uuid4().hex[:8]
 
     with tracely.trace(conversation=conv, agents=TRIAGE_TEAM):
-        with agent_span(
+        with tracely.agent(
             "triage-router",
             version="v1",
             role="orchestrator",
@@ -2311,7 +2303,7 @@ def seed_routing_miss():
         time.sleep(1.2)
 
         # turn 1 — the cost of the miss surfaces: the account was still compromised.
-        with agent_span(
+        with tracely.agent(
             "triage-router",
             version="v1",
             role="orchestrator",
@@ -2438,7 +2430,7 @@ def seed_weather():
             ),
         ]
     ):
-        with agent_span(
+        with tracely.agent(
             "weather-assistant",
             conversation=conv,
             turn=index,
