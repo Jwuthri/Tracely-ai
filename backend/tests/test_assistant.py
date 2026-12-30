@@ -162,7 +162,7 @@ def test_the_prompt_names_the_surfaces_the_assistant_can_send_people_to():
         "/settings/alerts/new",
         "/settings/api-keys#openrouter-key",
         "/settings/api-keys#assistant-model",
-        "Advanced → Petri → Evaluators",
+        "Online tests → Evaluators",
         "/issues/",
         "/scenarios",
     ):

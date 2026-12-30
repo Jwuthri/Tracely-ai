@@ -5,6 +5,7 @@ import { CommandPalette } from "@/app/components/CommandPalette";
 import { MissingLlmKeyBanner } from "@/app/components/MissingLlmKeyBanner";
 import { QuotaBanner } from "@/app/components/QuotaBanner";
 import { Sidebar } from "@/app/components/Sidebar";
+import { TestTabs } from "@/app/components/TestTabs";
 import { Topbar } from "@/app/components/Topbar";
 import { TourBar } from "@/app/components/TourBar";
 import { getBillingUsage, getLlmKeyConfigured } from "@/app/lib/api";
@@ -39,6 +40,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         {/* Reset project-specific client state (including live checks) on workspace changes. */}
         <main key={me?.project_id} id="workspace-content" tabIndex={-1} className="mx-auto scroll-mt-14 w-full max-w-[1240px] min-w-0 flex-1 px-4 pb-24 pt-5 sm:px-6 sm:pt-7 lg:px-8">
           <Assistant />
+          <TestTabs />
           <GuideSession user={me?.user_id} project={me?.project_id}>{children}</GuideSession>
         </main>
         <TourBar user={me?.user_id} />

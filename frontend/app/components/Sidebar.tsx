@@ -27,9 +27,8 @@ function Navigation({ me, close }: Props & { close?: () => void }) {
   const accordion = useId();
   const [advanced, setAdvanced] = useAdvancedMode();
 
-  function item(link: Destination, nested = false) {
+  function item(link: Destination, nested = false, current = destination === link) {
     const { href, label, Icon } = link;
-    const current = destination === link;
     return (
       <Link key={href} href={focusHref(href,agent)} onNavigate={close} aria-current={current ? "page" : undefined}
         className={clsx(row, nested ? "text-[13px]" : "text-sm", current ? selected : idle)}>
@@ -82,7 +81,10 @@ function Navigation({ me, close }: Props & { close?: () => void }) {
                   <IconChevron aria-hidden className="ml-auto h-3.5 w-3.5 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
                 </summary>
                 <div className="my-1 ml-5 border-l border-line pl-1">
-                  {items.map(link => item(link, true))}
+                  {area.kinds
+                    ? area.kinds.map(kind => item({ ...kind, href: kind.items[0].href }, true,
+                      !!destination && kind.items.includes(destination)))
+                    : items.map(link => item(link, true))}
                   {label === "Help" && (
                     <a href={`${DOCS_URL}/product`} target="_blank" rel="noreferrer" className={clsx(row, idle, "text-[13px]")}>
                       Documentation <span aria-hidden>↗</span>

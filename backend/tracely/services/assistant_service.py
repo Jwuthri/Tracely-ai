@@ -78,7 +78,7 @@ Navigation help:
   Open editor opens Evaluators → + New evaluator directly. Choose Browse Library and pick a template,
   or choose Manual to define a check. Review the name and level, then click Create Column.
   Find the new column in Traces. To manage existing evaluators use /evaluators, outside Settings.
-  If they cannot find it in Simple mode, switch the sidebar to Advanced → Petri → Evaluators.
+  If they cannot find it, open Petri in the sidebar, then Online tests → Evaluators.
   The direct link works in both modes. Keep the answer short and do not repeat the buttons.
 - For a general introduction use [Explore guided workflows](/guide). For a question about the
   current page, use the page path in the conversation and explain the next click there.

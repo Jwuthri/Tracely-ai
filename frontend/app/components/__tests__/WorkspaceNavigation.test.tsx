@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FocusAgentProvider, useRememberAgent } from "@/app/lib/focusAgent";
 import { CommandPalette } from "../CommandPalette";
 import { Sidebar } from "../Sidebar";
+import { TestTabs } from "../TestTabs";
 import { Topbar } from "../Topbar";
 
 let path = "/trends";
@@ -66,14 +67,14 @@ describe("Workspace navigation", () => {
     expect(screen.getByRole("link",{name:"Guided workflows"})).toHaveAttribute("href","/guide");
     path = "/audits/autopilot";
     rerender(<Sidebar me={null} />);
-    expect(screen.getByRole("link",{current:"page"})).toHaveTextContent("Autopilot");
+    expect(screen.getByRole("link",{current:"page"})).toHaveTextContent("Online tests");
     path = "/experiments/shadow";
     rerender(<Sidebar me={null} />);
     expect(screen.getByRole("link",{current:"page"})).toHaveTextContent("Shadow testing");
     expect(screen.getByText("Releases").closest("details")).toHaveAttribute("open");
     path = "/audits/123/runs/456";
     rerender(<Sidebar me={null} />);
-    expect(screen.getByRole("link", { current: "page" })).toHaveTextContent("Audits");
+    expect(screen.getByRole("link", { current: "page" })).toHaveTextContent("Offline tests");
     expect(screen.getByText("Petri").closest("details")).toHaveAttribute("open");
     path = "/settings/alerts/new";
     rerender(<Sidebar me={null} />);
@@ -91,15 +92,37 @@ describe("Workspace navigation", () => {
       "/assistant", "/assistant", "/home", "/reliability", "/traces", "/audits/playground", "/gates",
     ]);
     expect(screen.getByRole("button",{name:"Simple", pressed:true})).toBeVisible();
-    expect(screen.queryByText("Datasets")).toBeNull();
+    expect(screen.queryByText("Near misses")).toBeNull();
     fireEvent.click(screen.getByRole("button",{name:"Advanced"}));
-    expect(screen.getByText("Datasets")).toBeInTheDocument();
+    expect(screen.getByText("Near misses")).toBeInTheDocument();
+    const petri = within(screen.getByText("Petri").closest("details")!);
+    expect(petri.getAllByRole("link").map(a=>[a.textContent,a.getAttribute("href")])).toEqual([
+      ["Offline tests","/audits/playground"],["Online tests","/evaluators"],
+    ]);
     expect(localStorage.getItem("tracely.advanced.v1")).toBe("1");
     path = "/datasets";
     view.rerender(<Sidebar me={null}/>);
     fireEvent.click(screen.getByRole("button",{name:"Simple"}));
     expect(screen.getByRole("link",{current:"page"})).toHaveTextContent("Petri");
-    expect(screen.queryByText("Evaluators")).toBeNull();
+    expect(screen.queryByText("Near misses")).toBeNull();
+  });
+
+  it("lists the tests of each kind as tabs, the specialist ones in advanced mode only", () => {
+    path = "/scenarios";
+    const view = render(<TestTabs />);
+    const tabs = (name:string) => within(screen.getByRole("navigation",{name})).getAllByRole("link").map(a=>a.textContent);
+    expect(tabs("Kind of test")).toEqual(["Offline tests","Online tests"]);
+    expect(tabs("Offline tests")).toEqual(["Playground","Audits","Verify a fix","Audit findings","Scenarios"]);
+    expect(screen.getByRole("link",{current:"page"})).toHaveTextContent("Scenarios");
+    view.unmount();
+    localStorage.setItem("tracely.advanced.v1","1");
+    path = "/evaluators";
+    const online = render(<TestTabs />);
+    expect(tabs("Online tests")).toEqual(["Evaluators","Autopilot","Judge calibration"]);
+    for (path of ["/audits/123","/experiments/shadow","/traces"]) {
+      online.rerender(<TestTabs />);
+      expect(screen.queryByRole("navigation")).toBeNull();
+    }
   });
 
   it("reveals tools only for the current area and closes the panel on navigation", () => {
@@ -107,10 +130,9 @@ describe("Workspace navigation", () => {
     render(<Topbar me={null}/>);
     fireEvent.click(screen.getByRole("button", {name:"Petri tools"}));
     const panel = within(screen.getByRole("dialog", {name:"Petri tools"}));
-    expect(panel.getByRole("link", {current:"page"})).toHaveTextContent("Autopilot");
-    expect(panel.queryByText("Judge calibration")).toBeNull();
+    expect(panel.getByRole("link", {current:"page"})).toHaveTextContent("Online tests");
     expect(panel.queryByText("Trends")).toBeNull();
-    fireEvent.click(panel.getByRole("link",{name:"Audit findings"}));
+    fireEvent.click(panel.getByRole("link",{name:"Offline tests"}));
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
@@ -192,6 +214,8 @@ describe("Workspace search", () => {
     ["dashboard", "/trends"],
     ["trends", "/trends"],
     ["red team", "/audits"],
+    ["offline", "/audits/playground"],
+    ["online", "/evaluators"],
     ["autopilot", "/audits/autopilot"],
     ["guided", "/guide"],
     ["inc-204", "/home?demo=1"],

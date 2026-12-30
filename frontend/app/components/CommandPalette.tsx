@@ -20,7 +20,8 @@ const TYPE_CLR: Record<string, string> = {
 
 const pages = [
   { label: "Workspace", items: primary },
-  ...secondary,
+  ...secondary.flatMap((area) =>
+    area.kinds?.map(({ label, items }) => ({ label: `${area.label} · ${label}`, items })) ?? [area]),
 ].flatMap(({ label: sub, items }) => items.map((item) => ({ ...item, type: "page", sub })));
 
 // Subviews stay out of the unfiltered menu and appear when searched for directly.

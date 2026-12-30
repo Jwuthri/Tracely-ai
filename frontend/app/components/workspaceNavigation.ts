@@ -27,19 +27,30 @@ const activity: Destination[] = [
   { advanced: true, href: "/near-misses", label: "Near misses", Icon: IconShield, keywords: "hidden risks" },
 ];
 
-const petri: Destination[] = [
+// Before release, on inputs you control.
+const offline: Destination[] = [
   { href: "/audits/playground", label: "Playground", Icon: IconPlay, keywords: "test agent templates" },
   { href: "/audits", label: "Audits", Icon: IconSearch, keywords: "petri red team" },
-  { href: "/audits/autopilot", label: "Autopilot", Icon: IconBolt, keywords: "continuous safety verification" },
   { href: "/audits/verify", label: "Verify a fix", Icon: IconCheck, keywords: "candidate verification baseline" },
   { href: "/findings", label: "Audit findings", Icon: IconLayers, keywords: "defences blue team evidence" },
-  { advanced: true, href: "/assurance", label: "Assurance", Icon: IconShield, keywords: "reliability command center" },
   { advanced: true, href: "/scenarios", label: "Scenarios", Icon: IconBolt, keywords: "testing simulations" },
-  { advanced: true, href: "/experiments", label: "Experiments", Icon: IconPlay, keywords: "runs python evaluation experiments" },
-  { advanced: true, href: "/evaluators", label: "Evaluators", Icon: IconCheck, keywords: "evals judges scores" },
   { advanced: true, href: "/datasets", label: "Datasets", Icon: IconDatabase, keywords: "examples versions python" },
-  { advanced: true, href: "/calibration", label: "Judge calibration", Icon: IconScale },
+  { advanced: true, href: "/experiments", label: "Experiments", Icon: IconPlay, keywords: "runs python evaluation experiments" },
+  { advanced: true, href: "/assurance", label: "Assurance", Icon: IconShield, keywords: "reliability command center" },
   { advanced: true, href: "/desktop", label: "Sandbox desktop", Icon: IconGrid, keywords: "computer browser mouse keyboard" },
+];
+
+// After release, on the traces your agents send.
+const online: Destination[] = [
+  { href: "/evaluators", label: "Evaluators", Icon: IconCheck, keywords: "evals judges scores" },
+  { href: "/audits/autopilot", label: "Autopilot", Icon: IconBolt, keywords: "continuous safety verification" },
+  { advanced: true, href: "/calibration", label: "Judge calibration", Icon: IconScale },
+];
+
+/** What the Petri menu lists. The pages of each kind are tabs on the page (TestTabs). */
+export const testKinds = [
+  { label: "Offline tests", Icon: IconPlay, items: offline },
+  { label: "Online tests", Icon: IconActivity, items: online },
 ];
 
 const releases: Destination[] = [
@@ -64,9 +75,13 @@ const help: Destination[] = [
   { href: "/tour", label: "Product tour", Icon: IconBook, keywords: "onboarding features guide learn restart redo walkthrough" },
 ];
 
-export const secondary = [
+type Area = {
+  label: string; Icon: Destination["Icon"]; items: Destination[]; footer?: boolean; kinds?: typeof testKinds;
+};
+
+export const secondary: Area[] = [
   { label: "Activity", Icon: IconActivity, items: activity },
-  { label: "Petri", Icon: IconShield, items: petri },
+  { label: "Petri", Icon: IconShield, items: [...offline, ...online], kinds: testKinds },
   { label: "Releases", Icon: IconGate, items: releases },
   { label: "Settings", Icon: IconSettings, items: settings, footer: true },
   { label: "Help", Icon: IconBook, items: help, footer: true },
