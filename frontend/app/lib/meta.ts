@@ -10,7 +10,8 @@ function coerce(v: string): unknown {
   const t = v.trim();
   // only coerce when the number round-trips exactly — `"0098231"`, `"1.0"`, `"0x10"`, `"1e3"` are
   // ids/versions the user set, and rewriting them breaks both display and the search haystack.
-  if (t !== "" && String(Number(t)) === t) return Number(t);
+  const number = Number(t);
+  if (Number.isFinite(number) && String(number) === t) return number;
   if (t.startsWith("{") || t.startsWith("[")) {
     try {
       return JSON.parse(t);
