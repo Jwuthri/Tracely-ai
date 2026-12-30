@@ -12,22 +12,29 @@ import { Badge } from "./ui";
 export function EvaluatorsManager() {
   const [rows, setRows] = useState<EvaluatorDef[] | null>(null);
   const [modal, setModal] = useState<{ open: boolean; editing: EvaluatorDef | null }>({ open: false, editing: null });
+  const [mode, setMode] = useState<"guide" | "ai">();
+  const [created, setCreated] = useState<string>();
   const [err, setErr] = useState<string | null>(null);
 
   const reload = () => void listEvaluators().then(setRows);
   useEffect(reload, []);
 
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("new") === "1") {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("new") === "1") {
+      const requested = params.get("mode");
+      if (requested === "guide" || requested === "ai") setMode(requested);
       setModal({ open: true, editing: null });
     }
   }, []);
 
   function closeModal() {
     setModal({ open: false, editing: null });
+    setMode(undefined);
     const url = new URL(window.location.href);
     if (url.searchParams.get("new") === "1") {
       url.searchParams.delete("new");
+      if (mode) url.searchParams.delete("mode");
       window.history.replaceState(null, "", url);
     }
   }
@@ -61,6 +68,12 @@ export function EvaluatorsManager() {
           + New evaluator
         </button>
       </div>
+
+      {created && (
+        <p role="status" className="border-b border-line bg-signal/5 px-4 py-3 text-sm text-fg">
+          Created “{created}”. <Link href="/traces" className="text-signal hover:underline">View scores in Traces →</Link>
+        </p>
+      )}
 
       {err ? (
         <p role="alert" className="border-b border-line px-4 py-2 text-[12.5px] text-fail">
@@ -126,7 +139,11 @@ export function EvaluatorsManager() {
         open={modal.open}
         editing={modal.editing}
         onClose={closeModal}
-        onSaved={reload}
+        initialMode={mode}
+        onSaved={(ev) => {
+          setCreated(mode ? ev.name : undefined);
+          reload();
+        }}
       />
     </section>
   );
