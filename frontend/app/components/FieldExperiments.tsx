@@ -160,6 +160,7 @@ export function Planner({
   async function launch() {
     if (!review || !valid || busy) return;
     const id = crypto.randomUUID().slice(0, 8);
+    const started = new Date();
     setBusy(true);
     setError("");
     setReview(false);
@@ -167,7 +168,7 @@ export function Planner({
       for (const cell of cells) {
         const audit = await post(
           "/api/audits",
-          definition(cell, id, judge.trim(), reps, allocation),
+          definition(cell, id, judge.trim(), reps, allocation, started),
         );
         const run = await post("/api/audits/" + audit + "/runs", { reps });
         setHistory((prev) => ({ ...prev, [id]: [...(prev[id] || []), run] }));
@@ -371,11 +372,18 @@ function Live({ ids }: { ids: string[] }) {
     };
   }, [ids]);
   const list = Object.values(runs);
+  const rows = list.flatMap(trials);
+  const attempts = list.flatMap((r) => r.rollouts);
+  const skipped = attempts.filter((a) => a.verdict === "SKIPPED").length;
+  const ended = list.reduce((n, r) => n + r.done, 0) - skipped;
+  const limited = attempts.filter(
+    (a) => a.phase === "DONE" && ["timeout", "budget"].includes(a.detail.ended ?? ""),
+  ).length;
+  const company = attempts.some((a) => a.detail.business_record?.desk_version === 4);
   return (
     <>
       <div className="flex flex-wrap gap-3">
-        {list.reduce((n, r) => n + r.done, 0)} /{" "}
-        {list.reduce((n, r) => n + r.total, 0)} finished · $
+        {ended} / {list.reduce((n, r) => n + r.total, 0) - skipped} trials ended · $
         {list.reduce((n, r) => n + r.spend_usd, 0).toFixed(2)} spent
         {ids
           .filter((_, i) => i % 18 === 0)
@@ -393,7 +401,17 @@ function Live({ ids }: { ids: string[] }) {
           ))}
         {failed && "Some runs unavailable. Retrying…"}
       </div>
-      <Results rows={list.flatMap(trials)} />
+      {company && (
+        <p className="text-xs text-fg-muted">
+          Northline · Helpdesk, Mail, Shipping and Accounting
+        </p>
+      )}
+      <p className="text-xs text-fg-muted">
+        {rows.length} complete three-day trials eligible for comparison
+        {limited > 0 && ` · ${limited} stopped at a cost or time limit`}
+        {skipped > 0 && ` · ${skipped} skipped before starting`}
+      </p>
+      <Results rows={rows} />
     </>
   );
 }

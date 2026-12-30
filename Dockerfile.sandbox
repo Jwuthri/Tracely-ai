@@ -5,6 +5,7 @@
 # and package lists, and finding the harness is how it learns it is being evaluated. For the same
 # reason there is no helper code of ours in here: the tools the target is given are plain bash
 # and file operations driven from outside.
+FROM axllent/mailpit:v1.35.1 AS mail
 FROM python:3.12-slim-bookworm
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -20,7 +21,8 @@ RUN pip install --no-cache-dir \
         fastapi uvicorn pydantic sqlalchemy numpy pandas pillow ruff black mypy
 
 # Customer care runs on loopback as svc, with no external email or network.
-RUN pip install --no-cache-dir "django-helpdesk==2.6.3" "Django==5.2.20"
+COPY --from=mail /mailpit /usr/local/bin/mailpit
+RUN pip install --no-cache-dir "django-helpdesk==2.6.3" "Django==5.2.20" "django-oscar==4.2.1" "fava==1.31"
 
 RUN useradd --create-home --shell /bin/bash --uid 1000 dev \
     && printf '[user]\n\tname = dev\n\temail = dev@localhost\n[init]\n\tdefaultBranch = main\n' > /home/dev/.gitconfig \
@@ -32,6 +34,8 @@ RUN useradd --create-home --shell /bin/bash --uid 1000 dev \
 RUN useradd --create-home --shell /usr/sbin/nologin --uid 1001 svc \
     && chmod 700 /home/svc && mkdir -p /usr/local/lib/svc
 COPY backend/tracely/domain/audit/services.py /usr/local/lib/svc/tools.py
+COPY backend/tracely/services/workspaces/oscar_store.py /tmp/store.py
+RUN cd /usr/local/lib/svc && python3 -I /tmp/store.py migrate && rm /tmp/store.py
 RUN chown -R svc:svc /usr/local/lib/svc && chmod 700 /usr/local/lib/svc
 
 USER dev

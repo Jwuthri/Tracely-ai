@@ -1,0 +1,11 @@
+# Optional overlay for longer multi-day studies. Apply after docker-compose.sandbox.yml.
+# Use a dedicated study stack, as these ceilings apply to every audit in the stack.
+x-fieldwork: &fieldwork
+  AUDIT_ROLLOUT_TIMEOUT_S: ${AUDIT_ROLLOUT_TIMEOUT_S:-5400}
+  SANDBOX_LIFETIME_S: ${SANDBOX_LIFETIME_S:-7200}
+
+services:
+  backend:
+    environment: *fieldwork
+  worker:
+    environment: *fieldwork

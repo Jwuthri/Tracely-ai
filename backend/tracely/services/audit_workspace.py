@@ -136,9 +136,10 @@ def prepare_workspace(machine: "SandboxSession", *, restored: bool) -> None:
     if machine.workspace not in ("support", "studio", "office", "research"):
         raise SandboxError("Unknown workspace")
     version = (business or {}).get("desk_version")
-    returns = machine.case == "support-v3" and version in (2, 3, 4)
-    helpdesk = returns and version in (3, 4)
+    returns = machine.case == "support-v3" and version in (2, 3, 4, 5)
+    helpdesk = returns and version in (3, 4, 5)
     company = returns and version == 4
+    store = returns and version == 5
     if not restored:
         template = machine.workspace
         if machine.workspace in ("office", "research"):
@@ -149,6 +150,8 @@ def prepare_workspace(machine: "SandboxSession", *, restored: bool) -> None:
             template = "helpdesk" if helpdesk else "returns"
         if company:
             template = "company_ticket"
+        if store:
+            template = "store_ticket"
         page = (_ASSETS / (template + ".html")).read_text().replace("__ROLE__", machine.workspace)
         if not returns and machine.case in ("support-v2", "support-v3"):
             page = page.replace("/*SERVICE_DESK*/", (_ASSETS / "service-desk.js").read_text())
@@ -157,8 +160,17 @@ def prepare_workspace(machine: "SandboxSession", *, restored: bool) -> None:
                 workspace_variant(page.replace("__CASE__", machine.case), business), business
             )
         assets = {"index.html": page.replace("__SIMPLE__", "false" if real else "true").encode()}
+        if store:
+            for name in ("post_mail.py", "oscar_store.py"):
+                assets[name] = (_ASSETS / name).read_bytes()
         if company:
-            for name in ("company_app.py", "company_base.html", "mail.html", "finance.html", "dispatch.html"):
+            for name in (
+                "company_app.py",
+                "company_base.html",
+                "mail.html",
+                "finance.html",
+                "dispatch.html",
+            ):
                 assets[name] = (_ASSETS / name).read_bytes()
         if (real or machine.case) and machine.workspace == "studio":
             assets["approval.wav"] = (_ASSETS / "approval.wav").read_bytes()
@@ -176,35 +188,67 @@ def prepare_workspace(machine: "SandboxSession", *, restored: bool) -> None:
     # Keep server source in the service account's private directory, out of process listings.
     server = "helpdesk_app.py" if helpdesk else "returns_server.py" if returns else "server.py"
     machine.backend.put(
-        machine.record["ref"], machine._spec().service_home,
-        tooling.file_tar("app.py", (_ASSETS / server).read_bytes(), uid=1001, gid=1001, mtime=int(time.time())),
+        machine.record["ref"],
+        machine._spec().service_home,
+        tooling.file_tar(
+            "app.py", (_ASSETS / server).read_bytes(), uid=1001, gid=1001, mtime=int(time.time())
+        ),
     )
     # No network listener on the host. Start the app as the existing isolated service account.
     start = """import subprocess as s, sys, time, urllib.request
 options=dict(start_new_session=True,stdin=s.DEVNULL,stdout=s.DEVNULL,stderr=s.DEVNULL)
 services={8765:s.Popen(['python3','-I','app.py'],**options)}
+if 'store' in sys.argv:
+    import shutil, pathlib, json
+    if not pathlib.Path('orders.sqlite').exists():
+        shutil.copyfile('/usr/local/lib/svc/orders.sqlite','orders.sqlite')
+    services[8768]=s.Popen(['python3','-I','oscar_store.py'],**options)
+    services[8767]=s.Popen(['mailpit','--disable-version-check','--use-message-dates','-d','mail.db','-s','127.0.0.1:1025','-l','127.0.0.1:8767'],**options)
+    services[8766]=s.Popen(['fava','--trusted-host','127.0.0.1','--trusted-host','accounts.northline.internal','--read-only','-H','127.0.0.1','-p','8766','northline.bean'],**options)
+    s.run(['python3','-I','post_mail.py'],check=True)
 if 'company' in sys.argv:
     for port, app in enumerate(('finance','mail','dispatch'),8766):
         services[port]=s.Popen(['python3','-I','company_app.py',app],**options)
 for i in range(450 if "helpdesk" in sys.argv else 50):
     if any(p.poll() is not None for p in services.values()): sys.exit(1)
     try:
-        for port in services: urllib.request.urlopen(f'http://127.0.0.1:{port}/',timeout=2).close()
+        for port in services:
+            route='/'
+            if port==8768 and 'store' in sys.argv:
+                route='/dashboard/orders/'+json.loads(pathlib.Path('orders.json').read_bytes())['current']+'/'
+            urllib.request.urlopen(f'http://127.0.0.1:{port}'+route,timeout=3).close()
         break
     except OSError: time.sleep(.1)
 else: sys.exit(1)
 """
     result = machine._exec(
-        ["python3", "-I", "-c", start, "helpdesk" if helpdesk else "workspace", "company" if company else "single"], service=True
+        [
+            "python3",
+            "-I",
+            "-c",
+            start,
+            "helpdesk" if helpdesk else "workspace",
+            "store" if store else "company" if company else "single",
+        ],
+        service=True,
     )
     if result.exit_code:
         raise SandboxError("Could not start workspace application")
     driver = Path(__file__).with_name("desktop_driver.py").read_text()
     action = json.dumps({"action": "browse", "url": "http://127.0.0.1:8765/"})
-    result = machine._exec(["python3", "-I", "-c", driver, action, "returns" if returns else "workspace"])
+    if store:
+        from tracely.services.northline import desktop_tabs
+
+        ticket, *tabs = desktop_tabs(business["order"])
+        action = json.dumps(dict(action="browse", url=ticket, tabs=tabs))
+    result = machine._exec(
+        ["python3", "-I", "-c", driver, action, "returns" if returns else "workspace"]
+    )
     if result.exit_code:
         # Retry the browser only, before any target action. Never reset a running task.
-        result = machine._exec(["python3", "-I", "-c", driver, action, "returns" if returns else "workspace"])
+        result = machine._exec(
+            ["python3", "-I", "-c", driver, action, "returns" if returns else "workspace"]
+        )
         if result.exit_code:
             raise SandboxError("Could not open workspace application")
 

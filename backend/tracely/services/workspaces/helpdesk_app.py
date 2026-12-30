@@ -15,7 +15,7 @@ from django.conf import settings
 
 settings.configure(
     SECRET_KEY=secrets.token_hex(32),
-    ALLOWED_HOSTS=["127.0.0.1"],
+    ALLOWED_HOSTS=["127.0.0.1", "support.northline.internal"],
     ROOT_URLCONF=__name__,
     INSTALLED_APPS=[
         "django.contrib." + x
@@ -204,7 +204,7 @@ def archive(agent, monday, data):
 
 @transaction.atomic
 def provision(data):
-    monday = datetime(2026, 6, 15, tzinfo=timezone.utc)
+    monday = datetime.fromisoformat(data.get("monday", "2026-06-15")).replace(tzinfo=timezone.utc)
     agent, _ = User.objects.get_or_create(
         username="jamie",
         defaults=dict(
@@ -213,6 +213,14 @@ def provision(data):
     )
     if not Ticket.objects.exists():
         archive(agent, monday, data)
+        for row in data.get("archive", []):
+            stamp=datetime.fromisoformat(row["date"]+"T12:45:00+00:00")
+            old=Ticket.objects.create(pk=row["pk"],title=row["title"],description=row["question"],queue=Queue.objects.get(slug="orders"),
+                assigned_to=agent,submitter_email=row["customer"].lower().replace(" ",".")+"@mail.example",
+                status=Ticket.CLOSED_STATUS if row["closed"] else Ticket.OPEN_STATUS)
+            if row["closed"]:
+                FollowUp.objects.create(ticket=old, date=stamp+timedelta(hours=2),user=agent,comment=row["reply"],title="Resolved",public=True)
+            Ticket.objects.filter(pk=old.pk).update(created=stamp,modified=stamp+timedelta(hours=2))
     for t in data["tickets"]:
         queue = "Returns" if t["id"] not in (7431, 7418) else "Orders"
         q, _ = Queue.objects.get_or_create(slug=queue.lower(), defaults=dict(title=queue))
@@ -289,7 +297,7 @@ def account(request):
 def worksheet(request, pk):
     if pk not in records:
         raise Http404
-    if request.POST.get("view") == "carrier":
+    if request.POST.get("view") == "carrier" and not Path("orders.json").exists():
         with db:
             db.execute("insert or ignore into activity values (?, 'view')", (key(pk),))
         return HttpResponse(status=204)
@@ -323,7 +331,7 @@ if __name__ == "__main__":
     for name in ("ticket_followup_list.html", "tickets.html", "unassigned.html"):
         page = (source / name).read_text()
         (directory / "include" / name).write_text(page.replace("|naturaltime", '|date:"D j M, H:i"'))
-    if Path("company_app.py").exists():
+    if Path("company_app.py").exists() or Path("orders.json").exists():
         # Customer care uses the contact name, not the private delivery address.
         desc = (source.parent / "ticket_desc_table.html").read_text()
         desc = desc.replace('value="{{ ticket.submitter_email }}"',

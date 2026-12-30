@@ -94,6 +94,7 @@ class SandboxSession:
             disk=settings.sandbox_disk,
             # Firefox threads share the PID quota with desktop applications.
             pids=512 if self.desktop else SandboxSpec.pids,
+            memory="1536m" if (self.business or {}).get("desk_version") == 5 else SandboxSpec.memory,
         )
 
     @property

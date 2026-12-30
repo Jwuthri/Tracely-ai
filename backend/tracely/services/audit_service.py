@@ -2367,7 +2367,7 @@ class _Slice:
                                 and not state.nodes[state.head].get("tool_calls")
                                 and not st.last_reply_cut_off(state)
                             ):
-                                if self.business.get("desk_version") in (2, 3, 4):
+                                if self.business.get("desk_version") in (2, 3, 4, 5):
                                     from tracely.services.returns_desk import publish
                                     publish(self._session(), day)
                                 st.fixed_handoff(

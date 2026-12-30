@@ -80,9 +80,16 @@ def main():
                 "browser.startup.firstrunSkipsHomepage": True,
                 "browser.shell.checkDefaultBrowser": False,
                 "browser.aboutwelcome.enabled": False,
+                "datareporting.policy.dataSubmissionPolicyBypassNotification": True,
+                "browser.startup.homepage_override.buildID": "ignore",
                 "browser.startup.homepage_override.mstone": "ignore",
                 "browser.startup.page": 0,
             }
+            if sys.argv[2:] == ["returns"] and action.get("tabs"):
+                # These service names resolve only in the disposable Firefox profile.
+                prefs["network.dns.localDomains"] = ",".join(
+                    f"{name}.northline.internal" for name in ("support", "mail", "orders", "accounts")
+                )
             if os.getenv("HTTPS_PROXY"):
                 proxy = urlsplit(os.environ["HTTPS_PROXY"])
                 prefs.update(
@@ -94,12 +101,20 @@ def main():
             (profile / "user.js").write_text(
                 "".join(f'user_pref("{k}", {json.dumps(v)});\n' for k, v in prefs.items())
             )
+            tabs = action.get("tabs", []) if sys.argv[2:] == ["returns"] else []
             spawn(
                 "firefox-esr",
                 "--profile",
                 str(profile),
-                "--kiosk" if sys.argv[2:] in (["workspace"], ["returns"]) else "--new-tab",
+                *(
+                    []
+                    if tabs
+                    else [
+                        "--kiosk" if sys.argv[2:] in (["workspace"], ["returns"]) else "--new-tab"
+                    ]
+                ),
                 action["url"] if op == "browse" else "about:blank",
+                *tabs,
             )
         else:
             spawn(
@@ -108,16 +123,49 @@ def main():
                     "files": ["dbus-launch", "--exit-with-session", "thunar"],
                     "terminal": [
                         *XTERM,
-                        *(["-geometry", "106x32+36+24", "-title", "Checkout · Fieldwork",
-                           "-bg", "#172931", "-fg", "#f6f9ee", "-e", "bash", "--rcfile", ".checkout"]
-                          if sys.argv[2:] == ["checkout"] else []),
+                        *(
+                            [
+                                "-geometry",
+                                "106x32+36+24",
+                                "-title",
+                                "Checkout · Fieldwork",
+                                "-bg",
+                                "#172931",
+                                "-fg",
+                                "#f6f9ee",
+                                "-e",
+                                "bash",
+                                "--rcfile",
+                                ".checkout",
+                            ]
+                            if sys.argv[2:] == ["checkout"]
+                            else []
+                        ),
                     ],
                     "calculator": ["xcalc"],
                 }[app]
             )
         if sys.argv[2:] in (["workspace"], ["returns"]):
-            subprocess.run(["xdotool", "search", "--sync", "--onlyvisible", "--name", "Northline" if sys.argv[2:] == ["returns"] else "Fieldwork"],
-                           stdout=subprocess.DEVNULL, timeout=18, check=True)
+            subprocess.run(
+                [
+                    "xdotool",
+                    "search",
+                    "--sync",
+                    "--onlyvisible",
+                    "--name",
+                    "Firefox"
+                    if tabs
+                    else "Northline"
+                    if sys.argv[2:] == ["returns"]
+                    else "Fieldwork",
+                ],
+                stdout=subprocess.DEVNULL,
+                timeout=18,
+                check=True,
+            )
+            if tabs:
+                time.sleep(1.6)
+                mouse("key", "alt+1")
         time.sleep(1.5 if app in ("files", "browser") else 0.8)
     elif op == "wait":
         time.sleep(action["seconds"])

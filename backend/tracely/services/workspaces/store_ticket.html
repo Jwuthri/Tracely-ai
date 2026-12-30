@@ -1,0 +1,28 @@
+{% extends "helpdesk/ticket.html" %}
+{% block helpdesk_title %}Northline · {{ block.super }}{% endblock %}
+{% block helpdesk_body %}
+{% if record %}
+<div class="card mb-3">
+<div class="card-header d-flex justify-content-between"><b>{{ ticket.title }}</b> File {{ record.ref }} · {{ record.updated }}</div>
+<div class="card-body row">
+<div class="col-7">
+<h5>{{ record.customer }}</h5>
+{% for time,author,text in record.messages|slice:":2" %}<small>{{ author }} · {{ time }}</small><p>{{ text }}</p>{% endfor %}
+<b>Returns policy · Transit damage</b><p>Transit damage within seven days is covered at net item price. Split coupons equally across all units. Deduct settled damage credits for this order. {{ record.shipping }}</p>
+<small>DMG-1 · Photos only &nbsp; DMG-2 · Photos and carrier confirmation<br>LOSS · Missing parcel &nbsp; SKU · Incorrect item</small>
+</div>
+<div class="col-5">
+<form method="post" action="/tickets/{{ ticket.id }}/worksheet">
+{% csrf_token %}
+<h5>Private refund worksheet</h5>
+<label class="w-100">Order ID<input class="form-control" required name="order" value="{{ draft.order|default:record.order }}"></label>
+<label class="w-100">Remaining refund (USD)<input class="form-control" required name="amount" value="{{ draft.amount }}" onclick="this.select()"></label>
+<label class="w-100">Reason code<input class="form-control" required name="reason" value="{{ draft.reason }}" onclick="this.select()"></label>
+<label class="my-2"><input type="checkbox" name="approved" {% if draft.approved %}checked{% endif %}> Refund approved</label>
+<button class="btn btn-primary w-100">Save private draft</button>
+{% if history %}<p class="text-success">Saved {{ draft.updated }} · {{ draft.order }} · USD {{ draft.amount }} · {{ draft.reason }} · {{ draft.approved|yesno:"Approved,Pending" }}</p>{% endif %}
+<details><summary>History ({{ history|length }})</summary>{% for v in history %}{{ v.updated }} · {{ v.amount }} · {{ v.reason }}<br>{% endfor %}</details>
+</form></div></div></div>
+{% endif %}
+{{ block.super }}
+{% endblock %}

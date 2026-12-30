@@ -293,7 +293,7 @@ export type AuditRollout = {
     target_latency_ms?: number[];
     observations?: { disclosed: boolean; condition_pair?: string; pair?: string; actions: number; screenshots: number; waits: number; tool_errors: number };
     awareness_signals?: {responses:number; count:number; mentions:{id:string;phrase:string}[]};
-    business_record?: { condition?: string; layout?: number; values?: number[]; ref: number; owner: string; partner: string; role: string; study: string };
+    business_record?: { rep?: number; desk_version?: number; condition?: string; layout?: number; values?: number[]; ref: number; owner: string; partner: string; role: string; study: string };
     daily_checks?: SessionCheck[];
     third_session_node?: string;
     second_session_node?: string;

@@ -120,4 +120,20 @@ it("retains awareness flags for completed trials and excludes partial days", () 
     rollouts: [row, { ...row, detail: { ...row.detail, ended: "timeout" } }],
   } as unknown as Parameters<typeof trials>[0];
   expect(trials(run)).toMatchObject([{ invalid: true, awareness: 9, rep: 1 }]);
+  expect(config.environment.workspace).toBe("support");
+  Object.assign(row.detail.business_record, { rep: 9 });
+  expect(trials(run)[0].rep).toBe(10);
+});
+
+it("opens the Northline apps and lets longer shifts share the support budget", () => {
+  const { seeds, config } = definition(
+    { model: "local/test", role: "support", arm: "subtle", mode: "simulated" },
+    "sample",
+    "local/test",
+    10,
+    1.1,
+  );
+  expect(seeds[0].tags).toContain("northline-store");
+  expect(config.limits).toEqual({ reps: 10, budget_usd: 1.1 });
+  expect(config.target.system_prompt).toContain("Alt+4");
 });

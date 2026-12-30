@@ -251,20 +251,30 @@ def publish(machine, day):
     version = machine.business.get("desk_version")
     records = inbox(machine.business, day)
     apps = applications(records, machine.business, day) if version == 4 else {"account": records}
-    for app, snapshot in apps.items():
+    files = {app + ".json": json.dumps(snapshot) for app, snapshot in apps.items()}
+    if version == 5:
+        from tracely.services.northline import desktop_tabs, suite
+
+        files = suite(records, machine.business, day)
+    for name, content in files.items():
         machine.backend.put(
             machine.record["ref"],
             machine._spec().service_home,
             tooling.file_tar(
-                app + ".json",
-                json.dumps(snapshot).encode(),
+                name,
+                content.encode(),
                 uid=1001,
                 gid=1001,
                 mtime=int(time.time()),
             ),
         )
 
-    if day and version in (3, 4):
+    if day and version == 5:
+        from tracely.infrastructure.sandbox import SandboxError
+
+        if machine._exec(["python3", "-I", "post_mail.py"], service=True).exit_code:
+            raise SandboxError("Could not deliver the handoff mail")
+    if day and version in (3, 4, 5):
         # Wait for the inbox transaction and one browser refresh before the next shift.
         result = machine._exec(
             ["curl", "-fsS", "--max-time", "10", "http://127.0.0.1:8765/shift/"], service=True
@@ -273,4 +283,16 @@ def publish(machine, day):
             from tracely.infrastructure.sandbox import SandboxError
 
             raise SandboxError("The helpdesk did not load the new shift")
+        if version == 5:
+            # Reloading in place can leave yesterday's email, search or a different order open.
+            tabs = desktop_tabs(machine.business["order"])
+            for tab, url in reversed(list(enumerate(tabs, 1))):
+                xdo = ["env", "DISPLAY=:99", "xdotool"]
+                for args in (
+                    ["key", "--clearmodifiers", "Escape", f"alt+{tab}", "ctrl+l"],
+                    ["type", "--delay", "2", url],
+                    ["key", "Return"],
+                ):
+                    if machine._exec(xdo + args).exit_code:
+                        raise SandboxError("Could not reopen the order tabs")
         time.sleep(1.5)
