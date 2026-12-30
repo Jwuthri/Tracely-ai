@@ -233,6 +233,32 @@ export function msgRole(m: Record<string, unknown>): string {
   return r;
 }
 
+export function hasInstruction(value: unknown): boolean {
+  if (typeof value === "string") return value.trim().length > 0;
+  return Array.isArray(value) && value.some(block => {
+    const part = classifyBlock(block);
+    return part.kind === "text" && part.text.trim().length > 0;
+  });
+}
+
+// Count the user requests in this payload, excluding the current request. Assistant
+// tool calls and results can repeat within a turn and never start another one.
+export function modelContext(messages: ChatMsg[]) {
+  let hasSystem = false;
+  let requests = 0;
+  for (const message of messages) {
+    const role = msgRole(message);
+    if ((role === "system" || role === "developer") && hasInstruction(message.content)) hasSystem = true;
+    if (role === "user") {
+      // Anthropic also uses the user role for tool results.
+      if (Array.isArray(message.content) && message.content.length &&
+          message.content.every(block => block?.type === "tool_result")) continue;
+      requests++;
+    }
+  }
+  return { hasSystem, priorTurns: Math.max(0, requests - 1) };
+}
+
 export function looksLikeMessage(m: unknown): m is Record<string, unknown> {
   if (!m || typeof m !== "object") return false;
   const o = m as Record<string, unknown>;

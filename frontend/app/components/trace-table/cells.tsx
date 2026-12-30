@@ -608,7 +608,7 @@ export function renderCell(col: Col, ctx: RowCtx): ReactNode {
       const raw = ctx.span.input;
       return ctx.span.type === "AGENT"
         ? <MessageContent raw={asRoleMessage("user", raw)} />
-        : <MessageContent raw={raw} />;
+        : <MessageContent raw={raw} modelInput={ctx.span.type === "GENERATION"} />;
     }
     case "output": {
       if (ctx.level !== "S") return null;

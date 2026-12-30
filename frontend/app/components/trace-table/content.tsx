@@ -22,7 +22,9 @@ import {
   asRoleMessage,
   type ChatMsg,
   classifyBlock,
+  hasInstruction,
   lastTurnMessage,
+  modelContext,
   modelColor,
   type Part,
 } from "./format";
@@ -239,7 +241,10 @@ function ChatBody({ msgs }: { msgs: ChatMsg[] }) {
 }
 
 // A chat transcript shown as a compact pill (role + last message preview) → conversation popover.
-function ChatPill({ msgs, compact }: { msgs: ChatMsg[]; compact?: "opening" | "message" }) {
+type MessageOptions = { compact?: "opening" | "message"; modelInput?: boolean };
+
+function ChatPill({ msgs, compact, modelInput }: MessageOptions & { msgs: ChatMsg[] }) {
+  const context = modelInput ? modelContext(msgs) : null;
   const n = msgs.length;
   // Prefer the last *conversational* turn for the collapsed preview: a prompt history that ends in a
   // tool result should still headline with the user/assistant turn, not a raw tool-result dump.
@@ -259,7 +264,7 @@ function ChatPill({ msgs, compact }: { msgs: ChatMsg[]; compact?: "opening" | "m
     : [];
   const base = lastText || (toolNames.length ? `→ ${toolNames.join(", ")}` : "");
   // Keep the collapsed baseline short — it's a teaser; the full content lives in the popover.
-  const preview = messagePreview(base, 42);
+  const preview = messagePreview(base, context ? 22 : 42);
   const icon = (
     <IconBox accent="violet">
       <ChatGlyph className="h-3 w-3" />
@@ -275,7 +280,29 @@ function ChatPill({ msgs, compact }: { msgs: ChatMsg[]; compact?: "opening" | "m
           {preview && <span className={compact ? "truncate text-fg" : "truncate text-fg-muted"}>{preview}</span>}
         </span>
       }
-      badge={<span className="rounded bg-ink-600/60 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-fg-muted">{n}</span>}
+      badge={
+        <span className="flex shrink-0 items-center gap-2 whitespace-nowrap font-sans text-[11px] font-medium tabular-nums text-fg-muted">
+          {context && (
+            <>
+              <span
+                title={context.hasSystem ? "System or developer instructions in this input" : "No system or developer instructions in this input"}
+                className={clsx(
+                  "rounded border px-1.5 py-0.5 text-[10px] font-semibold",
+                  context.hasSystem ? "border-signal/25 bg-signal/10 text-signal" : "border-line text-fg-muted",
+                )}
+              >
+                {context.hasSystem ? "System" : "No system"}
+              </span>
+              <span title="Earlier user turns in this model input, excluding the current request">
+                {context.priorTurns} prior {context.priorTurns === 1 ? "turn" : "turns"}
+              </span>
+            </>
+          )}
+          <span title={`${n} total message${n === 1 ? "" : "s"}`} className="rounded bg-ink-600/60 px-1.5 py-0.5 text-[10px]">
+            {n}<span className="sr-only"> total {n === 1 ? "message" : "messages"}</span>
+          </span>
+        </span>
+      }
       panel={(a, c) => (
         <FloatingPanel anchor={a} onClose={c} icon={icon} title="conversation" subtitle={`${n} message${n === 1 ? "" : "s"}`} copyText={JSON.stringify(msgs, null, 2)}>
           <ChatBody msgs={msgs} />
@@ -315,7 +342,7 @@ function PlainOrPreview({ text }: { text: string }) {
 
 // The universal renderer used for every message/step input & output, so the same
 // content reads the same way at any level (and attachments/multi-part work everywhere).
-export function MessageContent({ raw, compact }: { raw: string | null; compact?: "opening" | "message" }) {
+export function MessageContent({ raw, compact, modelInput }: MessageOptions & { raw: string | null }) {
   if (raw == null || raw === "") return <span className="text-fg-faint">—</span>;
   const t = raw.trim();
   let parsed: unknown = null;
@@ -329,19 +356,23 @@ export function MessageContent({ raw, compact }: { raw: string | null; compact?:
   if (parsed === null) return <PlainOrPreview text={raw} />;
   // chat transcript -> compact pill that opens a clean conversation view
   if (Array.isArray(parsed) && parsed.length > 0 && parsed.every(isChatMsg)) {
-    return <ChatPill compact={compact} msgs={parsed as Array<{ role?: string; content?: unknown }>} />;
+    return <ChatPill compact={compact} modelInput={modelInput} msgs={parsed as ChatMsg[]} />;
   }
   // a single chat / completion message object {role, …} -> compact message pill (click to expand).
   // Assistant completions are included: content renders by type and tool_calls / finish_reason are
   // surfaced. Raw structured data with no `role` (tool args/results, output-schema) stays JSON below.
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && "role" in (parsed as object)) {
-    return <ChatPill compact={compact} msgs={[parsed as ChatMsg]} />;
+    return <ChatPill compact={compact} modelInput={modelInput} msgs={[parsed as ChatMsg]} />;
   }
   // a {messages:[…]} wrapper (a LangGraph state object / an OpenAI-style request) -> conversation
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-    const inner = (parsed as Record<string, unknown>).messages;
+    const { messages: inner, system, instructions } = parsed as Record<string, unknown>;
     if (Array.isArray(inner) && inner.length > 0 && inner.every(isChatMsg)) {
-      return <ChatPill compact={compact} msgs={inner as ChatMsg[]} />;
+      const prompt = hasInstruction(system) ? system : instructions;
+      const msgs = modelInput && hasInstruction(prompt)
+        ? [{ role: "system", content: prompt }, ...inner]
+        : inner;
+      return <ChatPill compact={compact} modelInput={modelInput} msgs={msgs} />;
     }
   }
   // one message's multimodal parts (no roles) -> text + image/file chips
