@@ -1,0 +1,50 @@
+name: Sandbox image
+
+# Builds the machine audited models work on (SANDBOX_IMAGE), so a broken Dockerfile.sandbox fails
+# here and not in someone's audit. Apart from CI because the image is ~2.5 GB: it is built only
+# when something that goes into it changes.
+
+on:
+  pull_request:
+    paths: &inputs
+      - Dockerfile.sandbox
+      - .dockerignore
+      - backend/tracely/domain/audit/services.py
+      - backend/tracely/services/workspaces/oscar_store.py
+      - .github/workflows/sandbox-image.yml
+  push:
+    branches: [master]
+    paths: *inputs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sandbox-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: sandbox · build image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        run: docker build -t sandbox-check -f Dockerfile.sandbox .
+      - name: Check the apps are there and the service files are closed to the model's user
+        run: |
+          docker run --rm --network none --user svc sandbox-check sh -ec '
+            test -s /usr/local/lib/svc/orders.sqlite
+            mailpit version --no-release-check
+            fava --version
+            python3 -c "import helpdesk, oscar"
+          '
+          docker run --rm --network none sandbox-check sh -ec '
+            test "$(id -un)" = dev
+            for d in /usr/local/lib/svc /home/svc; do
+              if ls "$d" 2>/dev/null; then echo "$d is readable by dev"; exit 1; fi
+            done
+            for c in firefox xdotool git python3; do command -v "$c"; done
+          '
