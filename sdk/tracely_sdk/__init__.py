@@ -1908,7 +1908,11 @@ def _patch_google_replay() -> None:
 def _patch_mistral_replay() -> None:
     # mistralai v1 responses are OpenAI-shaped (`choices[0].message.content`), so the OpenAI
     # reconstruction serves them as-is.
-    from mistralai.chat import Chat
+    # mistralai 2.x moved Chat to mistralai.client.chat.
+    try:
+        from mistralai.client.chat import Chat
+    except ImportError:  # mistralai 1.x
+        from mistralai.chat import Chat
 
     for method in ("complete", "complete_async"):
         _patch_class_method(
