@@ -1,21 +1,21 @@
 "use client";
-import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useState } from "react";
+import { columns, guess, isBlank, show, type Example } from "@/app/lib/datasets";
 
-type Example = {
-  input: unknown;
-  expected: unknown;
-  category?: string;
-  review?: string;
-  note?: string;
-  split?: string;
-};
 type Diff = {
   total: number;
   changes: { kind: string; before: Example | null; after: Example | null; position: number }[];
 };
-const field = "w-full min-w-0 rounded-md border border-line bg-ink-900 p-2 text-sm text-fg";
-const show = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v, null, 2));
+type Import = { content: string; format: "csv" | "jsonl"; names: string[]; input: string; expected: string };
+
+const PAGE = 15;
+const NO_COLUMN = "__none__";
+const blank = (): Example => ({ input: "", expected: null });
+const href = (name: string, version: number) =>
+  "/datasets?" + new URLSearchParams({ name, version: String(version) });
+
 async function request(path: string, body?: unknown) {
   const res = await fetch(
     "/api/datasets" + path,
@@ -28,24 +28,49 @@ async function request(path: string, body?: unknown) {
     throw Error(typeof value.detail === "string" ? value.detail : "Check the file size and example fields.");
   return value;
 }
+
+/** Runs one request at a time and keeps its error message. */
+function useRequest() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function perform(fn: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try {
+      await fn();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const alert = error && (
+    <p role="alert" className="text-fail">
+      {error}
+    </p>
+  );
+  return { busy, perform, alert };
+}
+
 function Cell({
   value,
   onChange,
   label,
+  placeholder,
 }: {
   value: unknown;
   onChange: (val: unknown) => void;
   label: string;
+  placeholder: string;
 }) {
   const structured = typeof value !== "string" && value !== null;
-  const [draft, setDraft] = useState(
-    structured ? JSON.stringify(value) : value === null ? "" : String(value)
-  );
+  const [draft, setDraft] = useState(value === null ? "" : show(value));
   return (
     <textarea
-      className={field}
+      rows={1}
+      className="input min-h-[38px] max-h-80 resize-y [field-sizing:content] supports-[field-sizing:content]:resize-none"
       aria-label={label}
-      placeholder={value === null ? "No reference" : undefined}
+      placeholder={placeholder}
       value={draft}
       onChange={(e) => {
         const el = e.currentTarget;
@@ -60,153 +85,416 @@ function Cell({
     />
   );
 }
+
+/** New dataset, or a new version of `source` when one is given. */
 export function DatasetEditor({
   source,
   version = 0,
-  latest = 0,
+  initial,
+  cancel,
 }: {
   source?: string;
   version?: number;
-  latest?: number;
+  initial?: Example[];
+  cancel?: string;
 }) {
   const router = useRouter();
-  const [rows, setRows] = useState<Example[]>([]);
+  const { busy, perform, alert } = useRequest();
+  const [rows, setRows] = useState<Example[]>(initial ?? [blank()]);
   const [name, setName] = useState(source || "");
-  const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [page, setPage] = useState(0);
-  const [revision, setRevision] = useState(0);
-  const [file, setFile] = useState<File>();
-  const [input, setInput] = useState("input"),
-    [expected, setExpected] = useState("expected");
-  const [diff, setDiff] = useState<Diff>();
-  const [prior, setPrior] = useState(version - 1);
-  const [offset, setOffset] = useState(0);
+  const [revision, setRevision] = useState(0); // remounts the cells when row positions shift
+  const [details, setDetails] = useState<number>();
+  const [file, setFile] = useState<Import>();
+
   const count = rows.filter((r) => r.review === "pending").length;
-  const indices = rows.map((_, i) => i).filter((i) => !pending || rows[i].review === "pending");
-  const start = Math.min(page, Math.max(0, Math.ceil(indices.length / 15) - 1)) * 15;
-  async function perform(fn: () => Promise<void>) {
-    setBusy(true);
-    setError("");
-    try {
-      await fn();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to load dataset");
-    } finally {
-      setBusy(false);
-    }
-  }
+  const filtering = pending && count > 0;
+  const indices = rows.map((_, i) => i).filter((i) => !filtering || rows[i].review === "pending");
+  const start = Math.min(page, Math.max(0, Math.ceil(indices.length / PAGE) - 1)) * PAGE;
+  const filled = rows.filter((r) => !isBlank(r));
+  const title = name.trim();
+
   function edit(i: number, patch: Partial<Example>) {
     setRows((old) => old.map((r, j) => (i === j ? { ...r, ...patch } : r)));
   }
-  function begin() {
-    void perform(async () => {
-      const data = source
-        ? (await request("/snapshot?" + new URLSearchParams({ name: source, version: String(version) }))).rows
-        : [{ input: "", expected: null }];
-      setRows(data);
-      setPage(0);
-      setPending(false);
-      setName(source || "");
-      setFile(undefined);
-      setOpen(true);
-      setDiff(undefined);
-    });
+  function replace(next: Example[], showPage: number) {
+    setRows(next);
+    setPage(showPage);
+    setRevision((n) => n + 1);
+    setDetails(undefined);
   }
-  function compare(before: number, skip: number) {
+  async function load({ content, format, input, expected }: Import) {
+    const added: Example[] = await request("/preview", {
+      content,
+      format,
+      input_key: input,
+      expected_key: expected || NO_COLUMN,
+    });
+    replace([...filled, ...added], Math.floor(filled.length / PAGE));
+    setPending(false);
+    setFile(undefined);
+  }
+  function choose(f: File) {
     void perform(async () => {
-      const value = await request(
-        "/diff?" +
-          new URLSearchParams({
-            name: source!,
-            before: String(before),
-            after: String(version),
-            offset: String(skip),
-          })
-      );
-      setDiff(value);
-      setPrior(before);
-      setOffset(skip);
+      setFile(undefined);
+      if (f.size > 10_000_000) throw Error("Choose a file up to 10 MB.");
+      const format = f.name.toLowerCase().endsWith(".csv") ? "csv" : "jsonl";
+      const content = await f.text();
+      const names = columns(content, format);
+      if (!title) setName(f.name.replace(/\.[^.]+$/, ""));
+      // Only ask about columns when the names don't already say it.
+      if (!names.length || (names.includes("input") && names.includes("expected")))
+        await load({ content, format, names, input: "input", expected: "expected" });
+      else setFile({ content, format, names, ...guess(names) });
     });
   }
   function save() {
     void perform(async () => {
       const value = await request("", {
-        rows,
-        name: name.trim(),
-        base_version: name.trim() === source ? version : 0,
+        rows: filled,
+        name: title,
+        base_version: title === source ? version : 0,
       });
-      setOpen(false);
-      router.push("/datasets?" + new URLSearchParams({ name: name.trim(), version: String(value.version) }));
+      router.push(href(title, value.version));
       router.refresh();
     });
   }
+
   return (
-    <div className="space-y-3">
-      {!open && (
-        <div className="flex flex-wrap items-center gap-3">
-          {(!source || version === latest) && (
-            <button disabled={busy} type="button" className="btn-primary" onClick={begin}>
-              {source ? "Edit & review" : "+ New dataset"}
-            </button>
-          )}
-          {version > 1 && (
-            <>
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        save();
+      }}
+      className="card space-y-5 p-5"
+    >
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="min-w-0 flex-1 basis-60 text-xs text-fg-muted">
+          Name
+          <input
+            required
+            maxLength={200}
+            className="input mt-1"
+            placeholder="Refund questions"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+        <label className="btn-ghost relative cursor-pointer py-2 focus-within:border-signal/50">
+          Import CSV or JSONL
+          <input
+            type="file"
+            accept=".csv,.jsonl"
+            className="sr-only"
+            disabled={busy}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = ""; // so the same file can be picked again
+              if (f) choose(f);
+            }}
+          />
+        </label>
+      </div>
+
+      {file && (
+        <div className="flex flex-wrap items-end gap-3 rounded-lg border border-line bg-ink-900 p-3">
+          {(["input", "expected"] as const).map((key) => (
+            <label key={key} className="min-w-0 flex-1 basis-40 text-xs text-fg-muted">
+              {key === "input" ? "Input column" : "Expected answer column"}
               <select
-                className={field + " max-w-36"}
-                aria-label="Earlier version"
-                value={prior}
-                onChange={(e) => {
-                  setPrior(Number(e.target.value));
-                  setDiff(undefined);
-                }}
+                className="input mt-1"
+                value={file[key]}
+                onChange={(e) => setFile({ ...file, [key]: e.target.value })}
               >
-                {Array.from({ length: version - 1 }, (_, i) => (
-                  <option key={i} value={i + 1}>
-                    v{i + 1}
-                  </option>
+                {key === "expected" && <option value="">None</option>}
+                {file.names.map((n) => (
+                  <option key={n}>{n}</option>
                 ))}
               </select>
-              <button
-                className="btn-ghost"
-                disabled={busy}
-                onClick={() => (diff ? setDiff(undefined) : compare(prior, 0))}
-              >
-                {diff ? "Hide changes" : "Compare versions"}
-              </button>
-            </>
-          )}
-          {source && version !== latest && (
-            <p className="text-xs text-fg-muted">Open v{latest} to edit the latest examples.</p>
-          )}
+            </label>
+          ))}
+          <button type="button" className="btn-ghost py-2" onClick={() => setFile(undefined)}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={busy}
+            onClick={() => void perform(() => load(file))}
+          >
+            Import
+          </button>
         </div>
       )}
+
+      <div className="space-y-2">
+        <div className="hidden gap-3 pl-8 pr-16 text-xs text-fg-muted sm:grid sm:grid-cols-2">
+          <span>Input</span>
+          <span>Expected answer (optional)</span>
+        </div>
+        {indices.slice(start, start + PAGE).map((i) => {
+          const row = rows[i];
+          const n = i + 1;
+          const tags = [row.category, row.split, row.review !== "pending" && row.review, row.note];
+          return (
+            <div key={revision + "-" + i} className="space-y-2">
+              <div className="flex items-start gap-3">
+                <span className="w-5 shrink-0 pt-2.5 text-right text-xs text-fg-faint">{n}</span>
+                <div className="grid min-w-0 flex-1 gap-2 sm:grid-cols-2 sm:gap-3">
+                  <Cell
+                    value={row.input}
+                    label={"Input " + n}
+                    placeholder="What you send to the agent"
+                    onChange={(input) => edit(i, { input })}
+                  />
+                  <Cell
+                    value={row.expected}
+                    label={"Expected " + n}
+                    placeholder="What it should answer"
+                    onChange={(v) => edit(i, { expected: v === "" ? null : v })}
+                  />
+                </div>
+                <div className="flex w-[52px] shrink-0 pt-1 text-fg-muted">
+                  <button
+                    type="button"
+                    className="h-7 w-[26px] rounded hover:text-fg"
+                    aria-label={"Details " + n}
+                    title="Category, split and review"
+                    aria-expanded={details === i}
+                    onClick={() => setDetails(details === i ? undefined : i)}
+                  >
+                    ⋯
+                  </button>
+                  <button
+                    type="button"
+                    className="h-7 w-[26px] rounded hover:text-fail"
+                    aria-label={"Remove " + n}
+                    title="Remove"
+                    onClick={() => replace(rows.filter((_, j) => i !== j), page)}
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+              {details === i ? (
+                <div className="ml-8 mr-16 grid gap-2 sm:grid-cols-3">
+                  <input
+                    className="input"
+                    maxLength={100}
+                    placeholder="Category"
+                    aria-label={"Category " + n}
+                    value={row.category || ""}
+                    onChange={(e) => edit(i, { category: e.target.value })}
+                  />
+                  <select
+                    className="input"
+                    aria-label={"Split " + n}
+                    value={row.split || ""}
+                    onChange={(e) => edit(i, { split: e.target.value })}
+                  >
+                    <option value="">No split</option>
+                    <option value="train">Train</option>
+                    <option value="validation">Validation</option>
+                    <option value="test">Test</option>
+                  </select>
+                  <select
+                    className="input"
+                    aria-label={"Review " + n}
+                    value={row.review || ""}
+                    onChange={(e) => edit(i, { review: e.target.value })}
+                  >
+                    <option value="">No review status</option>
+                    <option value="pending">Pending review</option>
+                    <option value="approved">Approved</option>
+                    <option value="rejected">Rejected</option>
+                  </select>
+                  <input
+                    className="input sm:col-span-3"
+                    placeholder="Note"
+                    aria-label={"Note " + n}
+                    maxLength={2000}
+                    value={row.note || ""}
+                    onChange={(e) => edit(i, { note: e.target.value })}
+                  />
+                </div>
+              ) : (
+                (row.review === "pending" || tags.some(Boolean)) && (
+                  <div className="ml-8 mr-16 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-muted">
+                    {row.review === "pending" && (
+                      <>
+                        <span className="text-warn">Pending review</span>
+                        <button
+                          type="button"
+                          className="text-ok hover:underline"
+                          onClick={() => edit(i, { review: "approved" })}
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          className="text-fail hover:underline"
+                          onClick={() => edit(i, { review: "rejected" })}
+                        >
+                          Reject
+                        </button>
+                      </>
+                    )}
+                    <span className="min-w-0 break-words">{tags.filter(Boolean).join(" · ")}</span>
+                  </div>
+                )
+              )}
+            </div>
+          );
+        })}
+        <div className="flex flex-wrap items-center gap-4 pl-8 pt-1 text-signal">
+          <button
+            type="button"
+            onClick={() => {
+              setPending(false);
+              setPage(Math.floor(rows.length / PAGE));
+              setRows([...rows, blank()]);
+            }}
+          >
+            + Add example
+          </button>
+          {count > 0 && (
+            <label className="flex items-center gap-1.5 text-fg-muted">
+              <input
+                type="checkbox"
+                checked={filtering}
+                onChange={(e) => {
+                  setPending(e.target.checked);
+                  setPage(0);
+                }}
+              />
+              Only pending review ({count})
+            </label>
+          )}
+          {indices.length > PAGE && (
+            <span className="ml-auto flex items-center gap-3 pr-16">
+              <button
+                type="button"
+                className="disabled:opacity-40"
+                disabled={!start}
+                onClick={() => setPage(start / PAGE - 1)}
+              >
+                ← Previous
+              </button>
+              <span className="text-xs text-fg-muted">
+                {start + 1}–{Math.min(start + PAGE, indices.length)} of {indices.length}
+              </span>
+              <button
+                type="button"
+                className="disabled:opacity-40"
+                disabled={start + PAGE >= indices.length}
+                onClick={() => setPage(start / PAGE + 1)}
+              >
+                Next →
+              </button>
+            </span>
+          )}
+        </div>
+      </div>
+
+      {alert}
+      <footer className="flex flex-wrap items-center gap-3 border-t border-line pt-4">
+        <p className="mr-auto text-xs text-fg-muted">
+          {filled.length} {filled.length === 1 ? "example" : "examples"} · Visible to everyone in this workspace
+        </p>
+        {cancel && (
+          <Link className="btn-ghost py-2" href={cancel}>
+            Cancel
+          </Link>
+        )}
+        <button className="btn-primary" disabled={busy || !filled.length || !title}>
+          {busy ? "Working…" : title === source ? "Save as v" + (version + 1) : "Create dataset"}
+        </button>
+      </footer>
+    </form>
+  );
+}
+
+/** Switch between saved versions and see what changed since an earlier one. */
+export function DatasetVersions({ name, version, latest }: { name: string; version: number; latest: number }) {
+  const router = useRouter();
+  const { busy, perform, alert } = useRequest();
+  const [diff, setDiff] = useState<Diff>();
+  const [prior, setPrior] = useState(version - 1);
+  const [offset, setOffset] = useState(0);
+  const options = (n: number) =>
+    Array.from({ length: n }, (_, i) => (
+      <option key={i} value={n - i}>
+        v{n - i}
+      </option>
+    ));
+  function compare(before: number, skip: number) {
+    void perform(async () => {
+      setDiff(
+        await request(
+          "/diff?" +
+            new URLSearchParams({ name, before: String(before), after: String(version), offset: String(skip) })
+        )
+      );
+      setPrior(before);
+      setOffset(skip);
+    });
+  }
+  if (latest < 2) return null;
+  return (
+    <>
+      <select
+        className="input !w-auto"
+        aria-label="Version"
+        value={version}
+        onChange={(e) => router.push(href(name, Number(e.target.value)))}
+      >
+        {options(latest)}
+      </select>
+      {version > 1 && (
+        <button
+          className="btn-ghost py-2"
+          disabled={busy}
+          onClick={() => (diff ? setDiff(undefined) : compare(prior, 0))}
+        >
+          {diff ? "Hide changes" : "What changed?"}
+        </button>
+      )}
+      {alert}
       {diff && (
-        <div className="space-y-3">
-          <p>
-            {diff.total} changes · v{prior} → v{version}
+        <div className="order-last basis-full space-y-3 border-t border-line pt-3">
+          <p className="flex items-center gap-2">
+            {diff.total} {diff.total === 1 ? "change" : "changes"} since
+            <select
+              className="input !w-auto py-1"
+              aria-label="Compare with"
+              value={prior}
+              disabled={busy}
+              onChange={(e) => compare(Number(e.target.value), 0)}
+            >
+              {options(version - 1)}
+            </select>
           </p>
           {diff.changes.map((change, i) => (
-            <div key={i} className="border-t border-line py-2">
-              <p className="mb-2 font-medium">
+            <div key={i} className="space-y-2">
+              <p className="text-xs text-fg-muted">
                 #{change.position + 1} · {change.kind}
               </p>
-              <div className="grid gap-3 md:grid-cols-2">
-                {[change.before, change.after].map((row, j) => (
-                  <div key={j} className="min-w-0 rounded-md bg-ink-900 p-3">
-                    <p className={j ? "text-ok" : "text-warn"}>{j ? "After" : "Before"}</p>
-                    {row
-                      ? Object.entries(row).map(([k, v]) => (
+              <div className="grid gap-3 sm:grid-cols-2">
+                {[change.before, change.after].map(
+                  (row, j) =>
+                    row && (
+                      <div key={j} className="min-w-0 rounded-md bg-ink-900 p-3">
+                        <p className={"text-xs " + (j ? "text-ok" : "text-warn")}>{j ? "After" : "Before"}</p>
+                        {Object.entries(row).map(([k, v]) => (
                           <p key={k} className="whitespace-pre-wrap break-words">
                             <span className="text-fg-muted">{k} · </span>
                             {show(v)}
                           </p>
-                        ))
-                      : "—"}
-                  </div>
-                ))}
+                        ))}
+                      </div>
+                    )
+                )}
               </div>
             </div>
           ))}
@@ -218,221 +506,6 @@ export function DatasetEditor({
           </div>
         </div>
       )}
-      {open && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            save();
-          }}
-          className="card space-y-4 p-4"
-        >
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="min-w-0 flex-1">
-              Dataset name
-              <input
-                required
-                maxLength={200}
-                className={field + " mt-1"}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-            </label>
-            <button
-              type="button"
-              className="btn-ghost"
-              onClick={() => {
-                setOpen(false);
-                setError("");
-              }}
-            >
-              Cancel
-            </button>
-            <button className="btn-primary" disabled={busy || !rows.length || !name.trim()}>
-              {busy ? "Working…" : "Save version"}
-            </button>
-          </div>
-          <p className="text-xs text-fg-muted">
-            Saving shares inputs, expected answers and annotations with the workspace. Previous versions stay
-            available.
-          </p>
-          <details open={!source || undefined}>
-            <summary className="cursor-pointer text-signal">Import CSV or JSONL</summary>
-            <div className="mt-3 flex flex-wrap items-end gap-2">
-              <input
-                aria-label="Dataset file"
-                type="file"
-                accept=".csv,.jsonl"
-                className="max-w-full"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  setFile(f);
-                  if (f && !name) setName(f.name.replace(/\.[^.]+$/, ""));
-                }}
-              />
-              <label className="w-32">
-                Input field
-                <input className={field} value={input} onChange={(e) => setInput(e.target.value)} />
-              </label>
-              <label className="w-32">
-                Expected field
-                <input className={field} value={expected} onChange={(e) => setExpected(e.target.value)} />
-              </label>
-              <button
-                type="button"
-                className="btn-ghost"
-                disabled={!file || busy}
-                onClick={() =>
-                  void perform(async () => {
-                    if (!file || file.size > 10000000) throw Error("Choose a file up to 10 MB.");
-                    const added = await request("/preview", {
-                      format: file.name.toLowerCase().endsWith(".csv") ? "csv" : "jsonl",
-                      content: await file.text(),
-                      input_key: input,
-                      expected_key: expected,
-                    });
-                    const current =
-                      !source &&
-                      rows.length === 1 &&
-                      Object.keys(rows[0]).length === 2 &&
-                      rows[0].input === "" &&
-                      rows[0].expected === null
-                        ? []
-                        : rows;
-                    setRows([...current, ...added]);
-                    setRevision(revision + 1);
-                    setPage(Math.floor(current.length / 15));
-                    setPending(false);
-                  })
-                }
-              >
-                Import into draft
-              </button>
-            </div>
-            <p className="mt-2 text-xs text-fg-muted">
-              Import sends the file to your server for parsing. Review rows before saving.
-            </p>
-          </details>
-          <div className="flex flex-wrap items-center gap-4">
-            <strong>{rows.length} examples</strong>
-            <label>
-              <input
-                type="checkbox"
-                checked={pending}
-                onChange={(e) => {
-                  setPending(e.target.checked);
-                  setPage(0);
-                }}
-              />{" "}
-              Pending review ({count})
-            </label>
-            <button
-              type="button"
-              className="ml-auto text-signal"
-              onClick={() => {
-                setPending(false);
-                setPage(Math.floor(rows.length / 15));
-                setRows([...rows, { input: "", expected: null }]);
-              }}
-            >
-              + Add row
-            </button>
-          </div>
-          {indices.slice(start, start + 15).map((i) => (
-            <div
-              key={revision + "-" + i}
-              className="grid gap-2 border-t border-line py-3 md:grid-cols-[2rem_1fr_1fr_9rem]"
-            >
-              <span className="text-xs text-fg-muted">#{i + 1}</span>
-              <label>
-                Input
-                <Cell
-                  value={rows[i].input}
-                  label={"Input " + (i + 1)}
-                  onChange={(input) => edit(i, { input })}
-                />
-              </label>
-              <label>
-                Expected
-                <Cell
-                  value={rows[i].expected}
-                  label={"Expected " + (i + 1)}
-                  onChange={(expected) => edit(i, { expected })}
-                />
-              </label>
-              <div className="space-y-1">
-                <input
-                  className={field}
-                  maxLength={100}
-                  placeholder="Category"
-                  aria-label={"Category " + (i + 1)}
-                  value={rows[i].category || ""}
-                  onChange={(e) => edit(i, { category: e.target.value })}
-                />
-                <select
-                  className={field}
-                  aria-label={"Split " + (i + 1)}
-                  value={rows[i].split || ""}
-                  onChange={(e) => edit(i, { split: e.target.value })}
-                >
-                  <option value="">No split</option>
-                  {["train", "validation", "test"].map((s) => (
-                    <option key={s}>{s}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="flex flex-wrap gap-2 md:col-start-2 md:col-span-3">
-                <input
-                  className={field + " flex-1 basis-40"}
-                  placeholder="Reviewer note"
-                  aria-label={"Reviewer note " + (i + 1)}
-                  maxLength={2000}
-                  value={rows[i].note || ""}
-                  onChange={(e) => edit(i, { note: e.target.value })}
-                />
-                <select
-                  className={field + " max-w-36"}
-                  aria-label={"Review " + (i + 1)}
-                  value={rows[i].review || ""}
-                  onChange={(e) => edit(i, { review: e.target.value })}
-                >
-                  <option value="">Unmarked</option>
-                  {["pending", "approved", "rejected"].map((s) => (
-                    <option key={s}>{s}</option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="text-fail"
-                  onClick={() => {
-                    setRows(rows.filter((_, j) => i !== j));
-                    setRevision(revision + 1);
-                  }}
-                >
-                  Remove
-                </button>
-              </div>
-            </div>
-          ))}
-          {pending && !indices.length && <p>No pending examples.</p>}
-          <div className="flex gap-3 text-signal">
-            {start > 0 && (
-              <button type="button" onClick={() => setPage(start / 15 - 1)}>
-                ← Previous
-              </button>
-            )}
-            {start + 15 < indices.length && (
-              <button type="button" onClick={() => setPage(start / 15 + 1)}>
-                Next →
-              </button>
-            )}
-          </div>
-        </form>
-      )}
-      {error && (
-        <p role="alert" className="text-fail">
-          {error}
-        </p>
-      )}
-    </div>
+    </>
   );
 }

@@ -13,18 +13,17 @@ it("keeps hidden examples when editing a pending row and surfaces version confli
   ];
   const fetch = vi
     .fn()
-    .mockResolvedValueOnce(Response.json({ rows }))
     .mockResolvedValueOnce(Response.json({ detail: "A newer version exists" }, { status: 409 }));
   vi.stubGlobal("fetch", fetch);
-  render(<DatasetEditor source="Examples" version={3} latest={3} />);
-  fireEvent.click(screen.getByText("Edit & review"));
-  fireEvent.click(await screen.findByLabelText(/Pending review/));
+  render(<DatasetEditor source="Examples" version={3} initial={rows} />);
+  fireEvent.click(screen.getByLabelText(/Only pending review/));
   expect(screen.queryByText("Other")).toBeNull();
-  fireEvent.change(screen.getByLabelText("Reviewer note 1"), { target: { value: "Good" } });
+  fireEvent.click(screen.getByLabelText("Details 1"));
+  fireEvent.change(screen.getByLabelText("Note 1"), { target: { value: "Good" } });
   fireEvent.change(screen.getByLabelText("Review 1"), { target: { value: "approved" } });
-  fireEvent.click(screen.getByText("Save version"));
+  fireEvent.click(screen.getByText("Save as v4"));
   expect(await screen.findByRole("alert")).toHaveTextContent("A newer version exists");
-  expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
     name: "Examples",
     base_version: 3,
     rows: [{ ...rows[0], review: "approved", note: "Good" }, rows[1]],

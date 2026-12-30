@@ -160,7 +160,7 @@ export const chapters: Chapter[] = [
         tryIt: "Open the docs, run the sample script and follow the link it prints." },
       { id: "datasets", title: "Datasets", href: "/datasets", docs: "/experiments",
         what: "Saved, versioned examples for your experiments, so every comparison uses the same inputs.",
-        tryIt: "Publish a dataset from the Python SDK, then open its versions here." },
+        tryIt: "Type a few examples or import a CSV, then create the dataset." },
       { id: "shadow", title: "Shadow testing", href: "/experiments/shadow?demo=1", docs: "/product/shadow",
         what: "Sends the same requests to your current prompt and to a candidate, then compares answers, actions, speed and cost.",
         tryIt: "Turn on Only candidate mistakes: the cheaper candidate makes three unsafe decisions." },
