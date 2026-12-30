@@ -17,27 +17,33 @@ def inbox(
 ):
     end = datetime.now(timezone.utc)
     issues = dict(db.listing(s, project))
-    agents = {c.agent_id: name for c, name in issues.items()}
-    if agent:
-        issues = {c: name for c, name in issues.items() if c.agent_id == agent}
+    names = {c.agent_id: name for c, name in issues.items()}
     by_id = {c.id: c for c in issues}
     grouped = defaultdict(list)
     search = set()
     query = query.strip().casefold()
-    for tid, cid, match in db.inbox_members(s, project, agent, query):
+    for tid, cid, match in db.inbox_members(s, project, query):
         if cid in by_id:
             grouped[tid].append(cid)
             if match:
                 search.add(cid)
-    rows, pop = events.population(
-        project, list(grouped), end - timedelta(days=days), end, model, version
-    )
+    start = end - timedelta(days=days)
+    rows, pop = events.population(project, list(grouped), start, end, model, version)
+    # A picked model or version must not remove its alternatives from the menus.
+    traffic = events.population(project, list(grouped), start, end)[0] if model or version else rows
+    active, environments, models, versions = {agent}, set(), set(), {version} - {""}
+    for r in traffic:
+        if not any(by_id[cid].agent_id == r["agent_id"] for cid in grouped[r["trace_id"]]):
+            continue
+        active.add(r["agent_id"])
+        if agent in ("", r["agent_id"]):
+            environments.add(r["env"])
+            models.update(r["models"] or [])
+            versions.update(r["versions"] or [])
+    if agent:
+        issues = {c: name for c, name in issues.items() if c.agent_id == agent}
     members = defaultdict(list)
-    environments, models, versions = set(), set(), set()
     for r in rows:
-        environments.add(r["env"])
-        models.update(r["models"] or [])
-        versions.update(r["versions"] or [])
         if env and r["env"] != env:
             continue
         r["ts"] = db.utc(r["ts"])
@@ -105,15 +111,14 @@ def inbox(
         return (val if val is not None else -1, row["count"], row["last"])
 
     items.sort(key=rank, reverse=not asc)
-    labels = db.versions(s, list(agents), versions)
     return dict(
         items=items[offset : offset + limit],
         counts=counts,
         total=len(items),
-        agents=agents,
+        agents={k: v for k, v in names.items() if k in active},
         models=sorted(models),
         envs=sorted(environments),
-        versions=labels,
+        versions=db.versions(s, names, versions),
     )
 
 

@@ -12,6 +12,7 @@ from tracely.domain.failure.triage import divergence, metrics, steps
 from tracely.infrastructure.db import issues as db
 from tracely.infrastructure.db.models import (
     Agent,
+    AgentVersion,
     ClusterMember,
     EvaluationCase,
     FailureCluster,
@@ -26,7 +27,7 @@ from tracely.services.structural_clustering_service import StructuralClusteringS
 @pytest.fixture
 def session(monkeypatch):
     engine = create_engine("sqlite://")
-    for table in (Agent, FailureCluster, ClusterMember, EvaluationCase, GateRun, GateCase):
+    for table in (Agent, AgentVersion, FailureCluster, ClusterMember, EvaluationCase, GateRun, GateCase):
         table.__table__.create(engine)
     monkeypatch.setattr(StructuralClusteringService, "_notify_new_cluster", lambda *_: None)
     with Session(engine) as s:
@@ -272,3 +273,46 @@ def test_path_and_reason_phrase_are_evidence():
         for reason in ("401 Unauthorized", "403 Forbidden")
     ]
     assert not a.matches(b.signature, 0.5)
+
+
+def test_filter_menus_keep_alternatives(session, monkeypatch):
+    now = datetime.now(timezone.utc)
+    runs = []
+    for a, model in [("a", "m1"), ("b", "m2"), ("quiet", None)]:
+        session.add(Agent(id=a, project_id="p", slug=a))
+        session.add(AgentVersion(id="v" + a, agent_id=a, config_hash="v1"))
+        session.add(FailureCluster(id="c" + a, project_id="p", agent_id=a, cluster_key=a, first_seen_at=now))
+        session.add(ClusterMember(cluster_id="c" + a, trace_id="t" + a))
+        if model:
+            runs.append(
+                dict(trace_id="t" + a, agent_id=a, env="prod", thread_id=a, ts=now, uid="",
+                     models=[model], versions=["v" + a])
+            )  # fmt: skip
+    session.commit()
+
+    def population(_p, ids, _lo, _hi, model="", version=""):
+        return [
+            dict(r)
+            for r in runs
+            if r["trace_id"] in ids and model in ("", *r["models"]) and version in ("", *r["versions"])
+        ], {}
+
+    monkeypatch.setattr(issue_service.events, "population", population)
+    monkeypatch.setattr(issue_service.db, "owners", lambda *_: {})
+
+    def view(agent="", model="", version=""):
+        return issue_service.inbox(
+            session, "p", 30, agent, "", model, version, "", 1, "all", "priority", False, 0, 25
+        )
+
+    everything = view()
+    assert everything["agents"] == {"a": "a", "b": "b"}
+    assert everything["versions"] == {"va": "v1 · a", "vb": "v1 · b"}
+    picked = view(model="m1")
+    assert [i["id"] for i in picked["items"]] == ["ca"]
+    assert picked["models"] == ["m1", "m2"] and picked["agents"] == everything["agents"]
+    assert [i["id"] for i in view(version="vb")["items"]] == ["cb"]
+    one = view(agent="b")
+    assert [i["id"] for i in one["items"]] == ["cb"]
+    assert one["models"] == ["m2"] and one["versions"] == {"vb": "v1"}
+    assert one["agents"] == everything["agents"]
