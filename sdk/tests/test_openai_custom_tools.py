@@ -38,8 +38,14 @@ def exporter():
 @pytest.mark.parametrize(
     "tool_calls", [[CUSTOM], [FUNCTION, CUSTOM], [FUNCTION]], ids=["custom", "mixed", "function"]
 )
+@pytest.mark.parametrize("reasoning_tokens", [3, 0, None])
 @pytest.mark.parametrize("is_async", [False, True])
-async def test_openai_dropin_records_custom_tool_calls(exporter, tool_calls, is_async):
+async def test_openai_dropin_records_custom_tool_calls(
+    exporter, tool_calls, is_async, reasoning_tokens
+):
+    usage: dict[str, object] = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+    if reasoning_tokens is not None:
+        usage["completion_tokens_details"] = {"reasoning_tokens": reasoning_tokens}
     response = ChatCompletion.model_validate(
         {
             "id": "chatcmpl_1",
@@ -53,7 +59,7 @@ async def test_openai_dropin_records_custom_tool_calls(exporter, tool_calls, is_
                     "message": {"role": "assistant", "content": None, "tool_calls": tool_calls},
                 }
             ],
-            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+            "usage": usage,
         }
     )
 
@@ -94,3 +100,7 @@ async def test_openai_dropin_records_custom_tool_calls(exporter, tool_calls, is_
     assert json.loads(event["output"])["tool_calls"] == expected_calls
     assert event["tool_call_names"] == expected
     assert event["usage_details"] == {"input": 10, "output": 5}
+    if reasoning_tokens is None:
+        assert "gen_ai.usage.reasoning_tokens" not in event["metadata"]
+    else:
+        assert event["metadata"]["gen_ai.usage.reasoning_tokens"] == str(reasoning_tokens)

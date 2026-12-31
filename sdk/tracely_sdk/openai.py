@@ -73,6 +73,9 @@ def _capture(span: Any, resp: Any) -> None:
                 span,
                 input_tokens=usage.prompt_tokens,
                 output_tokens=usage.completion_tokens,
+                thinking_tokens=getattr(
+                    getattr(usage, "completion_tokens_details", None), "reasoning_tokens", None
+                ),
                 cached_tokens=getattr(
                     getattr(usage, "prompt_tokens_details", None), "cached_tokens", None
                 ),
