@@ -189,7 +189,10 @@ class RequiredToolsEvaluator(Evaluator):
         required = params.get("tools") or []
         if not required:
             return []
-        executed = [s.get("name") for s in ctx.spans if s.get("type") == TOOL]
+        # A tool dispatched in user code leaves no TOOL span; its result comes back in the next
+        # model call's messages, the same evidence tool_consistency accepts.
+        executed = {s.get("name") for s in ctx.spans if s.get("type") == TOOL}
+        executed |= ToolConsistencyEvaluator._executed_via_generation_messages(ctx.spans)
         missing = [t for t in required if t not in executed]
         ok = not missing
         return [EvalResult(
