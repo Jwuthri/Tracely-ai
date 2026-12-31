@@ -363,7 +363,7 @@ with no way to tell which spent it.
 
 If the reasoning you want to record is the model's own (an extended-thinking / reasoning model), you
 do not need `thinking()` at all — **stream the call**. The drop-in wrappers
-(`tracely_sdk.openai`, `.anthropic`, `.google`, `.mistral`) keep the span open for the whole stream
+(`tracely_sdk.openai`, `.anthropic`, `.openrouter`, `.xai`) keep the span open for the whole stream
 and stamp `tracely.completion_start_time` at the first *content* token, which for a reasoning model
 is precisely where thinking stops and answering starts. The trace shows the split (`0.91s + 0.40s`)
 on the one GENERATION span, and the reasoning text is captured under `output.reasoning`.
