@@ -49,7 +49,10 @@ def _capture(span: Any, resp: Any) -> None:
                 text = getattr(p, "text", None)
                 fc = getattr(p, "function_call", None)
                 if text:
-                    blocks.append({"type": "text", "text": text})
+                    if getattr(p, "thought", False):
+                        blocks.append({"type": "thinking", "thinking": text})
+                    else:
+                        blocks.append({"type": "text", "text": text})
                 elif fc is not None:
                     name = getattr(fc, "name", None)
                     args = getattr(fc, "args", None)
