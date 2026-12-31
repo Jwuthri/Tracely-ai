@@ -39,6 +39,15 @@ def _capture(span: Any, resp: Any) -> None:
         choice = resp.choices[0]
         msg = choice.message
         out: dict[str, Any] = {"role": getattr(msg, "role", "assistant"), "content": msg.content}
+        for field in ("reasoning_content", "reasoning"):
+            thought = getattr(msg, field, None)
+            if not thought:
+                extra = getattr(msg, "model_extra", None)
+                if isinstance(extra, dict):
+                    thought = extra.get(field)
+            if thought:
+                out["reasoning"] = str(thought)
+                break
         tool_calls = getattr(msg, "tool_calls", None)
         if tool_calls:
             captured_calls: list[dict[str, Any]] = []
