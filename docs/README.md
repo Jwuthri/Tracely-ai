@@ -28,7 +28,7 @@ or `make docs` from the repo root for local dev.
 | `pages/*.mdx` | the content (one file per nav entry) |
 | `pages/product/*.mdx` | the product guide — one page per app screen, with screenshots; the app's **Docs ↗** pills deep-link here (`/product/<page>#<section>`), so keep headings stable |
 | `public/screenshots/` | app screenshots (1200 px wide @2×, dark theme, 256-colour PNG). Embed them as Markdown images, which adds click-to-zoom |
-| `public/tour/` | the video walkthroughs; `full.mp4` is the narrated 22-minute tour |
+| `public/tour/` | the video walkthroughs; `full.mp4` is the narrated 23-minute tour |
 | `components/Cards.jsx` | the link-card grid |
 | `styles/globals.css` | design tokens for light and dark, and theme overrides |
 | `pages/_meta.js`, `pages/product/_meta.js` | sidebar groups, order and labels |

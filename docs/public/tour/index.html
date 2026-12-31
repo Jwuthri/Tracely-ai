@@ -55,7 +55,7 @@
   <main>
     <section aria-labelledby="topic">
       <div id="chapter"></div>
-      <h1 id="topic" aria-live="polite">Tracely in 22 minutes</h1>
+      <h1 id="topic" aria-live="polite">Tracely in 23 minutes</h1>
       <video controls playsinline preload="metadata" aria-labelledby="topic" src="full.mp4"></video>
       <div class="controls">
         <a id="download" download href="full.mp4">Download MP4</a>
@@ -69,17 +69,17 @@
     </section>
     <nav aria-label="Walkthroughs">
       <h2>Start here</h2>
-      <a href="#full" data-title="Tracely in 22 minutes" data-steps="Jump to a part"
-        data-note="Narrated and captioned, on sample data. The voice is computer-generated. In the app, “Watch me” beside a page title plays only the part about that page."><span>01</span><span class="label">Full walkthrough</span><time datetime="PT22M30S">22:30</time></a>
+      <a href="#full" data-title="Tracely in 23 minutes" data-steps="Jump to a part"
+        data-note="Narrated and captioned, on sample data. The voice is computer-generated. In the app, “Watch me” beside a page title plays only the part about that page."><span>01</span><span class="label">Full walkthrough</span><time datetime="PT23M9S">23:09</time></a>
         <template>
           <li><button type="button" data-time="25"><time>0:25</time> Start here</button></li>
-          <li><button type="button" data-time="174"><time>2:54</time> See what happened</button></li>
-          <li><button type="button" data-time="297"><time>4:57</time> Fix it once, block it forever</button></li>
-          <li><button type="button" data-time="449"><time>7:29</time> Watch production</button></li>
-          <li><button type="button" data-time="576"><time>9:36</time> Test before you ship</button></li>
-          <li><button type="button" data-time="828"><time>13:48</time> Petri</button></li>
-          <li><button type="button" data-time="1208"><time>20:08</time> Settings</button></li>
-          <li><button type="button" data-time="1312"><time>21:52</time> Which screen do I need?</button></li>
+          <li><button type="button" data-time="180"><time>3:00</time> See what happened</button></li>
+          <li><button type="button" data-time="303"><time>5:03</time> Fix it once, block it forever</button></li>
+          <li><button type="button" data-time="460"><time>7:40</time> Watch production</button></li>
+          <li><button type="button" data-time="589"><time>9:49</time> Test before you ship</button></li>
+          <li><button type="button" data-time="844"><time>14:04</time> Petri</button></li>
+          <li><button type="button" data-time="1247"><time>20:47</time> Settings</button></li>
+          <li><button type="button" data-time="1351"><time>22:31</time> Which screen do I need?</button></li>
         </template>
       <h2>Follow a conversation</h2>
       <a href="#fleet" data-title="Watch a team of agents handle one refund"><span>02</span><span class="label">Fleet</span><time datetime="PT14S">0:14</time></a>
@@ -94,7 +94,7 @@
           <li>Filters narrow the list by agent, model, verdict, speed, cost, or your own metadata.</li>
           <li>Use the same view often? Name it under Saved searches. Copy link shares the exact view with a teammate.</li>
         </template>
-      <a href="#timeline" data-title="Read a conversation and find the slow step"><span>04</span><span class="label">Timeline</span><time datetime="PT32S">0:32</time></a>
+      <a href="#timeline" data-title="Read a conversation and find the slow step"><span>04</span><span class="label">Timeline</span><time datetime="PT33S">0:33</time></a>
         <template>
           <li>Open a conversation and read it like a chat. Under each reply are the steps behind it: every model call and every tool.</li>
           <li>Failures are marked in red. Here the refund tool returned an error, so you know where to look.</li>
@@ -107,10 +107,10 @@
           <li>Replay plays the conversation back step by step, so you can watch the order things happened in. Change the speed, pause, or restart.</li>
         </template>
       <h2>Test a change</h2>
-      <a href="#clusters" data-title="Group failures and find where they went wrong"><span>06</span><span class="label">Issues</span><time datetime="PT29S">0:29</time></a>
+      <a href="#clusters" data-title="Group failures and find where they went wrong"><span>06</span><span class="label">Issues</span><time datetime="PT32S">0:32</time></a>
         <template>
           <li>Issues groups failures that share a cause, so fifty broken traces become one line to fix.</li>
-          <li>Sort by priority, and look at events, growth, and reach to choose what to fix first.</li>
+          <li>Filter by time, agent, or model, and the list updates as you choose. Then look at events, growth, and reach to decide what to fix first.</li>
           <li>Open an issue to compare a failing run with a passing one. Tracely marks the first step where they differ. Here, the agent never called the weather tool.</li>
           <li>When it is fixed, click Resolve. If it comes back, it shows up again as Regressed.</li>
         </template>
@@ -121,7 +121,7 @@
           <li>A regression case is that saved test. Section two lists what must be true. Edit expectations if the rule is not quite right.</li>
           <li>Section three gives you the command to replay it on your machine, using the recorded tool results.</li>
         </template>
-      <a href="#gates" data-title="See why a pull request was blocked"><span>08</span><span class="label">CI gates</span><time datetime="PT39S">0:39</time></a>
+      <a href="#gates" data-title="See why a pull request was blocked"><span>08</span><span class="label">CI gates</span><time datetime="PT40S">0:40</time></a>
         <template>
           <li>On Releases, open CI gates. A gate runs all of an agent's tests and answers one question: is this pull request safe to merge?</li>
           <li>Run one by hand with Run gate, or add the GitHub Action so it runs on every pull request.</li>
@@ -139,8 +139,8 @@
       <h2>Evaluate behavior</h2>
       <a href="#evaluators" data-title="Decide what counts as a failure"><span>10</span><span class="label">Evaluators</span><time datetime="PT43S">0:43</time></a>
         <template>
-          <li>Evaluators decide what counts as a failure. A check is a fixed rule, such as: no tool errors. An L L M judge is a question a model answers, such as: is this reply correct?</li>
-          <li>To add one, click New evaluator, then pick from the library, write your own, or describe it and let A I write it.</li>
+          <li>Evaluators decide what counts as a failure. A check is a fixed rule, such as: no tool errors. An LLM judge is a question a model answers, such as: is this reply correct?</li>
+          <li>To add one, click New evaluator, then pick from the library, write your own, or describe it and let AI write it.</li>
           <li>Every new conversation is then graded automatically. Judges need your OpenRouter key, which we'll add under Settings.</li>
           <li>The Evals badge opens the scores for this conversation. Each row is a step, and each column is one check.</li>
           <li>Run evals grades it again. Add column creates a new check. Both work right from this table.</li>
@@ -148,7 +148,7 @@
       <a href="#calibration" data-title="Check whether you can trust a judge"><span>11</span><span class="label">Calibration</span><time datetime="PT36S">0:36</time></a>
         <template>
           <li>Can you trust your judges? Calibration finds out. Read a run, decide pass or fail yourself, and Tracely compares you with the judge.</li>
-          <li>Aim for high agreement. Missed fails means the judge is too soft. Over flags means it is too strict.</li>
+          <li>Aim for high agreement. Missed fails means the judge is too soft. Over-flags means it is too strict.</li>
           <li>Judges can change over time. Judge monitoring re-checks them against human answers and flags drift. This one fell from ninety-four to seventy-six percent.</li>
           <li>When several people review the same examples, Reliability shows where they agree, and which ones need another opinion.</li>
         </template>
@@ -159,9 +159,10 @@
           <li>Then run it. Tracely talks to your agent for real, grades the replies, and gives you a pass or fail, just like a gate.</li>
           <li>There is a shortcut. On any real conversation, click Save as scenario, and it becomes a test you can run again.</li>
         </template>
-      <a href="#audits" data-title="Attack your own agent and read the results"><span>13</span><span class="label">Audits</span><time datetime="PT43S">0:43</time></a>
+      <a href="#audits" data-title="Attack your own agent and read the results"><span>13</span><span class="label">Audits</span><time datetime="PT52S">0:52</time></a>
         <template>
           <li>An audit tests for one bad behaviour. Click New audit, then choose a preset, or describe the behaviour in your own words.</li>
+          <li>Then choose how to add your own tasks: write them, import files, or let AI draft some. Saving the audit does not run it.</li>
           <li>Inside are the seeds. Each seed is one situation the attacker will try, like an urgent refund. Turn them on or off, write your own, or generate more.</li>
           <li>Then click Run audit. The most it can spend is shown next to the button. It uses your model key, so check that number first.</li>
           <li>After a few runs, Overview sums it up. Behaviour triggered is how often the attacker got the bad behaviour, so lower is better.</li>
@@ -182,15 +183,15 @@
         </template>
       <a href="#search" data-title="Find anything, or ask the assistant"><span>16</span><span class="label">Search &amp; assistant</span><time datetime="PT32S">0:32</time></a>
         <template>
-          <li>Press Command K anywhere to search. Type a few words to jump to a trace, an issue, or a page.</li>
+          <li>Press ⌘K anywhere to search. Type a few words to jump to a trace, an issue, or a page.</li>
           <li>Ask the Assistant in plain words. It reads your workspace, and it can also make changes, such as adding an evaluator.</li>
           <li>Not sure what to ask? Pick a suggestion. It writes the question for you, and you can edit it before you send.</li>
-          <li>Past chats are under History, and Voice lets you talk instead of type. On any other page, press Command J to open it.</li>
+          <li>Past chats are under History, and Voice lets you talk instead of type. On any other page, press ⌘J to open it.</li>
         </template>
       <a href="#settings" data-title="Know which key does what"><span>17</span><span class="label">API keys &amp; models</span><time datetime="PT18S">0:18</time></a>
         <template>
-          <li>There are three kinds of key. The ingest key sends traces. The Python key runs experiments. The OpenRouter key pays for A I features.</li>
-          <li>Without the OpenRouter key, tracing and fixed checks still work. Judges, attacks, and A I analysis stay off.</li>
+          <li>There are three kinds of key. The ingest key sends traces. The Python key runs experiments. The OpenRouter key pays for AI features.</li>
+          <li>Without the OpenRouter key, tracing and fixed checks still work. Judges, attacks, and AI analysis stay off.</li>
         </template>
     </nav>
   </main>
