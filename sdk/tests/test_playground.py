@@ -1,5 +1,6 @@
 from threading import Barrier
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import tracely_sdk as tr
@@ -57,6 +58,32 @@ def test_resume_and_guard(tmp_path):
     assert calls == [0, 1, 2, 2, 3]
     with pytest.raises(ValueError, match="Checkpoint"):
         tr.experiment(**opts, version="changed").run()
+
+
+@pytest.mark.parametrize(
+    "filter_rows",
+    [lambda data: data.ready(), lambda data: data.select(split="test")],
+    ids=["ready", "select"],
+)
+def test_filter_preserves_snapshot_base_version(filter_rows):
+    rows = [
+        dict(input="a", expected=1, split="test"),
+        dict(input="b", expected=2, split="train", review="pending"),
+    ]
+    client = Mock()
+    client.request.return_value = dict(rows=rows, version=7)
+    pinned = tr.dataset("example", version=7, client=client)
+
+    for source in (pinned, pinned.edit(0, expected=3)):
+        filtered = filter_rows(source)
+        assert filtered.version is None
+        client.request.return_value = dict(version=8)
+        assert filtered.save(client).version == 8
+        client.request.assert_called_with(
+            "POST",
+            "/api/datasets",
+            json=dict(name="example", rows=source.rows[:1], base_version=7),
+        )
 
 
 def test_review_split_generation():

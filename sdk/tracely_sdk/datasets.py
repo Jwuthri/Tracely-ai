@@ -59,13 +59,12 @@ class Dataset:
     def ready(self):
         """Exclude rejected and pending rows while retaining ordinary unmarked examples."""
         approved = [r for r in self if r.get("review") not in ("pending", "rejected")]
-        return self if len(approved) == len(self) else dataset(self.name, approved)
+        return self if len(approved) == len(self) else self._updated(approved)
 
     def select(self, *, split=None, review=None, category=None):
         filters = dict(split=split, review=review, category=category)
-        return dataset(
-            self.name,
-            [r for r in self if all(v is None or r.get(k) == v for k, v in filters.items())],
+        return self._updated(
+            [r for r in self if all(v is None or r.get(k) == v for k, v in filters.items())]
         )
 
     def split(self, *, train=0.8, validation=0.1, seed=42):
