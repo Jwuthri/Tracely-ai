@@ -12,12 +12,13 @@ const milestone = (name: string, sample: boolean | null = false) =>
 
 beforeEach(() => vi.stubGlobal("fetch", vi.fn()));
 afterEach(() => {
+  sessionStorage.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 describe("Setup", () => {
-  it("offers four steps, hides secrets and never turns a sample, count or snippet into progress", async () => {
+  it("offers five steps, hides secrets and never turns a sample, count or snippet into progress", async () => {
     vi.mocked(fetch).mockResolvedValue(Response.json({
       project_id: "p1", traces: 34, failures: 3, cases: 2,
       milestones: [
@@ -30,8 +31,8 @@ describe("Setup", () => {
     const { container } = render(await SetupPage());
     expect(await screen.findByText(/Waiting for a live trace/)).toBeVisible();
     const steps = within(screen.getByRole("list", { name: "Setup steps" }));
-    expect(steps.getAllByRole("listitem")).toHaveLength(4);
-    for (const name of ["Connect your agent", "See your first live trace", "Investigate your first failure", "Block it in CI"]) {
+    expect(steps.getAllByRole("listitem")).toHaveLength(5);
+    for (const name of ["Connect your agent", "See your first live trace", "Investigate your first failure", "Verify your fix", "Block it in CI"]) {
       expect(steps.getByRole("heading", { name })).toBeVisible();
     }
     expect(screen.getByRole("link", { name: "Explore demo" })).toHaveAttribute("href", "/demo");
@@ -41,13 +42,18 @@ describe("Setup", () => {
     expect(screen.getByText(/tracely\.observe/)).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "OpenTelemetry" }));
     expect(screen.getByText(/OTEL_EXPORTER_OTLP_TRACES_ENDPOINT/)).toBeVisible();
+    expect(screen.queryByLabelText("GitHub workflow")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Agent slug"), {target: {value:"orders"}});
+    fireEvent.change(screen.getByLabelText("Python entrypoint"), {target: {value:"app:run; echo hi"}});
+    expect(screen.queryByLabelText("GitHub workflow")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Python entrypoint"), {target: {value:"app:run"}});
     // The workflow must reach the reader with GitHub's own ${{ }} intact.
     expect(screen.getByLabelText("GitHub workflow")).toHaveTextContent("TRACELY_KEY: ${{ secrets.TRACELY_KEY }}");
     expect(screen.queryByText(/Connected|Open first trace|Failure confirmed/)).toBeNull();
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  it("updates after real ingestion, links to the first live run and stops polling", async () => {
+  it("updates after real ingestion, links to the first live run and polls more slowly", async () => {
     vi.useFakeTimers();
     vi.mocked(fetch)
       .mockResolvedValueOnce(Response.json({ milestones: [] }))
@@ -65,6 +71,39 @@ describe("Setup", () => {
     expect(screen.getByText("Failure confirmed")).toBeVisible();
     await act(() => vi.advanceTimersByTimeAsync(15_000));
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("follows the promoted agent into a scoped replay and the full PR suite", async () => {
+    const failure = { ...milestone("source_failure_confirmed"), agent:"planner", case_id:"abc", verified:true };
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({milestones:[failure]}))
+      .mockResolvedValueOnce(Response.json({milestones:[{...failure, gate_id:"g",pr:27,status:"FAIL"}]}));
+    render(<Setup />);
+    expect(await screen.findByText("Candidate verified")).toBeVisible();
+    expect(screen.getByLabelText("Agent slug")).toHaveValue("planner");
+    fireEvent.change(screen.getByLabelText("Python entrypoint"), {target:{value:"app.orders:run"}});
+    expect(screen.getByText(/--case abc/)).toBeVisible();
+    const yaml = screen.getByLabelText("GitHub workflow");
+    expect(yaml).toHaveTextContent("tracely replay planner --entrypoint app.orders:run");
+    expect(yaml).not.toHaveTextContent("--case");
+    fireEvent.click(screen.getByText("Refresh progress"));
+    expect(await screen.findByText("PR #27 · FAIL")).toBeVisible();
+    expect(screen.getByText("Review PR check →")).toHaveAttribute("href", "/gates/g");
+    fireEvent.change(screen.getByLabelText("Agent slug"), {target:{value:"wrong${{ secrets.KEY }}"}});
+    expect(screen.queryByLabelText("GitHub workflow")).toBeNull();
+    expect(screen.queryByText("Candidate verified")).toBeNull();
+  });
+
+  it("restores only this workspace’s entrypoint when returning from a case", async () => {
+    vi.mocked(fetch).mockImplementation(async () => Response.json({ milestones: [] }));
+    const linked = { id: "case-5", agent: "planner" };
+    const { unmount } = render(<Setup projectId="p1" linked={linked} />);
+    await screen.findByText(/Waiting for a live trace/);
+    fireEvent.change(screen.getByLabelText("Python entrypoint"), {target:{value:"weather:run"}});
+    unmount();
+    const { rerender } = render(<Setup projectId="p1" linked={linked} />);
+    expect(await screen.findByText(/--case case-5/)).toBeVisible();
+    rerender(<Setup projectId="other" linked={linked} />);
+    expect(screen.getByLabelText("Python entrypoint")).toHaveValue("");
   });
 
   it("handles a different workspace or unavailable backend without inventing progress", async () => {

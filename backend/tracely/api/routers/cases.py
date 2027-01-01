@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.advisory import advisory_score_names
@@ -150,6 +151,7 @@ async def get_case(case_id: str, project_id: str = Depends(get_project_id)) -> d
             d["last_gate"] = (
                 {
                     "id": lg[1].id, "status": lg[1].status, "verdict": lg[0].verdict,
+                    "case_version": (lg[0].detail or {}).get("case_version"),
                     "run_id": lg[1].run_id or "", "created_at": lg[1].created_at.isoformat() if lg[1].created_at else None,
                 }
                 if lg
@@ -245,6 +247,32 @@ async def backfill_artifacts(project_id: str = Depends(get_project_id)) -> dict:
     def work():
         with SyncSessionLocal() as s:
             return RegressionService(s).backfill_artifacts(project_id)
+
+    return await run_in_threadpool(work)
+
+
+class RecordingReview(BaseModel):
+    trace_id: str = Field(min_length=1, max_length=64)
+    case_version: int = Field(ge=1)
+    confirmation: str | None = Field(default=None, min_length=64, max_length=64)
+
+
+@router.post("/cases/{case_id}/recording")
+async def review_recording(
+    case_id: str, body: RecordingReview, project_id: str = Depends(get_project_id),
+) -> dict:
+    """Omit confirmation for a read-only preview. Confirmation regrades the candidate
+    (configured judges may incur charges) and saves only a completed pass."""
+    def work():
+        with SyncSessionLocal() as s:
+            try:
+                return RegressionService(s).reviewed_recording(
+                    project_id, case_id, body.trace_id, body.case_version, body.confirmation,
+                )
+            except NotFound as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     return await run_in_threadpool(work)
 

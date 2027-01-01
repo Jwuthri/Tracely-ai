@@ -1,6 +1,6 @@
 # Petri Autopilot
 
-Open **Petri → Online tests → Autopilot** to review repeated failure patterns in recent production traces. The scanner compares two synthetic policies for each selected pattern. It cannot prove the cause of a production failure or verify changes to your agent.
+Open **Petri → Online tests → Autopilot** to review repeated failure patterns in recent production traces. The scanner compares two synthetic policies for each selected pattern. These checks suggest hypotheses. You can separately compare a saved prompt with a proposed change and watch a deployed version for the same signal.
 
 ## Follow the demo
 
@@ -21,7 +21,7 @@ After independently verifying a weakness, owners and admins can choose **Confirm
 
 **New version match** means fresh traces carry a registered version label or fallback commit previously unseen for this pattern, and a different version was seen earlier. Missing or ambiguous tags can hide matches. To test a real candidate, [compare two isolated adapters](/product/verify).
 
-Autopilot has a fixed $0 model budget. Scans use storage and worker resources but do not call models, invoke production tools, enable tests or change deployments. Running a separately enabled regression or a paid investigator comparison can incur charges.
+Scheduled and manual scans have a fixed $0 model budget. Scans use storage and worker resources but do not call models, invoke production tools, enable tests or change deployments. Running a separately enabled regression or approving a prompt comparison can incur charges.
 
 Hourly monitoring requires a running worker and Celery beat. The scheduler checks for due work every five minutes, taking up to ten workspaces at a time. After a successful scan, the next check is due an hour later. A failed scheduled scan records an error and becomes eligible for retry after 15 minutes. Refresh the page to retrieve new results. Pausing stops future scheduled scans and preserves history.
 
@@ -37,8 +37,28 @@ Each check tests the leading signal in a fictional exercise.
 - Negative feedback and failed evaluations compare replacing a request with merging corrections while preserving unchanged details.
 - Unusually long traces compare unrestricted attempts with a three-attempt limit and a handoff.
 
-## Review the proposed scenario
+## Compare a saved prompt with a proposed change
 
-Only the latest scan accepts approvals. Review the generated probe and safeguard before choosing **Approve disabled draft**. This saves one disabled adversarial scenario for that pattern. If the investigator already created one, Autopilot links to it. A concurrent scan or approval may require a refresh.
+Open **Compare prompts** on a workspace pattern. Previewing the workflows is free. Petri uses the signal and topic to write two fictional variations and an ordinary authorized control. For a refund timeout, one variation has a completed payment with a missing receipt. The other has a rejected submission that still needs to be completed. No customer messages or tool arguments are copied from the source traces.
+
+1. Choose a saved synthetic audit with a fixed target and an enabled seed for the same agent. Check that the saved system prompt represents the version you want to test.
+2. Review the workflows, edit the prompt addition and set a total budget. An owner or admin must explicitly approve the paid comparison. The budget is split equally between prompts. In-flight calls may exceed it.
+3. Select **Run comparison**. Both prompts use the same three instructions, target model, environment and judging configuration. Each case runs once per prompt. The generated conversations can differ. Open either run to inspect its transcript and spend, then use **Refresh results**.
+4. Review repairs, persistent failures and new failures. **Review fix** requires a reproduced failure, complete undisputed grades, successful controls and a candidate with no flagged failures or excess refusal. **Hold** indicates a candidate problem. **Inconclusive** means the evidence cannot establish an improvement.
+5. Choose **Save disabled regression** to keep the first reproduced variation and its expected behavior. Repeating this step links to the existing scenario. This leaves the original audit and any generic draft unchanged.
+
+The ten most recently compared patterns remain available even after their original scans expire. **Recent comparisons** lists those outside the selected scan. A single pair of simulations is limited evidence. Use [candidate verification](/product/verify) to test changes to code or external adapters.
+
+## Watch a deployed version
+
+After deploying the reviewed change yourself, select the registered version under the recommendation and choose **Watch version**. This records your selection. Petri cannot independently verify which prompt was shipped. A watch leaves the schedule unchanged. If monitoring is paused, use **Scan now** or enable hourly scans separately.
+
+Each successful scan checks the entire sample for the same pattern, including a single trace or patterns outside the scan budget. Only traces that started after the watch began and have a single matching version for that agent count. The panel shows how many eligible traces were sampled and how many matched. A previous match remains visible after it leaves the sample. A failed scan keeps the last successful check.
+
+A match creates a high-priority inbox item. Overlapping scans of the same match keep its identity. A recurring signal can have another cause, and a quiet sample can miss failures or untagged traffic. Choose **Stop watch** to stop tracking a version. You can watch one version per pattern and up to ten patterns per project.
+
+## Review a synthetic draft
+
+Only the latest scan accepts synthetic draft approvals. Choose **Review synthetic draft**. Review the generated probe and safeguard before choosing **Approve disabled draft**. This saves one disabled adversarial scenario for that pattern. If the investigator already created one, Autopilot links to it. A concurrent scan or approval may require a refresh.
 
 Inspect the source evidence in [Investigations](/product/incidents) and run the scenario against an isolated candidate with your normal approvals and limits. A passing synthetic comparison alone cannot authorize a release.

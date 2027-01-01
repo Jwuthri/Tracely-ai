@@ -207,12 +207,12 @@ _ONE_CALL = {
 }
 
 
-def test_a_streaming_call_goes_live_and_is_reported() -> None:
+def test_lenient_streaming_goes_live_and_is_reported() -> None:
     """README: `stream=True` is not intercepted and goes live. It was served a reconstructed,
     non-iterable response instead (`TypeError` in the agent's `for chunk in resp`)."""
     _patch_streaming()
     msgs = [{"role": "user", "content": "hi"}]
-    with tracely.fixtures(_ONE_CALL) as report:
+    with tracely.fixtures(_ONE_CALL, strict=False) as report:
         assert list(_StreamingCompletions().create(model="gpt-4o", messages=msgs, stream=True)) == [
             "live", "chunks",
         ]
@@ -221,8 +221,21 @@ def test_a_streaming_call_goes_live_and_is_reported() -> None:
     assert not report.clean
 
 
-def test_a_streaming_call_is_not_a_strict_miss() -> None:
+def test_strict_streaming_stops_before_provider_even_with_a_recording() -> None:
     _patch_streaming()
-    with tracely.fixtures({"version": 2, "llm": []}) as report:
-        out = _StreamingCompletions().create(model="gpt-4o", messages=[], stream=True)
-    assert list(out) == ["live", "chunks"] and not report.errors
+    with tracely.fixtures(_ONE_CALL) as report, pytest.raises(tracely.ReplayError, match="Streaming"):
+        _StreamingCompletions().create(model="gpt-4o", messages=[], stream=True)
+    assert report.errors[0].reason == "unsupported"
+    assert not report.clean and not report.live and report.unused
+
+
+def test_stream_helper_is_guarded_only_inside_strict_replay() -> None:
+    class Messages:
+        def stream(self):
+            return "live"
+
+    tracely._guard_stream(Messages)
+    with tracely.fixtures({}) as report, pytest.raises(tracely.ReplayError):
+        Messages().stream()
+    assert report.errors and not report.live
+    assert Messages().stream() == "live"

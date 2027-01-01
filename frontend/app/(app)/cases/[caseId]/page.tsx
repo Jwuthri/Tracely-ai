@@ -1,3 +1,4 @@
+import { RecordingReview } from "@/app/components/RecordingReview";
 import { WatchLink } from "@/app/components/WatchLink";
 import { getCase, getCaseCandidates, getCaseCompare, type CaseCompare, type EvalCase, type Replay } from "@/app/lib/api";
 import { describeExpectations, type Assertions } from "@/app/lib/expectations";
@@ -41,10 +42,18 @@ export default async function CasePage({
   const version = c.version ?? 1;
   const replays = c.replays ?? [];
   const validation = replays.find((r) => (r.detail as { validation?: boolean })?.validation);
-  const receipt = candidate ? replays.find((r) => r.candidate_trace_id === candidate) : replays.find((r) => !(r.detail as { validation?: boolean })?.validation);
+  const receipt = replays.find((r) => {
+    const detail = r.detail as { case_version?: number; validation?: boolean };
+    return !detail.validation && (detail.case_version ?? 1) === version && (!candidate || r.candidate_trace_id === candidate);
+  });
+  const mode = checksOf(receipt?.detail).execution?.mode;
+  const currentGate = c.last_gate?.case_version === version;
   const simulated = c.origin === "NEAR_MISS";
   const inSuite = c.status === "PROMOTED";
   const verified = Boolean(c.verified_candidate_trace_id) && c.verified_case_version === version;
+  const updated = (receipt?.detail as { recording_updated?: boolean } | undefined)?.recording_updated;
+  const canUpdate = !updated && inSuite && !simulated && candidate && candidate !== c.source_trace_id &&
+    receipt?.verdict === "PASS" && (!mode || mode === "live" || mode === "unknown");
   const command = `tracely replay ${c.agent ?? "<agent>"} --entrypoint your_module:run --case ${c.id.slice(0, 8)}`;
   const steps = c.reference_trajectory?.steps ?? [];
 
@@ -138,12 +147,14 @@ export default async function CasePage({
           <Fact k="Needs" v={<span className="text-fg-muted">{simulated ? "Python entrypoint with test doubles" : "a Python entrypoint; no model key"}</span>} />
         </div>
         <div className="mt-3 flex items-center gap-2">
-          <pre className="flex-1 overflow-x-auto rounded-lg border border-line bg-ink-900 px-3 py-2 font-mono text-[12px] text-fg">{command}</pre>
+          <pre className="min-w-0 flex-1 overflow-x-auto rounded-lg border border-line bg-ink-900 px-3 py-2 font-mono text-[12px] text-fg">{command}</pre>
           <CopyId value={command} label="command" text="copy" />
         </div>
+        {inSuite && !simulated && <a className="mt-2 inline-block text-[13px] text-signal" href={`/setup?caseId=${encodeURIComponent(c.id)}#replay`}>Set your entrypoint and generate GitHub workflow →</a>}
         <p className="mt-2 text-[12px] text-fg-faint">
           {simulated ? <>Use a stub model. This simulation has no recorded model calls. Strict replay requires matching the masked tool inputs. <a className="text-signal" href="https://doc.tracely-ai.com/product/near-misses">Replay instructions →</a></> : <>
-          Recorded model outputs test your orchestration under the recorded conditions. They do not show that a changed prompt or model answers
+          Missing a call? Run the fixed agent with the same input in a safe environment, verify that run below and preview its recording.
+          Live calls can spend money or execute real tools. Recorded model outputs test your orchestration under the recorded conditions. They do not show that a changed prompt or model answers
           better — for that, run with <code className="font-mono">--live</code> and read the result as a live run. <code className="font-mono">--cmd</code> runs are always live.</>}
         </p>
       </Section>
@@ -164,6 +175,8 @@ export default async function CasePage({
       {(receipt || candidate) && (
         <Section n={candidate ? 6 : 5} title="What the check established">
           {receipt ? <Receipt r={receipt} c={c} /> : <p className="text-[12.5px] text-fg-muted">Not verified yet — press Verify above to grade this candidate through the same contract CI applies.</p>}
+          {updated && <p className="mt-3 text-sm text-ok">Candidate verified and recording saved. Replay v{version} to test your code with these calls.</p>}
+          {canUpdate && candidate && <RecordingReview key={candidate + ":" + version} caseId={caseId} traceId={candidate} version={version} />}
         </Section>
       )}
 
@@ -175,10 +188,11 @@ export default async function CasePage({
             {inSuite ? <>In the <code className="font-mono">regressions</code> suite for <b>{c.agent}</b> — every <code className="font-mono">tracely replay {c.agent}</code> runs it.</> : "Not in the suite: make the original fail the contract first (edit expectations)."}
           </li>
           <li>
-            {c.last_gate ? <span className="text-ok">✓</span> : <span className="text-fg-faint">○</span>}{" "}
+            {currentGate && c.last_gate?.verdict === "PASS" && c.last_gate.status === "PASS" ? <span className="text-ok">✓</span> : <span className="text-fg-faint">○</span>}{" "}
             {c.last_gate ? (
               <>
-                Last CI result: <a href={`/gates/${c.last_gate.id}`} className="text-signal">{c.last_gate.verdict}</a> in gate {c.last_gate.status}
+                {currentGate ? "Latest gate" : "Historical gate"} {c.last_gate.case_version && `· v${c.last_gate.case_version}`} · <a href={`/gates/${c.last_gate.id}`} className="text-signal">{c.last_gate.verdict}</a> in gate {c.last_gate.status}
+                {!currentGate && <span className="text-warn"> · Replay v{version} to check this recording.</span>}
                 {c.last_gate.run_id ? <span className="font-mono text-[11px] text-fg-faint"> · run {c.last_gate.run_id}</span> : <span className="text-warn"> · not run-scoped</span>}
               </>
             ) : (
@@ -323,7 +337,7 @@ function Receipt({ r, c }: { r: Replay; c: EvalCase }) {
   const ran = required.filter((k) => k.status !== "UNAVAILABLE").length;
   const establishes =
     r.verdict === "PASS"
-      ? `This candidate satisfies every required check (${ran}/${required.length}) under a ${d.execution?.mode ?? "recorded"} execution at case v${d.case_version ?? c.version ?? 1}. It does not prove a changed prompt answers better, and it says nothing about branch protection.`
+      ? `This candidate passed all ${ran} required checks for case v${d.case_version ?? c.version ?? 1}. Verify prompt changes with a live run and check branch protection separately.`
       : r.verdict === "INCOMPLETE"
         ? `Nothing failed, but ${required.length - ran} required check(s) could not run — this candidate has not been shown to pass.`
         : "The candidate still fails the contract — the bug (or a new one) is present.";
@@ -333,7 +347,7 @@ function Receipt({ r, c }: { r: Replay; c: EvalCase }) {
         <Badge variant={verdictVariant(r.verdict)} dot>{r.verdict}</Badge>
         <span className="font-mono text-[11.5px] text-fg-muted">candidate {r.candidate_trace_id.slice(0, 14)}…</span>
         <span className="font-mono text-[11.5px] text-fg-muted">case v{d.case_version ?? "?"}{d.artifact_digest ? ` · artifact ${d.artifact_digest.slice(0, 8)}` : ""}</span>
-        <span className="font-mono text-[11.5px] text-fg-muted">mode {d.execution?.mode ?? "unknown"}</span>
+        <span className="font-mono text-[11.5px] text-fg-muted">{!d.execution?.mode || d.execution.mode === "unknown" ? "No replay mode reported" : `mode ${d.execution.mode}`}</span>
         <span className="font-mono text-[11.5px] text-fg-muted">{r.created_at?.slice(0, 16).replace("T", " ")}</span>
       </div>
       <CaseChecks detail={r.detail} />

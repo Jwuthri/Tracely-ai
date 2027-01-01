@@ -18,7 +18,7 @@ A case is a production failure frozen into a test. You don't write it: you promo
 - **The steps** the failing run took.
 - **The expectations** a fixed run must meet: no error, and the right tools called.
 
-Tracely checks that the original run fails its own case. If it doesn't, the case isn't created, because it wouldn't catch anything.
+Tracely checks that the original run fails its own case. If it passes, the case stays in draft until an expectation catches the failure.
 
 Cases keep working after the original trace expires. They don't capture outside state, such as a database row the agent read.
 
@@ -51,7 +51,7 @@ A run can **pass**, **fail**, or be **incomplete** when a required check couldn'
 
 Saving new expectations creates a new version. If the original run now passes, the case goes back to draft, because it no longer tests the failure.
 
-If your fix calls a tool the broken run never did, the recording has no answer for it. [Record the case again](/replay#after-you-fix-the-bug) from a run of the fixed agent.
+If your fix calls a tool the broken run never did, the recording has no answer for it. Verify a fresh run of the fixed agent with the same input. Choose **Preview recording changes**, review the calls, then **Verify and save recording**. Rechecking configured judges may cost money. The original failure and expectations are preserved. [Run replay again](/replay#after-you-fix-the-bug) to check the new version in CI.
 
 <Callout type="info">
   A case marked **not snapshotted** was created before recordings were stored with it, and its trace has expired. Record it again from a new run with the same input.

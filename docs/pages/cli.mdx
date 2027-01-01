@@ -18,6 +18,12 @@ A gate turns your agent's behaviour into a pull request check. It ships with the
 
 Use `simulate` for conversations, and `replay` for production failures that must not come back. `gate` is for when you run the agent yourself.
 
+## Generate your first workflow
+
+Open [Setup](https://tracely-ai.com/setup) and send a live trace. Promote a failure, check the detected agent slug and enter the Python entrypoint, such as `support.agent:run`. Copy the local command to test the linked case. The generated GitHub workflow runs the agent’s full promoted suite. Adjust the dependency install step for your repository. The workflow requires SDK 0.7.2 or newer. Before publication, install the SDK from this checkout with `python -m pip install ./sdk`.
+
+The first workspace gate can come from a local replay. Setup shows a PR result separately when the run identifies the PR, commit and current case version. An empty replay suite returns `NO_COVERAGE` and exits 1.
+
 ## Check ingestion with `tracely doctor`
 
 If `tracely --help` does not list `doctor`, install the SDK from the root of a

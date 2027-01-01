@@ -106,7 +106,7 @@ class ReplayError(RuntimeError):
 
     `reason`: "missing" (nothing recorded under this name) · "exhausted" (every recorded call for
     this name already served) · "mismatch" (a tool was called with args the recording doesn't
-    have) · "load" (the bundle itself could not be loaded — raised by the CLI, not here).
+    have) · "unsupported" (streaming) · "load" (the bundle itself could not be loaded — raised by the CLI, not here).
     `detail` carries what was recorded vs what was asked, for the report."""
 
     def __init__(
@@ -119,7 +119,7 @@ class ReplayError(RuntimeError):
 
 @dataclass
 class ReplayEvent:
-    reason: str  # missing | exhausted | mismatch
+    reason: str  # missing | exhausted | mismatch | unsupported
     kind: str  # tools | llm
     key: str
     message: str = ""
@@ -147,7 +147,7 @@ class ReplayReport:
     @property
     def clean(self) -> bool:
         """True iff this was a strict recorded run that reproduced the recording exactly."""
-        return self.mode == "recorded" and not (self.unused or self.diverged or self.errors)
+        return self.mode == "recorded" and not (self.unused or self.diverged or self.errors or self.live)
 
     def to_dict(self) -> dict:
         return {
@@ -1700,10 +1700,7 @@ def _serve_fixture(
     if not store:
         return False, None
     if kwargs.get("stream"):
-        # Streaming is not replayed (README, "Streaming: no"): a reconstructed response is not an
-        # iterator of chunks, so serving one broke the agent with a TypeError, and a strict miss
-        # raised where the docs promise a live call. It goes live, and the report says so.
-        store["report"].live.append(f"llm:{model} (stream)")
+        _stream_attempt(model)
         return False, None
     inp = input_extractor(kwargs)
     entry = _pop_fixture("llm", model, inp)
@@ -1866,10 +1863,38 @@ def _patch_class_method(
     setattr(cls, name, traced)
 
 
+def _stream_attempt(model: str) -> None:
+    store = _fixtures.get()
+    if not store:
+        return
+    report = store["report"]
+    if report.mode == "recorded":
+        message = f"Streaming call to {model} blocked. Use a non-streaming call or explicitly run --live."
+        report.errors.append(ReplayEvent("unsupported", "llm", model, message))
+        raise ReplayError("unsupported", "llm", model, message)
+    report.live.append(f"llm:{model} (stream)")
+
+
+def _guard_stream(cls: Any, name: str = "stream") -> None:
+    """Also intercept dedicated streaming APIs that bypass create(stream=True)."""
+    original = getattr(cls, name, None)
+    if original is None or getattr(original, "_tracely_replay", False):
+        return
+
+    @functools.wraps(original)
+    def guarded(*args: Any, **kwargs: Any) -> Any:
+        _stream_attempt(kwargs.get("model") or f"{cls.__name__}.{name}")
+        return original(*args, **kwargs)
+
+    guarded._tracely_replay = True
+    setattr(cls, name, guarded)
+
+
 def _patch_openai_replay() -> None:
     from openai.resources.chat.completions import AsyncCompletions, Completions
 
     for cls in (Completions, AsyncCompletions):
+        _guard_stream(cls)
         _patch_class_method(
             cls,
             "create",
@@ -1887,6 +1912,7 @@ def _patch_anthropic_replay() -> None:
         return [{"role": "system", "content": system}, *msgs] if system and isinstance(msgs, list) else msgs
 
     for cls in (Messages, AsyncMessages):
+        _guard_stream(cls)
         _patch_class_method(
             cls, "create", model_key="model", input_extractor=_inp, reconstruct=_reconstruct_anthropic
         )
@@ -1896,6 +1922,7 @@ def _patch_google_replay() -> None:
     from google.genai.models import AsyncModels, Models
 
     for cls in (Models, AsyncModels):
+        _guard_stream(cls, "generate_content_stream")
         _patch_class_method(
             cls,
             "generate_content",
@@ -1914,6 +1941,8 @@ def _patch_mistral_replay() -> None:
     except ImportError:  # mistralai 1.x
         from mistralai.chat import Chat
 
+    _guard_stream(Chat)
+    _guard_stream(Chat, "stream_async")
     for method in ("complete", "complete_async"):
         _patch_class_method(
             Chat,

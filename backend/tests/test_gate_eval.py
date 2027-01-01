@@ -111,9 +111,8 @@ def test_all_skip_is_no_coverage_not_pass():
     assert _fs(passed=0, failed=0, skipped=3, incomplete=0, total=3, warnings=[]) == "NO_COVERAGE"
 
 
-def test_no_cases_at_all_passes_vacuously():
-    # no promoted suite for this agent yet -> nothing to protect, don't block every PR.
-    assert _fs(passed=0, failed=0, skipped=0, incomplete=0, total=0, warnings=[]) == "PASS"
+def test_empty_regression_gate_has_no_coverage():
+    assert _fs(passed=0, failed=0, skipped=0, incomplete=0, total=0, warnings=[]) == "NO_COVERAGE"
 
 
 def test_any_pass_with_partial_skip_passes_by_default():

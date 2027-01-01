@@ -105,18 +105,29 @@ def candidates(project: str, rows: list[dict], *, attach_versions=False) -> list
     return sorted(groups.values(), key=lambda g: -len(g["trace_ids"]))
 
 
-async def scan(
-    project: str, reader=async_reader, advisory_names=advisory_score_names, *, attach_versions=False
-) -> tuple[int, list[dict]]:
+async def recent_rows(
+    project: str, reader=async_reader, advisory_names=advisory_score_names
+) -> list[dict]:
     advisory = await advisory_names(project)
     latest = await reader.traces_overview(project, _LIMIT, advisory)
     recent = {
         r["trace_id"]: r for r in latest if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", r["trace_id"])
     }
     features = {r["trace_id"]: r for r in await signals(project, list(recent))}
-    rows = [
-        {**features[tid], "eval": r.get("eval"), "agent_id": r.get("agent_id") or ""}
+    return [
+        {
+            **features[tid],
+            "eval": r.get("eval"),
+            "agent_id": r.get("agent_id") or "",
+            "ts": r.get("ts"),
+        }
         for tid, r in recent.items()
         if tid in features
     ]
+
+
+async def scan(
+    project: str, reader=async_reader, advisory_names=advisory_score_names, *, attach_versions=False
+) -> tuple[int, list[dict]]:
+    rows = await recent_rows(project, reader, advisory_names)
     return len(rows), candidates(project, rows, attach_versions=attach_versions)

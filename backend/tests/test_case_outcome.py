@@ -161,7 +161,7 @@ def test_agent_raised_is_behavioural_not_an_execution_problem():
 @pytest.mark.parametrize(
     ("passed", "failed", "skipped", "incomplete", "total", "full", "expected"),
     [
-        (0, 0, 0, 0, 0, False, "PASS"),  # empty suite: vacuous, not a first test
+        (0, 0, 0, 0, 0, False, "NO_COVERAGE"),  # empty suite
         (3, 0, 0, 0, 3, False, "PASS"),
         (2, 0, 1, 0, 3, False, "PASS"),  # partial coverage tolerated by default
         (2, 0, 1, 0, 3, True, "NO_COVERAGE"),  # …unless full coverage is required
@@ -192,3 +192,14 @@ def test_execution_problem_makes_quality_unavailable_even_with_a_failing_judge_r
     )
     assert out.verdict == "INCOMPLETE"
     assert all(c.status == "UNAVAILABLE" for c in out.checks)
+
+
+def test_replay_call_counts_cannot_hide_live_or_blocked_calls():
+    from tracely.domain.regression.outcome import execution_evidence
+
+    execution = execution_evidence([{"is_app_root": True, "metadata": {
+        "tracely.replay.mode": "recorded", "tracely.replay.served": "3",
+        "tracely.replay.live": "1", "tracely.replay.blocked": "0",
+    }}])
+    assert execution.to_dict()["calls"] == {"served": 3, "live": 1, "blocked": 0}
+    assert not execution.complete

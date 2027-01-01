@@ -167,7 +167,7 @@ class IngestionService:
                 milestones.record(
                     s, project_id, "first_trace_received",
                     sample=first["trace_id"] in samples, integration=milestones.integration_of([first]),
-                    meta={"trace_id": first["trace_id"]},
+                    meta={"trace_id": first["trace_id"], "agent_id": first.get("agent_id")},
                 )
         except Exception as exc:  # noqa: BLE001
             log.warning("milestone_first_trace_failed", error=str(exc))

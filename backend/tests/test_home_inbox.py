@@ -103,3 +103,48 @@ def test_shared_edits_reject_stale_and_do_not_change_sources(feed):
     with feed() as s:
         assert s.get(GateRun, "2").status == "NO_COVERAGE"
         assert not s.get(Incident, "0").resolved_at
+
+
+def test_watch_alert_survives_empty_scans_and_deduplicates(feed):
+    with feed() as s:
+        watch = dict(
+            ref="ref",
+            title="Refund",
+            agent="desk",
+            version="version",
+            label="v2",
+            pair="pair",
+            lastMatch=1234,
+        )
+        s.add(
+            inbox.Autopilot(
+                project_id="p",
+                enabled=False,
+                revision="r",
+                due=0,
+                budget=2,
+                history=[dict(patterns=[], watches=[watch])],
+            )
+        )
+        s.commit()
+
+        def alerts():
+            return [
+                r
+                for r in inbox.collect(s, "p", datetime.now(UTC)).values()
+                if r["kind"] == "Autopilot"
+            ]
+
+        [item] = alerts()
+        assert "v2" in item["detail"] and item["priority"] == "high"
+        assert alerts() == [item]
+        assert not inbox.collect(s, "other", datetime.now(UTC))
+        pilot = s.get(inbox.Autopilot, "p")
+        pilot.history = [
+            dict(
+                patterns=[dict(ref="ref", scenario="draft", recurring=True)],
+                watches=[dict(watch, matches=2)],
+            )
+        ]
+        s.commit()
+        assert alerts() == [item]

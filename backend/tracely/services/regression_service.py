@@ -15,6 +15,8 @@ The service composes:
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from typing import Optional
 
@@ -25,7 +27,7 @@ from tracely.config import settings
 from tracely.domain.regression.artifact import CaseArtifact, artifact_key
 from tracely.domain.regression.compare import align_steps
 from tracely.domain.regression.contract import EDITABLE_ASSERTIONS, MATCH_MODES, evaluate_assertions
-from tracely.domain.regression.fixtures import FixtureBundle
+from tracely.domain.regression.fixtures import FixtureBundle, recording_changes
 from tracely.domain.trajectory import (
     Trajectory,
     build_trajectory,
@@ -147,14 +149,18 @@ class RegressionService:
         self.session.commit()
         # ClickHouse write is external (non-transactional) → do it only after the PG commit succeeds.
         self.score_writer.write_regression_verdict(case, trace_id, recorded)
-        if case.fail_to_pass_validated:
+        self._source_milestone(case, spans)
+        return case
+
+    @staticmethod
+    def _source_milestone(case: EvaluationCase, spans: list[dict]) -> None:
+        if spans and case.fail_to_pass_validated:
             from tracely.services import milestones
 
             milestones.record_own(
-                project_id, "source_failure_confirmed",
+                case.project_id, "source_failure_confirmed", meta={"case_id": case.id},
                 sample=milestones.is_sample(spans), integration=milestones.integration_of(spans),
             )
-        return case
 
     def replay_case(
         self, project_id: str, case_id: str, candidate_trace_id: str
@@ -174,16 +180,20 @@ class RegressionService:
         outcome = grade_case(self.eval_service, case, spans)
         # A manual replay of the SOURCE trace is a re-check of source failure, not a candidate.
         verified = candidate_trace_id != case.source_trace_id and mark_verified(case, outcome, candidate_trace_id, "replay")
-        replay = CaseReplay(
-            id=str(uuid.uuid4()), case_id=case.id, candidate_trace_id=candidate_trace_id,
-            verdict=outcome.verdict,
-            detail={**outcome.detail, "case_version": case.version or 1, "artifact_digest": case.artifact_digest or ""},
-        )
+        replay = self._candidate_replay(case, candidate_trace_id, outcome)
         self.session.add(replay)
         self.session.commit()
         self.score_writer.write_regression_verdict(case, candidate_trace_id, outcome.verdict)
         record_case_milestones(self.session, case, outcome, candidate_trace_id, spans, verified=bool(verified))
         return replay
+
+    @staticmethod
+    def _candidate_replay(case, candidate_trace_id, outcome) -> CaseReplay:
+        return CaseReplay(
+            id=str(uuid.uuid4()), case_id=case.id, candidate_trace_id=candidate_trace_id,
+            verdict=outcome.verdict,
+            detail={**outcome.detail, "case_version": case.version or 1, "artifact_digest": case.artifact_digest or ""},
+        )
 
     # ── pure-ish helpers (no I/O beyond the session/trace_reader/score_writer) ────
 
@@ -246,7 +256,7 @@ class RegressionService:
         spans are available — a case whose source passes cannot discriminate and goes DRAFT.
         Candidate verification recorded at the old version is left in place; the UI reads it as
         stale by version."""
-        case = self.session.get(EvaluationCase, case_id)
+        case = self.session.get(EvaluationCase, case_id, with_for_update=True)
         if not case or case.project_id != project_id:
             raise NotFound("case not found")
         bad = set(patch) - EDITABLE_ASSERTIONS
@@ -278,11 +288,15 @@ class RegressionService:
         case.version = (case.version or 1) + 1
         input_text = art.input_text if art else self._root_input(spans)
         fixtures = art.fixtures if art else FixtureBundle.capture(spans).to_dict()
-        self.snapshot_artifact(case, input_text=input_text, fixtures=fixtures)
+        self.snapshot_artifact(
+            case, input_text=input_text, fixtures=fixtures,
+            recording_trace_id=art.provenance.get("recording_trace_id", "") if art else "",
+        )
         if spans:
             quality = self._grade_source_quality(project_id, spans) if (case.assertions.get("quality")) else []
             self._record_fail_to_pass(case, spans, case.source_trace_id, quality)
         self.session.commit()
+        self._source_milestone(case, spans)
         return case
 
     def compare(self, project_id: str, case_id: str, candidate_trace_id: str) -> dict:
@@ -322,6 +336,7 @@ class RegressionService:
             for r in self.session.execute(
                 select(CaseReplay).where(CaseReplay.case_id == case.id).order_by(CaseReplay.created_at)
             ).scalars()
+            if (r.detail or {}).get("case_version", 1) == (case.version or 1)
         }
         out = []
         for row in self.trace_reader.traces_with_input(project_id, case.agent_id, text, limit):
@@ -335,7 +350,7 @@ class RegressionService:
     # ── durable artifacts (W3) ────────────────────────────────────────────────
 
     def snapshot_artifact(
-        self, case: EvaluationCase, *, input_text: str, fixtures: dict
+        self, case: EvaluationCase, *, input_text: str, fixtures: dict, recording_trace_id: str = ""
     ) -> CaseArtifact:
         """Write the artifact for the case's CURRENT version and pin its key + digest on the row
         (flushed, not committed — the caller owns the transaction). Raises ValueError on an empty
@@ -360,6 +375,7 @@ class RegressionService:
                 "agent_version_first_failed": case.agent_version_first_failed,
                 "source_trace_id": case.source_trace_id,
                 "source_span_id": case.source_span_id,
+                **({"recording_trace_id": recording_trace_id} if recording_trace_id else {}),
                 "input_digest": case.input_digest,
             },
         )
@@ -411,12 +427,59 @@ class RegressionService:
                 unrecoverable[case.id] = f"snapshot failed: {exc}"
         return {"snapshotted": done, "unrecoverable": unrecoverable}
 
+    def reviewed_recording(
+        self, project_id: str, case_id: str, trace_id: str, version: int, confirmation: str | None = None,
+    ) -> dict:
+        """Preview without grading. On confirmation recheck the reviewed trace and contract
+        before writing a new version. Never claim to have executed the user's agent code."""
+        from tracely.services.milestones import is_sample
+
+        case = self.session.get(EvaluationCase, case_id, with_for_update=confirmation is not None)
+        if not case or case.project_id != project_id:
+            raise NotFound("case not found")
+        if version != case.version or case.status != "PROMOTED" or case.origin == "NEAR_MISS":
+            raise InvalidCandidate("The case changed or is unavailable. Refresh and review it again.")
+        spans = self.read_spans(project_id, trace_id)
+        problem = candidate_problem(case, spans)
+        if problem:
+            raise InvalidCandidate(problem)
+        mode = (root_span(spans).get("metadata") or {}).get("tracely.replay.mode")
+        if trace_id == case.source_trace_id or mode not in (None, "", "live") or is_sample(spans):
+            raise InvalidCandidate("Choose a fresh live run with the same input.")
+        bundle = FixtureBundle.capture(spans)
+        if not (bundle.tools or bundle.llm):
+            raise InvalidCandidate("This run contains no recorded tool or model calls.")
+        current, _ = self.load_artifact(case)
+        changes = recording_changes(current.fixtures if current else None, bundle.to_dict())
+        if current and not changes:
+            raise InvalidCandidate("This run already matches the recording.")
+        reviewed = json.dumps([case.id, version, case.artifact_digest, trace_id, spans], sort_keys=True, default=str)
+        token = hashlib.sha256(reviewed.encode()).hexdigest()
+        if confirmation is None:
+            return {
+                "confirmation": token, "changes": changes, "previous_available": current is not None,
+                "judges": ((case.assertions or {}).get("quality") or {}).get("score_names") or [],
+            }
+        if confirmation != token:
+            raise InvalidCandidate("The trace or recording changed. Preview it again.")
+        outcome = grade_case(self.eval_service, case, spans)
+        if outcome.verdict != "PASS" or not outcome.execution.complete:
+            raise InvalidCandidate(f"Verification returned {outcome.verdict}. The recording is unchanged.")
+        art = self._record_bundle(case, spans, bundle, trace_id)
+        mark_verified(case, outcome, trace_id, "replay")
+        replay = self._candidate_replay(case, trace_id, outcome)
+        replay.detail["recording_updated"] = True
+        self.session.add(replay)
+        self.session.commit()
+        record_case_milestones(self.session, case, outcome, trace_id, spans, verified=True)
+        return {"case_version": art.case_version, "artifact_digest": art.digest(), "verdict": outcome.verdict}
+
     def recapture(self, project_id: str, case_id: str, trace_id: str) -> CaseArtifact:
         """Rebuild a case's artifact from a fresh trace of the SAME input (its `input_digest` must
         match) — the recovery path for a case whose source expired before it was snapshotted.
         Bumps the case version: the recording changed, so results pinned to the old one stay
         theirs."""
-        case = self.session.get(EvaluationCase, case_id)
+        case = self.session.get(EvaluationCase, case_id, with_for_update=True)
         if not case or case.project_id != project_id:
             raise NotFound("case not found")
         spans = self.trace_reader.read_spans(project_id, trace_id)
@@ -424,11 +487,15 @@ class RegressionService:
             raise NotFound("trace not found")
         if input_digest(spans) != case.input_digest:
             raise ValueError("trace input does not match this case's input digest")
-        bundle = FixtureBundle.capture(spans)
-        case.fixture_bundle_s3_key = self._store_fixtures(project_id, case.input_digest, bundle)
-        case.version = (case.version or 1) + 1
-        art = self.snapshot_artifact(case, input_text=self._root_input(spans), fixtures=bundle.to_dict())
+        art = self._record_bundle(case, spans, FixtureBundle.capture(spans), trace_id)
         self.session.commit()
+        return art
+
+    def _record_bundle(self, case, spans: list[dict], bundle: FixtureBundle, trace_id: str) -> CaseArtifact:
+        case.version = (case.version or 1) + 1
+        art = self.snapshot_artifact(case, input_text=self._root_input(spans),
+                                     fixtures=bundle.to_dict(), recording_trace_id=trace_id)
+        case.fixture_bundle_s3_key = self._store_fixtures(case.project_id, case.input_digest, bundle)
         return art
 
     def _existing_case(

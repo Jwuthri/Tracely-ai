@@ -221,9 +221,10 @@ def _latest(s, project, rid):
     return audit_queries.latest_remediation_pair(s, project, "lab", rid, mode="measure")
 
 
-def _arm(s, r):
+def _arm(s, r, *, rows=None):
     info = r.config["remediation"]
-    rows = repo.audit_rollouts_list(s, r.id)
+    if rows is None:
+        rows = repo.audit_rollouts_list(s, r.id)
     valid = (
         r.status == "DONE"
         and r.summary.get("status") == "OK"

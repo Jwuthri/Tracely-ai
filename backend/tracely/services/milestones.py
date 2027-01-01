@@ -24,7 +24,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from tracely.config import settings
-from tracely.infrastructure.db.models import ProjectMilestone
+from tracely.infrastructure.db.models import EvaluationCase, GateCase, GateRun, ProjectMilestone
+from tracely.infrastructure.db.repositories import agent_slug
 
 log = structlog.get_logger()
 
@@ -147,6 +148,44 @@ def _capture(project_id: str, name: str, sample: bool, integration: str, elapsed
         log.warning("milestone_capture_failed", name=name, error=str(exc))
 
 
+def _setup_links(session: Session, project_id: str, row: ProjectMilestone | None) -> dict:
+    """Only return scoped navigation and outcomes, never arbitrary milestone metadata."""
+    if not row or row.sample:
+        return {}
+    meta = row.meta or {}
+    if row.name == "first_trace_received":
+        return {"agent": agent_slug(session, project_id, meta.get("agent_id") or "")}
+    if row.name == "ci_check_completed":
+        return {"gate_id": meta.get("gate_id"), "status": meta.get("status")}
+    if row.name != "source_failure_confirmed" or not meta.get("case_id"):
+        return {}
+    case = session.get(EvaluationCase, meta["case_id"])
+    if not case or case.project_id != project_id or case.status != "PROMOTED":
+        return {}
+    info = {
+        "case_id": case.id, "agent": agent_slug(session, project_id, case.agent_id),
+        "verified": bool(case.verified_candidate_trace_id and case.verified_case_version == case.version),
+    }
+    # A local replay can complete a gate too. Only describe a PR if we have its revision,
+    # run-scoped pairing and a graded result for the current recording of this case.
+    pr = session.execute(
+        select(GateRun, GateCase).join(GateCase, GateCase.gate_run_id == GateRun.id)
+        .where(GateRun.project_id == project_id, GateRun.agent_id == case.agent_id,
+               GateCase.evaluation_case_id == case.id, GateRun.pr_number > 0,
+               GateRun.run_id != "", GateRun.git_ref != "")
+        .order_by(GateRun.created_at.desc()).limit(1)
+    ).first()
+    if pr:
+        gate, result = pr
+        detail = result.detail or {}
+        if (gate.status in ("PASS", "FAIL") and result.verdict in ("PASS", "FAIL")
+                and (detail.get("provenance") or {}).get("pairing") == "run"
+                and detail.get("case_version") == case.version
+                and detail.get("artifact_digest") == case.artifact_digest):
+            info.update(pr=gate.pr_number, gate_id=gate.id, status=gate.status)
+    return info
+
+
 def for_project(session: Session, project_id: str) -> list[dict]:
     rows = session.execute(
         select(ProjectMilestone).where(ProjectMilestone.project_id == project_id)
@@ -159,7 +198,7 @@ def for_project(session: Session, project_id: str) -> list[dict]:
             "sample": by_name[n].sample if n in by_name else None,
             "integration": by_name[n].integration if n in by_name else "",
             "elapsed_ms": by_name[n].elapsed_ms if n in by_name else None,
-            # Only expose the live trace link, never arbitrary milestone metadata.
+            **_setup_links(session, project_id, by_name.get(n)),
             "trace_id": (by_name[n].meta or {}).get("trace_id")
             if n == "first_trace_received" and n in by_name and not by_name[n].sample else None,
         }

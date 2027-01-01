@@ -463,16 +463,16 @@ def run(user_input: str):
 
 | Provider | Intercepted entry point | Sync / async | Streaming | Response shape served | Tested against |
 |---|---|---|---|---|---|
-| OpenAI | `chat.completions.create` | both | **no** — `stream=True` is not intercepted and goes live | duck-typed `ChatCompletion` (`choices[0].message.content` / `.tool_calls`; no `usage`/`id`) | real `openai` client (`tests/test_replay_real_providers.py`) |
-| Anthropic | `messages.create` (`system=` folded into the input) | both | **no** — `messages.stream` goes live | duck-typed `Message` (`content` blocks: `text` / `tool_use`; `stop_reason`; no `usage`) | real `anthropic` client |
-| Google GenAI | `models.generate_content` | both | **no** — `generate_content_stream` goes live | duck-typed response (`.text`, `.function_calls`, `candidates[0].content.parts`) | real `google-genai` class when installed, else skipped |
-| Mistral | `chat.complete` / `chat.complete_async` | both | **no** | OpenAI-shaped | stand-in class only (SDK optional) |
-| LiteLLM | `litellm.completion` / `acompletion` | both | **no** | OpenAI-shaped | stand-in module only |
+| OpenAI | `chat.completions.create` | both | **no** — strict replay blocks `stream=True` and `.stream()` | duck-typed `ChatCompletion` (`choices[0].message.content` / `.tool_calls`; no `usage`/`id`) | real `openai` client (`tests/test_replay_real_providers.py`) |
+| Anthropic | `messages.create` (`system=` folded into the input) | both | **no** — strict replay blocks `messages.stream` and `stream=True` | duck-typed `Message` (`content` blocks: `text` / `tool_use`; `stop_reason`; no `usage`) | real `anthropic` client |
+| Google GenAI | `models.generate_content` | both | **no** — strict replay blocks `generate_content_stream` | duck-typed response (`.text`, `.function_calls`, `candidates[0].content.parts`) | real `google-genai` class when installed, else skipped |
+| Mistral | `chat.complete` / `chat.complete_async` | both | **no** — strict replay blocks `stream` and `stream_async` | OpenAI-shaped | stand-in class only (SDK optional) |
+| LiteLLM | `litellm.completion` / `acompletion` | both | **no** — strict replay blocks `stream=True` | OpenAI-shaped | stand-in module only |
 | Anything else (Responses API, Assistants, Bedrock, Cohere, Ollama, LangChain's own clients, raw HTTP…) | — | — | — | **live in replay** | — |
 
-`ReplayReport.providers` says which of these were actually patched in the process (`patched` / `absent` / `failed: …`). A provider or surface outside the table stays live in replay — the SDK cannot see that call. What catches it is the report: recorded calls the run never asked for (`unused`, also logged as a warning) mean something went to the network instead of being replayed. The SDK does **not** sandbox arbitrary Python or deny egress; a run that needs that guarantee has to deny provider/tool egress in the executor itself. The manual `call_llm` seam remains the way to get provider-agnostic hermetic replay everywhere.
+`ReplayReport.providers` says which of these were actually patched in the process (`patched` / `absent` / `failed: …`). A provider or surface outside the table stays live in replay — the SDK cannot see that call. An unused recording could mean the code took a different path or a call ran live. The SDK does **not** sandbox arbitrary Python or deny egress; a run that needs that guarantee has to deny provider/tool egress in the executor itself. The manual `call_llm` seam remains the way to get provider-agnostic hermetic replay everywhere.
 
-This is what makes replay deterministic, offline, and free (no API keys, no cost). See [regression-testing design](https://github.com/Jwuthri/Tracely-ai/blob/master/design/part2-tracely/05-regression-testing.md).
+Starting with SDK 0.7.2, intercepted streaming requests raise `ReplayError` with reason `unsupported` in strict replay. Explicit lenient and live modes can contact real providers. A replay with no promoted cases reports `NO_COVERAGE` and exits 1. See [regression-testing design](https://github.com/Jwuthri/Tracely-ai/blob/master/design/part2-tracely/05-regression-testing.md).
 
 ---
 

@@ -5,28 +5,19 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Badge } from "@/app/components/ui";
 import { DocLink } from "@/app/components/DocLink";
 import { ConnectAgent, Copy } from "./ConnectAgent";
-
-const ci = `on: pull_request
-permissions: { contents: read, statuses: write, pull-requests: write }
-jobs:
-  gate:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
-      - run: pip install tracely-ai -r requirements.txt
-      - run: tracely replay support-agent --entrypoint my_app.agent:run
-        env:
-          TRACELY_API: \${{ secrets.TRACELY_API }}
-          TRACELY_KEY: \${{ secrets.TRACELY_KEY }}
-          GITHUB_TOKEN: \${{ github.token }}`;
+import { replayCommands } from "./workflow";
 
 type Milestone = {
   name: string;
   first_at: string | null;
   sample: boolean | null;
   trace_id?: string | null;
+  agent?: string;
+  case_id?: string;
+  verified?: boolean;
+  gate_id?: string;
+  status?: string;
+  pr?: number;
 };
 
 function useMilestones(projectId?: string) {
@@ -52,7 +43,9 @@ function useMilestones(projectId?: string) {
         if (abort.signal.aborted) return;
         setError(false);
         setItems(live);
-        if (!live.some((m) => m.name === "first_trace_received")) timer = setTimeout(check, 5000);
+        if (!live.some((m) => m.pr && m.status === "PASS")) {
+          timer = setTimeout(check, live.some((m) => m.name === "first_trace_received") ? 20000 : 5000);
+        }
       } catch {
         if (!abort.signal.aborted) setError(true);
       } finally {
@@ -78,7 +71,7 @@ function Step({ number, title, status, children }: {
   children: ReactNode;
 }) {
   return (
-    <li className="p-4 sm:p-6">
+    <li id={number === 4 ? "replay" : undefined} className="scroll-mt-20 p-4 sm:p-6">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h2 className="flex items-center gap-3 text-base font-semibold">
           <span aria-hidden className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-signal/10 font-mono text-xs text-signal">
@@ -93,11 +86,42 @@ function Step({ number, title, status, children }: {
   );
 }
 
-export function Setup({ projectId, ingestKey }: { projectId?: string; ingestKey?: string }) {
+export function Setup({ projectId, userId, ingestKey, linked }: {
+  projectId?: string; userId?: string | null; ingestKey?: string; linked?: { id: string; agent: string };
+}) {
   const { items, error, retry } = useMilestones(projectId);
   const trace = items?.find((m) => m.name === "first_trace_received");
   const checked = items?.some((m) => m.name === "first_check_completed");
-  const failure = items?.some((m) => m.name === "source_failure_confirmed");
+  const failure = items?.find((m) => m.name === "source_failure_confirmed");
+  const firstGate = items?.find((m) => m.name === "ci_check_completed");
+  const [chosen, setChosen] = useState<string>();
+  const agent = (chosen ?? linked?.agent ?? failure?.agent ?? trace?.agent ?? "").trim();
+  // Returning from a case should restore the module the user typed for this agent.
+  // Keep only the entrypoint in this tab. The connection key never enters storage.
+  const storageKey = projectId && agent ? JSON.stringify(["tracely.setup", projectId, userId, agent]) : "";
+  const [entry, setEntry] = useState({ key: "", value: "" });
+  useEffect(() => {
+    if (!storageKey) return;
+    try {
+      setEntry({ key: storageKey, value: sessionStorage.getItem(storageKey) ?? "" });
+    } catch { /* Browser storage is optional. */ }
+  }, [storageKey]);
+  const entrypoint = entry.key === storageKey ? entry.value : "";
+  function setEntrypoint(value: string) {
+    setEntry({ key: storageKey, value });
+    if (!storageKey) return;
+    try {
+      if (replayCommands(agent, value.trim())) sessionStorage.setItem(storageKey, value);
+      else sessionStorage.removeItem(storageKey);
+    } catch { /* Still allow copy for this visit. */ }
+  }
+  const scoped = agent === failure?.agent && (!linked || linked.id === failure.case_id) ? failure : undefined;
+  const caseId = linked?.agent === agent ? linked.id : scoped?.case_id;
+  const commands = replayCommands(agent, entrypoint.trim(), caseId);
+  const failing = "/traces?filter=failing" + (agent ? "&agentSlug=" + encodeURIComponent(agent) : "");
+  const caseUrl = caseId ? "/cases/" + encodeURIComponent(caseId) : "/cases";
+  const reproduced = items?.some((m) => m.name === "case_reproduced");
+  const verified = items?.some((m) => m.name === "candidate_verified");
   const connect = <ConnectAgent ingestKey={ingestKey} />;
 
   return (
@@ -133,32 +157,60 @@ export function Setup({ projectId, ingestKey }: { projectId?: string; ingestKey?
       </Step>
       <Step number={3} title="Investigate your first failure" status={failure && <Badge variant="ok">Failure confirmed</Badge>}>
         <p>
-          Open a failing conversation and compare the tool output with the agent’s reply.
-          Promote the failing trace to a regression test to confirm the failure.
+          Open a failing conversation, inspect the tool output and choose <b>Promote to regression test</b>.
+          Review the expected behavior. A draft needs a check that catches the original failure.
         </p>
         <div className="flex flex-wrap items-center gap-3">
-          <Link href="/traces?filter=failing" className="btn-ghost">View failing traces</Link>
-          {failure ? <Link href="/cases" className="text-signal hover:underline">Regression cases</Link>
+          <Link href={failing} className="btn-ghost">View failing traces</Link>
+          {failure ? <Link href={caseUrl} className="text-signal hover:underline">{caseId ? "Review regression test →" : "Regression cases"}</Link>
             : <Link href="/demo" className="text-signal hover:underline">Inspect a sample failure</Link>}
         </div>
       </Step>
-      <Step number={4} title="Block it in CI">
-        <p>
-          Replay your regression cases on every pull request. Replace the agent name and entrypoint, and add{" "}
-          <code className="text-fg">TRACELY_API</code> and <code className="text-fg">TRACELY_KEY</code> to your repository secrets.
-        </p>
-        <details>
+      <Step number={4} title="Verify your fix" status={scoped?.verified && <Badge variant="ok">Candidate verified</Badge>}>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label>Agent slug
+            <input className="input mt-1 w-full" value={chosen ?? agent} placeholder="support-agent"
+              onChange={(e) => setChosen(e.target.value)} />
+          </label>
+          <label>Python entrypoint
+            <input className="input mt-1 w-full" value={entrypoint} placeholder="my_app.agent:run"
+              onChange={(e) => setEntrypoint(e.target.value)} />
+          </label>
+        </div>
+        <p>Use a module:function that accepts the original input. Set TRACELY_API and TRACELY_KEY locally.
+          {caseId ? " Test this case before and after your fix." : " The command runs every promoted case for this agent."}
+          {" "}Expect the original to fail and the fix to pass.</p>
+        {commands ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-ink-900 p-3">
+            <code className="text-xs text-fg [overflow-wrap:anywhere]">{commands.local}</code>
+            <Copy key={commands.local} label="Copy replay" value={commands.local} />
+          </div>
+        ) : <p className="text-xs" role="status">Enter an agent slug and Python entrypoint to generate replay and CI commands.</p>}
+        <p className="text-xs">A missing recorded call needs a fresh run with the same input.
+          {" "}<Link href={caseUrl} className="text-signal">Compare runs and update the recording →</Link></p>
+        {(reproduced || verified) && <p className="text-xs">Workspace milestones · {[reproduced && "Failure reproduced", verified && "First fix verified"].filter(Boolean).join(" · ")}</p>}
+      </Step>
+      <Step number={5} title="Block it in CI" status={scoped?.pr && <Badge variant={scoped.status === "PASS" ? "ok" : "fail"}>PR #{scoped.pr} · {scoped.status}</Badge>}>
+        <p>Add TRACELY_API and TRACELY_KEY as repository secrets. Save the workflow below and open a pull request.
+          It checks every promoted case for this agent. Fork and Dependabot PRs skip this job.</p>
+        {!commands && <p className="text-xs">Fill in both fields above to see the GitHub workflow.</p>}
+        {commands && <details>
           <summary className="mb-2 w-fit cursor-pointer text-signal hover:underline">Show GitHub workflow</summary>
+          <p className="mb-2 text-xs">Requires SDK 0.7.2 or newer. Adjust the requirements.txt install step for your project.</p>
           <div className="overflow-hidden rounded-lg border border-line bg-ink-900">
             <div className="hairline flex flex-wrap items-center justify-between gap-2 px-4 py-2">
               <code className="text-xs">.github/workflows/tracely.yml</code>
-              <Copy label="Copy workflow" value={ci} />
+              <Copy key={commands.workflow} label="Copy workflow" value={commands.workflow} />
             </div>
-            <pre tabIndex={0} aria-label="GitHub workflow" className="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-fg"><code>{ci}</code></pre>
+            <pre tabIndex={0} aria-label="GitHub workflow" className="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-fg"><code>{commands.workflow}</code></pre>
           </div>
-        </details>
-        <div className="flex flex-wrap items-center gap-3">
+        </details>}
+        <p>Require <code>tracely/regression-gate</code> in branch protection to block merges.</p>
+        <div className="flex flex-wrap items-center gap-3" role="status">
+          {scoped?.gate_id ? <Link className="btn-primary" href={`/gates/${encodeURIComponent(scoped.gate_id)}`}>Review PR check →</Link> :
+            firstGate?.gate_id && <Link className="text-signal" href={`/gates/${encodeURIComponent(firstGate.gate_id)}`}>First workspace gate · {firstGate.status}</Link>}
           <Link href="/gates" className="btn-ghost">CI gates</Link>
+          <button type="button" className="text-signal hover:underline" onClick={retry}>Refresh progress</button>
           <DocLink path="/cli" />
         </div>
       </Step>

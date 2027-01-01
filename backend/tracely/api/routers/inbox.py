@@ -169,8 +169,24 @@ def collect(s, project, now):
     pilot = s.get(Autopilot, project)
     if pilot and pilot.history:
         event = pilot.history[0]
+        alerted = set()
+        for watch in event.get("watches", []):
+            if watch.get("lastMatch"):
+                if watch.get("matches"):
+                    alerted.add(watch["ref"])
+                add(
+                    digest("watch", watch["pair"], watch["version"], str(watch["lastMatch"])),
+                    "Autopilot",
+                    watch["title"],
+                    f"Matched again on watched version {watch['label']}",
+                    watch["agent"],
+                    datetime.fromtimestamp(watch["lastMatch"], UTC),
+                    "high",
+                    "Review watch",
+                    "/audits/autopilot",
+                )
         for p in event["patterns"]:
-            if p.get("scenario") and not p["recurring"]:
+            if p["ref"] in alerted or (p.get("scenario") and not p["recurring"]):
                 continue
             add(
                 digest("pilot", p["ref"], *sorted(p["seen"])),

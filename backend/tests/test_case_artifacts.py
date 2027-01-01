@@ -350,3 +350,105 @@ async def test_case_list_batches_verdicts_and_gate_picker_reaches_old_cases(db, 
     options = gate.gate_cases(PROJECT)
     assert len(statements) == 1 and len(options) == 201
     assert options[-1] == {"id": "case200", "agent_id": "a1", "title": "Case 200"}
+
+
+def _repair(db):
+    reader = _Reader()
+    # Reproduce the missing-call bug. Only the fixed agent emitted a weather tool span.
+    reader.traces["src"] = _spans()[:1]
+    svc = _svc(db, reader)
+    case = svc.promote_trace(PROJECT, "src")
+    fixed = reader.traces["fixed"] = _spans("fixed")
+    fixed[0].update(level="DEFAULT", status_message="", output="Sunny")
+    return svc, case, fixed
+
+
+def test_reviewed_recording_adds_missing_call_and_keeps_previous_evidence(db, blobs):
+    svc, case, fixed = _repair(db)
+    old = case.artifact_s3_key
+    previous = dict(blobs)
+    preview = svc.reviewed_recording(PROJECT, case.id, "fixed", 1)
+    assert blobs == previous and case.version == 1
+    assert preview["changes"] == [{"kind": "tools", "position": 1, "before": None,
+                                   "after": "get_weather", "fields": []}]
+    assert "Paris" not in json.dumps(preview)
+    result = svc.reviewed_recording(PROJECT, case.id, "fixed", 1, preview["confirmation"])
+    assert result["verdict"] == "PASS" and result["case_version"] == 2
+    assert blobs[old] == previous[old] and case.source_trace_id == "src"
+    assert case.verified_case_version == 2 and case.verified_candidate_trace_id == "fixed"
+    assert _suite(db, svc.trace_reader)[0]["fixtures"]["tools"][0]["name"] == "get_weather"
+    assert svc.load_artifact(case)[0].provenance["recording_trace_id"] == "fixed"
+    with pytest.raises(rs.InvalidCandidate, match="case changed"):
+        svc.reviewed_recording(PROJECT, case.id, "fixed", 1, preview["confirmation"])
+    with pytest.raises(rs.InvalidCandidate, match="already matches"):
+        svc.reviewed_recording(PROJECT, case.id, "fixed", 2)
+
+
+def test_recording_rejects_stale_preview_and_failed_recheck(db, blobs):
+    svc, case, fixed = _repair(db)
+    old = dict(blobs)
+    preview = svc.reviewed_recording(PROJECT, case.id, "fixed", 1)
+    fixed[0].update(level="ERROR", status_message="boom")
+    with pytest.raises(rs.InvalidCandidate, match="Preview it again"):
+        svc.reviewed_recording(PROJECT, case.id, "fixed", 1, preview["confirmation"])
+    fresh = svc.reviewed_recording(PROJECT, case.id, "fixed", 1)
+    with pytest.raises(rs.InvalidCandidate, match="FAIL"):
+        svc.reviewed_recording(PROJECT, case.id, "fixed", 1, fresh["confirmation"])
+    assert blobs == old and case.version == 1 and not case.verified_candidate_trace_id
+
+
+def test_recording_requires_fresh_compatible_trace(db, blobs):
+    svc, case, fixed = _repair(db)
+    with pytest.raises(rs.NotFound):
+        svc.reviewed_recording("other", case.id, "fixed", 1)
+    with pytest.raises(rs.InvalidCandidate):
+        svc.reviewed_recording(PROJECT, case.id, "src", 1)
+    for mode in ("recorded", "lenient"):
+        fixed[0]["metadata"] = {"tracely.replay.mode": mode}
+        with pytest.raises(rs.InvalidCandidate, match="fresh live"):
+            svc.reviewed_recording(PROJECT, case.id, "fixed", 1)
+    fixed[0].update(metadata={}, env="demo")
+    with pytest.raises(rs.InvalidCandidate, match="fresh live"):
+        svc.reviewed_recording(PROJECT, case.id, "fixed", 1)
+    fixed[0].update(env="prod", input="different")
+    with pytest.raises(rs.InvalidCandidate, match="input"):
+        svc.reviewed_recording(PROJECT, case.id, "fixed", 1)
+
+
+def test_onboarding_scopes_first_case_and_pr_result_to_current_recording(db, blobs):
+    from tracely.services.milestones import _setup_links
+
+    svc, case, _ = _repair(db)
+    milestone = models.ProjectMilestone(project_id=PROJECT, name="source_failure_confirmed",
+                                        sample=False, meta={"case_id": case.id, "private": "ignored"})
+    assert _setup_links(db, "foreign", milestone) == {}
+    assert _setup_links(db, PROJECT, milestone) == {"case_id": case.id, "agent": "planner", "verified": False}
+    gate = models.GateRun(id="g", project_id=PROJECT, agent_id=case.agent_id, status="FAIL", run_id="r")
+    result = models.GateCase(id="gc", gate_run_id="g", evaluation_case_id=case.id, verdict="FAIL",
+                             detail={"case_version": 1, "artifact_digest": case.artifact_digest,
+                                     "provenance": {"pairing": "run"}})
+    db.add_all([gate, result])
+    db.commit()
+    assert "pr" not in _setup_links(db, PROJECT, milestone)
+    gate.pr_number, gate.git_ref = 32, "a" * 40
+    assert _setup_links(db, PROJECT, milestone)["status"] == "FAIL"
+    preview = svc.reviewed_recording(PROJECT, case.id, "fixed", 1)
+    svc.reviewed_recording(PROJECT, case.id, "fixed", 1, preview["confirmation"])
+    assert _setup_links(db, PROJECT, milestone) == {"case_id": case.id, "agent": "planner", "verified": True}
+    milestone.sample = True
+    assert _setup_links(db, PROJECT, milestone) == {}
+
+
+def test_recording_rejects_incomplete_required_judge(db, blobs, monkeypatch):
+    from tracely.config import settings
+
+    monkeypatch.setattr(settings, "gate_quality_blocks", True)
+    svc, case, _ = _repair(db)
+    case.assertions = {**case.assertions, "quality": {"score_names": ["quality"]}}
+    db.commit()
+    before = dict(blobs)
+    preview = svc.reviewed_recording(PROJECT, case.id, "fixed", 1)
+    assert preview["judges"] == ["quality"]
+    with pytest.raises(rs.InvalidCandidate, match="INCOMPLETE"):
+        svc.reviewed_recording(PROJECT, case.id, "fixed", 1, preview["confirmation"])
+    assert before == blobs and case.version == 1

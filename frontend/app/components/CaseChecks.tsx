@@ -5,7 +5,7 @@
  * their old one-line reason.
  */
 export type CaseCheck = { name: string; required: boolean; status: string; reason?: string };
-export type CaseExecution = { mode?: string; complete?: boolean; problem?: string; diverged?: string[] };
+export type CaseExecution = { mode?: string; complete?: boolean; problem?: string; diverged?: string[]; calls?: { served?: number; live?: number; blocked?: number } };
 
 export function checksOf(detail: unknown): { checks: CaseCheck[]; execution: CaseExecution | null } {
   const d = (detail ?? {}) as { checks?: CaseCheck[]; execution?: CaseExecution };
@@ -37,6 +37,11 @@ export function CaseChecks({ detail, compact = false }: { detail: unknown; compa
         <div className="text-fg-faint">
           Execution mode · {execution.mode.replaceAll("_", " ")}
           {(execution.diverged?.length ?? 0) > 0 && ` · input diverged on ${execution.diverged!.join(", ")}`}
+        </div>
+      )}
+      {execution?.calls && (
+        <div className="text-xs text-fg-muted">
+          Intercepted calls · {execution.calls.served ?? "?"} recorded · {execution.calls.live ?? "?"} live · {execution.calls.blocked ?? "?"} blocked
         </div>
       )}
       {shown.map((c) => (

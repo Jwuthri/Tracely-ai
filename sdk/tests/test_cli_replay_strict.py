@@ -90,6 +90,8 @@ def test_clean_recorded_run(monkeypatch, exporter, capsys):
     assert root.status.status_code.name != "ERROR"
     attrs = dict(root.attributes)
     assert attrs["tracely.replay.mode"] == "recorded"
+    assert attrs["tracely.replay.served"] == 1
+    assert attrs["tracely.replay.live"] == attrs["tracely.replay.blocked"] == 0
     # provenance: the run id minted for this execution is on the trace AND in the gate request
     assert attrs["tracely.replay.run_id"] == cap["run_id"] and cap["run_id"].startswith("run-")
     assert cap["execution_mode"] == "recorded" and cap["failed"] is None
@@ -202,3 +204,41 @@ def test_replay_preserves_root_name_and_pins_executed_cases(monkeypatch, exporte
     assert root.attributes["tracely.replay.case_version"] == 3
     assert root.attributes["tracely.replay.artifact_digest"] == "recording-3"
     assert request["case_ids"] == ["c1"]
+
+
+def test_empty_suite_blocks_and_reports_no_coverage(monkeypatch):
+    posted = []
+    monkeypatch.setattr(cli, "post_pr_check", lambda args, results, *rest: posted.extend(results))
+    code, trigger = _run(monkeypatch, [])
+    assert code == 1 and not trigger and not RAN
+    assert posted[0]["status"] == "NO_COVERAGE" and not posted[0].get("id")
+
+
+def test_missing_bundle_cannot_select_live_mode(monkeypatch, exporter):
+    _run(monkeypatch, [_case(None)])
+    assert RAN == []
+    assert _root(exporter).status.description.startswith("replay error:")
+
+
+def test_swallowed_streaming_error_is_still_incomplete(monkeypatch, exporter):
+    class Client:
+        def create(self, **kwargs):
+            pytest.fail("strict replay must not contact a streaming provider")
+
+    tracely._patch_class_method(
+        Client, "create", model_key="model", input_extractor=lambda kw: kw,
+        reconstruct=lambda value: value,
+    )
+
+    def agent(user_input):
+        try:
+            Client().create(model="demo", stream=True)
+        except tracely.ReplayError:
+            return "agent fallback"
+
+    monkeypatch.setattr(sys.modules["fake_agent"], "run", agent)
+    _run(monkeypatch, [_case({})])
+    root = _root(exporter)
+    assert root.status.description.startswith("replay error: Streaming")
+    assert root.attributes["tracely.replay.blocked"] == 1
+    assert root.attributes["tracely.replay.live"] == 0

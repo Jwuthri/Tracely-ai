@@ -173,3 +173,22 @@ def test_real_clients_are_inert_outside_fixtures() -> None:
         client.chat.completions.create(
             model="gpt-4o-mini", messages=[{"role": "user", "content": "hi"}]
         )
+
+
+async def test_real_stream_entrypoints_fail_before_any_request(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("provider request attempted")
+
+    client = openai.OpenAI(api_key="fake")
+    async_client = openai.AsyncOpenAI(api_key="fake")
+    claude = anthropic.Anthropic(api_key="fake")
+    for provider in (client, async_client, claude):
+        monkeypatch.setattr(provider, "request", unexpected)
+    with tracely.fixtures({}) as report:
+        with pytest.raises(tracely.ReplayError):
+            client.chat.completions.create(model="demo", messages=[], stream=True)
+        with pytest.raises(tracely.ReplayError):
+            await async_client.chat.completions.create(model="demo", messages=[], stream=True)
+        with pytest.raises(tracely.ReplayError):
+            claude.messages.stream(model="demo", messages=[], max_tokens=10)
+    assert len(report.errors) == 3 and not report.live

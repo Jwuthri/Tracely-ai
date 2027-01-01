@@ -95,3 +95,26 @@ class FixtureBundle:
         if not isinstance(data, dict):
             raise ValueError("fixture bundle is not a JSON object")
         return data
+
+
+def recording_changes(previous: dict | None, replacement: dict) -> list[dict]:
+    """Compare ordered calls without returning user inputs or model/tool outputs."""
+    changes = []
+    for kind, key in (("tools", "name"), ("llm", "model")):
+        old = (previous or {}).get(kind) or []
+        new = replacement.get(kind) or []
+        if not isinstance(old, list):  # v1 recordings indexed calls by name
+            old = []
+        for i in range(max(len(old), len(new))):
+            before = old[i] if i < len(old) else None
+            after = new[i] if i < len(new) else None
+            if before == after:
+                continue
+            changes.append({
+                "kind": kind, "position": i + 1,
+                "before": str(before.get(key) or "unnamed") if before else None,
+                "after": str(after.get(key) or "unnamed") if after else None,
+                "fields": [field for field in ("input", "args", "output", "error", "tool_call_id")
+                           if before and after and before.get(field) != after.get(field)],
+            })
+    return changes

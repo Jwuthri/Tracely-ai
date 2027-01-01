@@ -3,6 +3,7 @@
 import asyncio
 import time
 from collections import Counter
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -14,11 +15,26 @@ from tracely.infrastructure.db.autopilot import Autopilot
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.db.models import Agent, AgentVersion, Scenario
 from tracely.services.petri_evolution import prioritize
-from tracely.services.production_patterns import scan as read_patterns
+from tracely.services.production_patterns import candidates, recent_rows
 
 
 async def scan(project):
-    return await read_patterns(project, attach_versions=True)
+    return versioned_sample(project, await recent_rows(project))
+
+
+def versioned_sample(project, rows):
+    # Keep the denominator even when none of this version's traces have failure signals.
+    traffic = {}
+    for row in rows:
+        ts = row.get("ts")
+        if not isinstance(ts, datetime) or row["versions"] != 1 or not row.get("version_key"):
+            continue
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=UTC)
+        traffic.setdefault((row["agent_id"], row["version_key"]), {})[row["trace_id"]] = (
+            ts.timestamp()
+        )
+    return len(rows), candidates(project, rows, attach_versions=True), traffic
 
 
 def _attach_observed_versions(s, project, groups, patterns, history):
@@ -132,6 +148,36 @@ def investigate(project, groups, agents, history, budget):
     return selected, len(results) - len(selected)
 
 
+def _check_watches(watches, groups, traffic, agents, now):
+    """Evaluate the entire sample, even a single match outside the investigation budget."""
+    by_ref = {g["ref"]: set(g["trace_ids"]) for g in groups}
+    ids = {slug: aid for aid, slug in agents.values()}
+    for watch in watches:
+        traces = traffic.get((ids.get(watch["agent"]), watch["version"]), {})
+        eligible = {tid: ts for tid, ts in traces.items() if watch["since"] < ts <= now}
+        matches = [ts for tid, ts in eligible.items() if tid in by_ref.get(watch["ref"], ())]
+        yield {
+            **watch,
+            "checked": now,
+            "sampled": len(eligible),
+            "matches": len(matches),
+            "lastMatch": max([watch.get("lastMatch", 0), *matches]),
+        }
+
+
+def track_comparison(row, group):
+    """Keep recent paid experiments reachable even after the source sample expires."""
+    latest = row.history[0]
+    entry = {k: group[k] for k in ("ref", "agent", "agent_key", "reason", "title")}
+    prior = [r for r in latest.get("reviews", []) if r["ref"] != entry["ref"]]
+    row.history = [dict(latest, reviews=[entry, *prior[:9]]), *row.history[1:]]
+
+
+def set_watches(row, watches):
+    row.history = [{**row.history[0], "watches": watches}, *row.history[1:]]
+    row.revision = str(uuid4())
+
+
 def view(row):
     if not row:
         return dict(revision="", enabled=False, budget=3, due=0, history=[])
@@ -141,7 +187,10 @@ def view(row):
             {k: v for k, v in item.items() if k not in ("seen", "agent_key")}
             for item in event["patterns"]
         ]
-        history.append({**event, "patterns": patterns})
+        reviews = [
+            {k: v for k, v in item.items() if k != "agent_key"} for item in event.get("reviews", [])
+        ]
+        history.append({**event, "patterns": patterns, "reviews": reviews})
     return dict(
         revision=row.revision, enabled=row.enabled, budget=row.budget, due=row.due, history=history
     )
@@ -163,6 +212,7 @@ def save(
     feedback=None,
     scheduled=False,
     failed=False,
+    stop=None,
 ):
     now = int(time.time())
     with SyncSessionLocal() as s:
@@ -179,8 +229,15 @@ def save(
             row.enabled = enabled
             row.due = now if enabled else 0
         agents = {digest(project, k): (k, slug) for k, slug in agent_ids_and_slugs(s, project)}
+        if stop:
+            watches = row.history[0].get("watches", []) if row.history else []
+            kept = [w for w in watches if w["ref"] != stop]
+            if len(kept) == len(watches):
+                raise Stale()
+            set_watches(row, kept)
         if sample is not None or failed:
-            count, groups = sample or (0, [])
+            count, groups, *coverage = sample or (0, [])
+            traffic = coverage[0] if coverage else {}
             patterns, deferred = investigate(
                 project, groups, {k: v[1] for k, v in agents.items()}, row.history, row.budget
             )
@@ -189,8 +246,20 @@ def save(
                 scenario = s.get(Scenario, item["ref"][-36:])
                 if scenario and scenario.project_id == project:
                     item["scenario"] = scenario.id
+            # Carry watches forward independently of pattern retention and failed scans.
+            previous = list(row.history[:23])
+            watches = []
+            reviews = []
+            if previous:
+                previous[0] = dict(previous[0])
+                reviews = previous[0].pop("reviews", [])
+                watches = previous[0].pop("watches", [])
+                if not failed:
+                    watches = list(_check_watches(watches, groups, traffic, agents, time.time()))
             row.history = [
                 dict(
+                    watches=watches,
+                    reviews=reviews,
                     at=now,
                     scanned=count,
                     scheduled=scheduled,
@@ -198,7 +267,7 @@ def save(
                     patterns=patterns,
                     deferred=deferred,
                 ),
-                *row.history[:23],
+                *previous,
             ]
             if row.enabled:
                 row.due = now + (900 if failed else 3600)

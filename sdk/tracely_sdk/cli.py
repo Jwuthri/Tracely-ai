@@ -608,6 +608,8 @@ def post_pr_check(
     }.get(worst_status(results), "error")
     totals = {k: sum(r[k] for r in results) for k in ("passed", "failed", "skipped")}
     desc = f"{totals['passed']} passed · {totals['failed']} failed · {totals['skipped']} skipped"
+    if worst_status(results) == "NO_COVERAGE":
+        desc = "NO_COVERAGE · " + desc
     if worst_status(results) == "INCONCLUSIVE":
         desc = "INCONCLUSIVE · missing required evidence · " + desc
     if len(results) > 1:
@@ -1211,6 +1213,8 @@ def _replay_notes(rep) -> list[str]:
     """The divergence evidence under a case line: what the recording had that the run never
     asked for, what was served despite a different input, and what a strict miss said."""
     notes = []
+    if rep.served:
+        notes.append(f"served from recording: {', '.join(rep.served[:6])}")
     if rep.unused:
         notes.append(f"unused recorded calls: {', '.join(rep.unused[:6])}")
     if rep.diverged:
@@ -1248,8 +1252,18 @@ def cmd_replay(args: argparse.Namespace) -> int:
             print(f"error: no promoted case matching '{only}' for '{agent}'")
             return 2
     if not cases:
-        print(f"no promoted cases for '{agent}' — nothing to replay (promote a failure first)")
-        return 0
+        # No gate was created. Still publish a blocking outcome for the required check.
+        repo, sha, pr = gh_context()
+        sha = args.sha or sha
+        data = {
+            "agent": agent, "env": args.env, "status": "NO_COVERAGE",
+            "passed": 0, "failed": 0, "skipped": 0, "total": 0, "cases": [],
+            "warnings": ["No promoted regression cases. Check the agent name or promote a failure first."],
+        }
+        render_console(data, sha)
+        write_step_summary(render_markdown(data, web_url, sha, args.status_context))
+        post_pr_check(args, [data], web_url, repo, sha, args.pr if args.pr is not None else pr, api, key)
+        return exit_code(data["status"])
     run_id = _new_run_id(getattr(args, "run_id", None))
     os.environ["TRACELY_RUN_ID"] = run_id  # every span this process (or --cmd child) emits carries it
     print(f"replaying {len(cases)} case(s) for {agent} (env={args.env}, run={run_id})\n")
@@ -1268,6 +1282,9 @@ def cmd_replay(args: argparse.Namespace) -> int:
             # trace WITHOUT running the agent, so the gate fails loudly instead of grading a
             # live (or "nothing recorded") run as the recorded case.
             load_err = None if args.live else c.get("fixture_error")
+            if not args.live and not isinstance(bundle, dict):
+                load_err = load_err or "missing or invalid fixture bundle"
+                bundle = {}
             with t.fixtures(bundle, strict=not args.lenient) as rep, t.agent(agent) as span:
                 # Keep the original root name in the case identity, independently of the
                 # registry slug. An instrumented agent may have started as e.g. "agent.run".
@@ -1290,6 +1307,10 @@ def cmd_replay(args: argparse.Namespace) -> int:
                         out = f"<error: {exc}>"
                     if rep.errors:  # a strict miss the agent swallowed is still a broken replay
                         t.error(span, f"replay error: {rep.errors[0].message}")
+                if rep.mode != "live":
+                    span.set_attribute("tracely.replay.served", len(rep.served))
+                    span.set_attribute("tracely.replay.live", len(rep.live))
+                    span.set_attribute("tracely.replay.blocked", len(rep.errors))
                 t.set_io(span, output=out if isinstance(out, str) else json.dumps(out, default=str))
                 tid = format(span.get_span_context().trace_id, "032x")
             pairings[c["id"]] = tid

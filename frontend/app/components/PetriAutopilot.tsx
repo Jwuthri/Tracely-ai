@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { PetriEvolution, demoEvolution, type Evolution } from "./PetriEvolution";
 import { incidentDemo, recordDemoStep } from "@/app/lib/incidentDemo";
+import { PairedRuns, PetriComparison } from "./PetriComparison";
 import { WorkflowPanel } from "./WorkflowPanel";
 
 type Pattern = Evolution & {
@@ -11,9 +12,11 @@ type Pattern = Evolution & {
   instruction:string; cause:string; fix:string; before:number; after:number; total:number;
   scenario?:string; approved?:number;
 };
-type Scan = {at:number; scanned:number; scheduled:boolean; failed:boolean; deferred?:number; patterns:Pattern[]};
+type Review = {ref:string; agent:string; title:string};
+type Watch = Review & {runs?:string[]; version:string; label:string; since:number; checked?:number; sampled?:number; lastMatch?:number; matches?:number};
+type Scan = {watches?:Watch[]; reviews?:Review[]; at:number; scanned:number; scheduled:boolean; failed:boolean; deferred?:number; patterns:Pattern[]};
 type State = {admin:boolean; enabled:boolean; revision:string; due:number; budget:number; history:Scan[]};
-type Action = "scan"|"enable"|"pause"|"approve"|"confirm"|"withdraw";
+type Action = "scan"|"enable"|"pause"|"approve"|"confirm"|"withdraw"|"stop";
 const stamp=(t:number)=>new Date(t*1000).toISOString().slice(0,16).replace("T"," ")+" UTC";
 
 function example():State {
@@ -81,19 +84,24 @@ export function PetriAutopilot({demo}:{demo:boolean}){
     } catch {setError("Update not confirmed. Refresh to check the latest scan and permissions.");}
     finally{setBusy(false);}
   }
-  const reload=<button type="button" className="btn-ghost" disabled={busy} onClick={()=>{
+  function reloadScans(){
     setError("");setConfirm("");setData(null);select(0);refresh(n=>n+1);
-  }}>Refresh</button>;
+  }
+  const reload=<button type="button" className="btn-ghost" disabled={busy} onClick={reloadScans}>Refresh</button>;
   if(error) return <div className="card flex items-center gap-3 p-4" role="alert">{error}{reload}</div>;
   if(!data) return <p role="status">Loading scans…</p>;
   const active=data.history[selection];
+  const watches=data.history[0]?.watches ?? [];
+  const recent=data.history[0]?.reviews?.filter(r=>!active.patterns.some(p=>p.ref===r.ref)) ?? [];
+  const comparison=(item:Review)=><PetriComparison key={data.revision+item.ref} pattern={item.ref}
+    revision={data.revision} admin={data.admin} watching={watches.some(w=>w.ref===item.ref)} onWatch={reloadScans}/>;
   return <div className="space-y-4 text-sm">
     {demo&&<div className="flex flex-wrap justify-between gap-2 rounded-xl bg-signal/10 px-4 py-3">
       <span>Demo · Fictional scans and approvals reset when you leave.</span>
       <Link className="text-signal" href={incidentDemo.guide}>Return to guide →</Link>
     </div>}
     <WorkflowPanel title={data.enabled?"Hourly monitoring":"Monitoring paused"}
-      description={"Latest 100 production traces · Up to "+data.budget+" patterns per scan · $0 model spend"}
+      description={"Latest 100 production traces · Up to "+data.budget+" patterns per scan · $0 model spend per scan"}
       action={data.admin?<button type="button" className="btn-ghost" disabled={busy} onClick={()=>act("scan")}>
         {demo?"Simulate next scan":"Scan now"}</button>:undefined}>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -114,11 +122,28 @@ export function PetriAutopilot({demo}:{demo:boolean}){
       </div>
       {!demo && data.enabled&&<p className="mt-2 text-xs text-fg-muted">Next scan due {stamp(data.due)}</p>}
     </WorkflowPanel>
+    {!!watches.length && <WorkflowPanel title="Deployment watches"
+      description={(data.enabled?"Hourly and manual scans":"Manual scans only")+" · A matching signal can recur without the same underlying cause."}>
+      <div className="divide-y divide-line">{watches.map(w=><div key={w.ref} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0">
+        <div className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
+          <strong>{w.agent} · {w.label} · {w.title}</strong>
+          {w.runs && <div><PairedRuns runs={w.runs}/></div>}
+          <p className={w.lastMatch?"text-warn":"text-fg-muted"}>{w.lastMatch?"Signal returned · "+stamp(w.lastMatch):!w.checked?"Waiting for the next scan":w.sampled?"No match in this sample":"No eligible version traffic in this sample"}</p>
+          <p className="text-xs text-fg-muted">Watching since {stamp(w.since)}{w.checked?" · "+w.matches+" of "+w.sampled+" traces matched in the last successful sample · "+stamp(w.checked):""}</p>
+        </div>
+        {data.admin && <button className="btn-ghost" disabled={busy} onClick={()=>act("stop",w.ref)}>Stop watch</button>}
+      </div>)}</div>
+    </WorkflowPanel>}
+    {!!recent.length && <WorkflowPanel title="Recent comparisons" description="Patterns outside the selected scan">
+      <div className="space-y-4">{recent.map(r=><div key={r.ref} className="space-y-2">
+        <h3 className="font-semibold">{r.title} · {r.agent}</h3>{comparison(r)}
+      </div>)}</div>
+    </WorkflowPanel>}
     {active ? <WorkflowPanel title={selection?"Historical evidence":"Latest evidence"}
       description={stamp(active.at)+(active.failed?"":" · "+active.scanned+" traces scanned")}
       action={<select aria-label="Scan history" className="input max-w-full text-xs" value={selection} disabled={busy}
         onChange={e=>{select(Number(e.target.value));setConfirm("");}}>
-        {data.history.map((scan,i)=><option key={i} value={i}>{i===0?"Latest":stamp(scan.at)} · {scan.scheduled?"Hourly":"Manual"} · {scan.failed?"Failed":scan.patterns.length+" patterns"}</option>)}
+        {data.history.map((scan,i)=><option key={i} value={i}>{i===0?"Latest":stamp(scan.at)} · {scan.scheduled?"Hourly":"Manual"} · {scan.failed?"Failed":scan.patterns.length+(scan.patterns.length===1?" pattern":" patterns")}</option>)}
       </select>}>
       {!!active.deferred && <p className="mb-4 text-xs text-fg-muted">{active.deferred} other patterns outside the scan limit. New matches on confirmed weaknesses take priority.</p>}
       {active.failed?<p role="alert">Scan unavailable. Check ingestion and worker health. No conclusion was drawn.</p>:
@@ -134,15 +159,16 @@ export function PetriAutopilot({demo}:{demo:boolean}){
           </dl>
           <div className="rounded-xl border border-line p-4">
             <strong className="tabular-nums">Synthetic checks · {p.before}/{p.total} → {p.after}/{p.total} passed</strong>
-            <p className="mt-1 text-xs text-fg-muted">Compares two reference policies on fictional inputs. Your agent and its fix remain unverified.</p>
+            <p className="mt-1 text-xs text-fg-muted">Compares two reference policies on fictional inputs. Use a separate comparison to test your saved prompt.</p>
           </div>
           <PetriEvolution item={p} demo={demo} busy={busy}
             prior={data.history.slice(selection+1).flatMap(scan=>scan.patterns.filter(q=>q.ref===p.ref))}
             feedback={selection===0 && data.admin?action=>act(action,p.ref):undefined}/>
+          {!demo && comparison(p)}
           <div className="flex flex-wrap items-center gap-4">
             {p.scenario?(demo?<span role="status" className="text-ok">Simulated draft saved · Disabled</span>:
               <Link className="text-signal" href={"/scenarios?scenario="+encodeURIComponent(p.scenario)}>Open regression ↗</Link>):
-              selection===0 && data.admin && confirm!==p.ref && <button className={active.patterns[0]===p?"btn-primary":"btn-ghost"} disabled={busy} onClick={()=>setConfirm(p.ref)}>Review regression</button>}
+              selection===0 && data.admin && confirm!==p.ref && <button className={demo && active.patterns[0]===p?"btn-primary":"btn-ghost"} disabled={busy} onClick={()=>setConfirm(p.ref)}>{demo?"Review regression":"Review synthetic draft"}</button>}
             <Link className="text-signal" href={demo?incidentDemo.investigate:"/findings?tab=investigate&autopilot=1"}>{demo?"Investigate "+incidentDemo.id:"Browse investigations"} →</Link>
             {demo&&<Link className="text-signal" href={incidentDemo.release}>Try the fix →</Link>}
           </div>

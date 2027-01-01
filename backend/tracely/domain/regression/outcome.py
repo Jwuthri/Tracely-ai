@@ -51,6 +51,7 @@ class Execution:
     mode: str = "unknown"  # recorded | lenient | live | unknown
     problem: str = ""  # non-empty = the run did not complete under its declared mode
     diverged: list[str] = field(default_factory=list)  # spans served despite a different input
+    calls: dict[str, int] = field(default_factory=dict)
 
     @property
     def complete(self) -> bool:
@@ -62,6 +63,7 @@ class Execution:
             "complete": self.complete,
             "problem": self.problem,
             "diverged": list(self.diverged),
+            **({"calls": self.calls} if self.calls else {}),
         }
 
 
@@ -89,7 +91,14 @@ def execution_evidence(spans: list[dict]) -> Execution:
         for s in spans
         if (s.get("metadata") or {}).get("tracely.replay.divergence")
     ]
-    return Execution(mode=mode, problem=problem, diverged=diverged)
+    calls = {}
+    for key in ("served", "live", "blocked"):
+        value = str(meta.get("tracely.replay." + key, ""))
+        if value.isascii() and value.isdigit() and len(value) <= 9:
+            calls[key] = int(value)
+    if mode == "recorded" and (calls.get("live") or calls.get("blocked")) and not problem:
+        problem = "Recorded replay included live or blocked calls."
+    return Execution(mode=mode, problem=problem, diverged=diverged, calls=calls)
 
 
 def aggregate(checks: list[Check], execution: Execution) -> str:
@@ -222,8 +231,7 @@ def gate_status(
     """Aggregate case verdicts into the gate status — the policy table, in order:
 
         any FAIL                          → FAIL          a known regression came back
-        no cases at all                   → PASS          nothing to protect yet (vacuous; the UI
-                                                          must not present this as a first test)
+        no cases at all                   → NO_COVERAGE   no regression case ran
         any INCOMPLETE                    → INCOMPLETE    a case could not be fully checked
         nothing passed (all SKIP)         → NO_COVERAGE   the run exercised none of the suite
         some SKIP + full coverage required → NO_COVERAGE
@@ -232,7 +240,7 @@ def gate_status(
     if failed > 0:
         return FAIL
     if total == 0:
-        return PASS
+        return "NO_COVERAGE"
     if incomplete > 0:
         return INCOMPLETE
     if passed == 0:

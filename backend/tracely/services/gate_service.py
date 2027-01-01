@@ -538,9 +538,10 @@ class GateService:
         # Settle the CASE half from the counters phase 1 left behind, BEFORE folding the scenario
         # counts in — otherwise the regression verdict is computed from the combined totals and a
         # failing conversation would read as a failing case.
-        case_status = self._final_status(
-            gate.passed, gate.failed, gate.skipped, gate.incomplete or 0,
-            gate.total - len(outcomes) - len(orphaned), gate.warnings or [],
+        case_total = gate.total - len(outcomes) - len(orphaned)
+        # With actual scenarios but no regression cases, the scenario verdict stands alone.
+        case_status = "PASS" if outcomes and case_total == 0 else self._final_status(
+            gate.passed, gate.failed, gate.skipped, gate.incomplete or 0, case_total, gate.warnings or [],
         )
         if missing_cases:
             case_status = _worst(case_status, "NO_COVERAGE")

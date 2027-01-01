@@ -269,7 +269,7 @@ export type EvalCase = {
   last_verdict?: string | null;
   replays?: Replay[];
   /** The most recent CI gate verdict for this case, if any. */
-  last_gate?: { id: string; status: string; verdict: string; run_id: string; created_at: string | null } | null;
+  last_gate?: { id: string; case_version?: number | null; status: string; verdict: string; run_id: string; created_at: string | null } | null;
 };
 
 /** A page of a growing table, plus how many rows exist in total. Lists that only ever grow

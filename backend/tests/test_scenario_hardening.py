@@ -663,7 +663,7 @@ def test_an_empty_selection_still_means_none_of_that_half(db):
     """`[]` deliberately picks nothing — it must not read as a selection that missed."""
     _selection_setup(db)
     gate = _svc(db, reader=_GateReader()).run_gate(PROJECT, "a1", case_ids=[])
-    assert gate.status == "PASS"
+    assert gate.total == 0 and gate.status == "NO_COVERAGE"
     assert not any("not run by this gate" in w for w in gate.warnings)
 
 
