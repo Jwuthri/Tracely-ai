@@ -154,6 +154,7 @@ Three ways, by what CI can reach:
 
 | Situation | Command | Needs |
 |---|---|---|
+| Test the PR's system prompt against an attacker | `tracely audit "<name>" --system-prompt-file …` | A saved audit with a fixed prompt; spends on the model key |
 | Agent is a deployed HTTP endpoint (any language) | `tracely simulate --all` | Endpoint registered + a scenario |
 | CI already runs the agent and emits `env=ci` traces | `tracely gate <agent>` | Nothing extra |
 | Want deterministic, offline, $0 replay of real failures | `tracely replay <agent> --entrypoint mod:fn` | Python agent + `@observe` tools or the `call_tool`/`call_llm` seam |

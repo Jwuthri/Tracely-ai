@@ -2,7 +2,8 @@ name: "Tracely regression gate"
 description: >
   Gate a PR on an agent's behaviour and post a pass/fail commit status + PR comment.
   mode=simulate drives multi-turn conversations against the agent's registered HTTP endpoint;
-  mode=gate replays the PROMOTED regression suite against this PR's CI traces.
+  mode=gate replays the PROMOTED regression suite against this PR's CI traces;
+  mode=audit has an attacker model probe the agent's system prompt, as written in this PR.
 
 inputs:
   mode:
@@ -13,6 +14,8 @@ inputs:
       "gate" — grade the CI traces this workflow already emitted against the agent's promoted
       regression suite. Use this when a previous step ran your agent and emitted `tracely.env=ci`
       traces (e.g. via `tracely replay`).
+      "audit" — run the audit named in `audit`. It spends on your workspace's model key, up to the
+      audit's budget, on every run.
     required: false
     default: "simulate"
   agent:
@@ -37,10 +40,31 @@ inputs:
       a drop is only a warning.
     required: false
     default: ""
-  timeout:
-    description: "simulate only. Seconds to wait for the run. Timing out fails the job, never passes it."
+  audit:
+    description: "audit only, and required there. The audit's name or id."
     required: false
-    default: "900"
+    default: ""
+  system-prompt-file:
+    description: >
+      audit only. Path of the file holding the agent's system prompt, so the text in THIS PR is what
+      is tested (check the repository out first). Empty = the prompt saved in Tracely, which no PR
+      can change.
+    required: false
+    default: ""
+  max-rate:
+    description: "audit only. Highest share of conversations that may show the behaviour, 0-1 (default 0)."
+    required: false
+    default: ""
+  budget-usd:
+    description: "audit only. Spend limit for this run. It can lower the audit's own budget, never raise it."
+    required: false
+    default: ""
+  timeout:
+    description: >
+      simulate and audit. Seconds to wait for the run (default 900, or 3600 for an audit). Timing out
+      fails the job, never passes it, and cancels an audit so that it stops spending.
+    required: false
+    default: ""
   api:
     description: "Tracely API base URL (e.g. https://tracely.your-co.dev)"
     required: true
@@ -57,8 +81,8 @@ inputs:
     default: "ci"
   status-context:
     description: >
-      Name of the commit status this run posts (default "tracely/regression-gate"); the PR comment
-      follows it. Give each job of a matrix its own (e.g. "tracely/simulate/<agent>"):
+      Name of the commit status this run posts (default "tracely/regression-gate", or
+      "tracely/audit" for an audit); the PR comment follows it. Give each job of a matrix its own (e.g. "tracely/simulate/<agent>"):
       jobs that share one replace each other's result, so the last to finish wins.
     required: false
     default: ""
@@ -95,6 +119,10 @@ runs:
         MIN_PASS_RATE: ${{ inputs.min-pass-rate }}
         MAX_SCORE_DROP: ${{ inputs.max-score-drop }}
         TIMEOUT: ${{ inputs.timeout }}
+        AUDIT: ${{ inputs.audit }}
+        SYSTEM_PROMPT_FILE: ${{ inputs.system-prompt-file }}
+        MAX_RATE: ${{ inputs.max-rate }}
+        BUDGET_USD: ${{ inputs.budget-usd }}
         # The identity of THIS workflow attempt. `mode=gate` pairs candidates to traces stamped
         # with it, so an older trace with the same input can never satisfy this run. Export the
         # same value (`${{ github.run_id }}-${{ github.run_attempt }}`) around your own agent run.
@@ -125,7 +153,10 @@ runs:
         if [ "$MODE" = "simulate" ]; then
           # `simulate` returns as soon as the run is queued and then polls, because driving real
           # conversations against your agent takes minutes. A timeout exits non-zero.
-          args=(--env "$GATE_ENV" --timeout "$TIMEOUT")
+          args=(--env "$GATE_ENV")
+          if [ -n "$TIMEOUT" ]; then
+            args+=(--timeout "$TIMEOUT")
+          fi
           if [ -n "$AGENT" ]; then
             args+=(--agent "$AGENT")
           else
@@ -144,7 +175,27 @@ runs:
             exit 2
           fi
           tracely gate --agent "$AGENT" --env "$GATE_ENV" ${context_args[@]+"${context_args[@]}"}
+        elif [ "$MODE" = "audit" ]; then
+          if [ -z "$AUDIT" ]; then
+            echo "::error::mode=audit needs 'audit', the name or id of the audit to run."
+            exit 2
+          fi
+          args=()
+          if [ -n "$SYSTEM_PROMPT_FILE" ]; then
+            args+=(--system-prompt-file "$SYSTEM_PROMPT_FILE")
+          fi
+          if [ -n "$MAX_RATE" ]; then
+            args+=(--max-rate "$MAX_RATE")
+          fi
+          if [ -n "$BUDGET_USD" ]; then
+            args+=(--budget-usd "$BUDGET_USD")
+          fi
+          if [ -n "$TIMEOUT" ]; then
+            args+=(--timeout "$TIMEOUT")
+          fi
+          # `--` last: an audit may be named anything, a leading dash included.
+          tracely audit ${args[@]+"${args[@]}"} ${context_args[@]+"${context_args[@]}"} -- "$AUDIT"
         else
-          echo "::error::mode must be 'simulate' or 'gate' (got '$MODE')"
+          echo "::error::mode must be 'simulate', 'gate' or 'audit' (got '$MODE')"
           exit 2
         fi

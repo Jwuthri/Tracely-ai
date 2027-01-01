@@ -159,6 +159,7 @@ Choose the check that matches how you run your agent. The [CLI](https://doc.trac
 | --- | --- |
 | `tracely replay support --entrypoint my_agent:run` | Runs your Python code on each promoted input. Route calls through [`call_tool` and `call_llm`](sdk/README.md) for recorded replay. |
 | `tracely simulate --agent support` | Sends enabled multi-turn scenarios to a registered HTTP endpoint. For an adversarial scenario, the attacker reaching its goal means the agent failed. |
+| `tracely audit "Refund safety" --system-prompt-file prompt.md` | Runs a saved audit on the pull request's own system prompt, and fails when the behaviour shows. |
 | `tracely gate --agent support --env ci` | Grades traces your CI job already emitted. Give the agent and gate the same `TRACELY_RUN_ID` so they refer to this run. |
 
 <details>

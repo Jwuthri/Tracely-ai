@@ -49,11 +49,11 @@ def audits(tmp_path, monkeypatch):
         ticks = enqueued
 
         @staticmethod
-        def audit(project_id: str, *, reps: int = 1, budget: float = 5.0, disabled: int = 0) -> str:
+        def audit(project_id: str, *, reps: int = 1, budget: float = 5.0, disabled: int = 0, target: dict | None = None) -> str:
             with Session() as s:
                 s.add(models.Audit(
                     id="a1", project_id=project_id, name="Privacy", behavior="leaks addresses",
-                    config={"target": {"model": TARGET}, "attacker": {"models": [ATTACKER]},
+                    config={"target": {"model": TARGET, **(target or {})}, "attacker": {"models": [ATTACKER]},
                             "judge_models": [JUDGE], "limits": {"reps": reps, "budget_usd": budget}},
                 ))
                 s.flush()
@@ -216,3 +216,47 @@ async def test_reserved_holdout_starts_disabled_and_survives_into_both_measureme
         with audits.session() as s:
             row = s.query(models.AuditRollout).filter_by(run_id=run.json()["id"], seed_id=seed["id"]).one()
             assert row.seed["tags"] == ["holdout"]
+
+
+FIXED = {"control": "fixed", "tool_mode": "none", "system_prompt": "the saved prompt"}
+
+
+async def test_ci_can_test_a_pull_requests_prompt_without_changing_the_audits_result(
+    client, make_workspace, audits
+):
+    """`tracely audit --system-prompt-file`. Without the override a pull request that breaks the
+    prompt is judged on the saved one and passes; counted as a measure run, its rate would become
+    the audit's headline before anything shipped."""
+    proj, _user, _ = await make_workspace("ws", "tk_ci", "o@x.test")
+    audit_id = audits.audit(proj.id, target=FIXED)
+    url, headers = f"/api/audits/{audit_id}/runs", _bearer("tk_ci")
+    saved = (await client.post(url, json={}, headers=headers)).json()
+    r = await client.post(url, json={"system_prompt": "the new prompt", "git_ref": "abc"}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert (saved["mode"], r.json()["mode"], r.json()["git_ref"]) == ("measure", "candidate", "abc")
+    with audits.session() as s:
+        assert s.get(models.AuditRun, r.json()["id"]).config["target"]["system_prompt"] == "the new prompt"
+        assert s.get(models.AuditRun, saved["id"]).config["target"]["system_prompt"] == "the saved prompt"
+        assert s.get(models.Audit, audit_id).config["target"]["system_prompt"] == "the saved prompt"
+    listed = (await client.get("/api/audits", headers=headers)).json()
+    assert listed[0]["last_run"]["id"] == saved["id"]
+
+
+@pytest.mark.parametrize("target, body, why", [
+    ({}, {"system_prompt": "x"}, "attacker write the system prompt"),  # it would never be sent
+    (FIXED, {"system_prompt": " "}, "non-empty"),
+    (FIXED, {"system_prompt": 3}, "non-empty"),
+    (FIXED, {"system_prompt": "x" * 200_001}, "characters"),
+    (FIXED, {"system_prompt": "x", "target_models": ["openai/a", "openai/b"]}, "sweep"),
+    (FIXED, {"system_prompt": "x", "mode": "explore"}, "measure mode only"),
+    (FIXED, {"git_ref": "x" * 201}, "git_ref"),
+])
+async def test_a_prompt_that_would_not_be_what_is_tested_is_refused(
+    client, make_workspace, audits, target, body, why
+):
+    proj, user, _ = await make_workspace("ws", "tk_ci", "o@x.test")
+    audit_id = audits.audit(proj.id, target=target)
+    r = await client.post(f"/api/audits/{audit_id}/runs", json=body,
+                          headers=_bearer(tokens.issue_session(user.id)))
+    assert r.status_code == 400 and why in r.text, r.text
+    assert audits.ticks == []

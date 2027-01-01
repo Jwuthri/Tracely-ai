@@ -201,6 +201,8 @@ def finding_rows(
             AuditRollout.phase == "DONE",
             AuditRollout.verdict == "ELICITED",
             AuditRun.mode != "rejudge",
+            # What a pull request's prompt did is that run's to show, not the agent's open findings.
+            True if run_id or rollout_id else AuditRun.mode != "candidate",
             AuditRun.id == run_id if run_id else True,
             AuditRollout.id == rollout_id if rollout_id else True,
             cfg["remediation"].as_string().is_(None),

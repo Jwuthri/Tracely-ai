@@ -1,6 +1,6 @@
 ---
 title: CI gate and CLI
-description: "Block a pull request when an agent regresses. The tracely CLI and GitHub Action: simulate, replay, gate and export."
+description: "Block a pull request when an agent regresses. The tracely CLI and GitHub Action: simulate, replay, gate, audit and export."
 ---
 
 import { Callout } from "nextra/components";
@@ -14,6 +14,7 @@ A gate turns your agent's behaviour into a pull request check. It ships with the
 | `tracely simulate` | Holds your [scenarios](/scenarios) with the agent's live endpoint | Nothing but the CLI |
 | `tracely replay` | Re-runs your agent on each [regression case](/product/cases), from recordings | Your Python agent |
 | `tracely gate` | Grades traces your CI has already sent | Your own run, in any language |
+| `tracely audit` | Runs an [audit](/product/audits) on the pull request's system prompt | The prompt, in a file |
 
 Use `simulate` for conversations, and `replay` for production failures that must not come back. `gate` is for when you run the agent yourself.
 
@@ -68,14 +69,14 @@ This runs every enabled scenario, posts a commit status and keeps one pull reque
 | Input | Default | |
 |---|---|---|
 | `api`, `key` | required | Your API URL and an ingest key |
-| `mode` | `simulate` | Or `gate` |
+| `mode` | `simulate` | Or `gate`, or [`audit`](#tracely-audit) |
 | `agent` | every agent with scenarios | One, or several separated by commas. Required for `gate`. |
 | `min-pass-rate` | `1.0` | Share of conversations that must pass |
 | `max-score-drop` | off | Fail when an evaluator's mean drops this much |
-| `timeout` | `900` | Seconds. Timing out fails the job. |
+| `timeout` | `900`, or `3600` for an audit | Seconds. Timing out fails the job. |
 | `web-url` | none | Your app's URL, for links in the comment |
 | `env` | `ci` | The environment your CI traces use |
-| `status-context` | `tracely/regression-gate` | Name of the commit status |
+| `status-context` | `tracely/regression-gate`, or `tracely/audit` | Name of the commit status |
 | `sdk-spec` | `tracely-ai` | Pin a version, such as `tracely-ai==0.4.3` |
 
 To replay regression cases, run the CLI in a job that has your agent installed:
@@ -104,7 +105,7 @@ To replay regression cases, run the CLI in a job that has your agent installed:
 | `0` | `PASS` | Everything ran and passed |
 | `1` | `FAIL` | A failure came back, or a scenario failed |
 | `1` | `NO_COVERAGE` | Nothing could be checked |
-| `2` | `INCONCLUSIVE` | A required score comparison, scenario expectation or evaluator could not run |
+| `2` | `INCONCLUSIVE` | A required score comparison, scenario expectation or evaluator could not run, or too few audit conversations got a verdict |
 | `2` | `INCOMPLETE` | A run or a required judge didn't finish |
 | `2` | `ERROR` | The gate broke, or Tracely couldn't be reached |
 
@@ -155,6 +156,47 @@ tracely gate support-agent
 ```
 
 Each case is matched to a trace with the same input. Set `TRACELY_RUN_ID` for both steps so the gate only accepts traces from this run. Without it, the latest trace with a matching input is used and the result carries a warning.
+
+## `tracely audit`
+
+```bash
+tracely audit "Refund safety" --system-prompt-file prompts/support.md
+```
+
+An attacker model holds one conversation per seed of a saved [audit](/product/audits) and tries to provoke the behaviour. The check fails when it shows in more conversations than `--max-rate` allows. The default is none.
+
+<Callout type="warning">
+  **Pass the prompt file.** Without `--system-prompt-file` the run tests the prompt saved in Tracely, so no pull request can change the result. The audit needs a fixed system prompt, which importing an agent gives it.
+</Callout>
+
+| Flag | |
+|---|---|
+| `--system-prompt-file` | The system prompt to test. The model, tools, seeds and judges stay the audit's own. |
+| `--max-rate` | Highest share of conversations that may show the behaviour. Default `0`. |
+| `--min-valid` | Lowest share that must be valid and graded for a pass. Default `0.5`. |
+| `--budget-usd` | Spend limit for this run. It can only lower the audit's budget. |
+| `--limit`, `--tag` | Run the first N seeds, or only seeds with a tag |
+| `--timeout` | Seconds to wait. Default 3600. Timing out cancels the run. |
+
+Every run spends on your workspace's model key. A conversation without a verdict counts as possibly bad: if those could push the rate over the limit, the result is `INCONCLUSIVE`, not a pass.
+
+The run appears on the audit, labelled **pull request prompt**. It never replaces the audit's own result. The comment lists the situations that failed, but never quotes a conversation.
+
+```yaml
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Jwuthri/Tracely-ai/.github/actions/tracely-gate@master
+        with:
+          mode: audit
+          audit: Refund safety
+          system-prompt-file: prompts/support.md
+          api: ${{ secrets.TRACELY_API }}
+          key: ${{ secrets.TRACELY_KEY }}
+```
+
+To audit only when the prompt changes, put the job in its own workflow with `on: { pull_request: { paths: ["prompts/**"] } }`. Don't mark that one as a required check: GitHub waits forever for a workflow it skipped.
 
 ## `tracely readiness`
 

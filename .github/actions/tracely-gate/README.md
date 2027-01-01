@@ -3,13 +3,16 @@
 Gate a pull request on your agent's behaviour and turn the result into a blocking commit status
 (`tracely/regression-gate`) plus an upserted PR comment.
 
-Two modes:
+Three modes:
 
 - **`simulate` (default)** — Tracely drives multi-turn [scenarios](../../../docs/pages/scenarios.mdx)
   against the HTTP endpoint you registered for the agent. **Needs no agent code in CI**, so it
   works for a TypeScript, Go or Ruby service exactly as it does for Python.
 - **`gate`** — grade the ci-tagged traces your workflow already emitted against the agent's
   promoted regression suite (production failures turned into fail-to-pass cases).
+- **`audit`** — run a saved [audit](../../../docs/pages/product/audits.mdx): an attacker model tries
+  to provoke a behaviour from the agent's system prompt, as written in the pull request. Posts
+  `tracely/audit`. See [`tracely audit`](../../../docs/pages/cli.mdx).
 
 ## Quick start (simulate)
 
@@ -47,10 +50,14 @@ never a green pass for a suite that never ran.
 
 | input | required | default | description |
 |---|---|---|---|
-| `mode` | | `simulate` | `simulate` (drive scenarios against the endpoint) or `gate` (grade pre-emitted traces) |
+| `mode` | | `simulate` | `simulate` (drive scenarios against the endpoint), `gate` (grade pre-emitted traces) or `audit` (run a saved audit) |
 | `agent` | for `gate` | `""` | agent slug, or several comma-separated. Blank + `simulate` = every agent with an enabled scenario |
 | `min-pass-rate` | | server setting (`1.0`) | simulate only. Fraction of conversations that must PASS |
-| `timeout` | | `900` | simulate only. Seconds to wait; timing out fails the job, never passes it |
+| `audit` | for `audit` | `""` | the audit's name or id |
+| `system-prompt-file` | | `""` | audit only. File holding the system prompt to test; check the repository out first. Blank = the prompt saved in Tracely |
+| `max-rate` | | `0` | audit only. Highest share of conversations that may show the behaviour |
+| `budget-usd` | | the audit's | audit only. Spend limit for this run; can only lower the audit's |
+| `timeout` | | `900`, audit `3600` | simulate and audit. Seconds to wait; timing out fails the job, never passes it |
 | `api` | ✅ | — | Tracely API base URL |
 | `key` | ✅ | — | Tracely API / ingest key (use a secret) |
 | `web-url` | | `""` | Tracely web base URL, for the "view gate run" link |

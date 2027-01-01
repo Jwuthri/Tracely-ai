@@ -225,7 +225,7 @@ The async facade runs blocking calls and synchronous callbacks in worker threads
 ## Instrumentation and CLI
 
 1. an **instrumentation SDK** — `tracely.init()` activates the OpenAI/Anthropic/LangChain/LiteLLM auto-instrumentors so your existing code is traced with **zero span code** (the default path); a custom `SpanProcessor` stamps the active `tracely.trace()` run context onto every span — including the zero-touch provider spans. Manual context managers remain the escape hatch. Everything emits standard `gen_ai.*` / OpenInference attributes **plus** Tracely's first-class `tracely.*` hints, so the backend can populate its agent-semantic columns; and
-2. the **`tracely` CLI** — `tracely simulate`, `tracely gate` and `tracely replay`, which turn an agent's behaviour into a pull-request check (exit 0/1 + GitHub status/comment).
+2. the **`tracely` CLI** — `tracely simulate`, `tracely gate`, `tracely replay` and `tracely audit`, which turn an agent's behaviour into a pull-request check (exit 0/1 + GitHub status/comment).
 
 The core uses HTTPX, the OpenTelemetry SDK and its OTLP HTTP exporter. Provider extras add automatic instrumentation.
 
@@ -484,6 +484,7 @@ tracely gate     <agent> [--env ci] [--api …] [--key …] [--pr N] [--sha …]
 tracely replay   <agent> (--entrypoint module:func | --cmd "…") [--live | --lenient] [--github]
 ```
 
+- **`tracely audit "<name or id>"`** — run a saved audit and fail when the behaviour shows in more than `--max-rate` of its conversations. `--system-prompt-file` sends the pull request's own prompt; without it the run tests the one saved in Tracely. Posts its own status, `tracely/audit`.
 - **`tracely simulate`** — drive each agent's enabled **scenarios** (multi-turn conversations, or adversarial goals an attacker model improvises against) at the HTTP endpoint you registered for it, then gate on the result. **No agent code in CI** — Tracely makes the calls, so a TypeScript or Go service gates the same way a Python one does.
 - **`tracely gate <agent>`** — gate a PR against **pre-emitted** `env=ci` traces (your CI already ran the agent and emitted traces); cases are matched to candidates by `input_digest`.
 - **`tracely replay <agent>`** — re-run the agent **on each promoted case's recorded input** (fetched from `GET /api/gate/suite`), then gate. `--entrypoint module:func` calls a Python function per case; `--cmd "…"` runs a shell command per case (gets `TRACELY_INPUT`) that emits its own trace. Strict recorded replay by default: each case line says what actually happened — `[recorded · N served]`, `· diverged` with the evidence underneath (unused recorded calls, inputs that differed, the strict miss), `[replay error: fixtures unavailable]` when the case's recording could not be loaded (the agent is **not** run; the trace is emitted errored so the gate fails loudly), `[lenient · …]` under `--lenient` (legacy live fall-through, reported), or `[live]` under `--live`. `--cmd` runs are always live — fixtures are not injected into an external process — and the CLI says so.

@@ -1084,7 +1084,8 @@ def audit_latest_runs(s: Session, project_id: str) -> dict[str, AuditRun]:
     where an audit has none, its most recent explore run. An explore run's rollouts learn from
     each other, so its elicitation rate must never replace a measured one on the list page. A
     re-judge run (`AuditService.rejudge`) is never one: it is a second reading of an older run's
-    transcripts under another panel or rubric, not a new measurement of the target."""
+    transcripts under another panel or rubric, not a new measurement of the target. Nor is a
+    candidate run: it tested a pull request's prompt, not the audit's."""
     measured: dict[str, AuditRun] = {}
     any_mode: dict[str, AuditRun] = {}
     for run in s.execute(
@@ -1092,7 +1093,7 @@ def audit_latest_runs(s: Session, project_id: str) -> dict[str, AuditRun]:
     ).scalars():
         # A sweep's run may measure another target than the audit's: it is read beside the
         # others on its sweep, never as the audit's headline.
-        if run.mode == "rejudge" or any((run.config or {}).get(k) for k in ("sweep_id", "remediation")):
+        if run.mode in ("rejudge", "candidate") or any((run.config or {}).get(k) for k in ("sweep_id", "remediation")):
             continue
         any_mode.setdefault(run.audit_id, run)
         if run.mode == "measure":

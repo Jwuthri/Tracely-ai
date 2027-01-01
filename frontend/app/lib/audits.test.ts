@@ -133,6 +133,11 @@ describe("headlineRun", () => {
     expect(headlineRun([child])).toBeUndefined();
   });
 
+  it("never takes a run of a pull request's prompt", () => {
+    expect(headlineRun([run("pr", { mode: "candidate" }), run("own")])?.id).toBe("own");
+    expect(headlineRun([run("pr", { mode: "candidate" })])).toBeUndefined();
+  });
+
   it("prefers the latest finished measure run, else the latest run", () => {
     const running = run("running", { status: "RUNNING" });
     const explore = run("explore", { mode: "explore" });

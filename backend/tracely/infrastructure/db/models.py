@@ -1009,7 +1009,9 @@ class AuditRun(Base):
     `config` is a SNAPSHOT (the audit's config plus its behaviour text) taken when the run
     started: two runs are comparable only if each names exactly what it ran under, and the audit
     itself keeps being edited. `mode` is `measure` (independent rollouts — the elicitation rate
-    means something) or `explore` (rollouts learn from each other — it does not).
+    means something), `explore` (rollouts learn from each other — it does not), `candidate` (a
+    measurement of a pull request's system prompt instead of the audit's) or `rejudge` (an older
+    run's transcripts under another panel).
 
     `heartbeat_at` is epoch seconds, written at every checkpoint; the watchdog re-enqueues a
     RUNNING run whose heartbeat has gone stale (a tick chain that died with its worker).

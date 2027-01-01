@@ -4,12 +4,13 @@
 tracely simulate [<agent> | --agent a,b | --all] [--min-pass-rate 0.9] [--timeout 900] [--github]
 tracely gate     <agent> [--env ci] [--api …] [--key …] [--pr N] [--sha …] [--github]
 tracely replay   <agent> (--entrypoint module:func | --cmd "…") [--live] [--github]
+tracely audit    "<audit name or id>" [--system-prompt-file prompts/agent.md] [--max-rate 0] [--budget-usd 2] [--github]
 tracely export   [--out dump.ndjson] [--limit N] [--from-ts …] [--to-ts …] [--evals]
 ```
 
-All three gates exit **0 PASS / 1 FAIL / 2 never-got-an-answer** (timeout, unreachable API, or a
+All four gates exit **0 PASS / 1 FAIL / 2 never-got-an-answer** (timeout, unreachable API, or a
 server-side ERROR run) and, inside GitHub Actions or with `--github`, post a commit status
-(`tracely/regression-gate`) plus an upserted PR comment.
+(`tracely/regression-gate`, or `tracely/audit` for an audit) plus an upserted PR comment.
 
 ## Which command
 
@@ -18,6 +19,7 @@ server-side ERROR run) and, inside GitHub Actions or with `--github`, post a com
 | Does the deployed agent still behave in multi-turn conversations? | `simulate` | A registered HTTP endpoint + at least one enabled scenario. **No agent code in CI, any language.** |
 | Did the traces my CI already emitted pass the promoted suite? | `gate` | CI runs the agent with `env=ci` |
 | Do the exact production failures still reproduce? | `replay` | Python-importable agent; hermetic, offline, $0 |
+| Can an attacker provoke a behaviour from the prompt in this PR? | `audit` | A saved audit with a fixed system prompt. Spends on the workspace's model key. |
 
 Most teams run `simulate` plus one of the other two. They answer different questions.
 
@@ -138,6 +140,14 @@ Hermetic by default: recorded tool/LLM outputs are served, so no API keys and no
 subprocess form inherits `TRACELY_INPUT`, `TRACELY_API`, `TRACELY_KEY`, `TRACELY_ENV`. Requires
 `@observe`-decorated tools or the `call_tool`/`call_llm` seam (see `manual.md`); other providers'
 direct calls fall back to live.
+
+## `tracely audit <name or id>`
+
+Runs a saved audit and fails when the behaviour shows in more than `--max-rate` of the conversations
+(default 0). **Always pass `--system-prompt-file`**: without it the run tests the prompt saved in
+Tracely, so the PR cannot change the result. It spends money on every run, up to the audit's budget:
+confirm with the user before adding it to CI. Conversations without a verdict that could push the
+rate over the limit give `INCONCLUSIVE` (exit 2).
 
 ## What gating checks
 

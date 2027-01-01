@@ -122,6 +122,8 @@ def run_brief(run: dict) -> dict:
     notes = []
     if run.get("mode") == "explore":
         notes.append("Explore run: rollouts learn from each other, so this rate is not the audit's result.")
+    if run.get("mode") == "candidate":
+        notes.append("Candidate run: it tested a pull request's system prompt, so this rate is not the audit's result.")
     if run.get("sweep_id"):
         out["sweep_id"] = run["sweep_id"]
         notes.append("Sweep run: it measures `target`, which may not be the audit's own target.")

@@ -54,6 +54,12 @@ export default async function AuditRunPage({
               explore
             </Badge>
           )}
+          {run.mode === "candidate" && (
+            <Badge variant="info" title="It tested a pull request's system prompt instead of the one saved on this audit, so it does not change the audit's result">
+              pull request prompt
+            </Badge>
+          )}
+          {run.git_ref && <span className="font-mono text-[12px] text-fg-faint" title={run.git_ref}>{run.git_ref.slice(0, 7)}</span>}
         </div>
       </header>
 

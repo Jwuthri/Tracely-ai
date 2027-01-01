@@ -697,7 +697,8 @@ function RunRow({ auditId, run }: { auditId: string; run: AuditRun }) {
         {/* TimeAgo, not toLocaleString(): this component renders on the server too, in the
             server's timezone, and the two strings then disagree at hydration. */}
         <TimeAgo ts={run.created_at} /> · {runProgress(run)} · {formatUsd(run.spend_usd)}
-        {run.mode === "explore" ? " · explore" : run.mode === "rejudge" ? " · re-judge" : ""}
+        {run.mode === "explore" ? " · explore" : run.mode === "rejudge" ? " · re-judge" : run.mode === "candidate" ? " · pull request prompt" : ""}
+        {run.git_ref ? ` · ${run.git_ref.slice(0, 7)}` : ""}
         {run.schedule && !run.remediation && run.mode !== "rejudge" && ` · Automatic · ${run.schedule.trigger}`}
         {run.remediation && ` · Prompt check · ${run.remediation.arm}`}
         {run.sweep_id ? ` · sweep${run.target ? ` · ${run.target}` : ""}` : ""}

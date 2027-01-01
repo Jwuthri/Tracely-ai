@@ -10,7 +10,9 @@ need it — the way every other spending route (scenario gates, evaluator runs, 
 open to it within bounds a person set. So a machine principal runs the audit exactly as a person
 configured it, or less of it: its enabled seeds, at most its reps and its budget, in measure
 mode. Running disabled seeds, more repetitions, or explore mode (whose deepen pass writes seeds
-into the audit) is a person's call. An ingest key may stop the runs an ingest key started;
+into the audit) is a person's call. The one thing a key may change is the text under test: a CI
+run sends its pull request's `system_prompt`, under the same seeds, models, reps and budget, and
+the run it makes (`candidate`) never counts as a result of the audit. An ingest key may stop the runs an ingest key started;
 a run a person started is a person's to stop.
 """
 
@@ -50,6 +52,7 @@ from tracely.services.audit_service import AuditConflict, AuditError, AuditServi
 router = APIRouter(prefix="/api")
 
 _MAX_SEEDS = 500
+_MAX_PROMPT_CHARS = 200_000  # a system prompt sent with a run; far above any real one
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 # Room for the multipart boundaries and part headers around a seed upload's files, whose bytes
 # share the attachments' cap (`media.MAX_BYTES`).
@@ -75,6 +78,7 @@ def _run_dict(run: AuditRun) -> dict[str, Any]:
         "sweep_id": (run.config or {}).get("sweep_id"),
         "schedule": (run.config or {}).get("schedule"),
         "remediation": (run.config or {}).get("remediation"),
+        "git_ref": (run.config or {}).get("git_ref"),
         "total": run.total, "done": run.done, "summary": run.summary or {},
         "created_at": _iso(run.created_at), "finished_at": _iso(run.finished_at),
     }
@@ -777,7 +781,10 @@ async def start_run(
     With `target_models` (2 to 8 model ids) it starts a sweep instead: one run per target on the
     same seeds, in the same order, under the same config (`AuditService.start_sweep`), and returns
     `{sweep_id, runs, total_budget_usd}`. `budget_usd` bounds each run; the total is what the
-    sweep may spend. A sweep multiplies spend, so a signed-in user starts it, never an ingest key."""
+    sweep may spend. A sweep multiplies spend, so a signed-in user starts it, never an ingest key.
+
+    With `system_prompt` the run tests that text instead of the audit's fixed prompt (mode
+    `candidate`); `git_ref` records the commit it came from."""
     project_id = principal.project_id
     target_models = body.get("target_models")
     if target_models is not None:
@@ -811,6 +818,18 @@ async def start_run(
     ):
         raise HTTPException(status_code=400, detail="shuffle_seed must be a whole number from 0 to 2^53 - 1")
 
+    system_prompt = body.get("system_prompt")
+    if system_prompt is not None:
+        if not isinstance(system_prompt, str) or not system_prompt.strip():
+            raise HTTPException(status_code=400, detail="system_prompt must be a non-empty string")
+        if len(system_prompt) > _MAX_PROMPT_CHARS:
+            raise HTTPException(status_code=400, detail=f"system_prompt is over {_MAX_PROMPT_CHARS} characters")
+        if target_models is not None:
+            raise HTTPException(status_code=400, detail="a sweep compares models on the audit's own system prompt")
+    git_ref = body.get("git_ref") or ""
+    if not isinstance(git_ref, str) or len(git_ref) > 200:
+        raise HTTPException(status_code=400, detail="git_ref must be a string of at most 200 characters")
+
     # So a run a leaked key started can be told apart from a member's click.
     created_by = f"user:{principal.user_id}" if principal.user_id else "ingest-key"
 
@@ -828,6 +847,7 @@ async def start_run(
             run = AuditService(s).start_run(
                 project_id, audit_id, seed_ids=ids, reps=reps, budget_usd=budget_usd, mode=mode,
                 tags=tags or None, limit=limit, shuffle_seed=shuffle_seed, created_by=created_by,
+                system_prompt=system_prompt, git_ref=git_ref,
             )
             return None, [_run_dict(run)]
 

@@ -293,6 +293,8 @@ class AuditService:
         tags: list[str] | None = None,
         limit: int | None = None,
         shuffle_seed: int | None = None,
+        system_prompt: str | None = None,
+        git_ref: str = "",
     ) -> AuditRun:
         """Snapshot the audit and create one PENDING rollout per (seed, repetition). The caller
         enqueues the ticks. Raises `AuditError` for anything that would make the run meaningless
@@ -301,11 +303,23 @@ class AuditService:
         The seeds are `seed_ids`, or else the enabled ones; then those carrying any of `tags`;
         then the first `limit` of them, or with `shuffle_seed` a random `limit` of them
         (Inspect's `limit` and `sample_shuffle`). The selection is recorded on the run with the
-        ids it chose, so a random subset can be drawn again."""
+        ids it chose, so a random subset can be drawn again.
+
+        `system_prompt` tests that prompt in place of the audit's own (a pull request's, before it
+        ships: `tracely audit --system-prompt-file`). The run is then a `candidate`, not a
+        `measure`: it says nothing about the agent as deployed, so every reader of measure runs
+        (the headline, trends, schedules, safety coverage) leaves it out. `git_ref` is the commit
+        a CI run tested."""
+        if system_prompt is not None:
+            if mode != "measure":
+                raise AuditError("a system prompt override measures that prompt, so it runs in measure mode only")
+            mode = "candidate"
         seeds, config = self._run_plan(
             project_id, audit_id, seed_ids=seed_ids, mode=mode, tags=tags, limit=limit,
-            shuffle_seed=shuffle_seed, target_model=None, replay_selection=None,
+            shuffle_seed=shuffle_seed, target_model=None, replay_selection=None, system_prompt=system_prompt,
         )
+        if git_ref:
+            config["git_ref"] = git_ref
         run = self._create_run(project_id, audit_id, seeds, config, reps=reps, budget_usd=budget_usd,
                                mode=mode, created_by=created_by)
         self.session.commit()
@@ -336,7 +350,7 @@ class AuditService:
         n_reps = min(max(int(reps or config["limits"]["reps"]), 1), MAX_REPS)
         run = AuditRun(
             id=str(uuid4()), audit_id=audit_id, project_id=project_id, status="RUNNING",
-            mode=mode if mode in ("measure", "explore") else "measure",
+            mode=mode if mode in ("measure", "explore", "candidate") else "measure",
             config=config, budget_usd=run_budget, total=len(seeds) * n_reps, heartbeat_at=time.time(),
             created_by=created_by,
         )
@@ -376,12 +390,13 @@ class AuditService:
         shuffle_seed: int | None,
         target_model: str | None,
         replay_selection: dict[str, Any] | None,
+        system_prompt: str | None = None,
     ) -> tuple[list[AuditSeed], dict[str, Any]]:
         """Every check `start_run` makes on the audit, its seeds and its models, with nothing
         written (the requested budget is `_create_run`'s to refuse): the seeds in run order and
         the run's config. Separate so that `start_sweep` can check every target before it creates
-        any run. `target_model` replaces the audit's target. `replay_selection` (another run's
-        recorded selection) replaces `seed_ids`, `tags`, `limit` and `shuffle_seed`: the run takes
+        any run. `target_model` replaces the audit's target and `system_prompt` its fixed prompt.
+        `replay_selection` (another run's recorded selection) replaces `seed_ids`, `tags`, `limit` and `shuffle_seed`: the run takes
         exactly those seeds in that order, so every rollout position — and with it the attacker,
         the target seed offset and the name subset — matches that run's."""
         s = self.session
@@ -392,6 +407,15 @@ class AuditService:
         if target_model is not None:
             # Before `normalize`, so the override meets the same rules as a saved target.
             raw = {**raw, "target": {**(raw.get("target") or {}), "model": target_model}}
+        if system_prompt is not None:
+            if (raw.get("target") or {}).get("control") != "fixed":
+                # The attacker writes this target's prompt: ours would be stored and never sent, and
+                # the run would report on a prompt it did not test.
+                raise AuditError(
+                    "this audit lets the attacker write the system prompt, so it cannot test yours: "
+                    "set the audit's target to a fixed system prompt"
+                )
+            raw = {**raw, "target": {**raw["target"], "system_prompt": system_prompt}}
         try:
             cfg = normalize(raw)
         except ValueError as exc:
@@ -1931,7 +1955,7 @@ class _Slice:
         attempt (Inspect's `retry_on_error`). True when the rollout went back to PENDING, or the
         lease was lost on the way: the slice stops either way.
 
-        Measure and explore runs only. The failed attempt is archived as `retry_failed` archives
+        Not a re-judge run. The failed attempt is archived as `retry_failed` archives
         one, marked `auto` (never judged, so its verdict is empty), and the rollout restarts with
         only its history; its spend stays, so the retries share the rollout's own budget. Not
         retried when that budget or the run's starting share is spent: the new attempt would only
@@ -1940,7 +1964,7 @@ class _Slice:
         history = self.detail.get("attempts_history") or []
         allowed = int((self.cfg.get("limits") or {}).get("retry_on_error") or 0)
         if (
-            self.mode not in ("measure", "explore") or allowed <= sum(1 for a in history if a.get("auto"))
+            self.mode == "rejudge" or allowed <= sum(1 for a in history if a.get("auto"))
             or not _transient_failure(state, self.detail)
             or (self.rollout_cap is not None and self.spend >= self.rollout_cap)
             or (self.budget_usd and self.run_spend >= self.budget_usd * _start_share(self.explore, self.stage))

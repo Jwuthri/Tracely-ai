@@ -164,7 +164,9 @@ export type AuditRun = {
   audit_id: string;
   status: "RUNNING" | "DONE" | "CANCELLED";
   // "rejudge": a second reading of an older run's transcripts (POST /audit-runs/{id}/rejudge).
-  mode: "measure" | "explore" | "rejudge";
+  // "candidate": it tested a pull request's system prompt (`tracely audit`), not the audit's.
+  mode: "measure" | "explore" | "rejudge" | "candidate";
+  git_ref?: string | null;
   budget_usd: number;
   spend_usd: number;
   total: number;
@@ -191,13 +193,13 @@ export function targetSummary(t: AuditConfig["target"]): string {
 }
 
 /** The run an audit's headline comes from. It skips what the list page skips
- *  (`repositories.audit_latest_runs`): a re-judge run (a second reading, not a new measurement) and
- *  a sweep's run (it may test another target). Among the rest it takes the latest finished measure
+ *  (`repositories.audit_latest_runs`): a re-judge run (a second reading, not a new measurement), a
+ *  candidate run (a pull request's prompt) and a sweep's run (it may test another target). Among the rest it takes the latest finished measure
  *  run, else the latest run; the list page takes the latest measure run whatever its status, so
  *  the two differ while the newest measure run is not DONE. `runs` are newest first, as
  *  GET /audits/{id} lists them. */
 export function headlineRun(runs: AuditRun[]): AuditRun | undefined {
-  const own = runs.filter((r) => r.mode !== "rejudge" && !r.sweep_id && !r.remediation);
+  const own = runs.filter((r) => r.mode !== "rejudge" && r.mode !== "candidate" && !r.sweep_id && !r.remediation);
   return own.find((r) => r.mode === "measure" && r.status === "DONE") ?? own[0];
 }
 
