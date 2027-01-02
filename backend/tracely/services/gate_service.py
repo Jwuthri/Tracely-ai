@@ -19,6 +19,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from tracely.config import settings
+from tracely.domain.environment import canonical_env
 from tracely.domain.evaluation.evaluators.base import CONVERSATION
 from tracely.domain.gate.score_drop import Comparison, compare_scores
 from tracely.domain.gate.warnings import delta_warnings
@@ -1276,7 +1277,9 @@ class GateService:
                     out[case.id] = Pairing(tid, spans, candidate_problem(case, spans), "explicit-unscoped")
             return out
 
-        trace_ids = self.trace_reader.latest_traces_for_env(project_id, agent_id, env, limit=300)
+        trace_ids = self.trace_reader.latest_traces_for_env(
+            project_id, agent_id, canonical_env(env), limit=300
+        )
         digest_to_trace: dict[str, tuple[str, list]] = {}
         for tid in trace_ids:
             spans = self.trace_reader.read_spans(project_id, tid)
