@@ -21,6 +21,15 @@ updates:
       npm-minor-patch:
         update-types: ["minor", "patch"]
 
+  # TypeScript SDK (pnpm) — reads sdk-js/pnpm-lock.yaml.
+  - package-ecosystem: "npm"
+    directory: "/sdk-js"
+    schedule:
+      interval: "weekly"
+    groups:
+      npm-minor-patch:
+        update-types: ["minor", "patch"]
+
   # Base images for the two backend/frontend Dockerfiles.
   - package-ecosystem: "docker"
     directory: "/"

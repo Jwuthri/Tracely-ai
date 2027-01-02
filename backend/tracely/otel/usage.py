@@ -45,15 +45,32 @@ _CACHE_WRITE_KEYS = [
 ]
 
 
+# Vercel AI SDK 4 to 6: the span around a whole call. Each model request inside it is a child of its
+# own (`ai.generateText.doGenerate`) that reports its own tokens.
+_VERCEL_OUTER_OPS = {"ai.generateText", "ai.streamText", "ai.generateObject", "ai.streamObject"}
+
+
+def _repeats_children(attrs: dict[str, Any]) -> bool:
+    """A span whose token counts are the total of the model calls under it.
+
+    ponytail: spans are mapped one at a time, so this trusts the operation name. An agent span that
+    reports usage with no model call under it (a remote agent) loses its count."""
+    if str(attrs.get("gen_ai.operation.name") or "").lower() == "invoke_agent":
+        return True
+    return _first(attrs, ["ai.operationId", "operation.name"]) in _VERCEL_OUTER_OPS
+
+
 def _llm_attrs(attrs: dict[str, Any]) -> dict[str, Any] | None:
-    """`attrs` with LiteLLM's packed usage lifted flat, or None for a span explicitly typed as
-    non-LLM (whose `gen_ai.*` counts belong to its GENERATION children)."""
+    """`attrs` with LiteLLM's packed usage lifted flat, or None for a span whose counts belong to
+    its GENERATION children: explicitly typed as non-LLM, or a known wrapper around model calls."""
     # When the user explicitly set the span's observation type to something non-LLM (AGENT, CHAIN,
     # THINKING, TOOL, etc.), skip auto-extracting `gen_ai.*`/`llm.*` token counts. Callbacks like
     # LiteLLM's `otel` dump completion attrs onto the CURRENT span — if that's an enclosing AGENT
     # wrapper, we'd double-count tokens (parent + each GENERATION child).
     explicit = _first(attrs, ["tracely.observation.type", "langfuse.observation.type"])
     if explicit and str(explicit).upper() not in {GENERATION, EMBEDDING}:
+        return None
+    if not explicit and _repeats_children(attrs):
         return None
     # LiteLLM's `otel` callback packs the usage dict as a Python-repr string under `llm.openai.usage`
     # (e.g. "{'prompt_tokens':274,'completion_tokens':66,'total_tokens':340,...}"). Lift those fields
