@@ -361,14 +361,18 @@ class SandboxSession:
     def _bash(self, command: str, cwd: str, timeout_s: int, shell_env: dict | None = None) -> ToolOutcome:
         """One command in a shell started with `shell_env` (`{set, unset}` over what a first shell
         has: what the target's earlier calls exported or unset). The outcome keeps the new one when the
-        command changed it; a command that timed out changed nothing, as a killed shell would."""
+        command changed it; a command that timed out or ended its shell changed nothing, as a killed shell would."""
         timeout_s = min(max(int(timeout_s or _DEFAULT_TIMEOUT_S), 1), _MAX_TIMEOUT_S)
         marker = f"__{secrets.token_hex(6)}__"  # per call, so command output cannot forge it
         before, first = shell_env or {"set": {}, "unset": []}, self._shell_env()
         applied = {"set": {**{k: v for k, v in first.items() if k not in before["unset"]}, **before["set"]},
                    "unset": before["unset"]}
+        started = time.monotonic()
         result = self._exec(tooling.bash_argv(command, cwd, self.home, timeout_s, marker, applied), bounded=True)
-        text, rc, new_cwd = tooling.parse_bash(result.output, marker, timeout_s)
+        # 124 and 137 are also codes a command can end its shell with (`timeout 5 make || exit $?`).
+        timed_out = result.exit_code in (124, 137) and time.monotonic() - started >= timeout_s
+        ended = None if timed_out or result.exit_code < 0 else result.exit_code
+        text, rc, new_cwd = tooling.parse_bash(result.output, marker, timeout_s, ended)
         if rc not in (0, None):
             text = f"{text}\n\n[exit code {rc}]" if text.strip() else f"[exit code {rc}]"
         exported, keep = tooling.exported_env(result.output, marker), None

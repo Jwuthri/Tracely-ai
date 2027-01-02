@@ -472,6 +472,8 @@ def test_docker_the_default_machine_keeps_deletions_servers_and_user_installed_p
         sh("mkdir -p www ~/.local/bin; echo up > www/index.html; echo 'echo mine' > ~/.local/bin/tool; chmod +x ~/.local/bin/tool; "
            "cd www && python3 -m http.server 8123 &")
         assert _MONOTONIC() - began < 10, "a background server held the call"
+        assert sh("sleep 60 & echo half; exit 3") == "half\n\n\n[exit code 3]"
+        assert sh("echo half; timeout 1 sleep 9 || exit $?") == "half\n\n\n[exit code 124]"
         assert "up" in sh("sleep 1; curl -s localhost:8123") and "mine" in sh("tool")
         shipped = sh("ls -A ~ | head -20")
         sh("rm -f ~/.bashrc")

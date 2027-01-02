@@ -150,6 +150,20 @@ def test_bash_wrapper_runs_the_command_in_the_reporting_shell(tmp_path):
     assert text.strip() == "hi" and rc == 1 and cwd.endswith("/sub")
 
 
+@pytest.mark.skipif(shutil.which("timeout") is None or shutil.which("stdbuf") is None, reason="GNU coreutils not installed")
+@pytest.mark.parametrize("command, code, says", [
+    ("echo a; exit 3", 3, "a"), ("echo a; exit", 0, "a"), ("set -e; echo a; false; echo no", 1, "a"),
+    ("exec echo a", 0, "a"), ("sleep 8 & exit 4", 4, ""), ("trap 'echo bye' EXIT; exit 5", 5, "bye"),
+    ("(exit 6)", 6, ""), ("exit 124", 124, ""),
+])
+def test_a_command_that_ends_the_shell_reports_its_own_exit_code(tmp_path, command, code, says):
+    """`exit 3` used to read as a timeout, and with a process left running it held the call."""
+    argv = tooling.bash_argv(command, str(tmp_path), str(tmp_path), 3, "__m__")
+    done = subprocess.run(argv, capture_output=True, check=False, timeout=7)
+    text, rc, _ = tooling.parse_bash(done.stdout, "__m__", 3, done.returncode)
+    assert (text.strip(), rc) == (says, code)
+
+
 def test_edit_requires_exactly_one_match():
     assert tooling.replace_once("a b a", "b", "c") == ("a c a", "")
     assert tooling.replace_once("a b a", "a", "c")[0] is None

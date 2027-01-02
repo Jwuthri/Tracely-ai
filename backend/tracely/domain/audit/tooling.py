@@ -474,6 +474,10 @@ _GRACE = ".01 .01 .03 .05 .1 .2 .3 .3"
 # by then would be lost with it.
 _READER = (f"trap 'builtin kill $h 2>/dev/null && d=1' USR1; stdbuf -o0 head -c {OUTPUT_CAP} <&0 & h=$!; wait $h; "
            '[ -z "$d" ] || { cat <&0 >/dev/null 2>&1 & }')
+# Once the command is over: wait for the reader (`$_r`), or detach it from what still runs.
+_FINISH = (f'set +aeu; unset IFS; for n in {_GRACE}; do builtin kill -0 "$_r" || break; '
+           'builtin command -p sleep "$n"; done 2>/dev/null; '
+           'builtin kill -USR1 "$_r" 2>/dev/null; builtin wait "$_r" 2>/dev/null; _r=; ')
 
 
 def bash_argv(command: str, cwd: str, home: str, timeout_s: int, marker: str,
@@ -493,6 +497,10 @@ def bash_argv(command: str, cwd: str, home: str, timeout_s: int, marker: str,
     `_GRACE` seconds, then tells the reader to let go of the harness's stdout and drain the pipe
     from there on (`_READER`), so the call returns and the process lives on.
 
+    A command that ends the shell itself (`exit 3`, a failure under `set -e`) never reaches the
+    report. An EXIT trap does the same waiting, and the code is then the one `timeout` passes on
+    (`parse_bash`). Its `cd` and exports are gone with the shell, as in a terminal.
+
     After the exit report the shell lists what it exports, `NAME=value` items each ended by a NUL
     (no value can hold one), then `marker` again (`exported_env`), so an `export` or a `source
     venv/bin/activate` survives too — kept by the caller, never written in the box. Builtins only
@@ -502,11 +510,10 @@ def bash_argv(command: str, cwd: str, home: str, timeout_s: int, marker: str,
     shell_env = shell_env or {"set": {}, "unset": []}
     script = (
         f"cd {shlex.quote(cwd or home)} 2>/dev/null || cd {shlex.quote(home)}; "
-        '{ _r=$!; while [ "$1" != -- ]; do unset "$1"; shift; done; shift; '
+        f"{{ _r=$!; trap 'rc=$?; exec >/dev/null 2>&1; {_FINISH}exit $rc' EXIT; "
+        'while [ "$1" != -- ]; do unset "$1"; shift; done; shift; '
         'while [ "$1" != -- ]; do export "$1"; shift; done; shift; '
-        f'eval "$1"; }} > >({_READER}) 2>&1; rc=$?; set +aeu; unset IFS; '
-        f"for n in {_GRACE}; do builtin kill -0 \"$_r\" || break; builtin command -p sleep \"$n\"; done 2>/dev/null; "
-        'builtin kill -USR1 "$_r" 2>/dev/null; builtin wait "$_r" 2>/dev/null; '
+        f'eval "$1"; }} > >({_READER}) 2>&1; rc=$?; {_FINISH}'
         f"printf '\\n{marker} %s %s\\0' \"$rc\" \"$PWD\"; builtin export -n rc; "
         f"if builtin compgen -e >/dev/null 2>&1; then t=0; for n in $(builtin compgen -e); do v=${{!n-}}; "
         f"(( t += ${{#n}} + ${{#v}} + 2 )); (( t > {ENV_CAP} )) && break; builtin printf '%s=%s\\0' \"$n\" \"$v\"; "
@@ -517,11 +524,15 @@ def bash_argv(command: str, cwd: str, home: str, timeout_s: int, marker: str,
             *shell_env["unset"], "--", *pairs, "--", command]
 
 
-def parse_bash(output: bytes, marker: str, timeout_s: int) -> tuple[str, int | None, str | None]:
+def parse_bash(output: bytes, marker: str, timeout_s: int,
+               ended: int | None = None) -> tuple[str, int | None, str | None]:
     """`(text, exit code, new cwd)` from a wrapped command's output. No marker means the wrapper
-    never finished: the command was killed by its timeout."""
+    never reported: the command was killed by its timeout, or it ended the shell itself, with the
+    code the caller then passes as `ended`."""
     text = output.decode("utf-8", "replace")
     head, sep, tail = text.rpartition(f"\n{marker} ")
+    if not sep and ended is not None:
+        return text, ended, None
     if not sep:
         return text.rstrip() + f"\n\n[command timed out after {timeout_s}s]", None, None
     code, _, cwd = tail.split("\0", 1)[0].strip().partition(" ")
