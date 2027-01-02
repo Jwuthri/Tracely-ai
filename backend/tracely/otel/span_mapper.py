@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from tracely.domain.environment import RESERVED, canonical_env
 from tracely.otel.attributes import _attrs, _first, _ns_to_dt, _to_str, _truthy
 from tracely.otel.convention import _convention
 from tracely.otel.io_field import (
@@ -41,6 +42,34 @@ def _int_or(value: Any, default: int) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+# Newest semconv name first; its deprecated spelling next.
+_OTEL_ENV_KEYS = ("deployment.environment.name", "deployment.environment", "langfuse.environment")
+
+
+def _environment(resource_attrs: dict[str, Any], span_attrs: dict[str, Any]) -> tuple[str, str]:
+    """`(env, environment)`: the name Tracely filters on, and the OpenTelemetry name as sent.
+
+    The order of the attributes decides first; for one attribute, the span wins over the resource.
+    An OpenTelemetry name that Tracely reserves is stored as `otel:<name>`, so an outside exporter
+    running in someone's CI never becomes a gate candidate by accident, nor counts as production.
+    """
+    def read(key: str) -> str:
+        for attrs in (span_attrs, resource_attrs):
+            value = str(attrs.get(key) or "").strip()
+            if value:
+                return value
+        return ""
+
+    # `default` is what Langfuse sends when no environment was chosen.
+    declared = next((v for k in _OTEL_ENV_KEYS if (v := read(k)) and v.lower() != "default"), "")
+    env = read("tracely.env")
+    if not env:
+        env = declared.lower()
+        if env in RESERVED:
+            env = f"otel:{env}"
+    return canonical_env(env) or "prod", declared or "default"
 
 
 def _level_and_message(span: Any, a: dict[str, Any]) -> tuple[str, str]:
@@ -101,6 +130,7 @@ def _map_span(
     parent_span_id = span.parent_span_id.hex() if span.parent_span_id else ""
 
     level, status_message = _level_and_message(span, a)
+    env, environment = _environment(resource_attrs, span_attrs)
 
     otype = map_observation_type(a)
     agent_run_id = str(_first(a, ["tracely.agent.run_id", "tracely.run.id"]) or trace_id)
@@ -137,10 +167,8 @@ def _map_span(
             else (span.name or "")
         ),
         "type": otype,
-        "environment": str(
-            _first(a, ["deployment.environment", "langfuse.environment"]) or "default"
-        ),
-        "env": str(_first(a, ["tracely.env"]) or "prod"),
+        "environment": environment,
+        "env": env,
         "version": str(_first(a, ["tracely.version", "service.version"]) or ""),
         "level": level,
         "status_message": status_message,

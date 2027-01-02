@@ -1379,6 +1379,12 @@ def gate_cases_with_titles(s: Session, gate_id: str) -> list[tuple[GateCase, str
             .outerjoin(EvaluationCase, GateCase.evaluation_case_id == EvaluationCase.id)
             .outerjoin(Scenario, GateCase.scenario_id == Scenario.id)
             .where(GateCase.gate_run_id == gate_id)
+            # Conversations are recorded as they end, several at a time: without an order the
+            # same suite would list differently on every run.
+            .order_by(
+                GateCase.scenario_id.is_not(None), EvaluationCase.title, Scenario.title,
+                GateCase.evaluation_case_id, GateCase.scenario_id,
+            )
         ).all()
     ]
 

@@ -145,12 +145,24 @@ def case_reason(detail: dict) -> str:
     """
     d = detail or {}
     bits: list[str] = []
+    attempts = d.get("attempts") or []
+    if attempts:  # failed once and was run again: said on a pass too, or the flake stays hidden
+        passed = sum(a.get("verdict") == "PASS" for a in attempts)
+        bits.append(f"passed {passed} of {len(attempts)}")
     # ── the structured contract (W2): an execution problem or an unavailable required check ──
     if (d.get("execution") or {}).get("problem"):
         bits.append(str(d["execution"]["problem"]))
     for c in d.get("checks") or []:
         if c.get("status") == "UNAVAILABLE" and c.get("required"):
-            bits.append(f"unavailable: {c.get('name')} — {c.get('reason')}")
+            bits.append(
+                str(c.get("reason"))  # says it all: "answered from the recording: … not tested"
+                if c.get("name") == "recording"
+                else f"unavailable: {c.get('name')} — {c.get('reason')}"
+            )
+    execution = d.get("execution") or {}
+    if execution.get("diverged") and not execution.get("untested"):  # noted, not blocking
+        names = ", ".join(dict.fromkeys(execution["diverged"]))
+        bits.append(f"answered from the recording despite a changed input: {names}")
     # ── emulated conversation ────────────────────────────────────────────────
     if d.get("error"):  # the endpoint never answered — that IS the failure
         bits.append(str(d["error"]))
@@ -203,6 +215,27 @@ def ungraded_note(verdict: str, detail: dict) -> str:
 # ── console + markdown rendering ─────────────────────────────────────────────
 
 
+def target_notes(data: dict, sha: str) -> list[str]:
+    """What a simulated gate ran against: the URL, when CI chose one, and whether the agent
+    confirmed it runs this commit. Empty for other gates and for an older server."""
+    notes = []
+    if data.get("endpoint_url"):
+        notes.append(f"Endpoint for this run: `{data['endpoint_url']}`")
+    check, served = data.get("revision_check"), (data.get("served_revision") or "")[:12]
+    ref = (data.get("git_ref") or sha)[:12]
+    if check == "VERIFIED":
+        notes.append(f"✅ Commit verified: the endpoint runs `{served}`.")
+    elif check == "MISMATCH":
+        notes.append(f"🔴 **Wrong commit.** The endpoint runs `{served}`, not `{ref}`.")
+    elif check == "UNVERIFIED":
+        notes.append(
+            "⚠️ **Commit not verified.** The endpoint did not confirm that it runs "
+            f"`{ref}`, so this result may be about other code. Send the commit in the "
+            "`x-tracely-revision` response header to check it."
+        )
+    return notes
+
+
 def render_console(data: dict, sha: str) -> None:
     print(f"\nTracely gate · agent={data.get('agent')} · env={data.get('env')} · {sha[:8]}")
     print(f"  {data['passed']} passed · {data['failed']} failed · {data['skipped']} skipped\n")
@@ -212,6 +245,8 @@ def render_console(data: dict, sha: str) -> None:
         )
         extra = f"  ({reason})" if reason else ""
         print(f"  {ICON.get(c['verdict'], '?')} {c['verdict']:<11} {c['title']}{extra}")
+    for note in target_notes(data, sha):
+        print("  " + note.replace("**", "").replace("`", ""))
     for w in data.get("warnings") or []:
         print(f"  ⚠️  {w}")
     if data["status"] == "NO_COVERAGE":
@@ -225,7 +260,8 @@ def render_console(data: dict, sha: str) -> None:
     if data["status"] == "INCOMPLETE":
         print(
             f"\n  ⚠ INCOMPLETE — {data.get('incomplete', 0)} case(s) could not be fully checked "
-            "(a required judge returned nothing, or the replay did not complete). Nothing "
+            "(a required judge returned nothing, the replay did not complete or answered a changed "
+            "prompt or model from the recording, or the agent's endpoint could not be reached). Nothing "
             "failed, but nothing was shown to pass either; the merge blocks until the check "
             "can run."
         )
@@ -308,6 +344,7 @@ def render_markdown(data: dict, web_url: str, sha: str, context: str = STATUS_CO
         "",
         f"`{data.get('agent')}` · {counts} · env `{data.get('env')}` · {sha_txt}{manifest}",
         "",
+        *[line for note in target_notes(data, sha) for line in (note, "")],
         "| | Case | Verdict | Detail |",
         "|---|---|---|---|",
     ]
@@ -346,14 +383,19 @@ def render_markdown(data: dict, web_url: str, sha: str, context: str = STATUS_CO
             "A FAIL means this change reintroduces — or fails to fix — a known failure."
         )
         lines.append("")
-    if status == "INCONCLUSIVE":
+    if status == "INCONCLUSIVE" and data.get("revision_check") == "MISMATCH":
+        lines.append("> **Merge blocked.** Wait for this commit to be deployed, then rerun the gate.")
+        lines.append("")
+    elif status == "INCONCLUSIVE":
         lines.append("> **Merge blocked.** Restore missing evaluations or establish a green baseline.")
         lines.append("")
     if status == "INCOMPLETE":
         lines.append(
             f"> ⚠️ **Incomplete.** {data.get('incomplete', 0)} case(s) could not be fully "
-            "checked — a required judge returned no result (no LLM key, judge disabled) or the "
-            "replay did not complete. Nothing failed, but nothing was shown to pass either. "
+            "checked — a required judge returned no result (no LLM key, judge disabled), the "
+            "replay did not complete or answered a changed prompt or model from the recording, or the "
+            "agent's endpoint could not be reached. "
+            "Nothing failed, but nothing was shown to pass either. "
             "Blocking until the check can actually run."
         )
         lines.append("")
@@ -611,7 +653,8 @@ def post_pr_check(
     if worst_status(results) == "NO_COVERAGE":
         desc = "NO_COVERAGE · " + desc
     if worst_status(results) == "INCONCLUSIVE":
-        desc = "INCONCLUSIVE · missing required evidence · " + desc
+        wrong = any(r.get("revision_check") == "MISMATCH" for r in results)
+        desc = f"INCONCLUSIVE · {'wrong commit' if wrong else 'missing required evidence'} · " + desc
     if len(results) > 1:
         desc += f" · {len(results)} agents"
     # One agent links straight to its run (publicly, when we could mint a link); several link to
@@ -624,7 +667,7 @@ def post_pr_check(
 
 
 # The seeded local key. Handy as a default against localhost; never valid anywhere else — a
-# deployment refuses to boot with it (`TRACELY_ENV=prod`), so reaching a real API with it always
+# deployment with login on refuses it, so reaching a real API with it always
 # means "TRACELY_KEY was never set".
 DEV_KEY = "tracely_dev_key"
 
@@ -767,13 +810,15 @@ def cmd_gate(args: argparse.Namespace) -> int:
 
 def start_simulation(
     api: str, key: str, agent: str, env: str, git_ref: str, pr: int | None, min_pass_rate=None,
-    max_score_drop=None,
+    max_score_drop=None, endpoint_url=None,
 ) -> dict:
     body: dict = {"agent": agent, "env": env, "git_ref": git_ref, "pr_number": pr}
     if min_pass_rate is not None:
         body["min_pass_rate"] = min_pass_rate
     if max_score_drop is not None:
         body["max_score_drop"] = max_score_drop
+    if endpoint_url:
+        body["endpoint_url"] = endpoint_url
     return _post_json(f"{api.rstrip('/')}/api/gate/simulate", key, body)
 
 
@@ -875,6 +920,17 @@ def cmd_simulate(args: argparse.Namespace) -> int:
     if not agents:
         print("error: name an agent (--agent, or TRACELY_AGENT), or pass --all")
         return 2
+    endpoint_url = getattr(args, "endpoint_url", None)
+    if endpoint_url is not None:
+        endpoint_url = endpoint_url.strip()
+        if not endpoint_url:
+            # Almost always a deploy step that produced no URL. Falling back to the saved endpoint
+            # would test staging and report it on this pull request.
+            print("error: --endpoint-url is empty")
+            return 2
+        if len(agents) != 1:
+            print("error: --endpoint-url is one agent's URL; name exactly one agent")
+            return 2
 
     repo, sha, pr = gh_context()
     sha = args.sha or sha
@@ -888,8 +944,15 @@ def cmd_simulate(args: argparse.Namespace) -> int:
     for agent in agents:
         try:
             gate = start_simulation(
-                api, key, agent, args.env, sha or "", pr, args.min_pass_rate, args.max_score_drop
+                api, key, agent, args.env, sha or "", pr, args.min_pass_rate, args.max_score_drop,
+                **({"endpoint_url": endpoint_url} if endpoint_url else {}),
             )
+            if endpoint_url and not gate.get("endpoint_url"):
+                results.append(_errored(
+                    agent, "this Tracely server is too old for --endpoint-url and is testing the "
+                    "saved endpoint instead; upgrade it",
+                ))
+                continue
             print(f"driving scenarios for {agent} (gate {gate['id'][:8]}…)")
             started.append((agent, gate["id"]))
         except urllib.error.HTTPError as e:
@@ -1218,7 +1281,8 @@ def _replay_notes(rep) -> list[str]:
     if rep.unused:
         notes.append(f"unused recorded calls: {', '.join(rep.unused[:6])}")
     if rep.diverged:
-        notes.append(f"input diverged from recording: {', '.join(e.key for e in rep.diverged[:6])}")
+        said = dict.fromkeys(f"{e.key}: {'; '.join(e.changed)}" for e in rep.diverged)
+        notes.append(f"answered from the recording, not tested: {' | '.join(list(said)[:6])}")
     if rep.live:
         notes.append(f"ran live: {', '.join(rep.live[:6])}")
     for e in rep.errors[:3]:
@@ -1521,6 +1585,12 @@ def main(argv: list[str] | None = None) -> int:
         help="fail when any evaluator's mean score falls at least this much (0..1, e.g. 0.1) vs "
         "the last green gate on the same scenarios. Missing scores or a missing baseline "
         "block with INCONCLUSIVE. Omit this flag to establish the first baseline.",
+    )
+    s.add_argument(
+        "--endpoint-url",
+        metavar="URL",
+        help="test this URL instead of the agent's saved endpoint, for this run only: the pull "
+        "request's preview deployment. A signed-in user must have approved its host. One agent only",
     )
     s.add_argument(
         "--timeout",

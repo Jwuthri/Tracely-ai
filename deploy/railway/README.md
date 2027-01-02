@@ -87,7 +87,7 @@ Railway builds and deploys on push. On the **backend**, the `preDeployCommand` r
 cuts over:
 
 ```
-ClickHouse DDL  →  alembic upgrade head  →  seed default project/key  →  ensure S3 bucket
+ClickHouse DDL  →  alembic upgrade head  →  seed default project  →  ensure S3 bucket
 ```
 
 All four steps are idempotent. On the very first deploy the `worker` may restart a few times until the
@@ -148,8 +148,8 @@ to its `RAILWAY_PRIVATE_DOMAIN` (HTTP port 8123, not the 9000 native port), then
 - **Postgres driver URLs.** The app needs `postgresql+asyncpg://…` (runtime) and `postgresql+psycopg://…`
   (Alembic); we build both from the pgvector template's `PG*` parts since we can't re-prefix its
   `DATABASE_URL`.
-- **Rotate the dev key.** Seeding creates the well-known `tracely_dev_key` for continuity. On a public
-  deployment, mint a fresh ingest key and retire it (it's a project secret).
+- **Update your clients' key.** The published `tracely_dev_key` is refused once login is on. Create
+  a key for each in **Settings → API keys**.
 - **Scaling the worker.** The start command honors `CELERY_POOL` / `CELERY_CONCURRENCY` (defaults
   `solo` / `1`). First knob: set `CELERY_POOL=prefork CELERY_CONCURRENCY=4` on the worker service;
   beyond that, add `numReplicas` in the dashboard.

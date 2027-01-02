@@ -21,8 +21,8 @@ import structlog
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from tracely.domain.failure.clustering import ClusterEngine
-from tracely.domain.failure.signature import FailureSignature, features
+from tracely.domain.failure.clustering import ClusterEngine, apart, distance, profile
+from tracely.domain.failure.signature import FailureSignature, features, is_bare_verdict
 from tracely.domain.failure.text import embedding_text, summarize_failure
 from tracely.domain.traces.spans import root_span
 from tracely.infrastructure.db import issues as store
@@ -36,6 +36,7 @@ from tracely.infrastructure.llm import analysis_agents as agents
 from tracely.infrastructure.llm import provider
 from tracely.infrastructure.llm.embeddings import Embedder, embeddings_enabled
 from tracely.infrastructure.spans import TraceReader
+from tracely.services.structural_clustering_service import StructuralClusteringService
 
 log = structlog.get_logger()
 
@@ -99,12 +100,12 @@ class FailureIntelService:
                 (store.utc(t) for span in spans if isinstance(t := span.get("start_time"), datetime)),
                 default=datetime.now(timezone.utc),
             )
+            # A bare judge label is the same words on every wrong answer: embedding it only pulls
+            # unrelated subjects together.
+            sig = self.signatures[tid].signature
+            prefix = "" if is_bare_verdict(sig) else sig + " | "
             by_agent[agent_id].append(
-                (
-                    tid,
-                    summarize_failure(spans, reasons),
-                    self.signatures[tid].signature + " | " + embedding_text(spans),
-                )
+                (tid, summarize_failure(spans, reasons), prefix + embedding_text(spans))
             )
         return by_agent
 
@@ -167,6 +168,149 @@ class FailureIntelService:
             store.elect(session, cl.id)
         session.commit()
 
+    def _separate_subjects(self, session, project, agent, vec) -> set[str]:
+        """Split issues held together only by a bare judge label into one issue per subject.
+
+        Returns the ids of the bare-label issues, which are then diagnosed one by one. What keeps
+        repeated runs still: `evidence.placed` marks a member as placed, and only unmarked ones
+        (ingest files them under the original issue) move to an issue split off earlier; and
+        `ClusterEngine.split` finds nothing more in a group it returned.
+
+        Issues a person curated, assigned or confirmed keep every member. Closed and promoted
+        issues are not split, but still hand over arrivals that belong to a split-off issue.
+        """
+        ingest = StructuralClusteringService(session)
+        known = {m.trace_id for m in store.memberships(session, project, agent)}
+        for tid in sorted(vec):
+            # Failures from before online grouping. Old news, so no "new failure mode" alert.
+            if tid not in known and is_bare_verdict(self.signatures[tid].signature):
+                ingest.assign(project, agent, tid, self.signatures[tid], self.times[tid], notify=False)
+
+        clusters = {
+            c.id: c
+            for c in session.scalars(
+                select(FailureCluster).where(
+                    FailureCluster.project_id == project, FailureCluster.agent_id == agent
+                )
+            )
+        }
+        members = defaultdict(list)
+        for m in store.memberships(session, project, agent):
+            if m.trace_id in vec:
+                members[m.cluster_id].append(m)
+        bare = {
+            cid
+            for cid, ms in members.items()
+            if is_bare_verdict(clusters[cid].signature)
+            and all(is_bare_verdict(self.signatures[m.trace_id].signature) for m in ms)
+        }
+
+        def placed(m):
+            return bool((m.evidence or {}).get("placed"))
+
+        def group(ms):
+            return profile([vec[m.trace_id] for m in ms])
+
+        def held(cl):
+            return any((cl.triage or {}).get(k) for k in ("curated", "owner", "confirmed"))
+
+        def origin(cl):
+            # The key, not the id: if the original is deleted, ingest recreates it under this key.
+            return (cl.triage or {}).get("split_from", cl.cluster_key)
+
+        def live(cl):
+            """Follow merges: a person's merge also covers future matches."""
+            seen = set()
+            while cl and cl.status == "MERGED" and cl.id not in seen:
+                seen.add(cl.id)
+                cl = clusters.get((cl.triage or {}).get("redirect"))
+            return cl.id if cl and cl.status != "MERGED" else None
+
+        def move(src, dst, ms):
+            store.edit(session, project, src, "move", dst, [m.trace_id for m in ms], automatic=True)
+            for m in ms:
+                members[src].remove(m)
+                members[dst].append(m)
+                store.recurred(
+                    clusters[dst], self.times[m.trace_id], (m.evidence or {}).get("env", "")
+                )
+
+        families = defaultdict(set)
+        for cl in clusters.values():
+            families[origin(cl)].add(live(cl))
+
+        def siblings(cid):
+            """The other issues separated from the same original, by their placed members."""
+            return {
+                c: group(ms)
+                for c in sorted(families[origin(clusters[cid])] - {None, cid})
+                if (ms := [m for m in members[c] if placed(m)])
+            }
+
+        # 1. Arrivals since the last analysis join the issue already split off for their subject.
+        moves = {}
+        for cid in sorted(c for c in bare if not held(clusters[c])):
+            others = siblings(cid)
+            if not others:
+                continue
+            settled = [m for m in members[cid] if placed(m)]
+            own = group(settled) if settled else None
+            going = defaultdict(list)
+            for m in members[cid]:
+                if placed(m):
+                    continue
+                v = group([m])
+                best = min(others, key=lambda c: distance(v, others[c]))
+                if not apart(v, others[best]) and (
+                    own is None or distance(v, others[best]) < distance(v, own)
+                ):
+                    going[best].append(m)
+            # An issue is never emptied: that would be a merge.
+            if sum(map(len, going.values())) < clusters[cid].count:
+                moves[cid] = going
+        for src, going in moves.items():
+            for dst, ms in going.items():
+                move(src, dst, ms)
+
+        def split(ms):
+            ms = sorted(ms, key=lambda m: m.trace_id)
+            return [[ms[i] for i in g] for g in self.cluster_engine.split([vec[m.trace_id] for m in ms])]
+
+        # 2. Whatever subjects are still mixed in one issue get an issue each.
+        for cid in sorted(bare):
+            cl = clusters[cid]
+            if cl.status != "OPEN" or cl.candidate_case_id or held(cl):
+                continue
+            groups = split(members[cid])
+            # The original URL stays with the largest group or, once diagnosed, with the subject
+            # it was diagnosed for.
+            groups.sort(key=lambda g: -sum(map(placed, g)))
+            others = siblings(cid)
+            for g in groups[1:]:
+                near = [c for c in others if not apart(group(g), others[c])]
+                if near:
+                    # That subject has an issue already, so open no duplicate, unless the next run
+                    # would split the two again.
+                    best = min(near, key=lambda c: distance(group(g), others[c]))
+                    if len(split(members[best] + g)) == 1:
+                        move(cid, best, g)
+                        continue
+                label = self.signatures[g[0].trace_id].label
+                tids = [m.trace_id for m in g]
+                new = store.edit(session, project, cid, "split", label, tids, automatic=True)
+                clusters[new] = session.get(FailureCluster, new)
+                clusters[new].triage = {**clusters[new].triage, "split_from": origin(cl)}
+                bare.add(new)
+                members[cid] = [m for m in members[cid] if m not in g]
+                members[new] = g
+        for cid in bare:
+            for m in members[cid]:
+                # A member without evidence is still `_repair_legacy`'s to recover.
+                if m.evidence and not placed(m) and not held(clusters[cid]):
+                    m.evidence = {**m.evidence, "placed": True}
+        session.commit()
+        return bare
+
     # ── the per-agent rebuild (large, but cohesive — kept as one method) ──────
 
     def _rebuild_agent(
@@ -180,18 +324,17 @@ class FailureIntelService:
         embed_by_tid = {tid: emb for tid, _, emb in items}
 
         # 1. embed (cache hits via `failure_embeddings`; the vector is keyed to the mechanism text)
-        vec_by_tid = self._embed_with_cache(
-            session, project_id, agent_id, items, summary_by_tid, embed_by_tid
-        )
+        vec_by_tid = self._embed_with_cache(session, project_id, agent_id, items, embed_by_tid)
 
-        # 2. cluster
-        tids = [tid for tid, _, _ in items]
+        # 2. cluster (in a fixed order: the feed has none, and labels may depend on it)
+        tids = sorted(tid for tid, _, _ in items)
         labels = self.cluster_engine.labels_for([vec_by_tid[t] for t in tids])
         # Never feed contradictory HTTP/tool evidence to the model as one diagnosis.
         # Use the online assignment for noise and never override a manual boundary.
         import numpy as np
 
         self._repair_legacy(session, project_id, agent_id, tids)
+        bare = self._separate_subjects(session, project_id, agent_id, vec_by_tid)
         known = {m.trace_id: m.cluster_id for m in store.memberships(session, project_id, agent_id)}
         curated = {
             c.id
@@ -207,6 +350,10 @@ class FailureIntelService:
             sig = self.signatures[tid]
             anchors, path, _ = features(sig.signature)
             cid = known.get(tid)
+            if cid in bare:
+                # Already one subject per issue: diagnose each issue once, on its own members.
+                raw[cid, (), ()].append(tid)
+                continue
             bucket = (cid or sig.key) if lab == -1 or cid in curated or len(tids) < 4 else lab
             raw[bucket, tuple(anchors), tuple(path)].append(tid)
 
@@ -261,15 +408,15 @@ class FailureIntelService:
         project_id: str,
         agent_id: str,
         items: list[tuple[str, str, str]],
-        summary_by_tid: dict[str, str],
         embed_by_tid: dict[str, str],
     ) -> dict[str, list[float]]:
-        """Embed mechanism texts that aren't already cached in `failure_embeddings`."""
+        """Embed mechanism texts that aren't already cached in `failure_embeddings`. The row keeps
+        the text that was embedded, so a change to what we embed refreshes the vector."""
         vec_by_tid: dict[str, list[float]] = {}
         to_embed = []
         for tid, _, _ in items:
             row = session.get(FailureEmbedding, {"project_id": project_id, "trace_id": tid})
-            if row is not None and row.summary == summary_by_tid[tid][:4000]:
+            if row is not None and row.summary == embed_by_tid[tid][:4000]:
                 vec_by_tid[tid] = row.embedding
             else:
                 to_embed.append(tid)
@@ -282,7 +429,7 @@ class FailureIntelService:
                         trace_id=tid,
                         project_id=project_id,
                         agent_id=agent_id,
-                        summary=summary_by_tid[tid][:4000],
+                        summary=embed_by_tid[tid][:4000],
                         embedding=vec,
                         created_at=now,
                     )

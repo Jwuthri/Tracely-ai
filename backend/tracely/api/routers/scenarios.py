@@ -17,6 +17,7 @@ from tracely.api.auth import get_project_id, require_user
 from tracely.api.user_actions import note
 from tracely.domain.audit.paired import Suite
 from tracely.domain.simulation import Turn, normalize_turns, serialize_turns, user_text
+from tracely.domain.simulation.target import MAX_HOST_RULES, clean_host_rule
 from tracely.infrastructure.spans import async_reader
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
@@ -312,6 +313,7 @@ async def get_endpoint(agent_ref: str, project_id: str = Depends(get_project_id)
                 "session_key": ep.session_key, "session_path": ep.session_path,
                 "timeout_s": ep.timeout_s,
                 "extra_headers": ep.extra_headers or {}, "extra_body": ep.extra_body or {},
+                "approved_hosts": ep.approved_hosts or [],
             }
 
     return await run_in_threadpool(work)
@@ -347,6 +349,15 @@ async def set_endpoint(
             raise HTTPException(status_code=400, detail=f"{name} must be a JSON object")
     if any(not isinstance(v, str) for v in (body.get("extra_headers") or {}).values()):
         raise HTTPException(status_code=400, detail="extra_headers values must be strings")
+    hosts = body.get("approved_hosts") or []
+    if not isinstance(hosts, list) or len(hosts) > MAX_HOST_RULES:
+        raise HTTPException(
+            status_code=400, detail=f"approved_hosts must be a list of at most {MAX_HOST_RULES}"
+        )
+    try:
+        hosts = [clean_host_rule(h) for h in hosts]
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
     def work():
         with SyncSessionLocal() as s:
@@ -372,6 +383,7 @@ async def set_endpoint(
             put("timeout_s", "timeout_s", 60, lambda v: min(max(int(v or 60), 1), 300))
             put("extra_headers", "extra_headers", {}, lambda v: v or {})
             put("extra_body", "extra_body", {}, lambda v: v or {})
+            put("approved_hosts", "approved_hosts", [], lambda _: hosts)
             if encrypted:
                 ep.token_encrypted = encrypted
             s.add(ep)

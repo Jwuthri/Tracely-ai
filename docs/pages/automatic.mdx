@@ -185,4 +185,27 @@ const result = await generateText({
 });
 ```
 
-Set two attributes yourself: `tracely.conversation.id`, which threads turns together, and `tracely.agent.id`, which names the agent. Without the second, runs are filed under `default`. The [full attribute list](/api-reference#what-tracely-reads) is in the reference.
+Set two attributes yourself: `tracely.conversation.id`, which threads turns together, and `tracely.agent.id`, which names the agent. Without the second, runs are filed under `default`.
+
+### Set the environment
+
+Production alerts count only traces whose environment is `prod`, and a trace that names no environment is stored as `prod`. Name the others, usually as a resource attribute:
+
+```bash
+export OTEL_RESOURCE_ATTRIBUTES="deployment.environment.name=staging"
+```
+
+Tracely uses the first of these that is set: `tracely.env`, `deployment.environment.name`, `deployment.environment`, `langfuse.environment`. Each works on the resource or on a span, and the span wins when both carry the same attribute.
+
+- `production` and `prod`, in any case, are stored as `prod`.
+- `default` in the last three means not set.
+- Other names in the last three are stored in lower case, such as `staging` or `dev`.
+- `ci`, `demo` and `sample` have a special meaning in Tracely, so only `tracely.env` can set them. From the other attributes they are stored as `otel:ci`, `otel:demo` and `otel:sample`. To make a CI trace available to a [gate](/product/gates), set `tracely.env=ci`.
+
+<Callout type="info">
+  **New traces only.** Tracely used to ignore every attribute except `tracely.env` here, so older staging traces may be stored as `prod`. They are not rewritten. Expect production counts to drop if your staging traffic was included.
+</Callout>
+
+With the Python SDK, `init(env="staging")` takes priority over `OTEL_RESOURCE_ATTRIBUTES`. Leave `env` out to use the resource attribute. Versions up to 0.7.2 send `prod` when `env` is left out, so pass it there.
+
+The [full attribute list](/api-reference#what-tracely-reads) is in the reference.

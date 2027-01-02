@@ -19,13 +19,14 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import func, select, update
+import structlog
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tracely.auth import ingest_keys
 from tracely.auth.invitations import hash_token
-from tracely.auth.principal import AuthError, Principal
+from tracely.auth.principal import PUBLISHED_KEY, AuthError, Principal
 from tracely.config import settings
 from tracely.domain.billing import (
     KIND_COMPANY,
@@ -36,12 +37,15 @@ from tracely.domain.billing import (
 from tracely.domain.evaluation.evaluators import TEMPLATES
 from tracely.infrastructure.db.models import (
     Evaluator,
+    IngestKey,
     Invitation,
     Organization,
     OrgMembership,
     Project,
     User,
 )
+
+log = structlog.get_logger()
 
 
 async def seed_recommended_evaluators(session: AsyncSession, project_id: str) -> int:
@@ -269,6 +273,20 @@ async def get_singleton_local_project(session: AsyncSession) -> Project | None:
     ).scalars().first()
 
 
+async def retire_published_key(session: AsyncSession) -> None:
+    """With login on, delete the published key, stored in plaintext or hashed. Runs at API startup
+    (so an upgrade heals a workspace that already had it) and when the first owner registers. No
+    replacement: nobody could read its value. The caller commits."""
+    if settings.auth_mode == "dev":
+        return
+    gone = await session.execute(delete(IngestKey).where(ingest_keys.matches(PUBLISHED_KEY)))
+    if gone.rowcount:
+        log.warning(
+            "published_key_removed",
+            hint=f"{PUBLISHED_KEY} no longer works; create a key in Settings → API keys",
+        )
+
+
 def _new_local_user(email: str, password_hash: str, display_name: str) -> User:
     return User(
         id=str(uuid4()),
@@ -302,6 +320,7 @@ async def bootstrap_owner(
         session.add(project)
         await session.flush()
     project.organization_id = org.id
+    await retire_published_key(session)
     await seed_recommended_evaluators(session, project.id)
     await session.commit()
     return project, user

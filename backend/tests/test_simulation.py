@@ -312,6 +312,7 @@ def test_a_transport_error_is_a_graded_turn_not_a_crash(monkeypatch):
     def handler(request):
         raise httpx.ConnectError("no route to host")
 
+    monkeypatch.setattr("tracely.services.simulation_service.time.sleep", lambda s: None)
     result, emitted, _ = _drive(monkeypatch, handler)
 
     assert len(emitted) == 1

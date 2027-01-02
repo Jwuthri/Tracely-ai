@@ -19,7 +19,8 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 import tracely_sdk as tracely
-from tracely_sdk import ReplayError, _args_match, _llm_input_match, _patch_class_method, _reconstruct_openai_chat
+from tracely_sdk import ReplayError, _args_match, _patch_class_method, _reconstruct_openai_chat
+from tracely_sdk._replay_match import read_llm_input, same_turn
 
 
 @pytest.fixture(scope="module")
@@ -147,7 +148,7 @@ def test_llm_input_divergence_is_served_in_order_but_reported(
     assert out == "recorded"
     assert len(rep.diverged) == 1 and rep.diverged[0].key == "gpt-4o"
     span = next(s for s in exporter.get_finished_spans() if s.name == "gpt-4o")
-    assert dict(span.attributes)["tracely.replay.divergence"] == "input"
+    assert dict(span.attributes)["tracely.replay.divergence"] == "prompt"
 
 
 def test_llm_falls_back_to_recorded_span_name_when_model_id_differs() -> None:
@@ -215,14 +216,18 @@ def test_clean_report_when_everything_replayed() -> None:
     assert rep.clean is True and rep.unused == [] and rep.errors == []
 
 
+def _llm_input_match(recorded, live):
+    return same_turn(read_llm_input(recorded), read_llm_input(live))
+
+
 def test_llm_input_matches_on_the_same_user_turn():
     recorded = '[{"role": "system", "content": "be brief"}, {"role": "user", "content": "weather in NYC?"}]'
     assert _llm_input_match(recorded, "weather in NYC?")
     assert _llm_input_match(recorded, {"role": "user", "content": [{"type": "text", "text": "weather in NYC?"}]})
     assert _llm_input_match(recorded, '{"role": "user", "content": "weather in NYC?"}')
     assert not _llm_input_match(recorded, "weather in SF?")
-    # the fallback needs an actual user turn on the recorded side; a system-only recording
-    # matches nothing (exact equality still applies on its own)
+    # matching needs an actual user turn on the recorded side; a system-only recording
+    # matches nothing
     assert not _llm_input_match('[{"role": "system", "content": "be brief"}]', "hi")
 
 

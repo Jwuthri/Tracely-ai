@@ -12,10 +12,13 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import get_project_id
+from tracely.domain.simulation.target import display_url
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.db.models import Agent, GateRun
+from tracely.infrastructure.db.models import Agent, AgentEndpoint, GateRun
+from tracely.infrastructure.net import assert_public_url
 from tracely.services.gate_service import GateService
+from tracely.services.simulation_service import endpoint_for_run
 from tracely.workers.tasks import run_scenario_gate_task
 
 router = APIRouter(prefix="/api")
@@ -36,6 +39,11 @@ def _gate_dict(
         # run_id = paired by input digest, not verified against a specific execution.
         "run_id": g.run_id or "",
         "execution_mode": g.execution_mode or "",
+        # Simulated gates: the URL tested instead of the saved endpoint, and whether the agent said
+        # it runs `git_ref` (VERIFIED | UNVERIFIED | MISMATCH, "" = nothing to check).
+        "endpoint_url": display_url(g.endpoint_url or ""),
+        "revision_check": g.revision_check or "",
+        "served_revision": g.served_revision or "",
         "total": g.total,
         "passed": g.passed,
         "failed": g.failed,
@@ -139,6 +147,9 @@ async def run_simulated_gate(
     Returns immediately with a RUNNING gate id: emulated conversations make real HTTP calls and
     then wait on the eval pipeline, so this is minutes of work. CI polls `GET /api/gates/{id}`
     until `finished_at` is set.
+
+    `endpoint_url` aims this run alone at another URL, such as the PR's preview deployment. An
+    ingest key can send it, so its host must be one a signed-in user approved for the agent.
     """
     agent_ref = body.get("agent")
     if not agent_ref:
@@ -147,16 +158,28 @@ async def run_simulated_gate(
     scenario_ids = _ids(body, "scenario_ids")
     min_pass_rate = _unit_float(body, "min_pass_rate")
     max_score_drop = _unit_float(body, "max_score_drop")
+    endpoint_url = body.get("endpoint_url") or ""
+    if not isinstance(endpoint_url, str):
+        raise HTTPException(status_code=400, detail="endpoint_url must be a string")
 
     def work():
         with SyncSessionLocal() as s:
             aid = GateService(s).resolve_agent_id(project_id, agent_ref)
             if not aid:
                 return ("err", f"agent '{agent_ref}' not found")
+            if endpoint_url:
+                saved = s.get(AgentEndpoint, aid)
+                if saved is None:
+                    return ("bad", "register this agent's endpoint before using endpoint_url")
+                try:
+                    endpoint_for_run(saved, endpoint_url)
+                    assert_public_url(endpoint_url)
+                except ValueError as exc:  # TargetNotAllowed, UnsafeURL
+                    return ("bad", str(exc))
             gate = GateRun(
                 id=str(uuid.uuid4()), project_id=project_id, agent_id=aid,
                 env=body.get("env") or "ci", git_ref=body.get("git_ref") or "",
-                pr_number=body.get("pr_number"), status="RUNNING",
+                pr_number=body.get("pr_number"), status="RUNNING", endpoint_url=endpoint_url,
             )
             s.add(gate)
             s.commit()
@@ -165,13 +188,19 @@ async def run_simulated_gate(
     status, payload = await run_in_threadpool(work)
     if status == "err":
         raise HTTPException(status_code=404, detail=payload)
+    if status == "bad":
+        raise HTTPException(status_code=400, detail=payload)
 
     gate_id, aid, env, git_ref, pr_number = payload
     run_scenario_gate_task.delay(
         project_id, aid, gate_id, env, git_ref, pr_number, min_pass_rate,
         case_ids, scenario_ids, max_score_drop,
     )
-    return {"id": gate_id, "status": "RUNNING", "agent": agent_ref, "env": env}
+    return {
+        "id": gate_id, "status": "RUNNING", "agent": agent_ref, "env": env,
+        # Echoed so the CLI can tell a server that honoured the override from an older one.
+        "endpoint_url": display_url(endpoint_url),
+    }
 
 
 @router.get("/gate/run-traces")
