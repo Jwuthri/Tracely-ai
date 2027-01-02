@@ -2,7 +2,8 @@
 import { WatchLink } from "@/app/components/WatchLink";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import type { Detail } from "../types";
+import type { Detail, Fix } from "../types";
+import { FixPanel } from "./FixPanel";
 import { TimeAgo } from "@/app/components/TimeAgo";
 
 const trace = (id: string) => "/traces/" + encodeURIComponent(id);
@@ -91,7 +92,7 @@ function draft(c: Detail, repository: string) {
   return `https://github.com/${repository}/issues/new?${new URLSearchParams({ title: c.label, body })}`;
 }
 
-export function DetailView({ issue: c, offset }: { issue: Detail; offset: number }) {
+export function DetailView({ issue: c, offset, fix }: { issue: Detail; offset: number; fix?: Fix | null }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -283,6 +284,7 @@ export function DetailView({ issue: c, offset }: { issue: Detail; offset: number
               <code>{c.signature || "Legacy analysis"}</code>
             </details>
           </section>
+          {fix && <FixPanel issue={c.id} initial={fix} />}
           <section className="ipanel" id="examples">
             <div className="ibar">
               <h2>Linked traces · {c.count}</h2>

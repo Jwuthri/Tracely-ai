@@ -59,6 +59,7 @@ from tracely.api.routers import (
     cases,
     calibration,
     clusters,
+    fixes,
     evaluations,
     experiments,
     evaluators,
@@ -254,6 +255,7 @@ app.include_router(audit_inbox.router)
 app.include_router(audit_schedules.router)
 app.include_router(intelligence.router)
 app.include_router(clusters.router)
+app.include_router(fixes.router)
 app.include_router(analytics.router)
 app.include_router(releases.router)
 app.include_router(investigations.router)

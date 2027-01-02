@@ -68,7 +68,7 @@ On Railway, the template asks for `SESSION_SECRET` and `SECRETS_ENCRYPTION_KEY`.
 |---|---|---|
 | `AUTH_MODE` | `dev` | `dev` has no login. Use `local` for email and password, or `clerk`. |
 | `SESSION_SECRET` | none | Signs login sessions. Needed for `local`, 32 characters or more. |
-| `SECRETS_ENCRYPTION_KEY` | none | Encrypts workspace model keys and endpoint tokens. They can't be saved without it. |
+| `SECRETS_ENCRYPTION_KEY` | none | Encrypts workspace model keys, endpoint tokens and GitHub tokens. They can't be saved without it. |
 | `OPENROUTER_API_KEY` | none | A model key for the whole deployment. A workspace's own key takes priority. |
 | `ALLOW_PUBLIC_SIGNUP` | `false` | Let anyone register |
 | `RESEND_API_KEY`, `EMAIL_FROM` | none | Send invitations and email alerts |

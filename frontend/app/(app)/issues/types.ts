@@ -61,3 +61,26 @@ export type Detail = Omit<FailureCluster, "members"> & {
     env: string;
   };
 };
+export type Fix = {
+  repository: { repo: string; path: string } | null;
+  has_key: boolean;
+  cases: number;
+  proposal: null | {
+    id: string;
+    status: "PENDING" | "RUNNING" | "READY" | "NO_FIX" | "FAILED" | "OPENING" | "OPENED";
+    error: string;
+    repo: string;
+    base_sha: string;
+    diagnosis: string;
+    diff: string;
+    evidence: { traces?: string[]; files?: string[] };
+    created_at: string;
+    pull_request: null | {
+      number: number;
+      state: "draft" | "open" | "merged" | "closed";
+      url: string;
+      commit: string;
+      gate: null | { id: string; status: string; cases: number; verified: boolean };
+    };
+  };
+};

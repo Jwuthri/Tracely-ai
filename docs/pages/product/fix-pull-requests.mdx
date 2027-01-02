@@ -1,0 +1,99 @@
+---
+title: Fix pull requests
+description: "Connect an agent's GitHub repository, review a proposed fix for an issue, and open it as a draft pull request."
+---
+
+import { Callout } from "nextra/components";
+
+# Fix pull requests
+
+Ask an [issue](/product/clusters) for a fix. Tracely reads the failing traces and the agent's code, then shows you a diagnosis and a diff. If you approve the diff, it opens a **draft** pull request for your CI gate to test.
+
+Nothing is written to GitHub until you choose **Open draft pull request**.
+
+## Connect a repository
+
+You need to be an owner or admin of the workspace.
+
+1. On GitHub, open **Settings → Developer settings → Personal access tokens → Fine-grained tokens** and generate a token.
+2. Under **Repository access**, choose **Only select repositories** and pick the one that holds the agent.
+3. Set the permissions below, and leave everything else off.
+4. In Tracely, open **Settings → GitHub**. Choose the agent, enter the repository as `owner/name`, and paste the token.
+
+| Permission | Level | Why |
+| --- | --- | --- |
+| Contents | Read and write | Read the code, and create the branch that holds the fix |
+| Pull requests | Read and write | Open the draft and follow its state |
+| Metadata | Read | GitHub adds this to every token |
+
+**Don't add Workflows.** Without it, GitHub itself refuses a change to `.github/workflows`, even if every check in Tracely failed.
+
+Set a **path**, such as `agents/support`, to keep Tracely inside one folder. It reads and edits nothing outside it. In a large repository you need one: Tracely works with up to 1,500 files at a time.
+
+Each agent has one repository. Several agents can share a repository, each with its own path. To change a token or path, connect the agent again.
+
+<Callout>
+  Your organization may need to approve fine-grained tokens. Until it does, GitHub rejects the token or hides the repository. Pull requests appear under the name of the person who made the token, so consider a dedicated GitHub account.
+</Callout>
+
+### Why a token and not a GitHub App
+
+A GitHub App needs a registered app, a private key and a public callback address on every deployment. A fine-grained token works the same way on a laptop, a private server and Tracely Cloud. It reaches only the repositories you pick and it expires. Classic tokens (`ghp_…`) are refused, because they reach every repository their owner can.
+
+### GitHub Enterprise
+
+Enter your server's address, such as `https://github.example.com`. It must use HTTPS. In production it must also resolve to a public address, unless the deployment sets `ALLOW_PRIVATE_URLS=true`.
+
+### Self-hosting
+
+The token is encrypted with [`SECRETS_ENCRYPTION_KEY`](/self-hosting), so a repository can't be connected without it. Set `APP_BASE_URL` too, because the pull request links back to it.
+
+## Propose a fix
+
+Open an issue and choose **Propose a fix**. It takes a few minutes, and you can leave the page.
+
+<Callout type="warning">
+  Tracely sends evidence from up to five of the issue's traces, and the source files it reads, to your model provider through your own [OpenRouter key](/product/settings#openrouter-key). Files that contain something that looks like a secret are not sent.
+</Callout>
+
+Then review:
+
+- **Diagnosis**: what the model thinks went wrong. It's a hypothesis.
+- **Evidence**: the traces it used and the files it read.
+- **The diff**: exactly what will be sent.
+
+If the cause isn't in the code, such as an expired credential, Tracely says so and proposes nothing.
+
+## Open the pull request
+
+**Open draft pull request** creates a new branch named `tracely/fix-…` and a draft pull request. The description links to the issue and its regression cases, which need a Tracely login. It never includes trace text, customer details or the diagnosis.
+
+Your repository's visibility decides who sees the diff. Tracely refuses a diff that repeats an email address, phone number, identifier or sentence from the traces, but it can't recognize every name. **Check the diff for customer details before you open it.**
+
+An issue can have one open pull request at a time. Close or merge it to ask for another fix.
+
+## Verify the fix
+
+A new pull request is **Not verified**. Run the [CI gate](/product/gates) on pull requests, and the issue shows its result for the latest commit. It says **Verified** only when the gate passed and that run included this issue's [regression cases](/product/cases). If the issue has none yet, choose examples and add them to the regression suite first.
+
+## What Tracely will never do
+
+- Merge, push to an existing branch or force-push. The token's Contents permission would allow some of this, so protect your default branch too.
+- Change CI or deployment files, dependency and lock files, secrets, hidden files, or instructions for coding agents such as `CLAUDE.md`.
+- Create, delete or rename files. It edits Python, TypeScript, JavaScript, prompt, Markdown, and nested JSON or YAML files.
+- Change more than 5 files or 200 lines.
+- Act for an [ingest key](/product/settings#api-keys), the [MCP server](/mcp) or the assistant. Only a signed-in person can connect a repository, ask for a fix or open a pull request.
+
+Traces and source files can contain instructions written by someone else. The model gets no tools, and these limits are checked in code after it answers, so an instruction hidden in a conversation can't widen them. It could still influence the proposed edit, which is why a person reviews every diff.
+
+## If something goes wrong
+
+| Message | What to do |
+| --- | --- |
+| GitHub rejected the token | It expired or was revoked. Create a new one and connect the repository again. |
+| The token isn't allowed to do this | Check both permissions, and any organization approval. |
+| A file changed after this fix was written | Someone edited the same file. Ask for a new proposal. |
+| GitHub's rate limit was reached | Wait for the time shown and try again. |
+| Draft pull requests are not supported | Your GitHub plan doesn't offer drafts for private repositories. Tracely won't open a regular one. |
+
+Trying again is safe. Tracely continues from the last attempt and reuses its branch and pull request.

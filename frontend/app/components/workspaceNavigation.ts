@@ -65,6 +65,7 @@ const settings: Destination[] = [
   { href: "/settings/ingestion", label: "Ingestion health", Icon: IconActivity, keywords: "diagnostics connection test sdk otlp inactivity" },
   { href: "/settings/alerts", label: "Alerts", Icon: IconBell, keywords: "monitors notifications" },
   { href: "/settings/api-keys", label: "API keys", Icon: IconKey, keywords: "llm openrouter ingest" },
+  { href: "/settings/github", label: "GitHub", Icon: IconGate, keywords: "repository fix pull request token" },
   { href: "/settings/data", label: "Data", Icon: IconDatabase, keywords: "seed reset" },
   { href: "/settings/team", label: "Team", Icon: IconUsers, keywords: "members invite" },
   { href: "/settings/billing", label: "Usage & billing", Icon: IconCard, keywords: "plan" },
