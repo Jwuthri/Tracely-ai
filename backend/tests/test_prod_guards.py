@@ -1,10 +1,10 @@
-"""Prod-deploy safety: AUTH_MODE+TRACELY_ENV cross-check + the seeded dev-key refusal at startup.
+"""Prod-deploy safety: AUTH_MODE+TRACELY_ENV cross-check.
 
 Why this matters: dev-mode auth means "no human login, ingest key is enough" and the seeded
-`tracely_dev_key` is published in the docs. Without these guards, a careless deploy
-(`TRACELY_ENV=prod` but no `AUTH_MODE` set, or with the seed key still in the IngestKey table) is
-world-pwnable via `Authorization: Bearer tracely_dev_key`. We fail-fast at config validation +
-startup probe.
+`tracely_dev_key` is published in the docs. Without this guard, a careless deploy
+(`TRACELY_ENV=prod` but no `AUTH_MODE` set) is world-pwnable via
+`Authorization: Bearer tracely_dev_key`. We fail-fast at config validation. What happens to that
+key once login is on: `test_published_key.py`.
 """
 
 from __future__ import annotations

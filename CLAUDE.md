@@ -99,7 +99,7 @@ Five stores: **ClickHouse** (`events` one row per span + `scores`, `ReplacingMer
 
 - The Celery **worker does not hot-reload**. After touching worker/eval/failure-intel/otel-mapping code: `docker compose restart worker` (backend/frontend are volume-mounted and do reload).
 - Celery runs `--pool=solo --concurrency=1` locally on purpose — numba/UMAP/HDBSCAN in failure intelligence are fork-fragile.
-- `AUTH_MODE` is `dev` (open) | `local` (email/password + JWT, needs `SESSION_SECRET`) | `clerk`. The frontend's `NEXT_PUBLIC_AUTH_MODE` must match the backend's. Prod refuses to boot with `AUTH_MODE=dev` or a seeded `tracely_dev_key`.
+- `AUTH_MODE` is `dev` (open) | `local` (email/password + JWT, needs `SESSION_SECRET`) | `clerk`. The frontend's `NEXT_PUBLIC_AUTH_MODE` must match the backend's. Prod refuses to boot with `AUTH_MODE=dev`. The published `tracely_dev_key` works only in `dev` mode, whatever `TRACELY_ENV` is: `auth/principal.py` refuses it otherwise, and API startup swaps it for a private key (`provisioning.retire_published_key`).
 - OTLP arrives in three message conventions (structured / OpenInference-flattened / OpenLLMetry legacy); `otel/messages.py` normalizes them. Fix I/O rendering bugs there, not in the frontend renderers.
 - `uv sync --frozen` in CI catches lock/extra drift — regenerate `uv.lock` when touching deps.
 

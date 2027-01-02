@@ -9,7 +9,7 @@ metadata:
   name: tracely-env
   namespace: tracely
 data:
-  TRACELY_ENV: prod             # refuse-to-boot guards on, no published dev key seeded
+  TRACELY_ENV: prod             # refuse-to-boot guards on
   AUTH_MODE: local              # email/password; first sign-up claims the deployment
   ALLOW_PUBLIC_SIGNUP: "false"
   ALLOW_PRIVATE_URLS: "true"    # agent endpoints are in-cluster Connectly services
