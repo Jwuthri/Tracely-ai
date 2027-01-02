@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import get_project_id, require_operator, require_role, require_user
-from tracely.api.user_actions import note
+from tracely.api.user_actions import record_now
 from tracely.auth import Principal, ingest_keys
 from tracely.config import settings
 from tracely.domain.evaluation.rolling_summary import budget_problem
@@ -66,6 +66,7 @@ async def wipe_project_data(body: WipeBody, project_id: str = Depends(get_projec
 
     pressed_at = datetime.now(timezone.utc)
     events = await deletes.delete_project_events(project_id)
+    await record_now()  # the traces are gone, whatever happens below
 
     def work():
         with SyncSessionLocal() as s:
@@ -148,6 +149,7 @@ async def delete_workspace(
         )
 
     await deletes.delete_project_events(project_id)
+    await record_now(target=name)  # the traces are gone, whatever happens below
 
     def work():
         with SyncSessionLocal() as s:
@@ -161,7 +163,6 @@ async def delete_workspace(
     # without this they would sit until the 90-day retention sweep reached them.
     if chats := await run_in_threadpool(checkpointer.delete_project_chats, project_id):
         deleted["judge_chats"] = chats
-    note(target=name)
     log.info("workspace_deleted", project_id=project_id, by=principal.user_id)
     # The caller's active-workspace cookie now points at a dead id; tell it where to go instead.
     return {"deleted": deleted, "switch_to": siblings[0]}

@@ -90,19 +90,6 @@ def _no_demo_seed_subprocesses(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_live_user_actions(monkeypatch):
-    """Every successful write is logged through a session of its own. A test that builds its own
-    client must not reach a developer's Postgres with it; the `client` fixture points it at the
-    in-memory database."""
-    from tracely.api import user_actions
-
-    def refuse():
-        raise RuntimeError("no user-action database in this test")
-
-    monkeypatch.setattr(user_actions, "sessions", refuse)
-
-
-@pytest.fixture(autouse=True)
 def _no_live_posthog(monkeypatch):
     """A developer's `.env` may hold a real POSTHOG_API_KEY (the wizard writes one). Tests must
     never build a live client — they'd ship every fake LLM call to PostHog, and the handler's
@@ -155,11 +142,7 @@ async def session(sessionmaker):
 
 
 @pytest_asyncio.fixture
-async def client(sessionmaker, monkeypatch):
-    from tracely.api import user_actions
-
-    monkeypatch.setattr(user_actions, "sessions", sessionmaker)
-
+async def client(sessionmaker):
     async def _override():
         async with sessionmaker() as s:
             yield s

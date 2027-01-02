@@ -281,6 +281,22 @@ There is no automatic backup of Tracely's own data. Enable them in your provider
 3. Boot — the refuse-to-boot guard catches a forgotten dev key here. Open `/traces`.
 4. Tear down. You now know your RTO.
 
+### Rolling back past hashed ingest keys (migration 0082)
+
+From 0082 on, ingest keys are stored as a hash. The release before it can only read plaintext, which
+is kept for **14 days** after the migration runs and then cleared by the nightly sweep.
+
+| | Older release on the migrated schema | `alembic downgrade` below 0082 |
+| --- | --- | --- |
+| Keys made before the upgrade, within 14 days | work | kept |
+| Keys made before the upgrade, after 14 days | **rejected** | **deleted** |
+| Keys made after the upgrade | **rejected** | **deleted** |
+
+**Day 14 is the point of no return:** after it, going back means every agent needs a new key. A
+downgrade deletes every key that exists only as a hash, and drops the log of user actions. Nothing
+brings those keys back except a Postgres snapshot from before, so take one first. Prefer putting the
+older release back without downgrading: it runs on the new schema and deletes nothing.
+
 ---
 
 ## 5. Health probe

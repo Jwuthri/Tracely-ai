@@ -18,6 +18,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
 
 from tracely.auth import ingest_keys
+from tracely.auth.tokens import issue_session
 from tracely.config import settings
 from tracely.infrastructure.db import models
 from tracely.infrastructure.db.base import Base
@@ -311,3 +312,91 @@ async def test_wipe_refused_before_anything_is_deleted(client, sync_db, no_click
     )
     assert r.status_code == 400
     assert purges == []  # the confirm guard covers the purge too
+
+
+# ── what the log of user actions says when a delete dies half-way ─────────────
+
+
+async def _logged(session) -> list[tuple[str, str]]:
+    rows = await session.scalars(select(models.UserAction).order_by(models.UserAction.id))
+    return [(r.action, r.target) for r in rows if r.area != "access" or "delete" in r.action]
+
+
+def _boom(*a, **k):
+    raise RuntimeError("database went away")
+
+
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("route", ["workspace", "wipe"])
+async def test_a_delete_is_logged_once_even_if_a_later_step_fails(
+    client, session, make_workspace, sync_db, no_clickhouse, monkeypatch, route, fails
+):
+    import tracely.api.routers.admin as admin_router
+
+    project, owner, _ = await make_workspace("ws", "tk_a", "o@x.test")
+    session.add(
+        models.Project(
+            id=str(uuid4()), slug="b", name="b", source="local",
+            organization_id=project.organization_id,
+        )
+    )
+    await session.commit()
+    monkeypatch.setattr(admin_router.checkpointer, "delete_project_chats", lambda pid: 0)
+    if fails:
+        name = "project_delete" if route == "workspace" else "project_data_delete"
+        monkeypatch.setattr(admin_router.repo, name, _boom)
+    path, confirm = ("/api/project", "ws") if route == "workspace" else ("/api/project/data", "DELETE")
+    send = client.request(
+        "DELETE",
+        path,
+        json={"confirm": confirm},
+        headers={
+            "Authorization": f"Bearer {issue_session(owner.id)}",
+            "x-tracely-project": project.id,
+        },
+    )
+    if fails:
+        with pytest.raises(RuntimeError, match="went away"):
+            await send
+    else:
+        assert (await send).status_code == 200
+    assert no_clickhouse == [project.id]
+    expected = ("delete_workspace", "ws") if route == "workspace" else ("wipe_project_data", "")
+    assert await _logged(session) == [expected]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_deleting_an_organization_logs_each_workspace_as_it_goes(
+    client, session, make_workspace, sync_db, no_clickhouse, monkeypatch, fails
+):
+    import tracely.api.routers.auth as auth_router
+
+    monkeypatch.setattr(auth_router, "SyncSessionLocal", sync_db)
+    project, owner, _ = await make_workspace("acme", "tk_a", "o@x.test")
+    other, _, _ = await make_workspace("other", "tk_b", "b@x.test")
+    session.add(
+        models.OrgMembership(
+            id=str(uuid4()), user_id=owner.id, organization_id=other.organization_id, role="MEMBER"
+        )
+    )
+    await session.commit()
+    if fails:
+        monkeypatch.setattr(auth_router.repositories, "organization_delete", _boom)
+    send = client.request(
+        "DELETE",
+        "/auth/organizations",
+        json={"confirm": "acme"},
+        headers={
+            "Authorization": f"Bearer {issue_session(owner.id)}",
+            "x-tracely-project": project.id,
+        },
+    )
+    if fails:
+        with pytest.raises(RuntimeError, match="went away"):
+            await send
+    else:
+        assert (await send).status_code == 200
+    whole = [] if fails else [("delete_organization", "acme")]
+    assert await _logged(session) == [("delete_workspace", "acme"), *whole]
+    row = await session.scalar(select(models.UserAction).order_by(models.UserAction.id))
+    assert row.project_id == project.id and row.organization_id == project.organization_id

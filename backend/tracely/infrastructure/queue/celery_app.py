@@ -132,7 +132,7 @@ celery_app.conf.update(
             "schedule": crontab(hour="6", minute="7"),
         },
         # The log of user actions past its stated year, plus ingest-key housekeeping: expired
-        # internal keys, and any key the release before 0076 left in plaintext.
+        # internal keys, and the plaintext of keys older than hashing (0082), 14 days after it.
         "tracely.expire_user_actions-nightly": {
             "task": "tracely.expire_user_actions",
             "schedule": crontab(hour="4", minute="27"),

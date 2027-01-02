@@ -1,16 +1,18 @@
 """Hash ingest keys and name them; add the log of user actions.
 
-Existing keys keep working: their digest is filled in here. Their plaintext stays until the nightly
-`tracely.expire_user_actions` sweep clears it, because during a rolling deploy the previous release
-still authenticates by reading that column.
+Existing keys keep working: their digest is filled in here. Their plaintext stays for 14 days,
+then the nightly `tracely.expire_user_actions` sweep clears it: the previous release authenticates
+by reading that column, so until then it can run alongside this one or be put back. See "Rolling
+back past hashed ingest keys" in guides/DEPLOY.md before downgrading.
 """
 
 import hashlib
+from datetime import UTC, datetime
 
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0076"
+revision: str = "0082"
 down_revision: str = "0074"
 branch_labels = depends_on = None
 
@@ -26,11 +28,20 @@ def upgrade():
     )
     op.add_column("ingest_keys", sa.Column("last_used_at", sa.DateTime(timezone=True)))
     op.add_column("ingest_keys", sa.Column("expires_at", sa.DateTime(timezone=True)))
+    op.add_column("ingest_keys", sa.Column("migrated_at", sa.DateTime(timezone=True)))
     conn = op.get_bind()
+    now = datetime.now(UTC)
     for key_id, key in conn.execute(sa.text("SELECT id, key FROM ingest_keys")).all():
         conn.execute(
-            sa.text("UPDATE ingest_keys SET digest = :d, prefix = :p WHERE id = :id"),
-            {"d": hashlib.sha256(key.encode()).hexdigest(), "p": key[:10], "id": key_id},
+            sa.text(
+                "UPDATE ingest_keys SET digest = :d, prefix = :p, migrated_at = :now WHERE id = :id"
+            ).bindparams(sa.bindparam("now", type_=sa.DateTime(timezone=True))),
+            {
+                "d": hashlib.sha256(key.encode()).hexdigest(),
+                "p": key[:10],
+                "now": now,
+                "id": key_id,
+            },
         )
     op.create_index("ix_ingest_keys_digest", "ingest_keys", ["digest"], unique=True)
 
@@ -58,6 +69,6 @@ def downgrade():
     # A hashed key has no plaintext to put back, so the previous release cannot accept it.
     op.execute("DELETE FROM ingest_keys WHERE key IS NULL")
     op.drop_index("ix_ingest_keys_digest", table_name="ingest_keys")
-    for column in ("expires_at", "last_used_at", "prefix", "name", "digest"):
+    for column in ("migrated_at", "expires_at", "last_used_at", "prefix", "name", "digest"):
         op.drop_column("ingest_keys", column)
     op.alter_column("ingest_keys", "key", existing_type=sa.String(128), nullable=False)

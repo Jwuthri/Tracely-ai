@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import structlog
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -22,6 +22,9 @@ log = structlog.get_logger()
 
 PREFIX_LENGTH = 10
 LAST_USED_EVERY = timedelta(minutes=5)
+# How long after the upgrade the previous release can be put back and still authenticate the keys
+# it knew: it reads the plaintext. Stated in guides/DEPLOY.md. Change them together.
+PLAINTEXT_DAYS = 14
 
 
 def digest(raw: str) -> str:
@@ -47,7 +50,7 @@ def build(
 
 
 def matches(raw: str):
-    """The second half covers a key the previous release created while 0076 was rolling out."""
+    """The second half covers a key the previous release created while 0082 was rolling out."""
     return or_(IngestKey.digest == digest(raw), IngestKey.key == raw)
 
 
@@ -125,12 +128,23 @@ async def mint_internal(
 
 
 def sweep(s: Session) -> dict[str, int]:
-    """Nightly: drop expired internal keys, and hash what the previous release left in plaintext."""
-    expired = s.execute(delete(IngestKey).where(IngestKey.expires_at < datetime.now(UTC))).rowcount
-    plain = list(s.scalars(select(IngestKey).where(IngestKey.key.is_not(None))))
-    for row in plain:
+    """Nightly: drop expired internal keys, hash any the previous release created during the
+    rollout, and clear the plaintext of those older than `PLAINTEXT_DAYS`."""
+    now = datetime.now(UTC)
+    expired = s.execute(delete(IngestKey).where(IngestKey.expires_at < now)).rowcount
+    for row in s.scalars(
+        select(IngestKey).where(IngestKey.key.is_not(None), IngestKey.digest.is_(None))
+    ):
         row.digest = digest(row.key)
         row.prefix = row.key[:PREFIX_LENGTH]
-        row.key = None
+    s.flush()
+    # A key from during the rollout has no `migrated_at`; it is no older than the migration.
+    since = func.coalesce(IngestKey.migrated_at, IngestKey.created_at)
+    cleared = s.execute(
+        update(IngestKey)
+        .where(IngestKey.key.is_not(None), since < now - timedelta(days=PLAINTEXT_DAYS))
+        .values(key=None)
+        .execution_options(synchronize_session=False)
+    ).rowcount
     s.commit()
-    return {"expired": int(expired or 0), "hashed": len(plain)}
+    return {"expired": int(expired or 0), "cleared": int(cleared or 0)}

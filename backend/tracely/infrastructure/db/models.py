@@ -187,7 +187,7 @@ class IngestKey(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
-    # Plaintext of a key made before 0076, until the nightly sweep clears it. Never read back to
+    # Plaintext of a key made before 0082, until the nightly sweep clears it 14 days later. Never read back to
     # anyone, never written for a new key (`auth/ingest_keys.py`).
     key: Mapped[str | None] = mapped_column(String(128), unique=True, index=True, nullable=True)
     digest: Mapped[str | None] = mapped_column(String(64), unique=True, index=True, nullable=True)
@@ -195,6 +195,8 @@ class IngestKey(Base):
     prefix: Mapped[str] = mapped_column(String(16), default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # When 0082 hashed this key: starts the clock on clearing its plaintext. Null on newer keys.
+    migrated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Set only on the short-lived keys Tracely mints for itself (connection check, demo seeder).
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

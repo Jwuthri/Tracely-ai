@@ -34,7 +34,7 @@ from tracely.api.dto.auth import (
     ResetPasswordIn,
     SessionOut,
 )
-from tracely.api.user_actions import note, record_sign_in
+from tracely.api.user_actions import note, record_now, record_sign_in
 from tracely.auth import invitations, password_reset, passwords, provisioning, queries, tokens
 from tracely.auth.principal import Principal, select_membership
 from tracely.config import settings
@@ -258,14 +258,16 @@ async def delete_organization(
 
     def work() -> dict:
         with SyncSessionLocal() as s:
-            project_ids = repositories.organization_projects(s, org_id)
-        return {"project_ids": project_ids}
+            ids = repositories.organization_projects(s, org_id)
+            return {pid: repositories.project_get(s, pid).name for pid in ids}
 
-    project_ids = (await run_in_threadpool(work))["project_ids"]
+    project_ids = await run_in_threadpool(work)
     deleted: dict[str, int] = {"workspaces": len(project_ids)}
-    for pid in project_ids:
+    for pid, project_name in project_ids.items():
         # ClickHouse and S3 first — a database cascade would leave both behind forever.
         await deletes.delete_project_events(pid)
+        # One entry each: if a later step fails the organization survives, minus these.
+        await record_now("delete_workspace", target=project_name, project_id=pid)
 
         def drop(pid: str = pid) -> None:
             with SyncSessionLocal() as s:
@@ -326,7 +328,7 @@ async def register(
         display_name=body.display_name,
         workspace_name=body.workspace_name,
     )
-    await record_sign_in(user.id, user.email, "sign_up")
+    await record_sign_in(session, user.id, user.email, "sign_up")
     return SessionOut(
         token=tokens.issue_session(user.id, token_version=user.token_version),
         user_id=user.id,
@@ -354,7 +356,7 @@ async def change_password(
     # keeps THIS device signed in; without it the caller would log themselves out.
     user.token_version = (user.token_version or 0) + 1
     await session.commit()
-    await record_sign_in(user.id, user.email, "change_password")
+    await record_sign_in(session, user.id, user.email, "change_password")
     return {"ok": True, "token": tokens.issue_session(user.id, token_version=user.token_version)}
 
 
@@ -400,7 +402,7 @@ async def reset_password(
     user = await password_reset.consume_reset(session, body.token, body.new_password)
     if user is None:
         raise HTTPException(400, "this reset link is invalid or has expired")
-    await record_sign_in(user.id, user.email, "reset_password")
+    await record_sign_in(session, user.id, user.email, "reset_password")
     principal = await select_membership(user.id, None, session, kind="local")
     return SessionOut(
         token=tokens.issue_session(user.id, token_version=user.token_version),
@@ -418,10 +420,14 @@ async def login(
     if not ok or not user or not user.is_active:
         # After the response: done inline, a known address would answer measurably later than an
         # unknown one. An unknown address belongs to no organization, so there is no log for it.
-        task = BackgroundTask(record_sign_in, user.id, user.email, "sign_in_failed") if user else None
+        task = (
+            BackgroundTask(record_sign_in, session, user.id, user.email, "sign_in_failed")
+            if user
+            else None
+        )
         return JSONResponse({"detail": "invalid email or password"}, 401, background=task)
     principal = await select_membership(user.id, None, session, kind="local")
-    await record_sign_in(user.id, user.email, "sign_in")
+    await record_sign_in(session, user.id, user.email, "sign_in")
     return SessionOut(
         token=tokens.issue_session(user.id, token_version=user.token_version),
         user_id=user.id,
@@ -603,7 +609,7 @@ async def accept_invitation(
         password=body.password,
         display_name=body.display_name,
     )
-    await record_sign_in(user.id, user.email, "accept_invitation", project.organization_id)
+    await record_sign_in(session, user.id, user.email, "accept_invitation", project.organization_id)
     return SessionOut(
         token=tokens.issue_session(user.id, token_version=user.token_version),
         user_id=user.id,

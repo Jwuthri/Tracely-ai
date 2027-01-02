@@ -46,6 +46,28 @@ async def test_key_changes_name_the_person_and_never_hold_the_value(
     assert made["key"] not in log
 
 
+async def test_an_experiment_key_is_named_and_a_missing_one_is_not_called_revoked(
+    client, make_workspace, session
+):
+    _, owner, _ = await make_workspace("ws", "tk_a", "o@x.test")
+    _, other, _ = await make_workspace("b", "tk_b", "b@x.test")
+    await (await session.connection()).run_sync(models.ExperimentKey.__table__.create)
+    await session.commit()
+    path, person = "/api/experiment-keys", bearer(issue_session(owner.id))
+    plan = {"name": "Notebook", "scopes": ["read"]}
+    made = (await client.post(path, json=plan, headers=person)).json()
+    for who, key_id in ((person, "nope"), (bearer(issue_session(other.id)), made["id"])):
+        assert (await client.delete(f"{path}/{key_id}", headers=who)).status_code == 404
+    assert (await client.delete(f"{path}/{made['id']}", headers=person)).status_code == 200
+    assert (await client.delete(f"{path}/{made['id']}", headers=person)).status_code == 404
+    rows = await entries(session)
+    assert [(r.action, r.target) for r in rows] == [
+        ("create_experiment_key", "Notebook"),
+        ("revoke_experiment_key", "Notebook"),
+    ]
+    assert made["key"] not in str([(r.target, r.detail) for r in rows])
+
+
 async def test_sign_ins_and_failures_are_recorded_for_known_accounts_only(
     client, make_workspace, session
 ):
@@ -198,10 +220,10 @@ async def test_an_unwritable_log_does_not_undo_or_hide_the_action(
 ):
     _, owner, _ = await make_workspace("ws", "tk_a", "o@x.test")
 
-    def down():
+    async def down(*a, **k):
         raise RuntimeError("db away")
 
-    monkeypatch.setattr(user_actions, "sessions", down)
+    monkeypatch.setattr(store, "append", down)
     r = await client.post(
         "/api/ingest-keys", json={"name": "CI"}, headers=bearer(issue_session(owner.id))
     )

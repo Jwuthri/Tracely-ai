@@ -26,7 +26,7 @@ Owners and admins create and revoke keys. Name the key, choose **Create key** an
 Revoking a key takes effect on the next request and can't be undone. To replace a key, create the new one, move your service to it, then revoke the old one.
 
 <Callout>
-  Keys created before hashing was added keep working, but their value can no longer be shown or copied. If you've lost one, create a new key.
+  Keys created before hashing was added keep working, but their value can no longer be shown or copied. Tracely erases the stored value 14 days after the upgrade. If you've lost one, create a new key.
 </Callout>
 
 An ingest key can send and read. It can't delete data, change settings or manage people. Treat it as a secret anyway.

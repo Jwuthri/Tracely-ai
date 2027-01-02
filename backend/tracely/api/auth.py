@@ -47,7 +47,7 @@ async def get_principal(
             principal = await resolve_principal(
                 token=token, x_project=x_tracely_project, session=session
             )
-        user_actions.identify(principal)
+        user_actions.identify(principal, session)
         return principal
     except AuthError as e:
         raise HTTPException(status_code=e.status, detail=e.detail) from None

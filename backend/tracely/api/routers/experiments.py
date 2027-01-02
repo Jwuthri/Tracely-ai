@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from tracely.api.auth import get_principal, get_project_id, require_user
 from tracely.api.experiment_keys import digest, scope
+from tracely.api.user_actions import note
 from tracely.auth import Principal
 from tracely.infrastructure.db import experiment_queries
 from tracely.infrastructure.db.models import (
@@ -88,13 +89,17 @@ async def issue(body: NewKey, user: Principal = Depends(require_user), db: Async
     db.add(key)
     result = {**public(key), "key": token}
     await db.commit()
+    note(target=body.name, scopes=result["scopes"])
     return result
 
 
 @router.delete("/experiment-keys/{key_id}")
 async def revoke(key_id: str, user: Principal = Depends(require_user), db: AsyncSession = DB):
-    await experiment_queries.key_delete(db, user.project_id, key_id, user.user_id)
+    name = await experiment_queries.key_delete(db, user.project_id, key_id, user.user_id)
+    if name is None:
+        raise HTTPException(404, "experiment key not found")
     await db.commit()
+    note(target=name)
     return {"revoked": True}
 
 

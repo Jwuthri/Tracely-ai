@@ -132,7 +132,7 @@ async def test_an_internal_key_expires_and_stays_out_of_the_list(session, make_w
     assert [k.name for k in await ingest_keys.listing(session, project.id)] == [""]
 
 
-def test_the_nightly_sweep_hashes_old_keys_which_keep_working():
+def test_the_nightly_sweep_keeps_plaintext_until_the_rollback_window_closes():
     engine = create_engine("sqlite://")
     Base.metadata.create_all(
         engine,
@@ -143,7 +143,24 @@ def test_the_nightly_sweep_hashes_old_keys_which_keep_working():
         ],
     )
     with Session(engine) as s:
-        s.add(models.IngestKey(id="k", project_id="p", key="tk_from_before"))
+        now, day = datetime.now(UTC), timedelta(days=1)
+        long_ago = now - 400 * day
+        for name, migrated_at, created_at in (
+            ("inside", now - 13 * day, long_ago),
+            ("outside", now - 15 * day, long_ago),
+            # Created by the previous release while both were running: never stamped.
+            ("rollout", None, now - day),
+            ("rollout-old", None, now - 15 * day),
+        ):
+            s.add(
+                models.IngestKey(
+                    id=name,
+                    project_id="p",
+                    key=f"tk_{name}",
+                    migrated_at=migrated_at,
+                    created_at=created_at,
+                )
+            )
         s.add(
             models.IngestKey(
                 id="gone",
@@ -153,15 +170,29 @@ def test_the_nightly_sweep_hashes_old_keys_which_keep_working():
             )
         )
         s.commit()
-        assert ingest_keys.sweep(s) == {"expired": 1, "hashed": 1}
-        row = s.scalar(select(models.IngestKey).where(ingest_keys.matches("tk_from_before")))
-        assert row.id == "k" and row.key is None and row.prefix == "tk_from_be"
-        assert ingest_keys.sweep(s) == {"expired": 0, "hashed": 0}
+        assert ingest_keys.sweep(s) == {"expired": 1, "cleared": 2}
+        s.expire_all()
+        for name, kept in (
+            ("inside", True),
+            ("outside", False),
+            ("rollout", True),
+            ("rollout-old", False),
+        ):
+            raw = f"tk_{name}"
+            row = s.scalar(select(models.IngestKey).where(ingest_keys.matches(raw)))
+            assert row.id == name and row.key == (raw if kept else None)
+            assert row.digest == ingest_keys.digest(raw) and row.prefix == raw[:10]
+        assert ingest_keys.sweep(s) == {"expired": 0, "cleared": 0}
+
+
+def test_the_rollback_window_is_the_one_the_runbook_states():
+    runbook = (Path(__file__).parents[2] / "guides/DEPLOY.md").read_text()
+    assert f"**{ingest_keys.PLAINTEXT_DAYS} days** after the migration" in runbook
 
 
 def test_the_migration_fills_in_the_digest_of_existing_keys(monkeypatch):
-    path = Path(__file__).parents[1] / "migrations/versions/0076_ingest_keys_and_user_actions.py"
-    spec = importlib.util.spec_from_file_location("m0076", path)
+    path = Path(__file__).parents[1] / "migrations/versions/0082_ingest_keys_and_user_actions.py"
+    spec = importlib.util.spec_from_file_location("m0082", path)
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
     with create_engine("sqlite://").begin() as conn:
@@ -172,4 +203,5 @@ def test_the_migration_fills_in_the_digest_of_existing_keys(monkeypatch):
             monkeypatch.setattr(migration.op, "alter_column", lambda *a, **k: None)
             migration.upgrade()
         row = conn.execute(text("SELECT key, digest, prefix, name FROM ingest_keys")).one()
+        assert conn.execute(text("SELECT migrated_at FROM ingest_keys")).scalar() is not None
     assert row == ("tk_from_before", ingest_keys.digest("tk_from_before"), "tk_from_be", "")
