@@ -1850,12 +1850,19 @@ def _patch_class_method(
     reconstruct: Callable[[Any], Any],
 ) -> None:
     """Class-level wrap of a provider create-method: serve a fixture in replay, else call through.
-    Idempotent (sentinel-guarded); handles sync + async create methods."""
-    original = getattr(cls, name)
+    Idempotent (sentinel-guarded); handles sync + async create methods.
+
+    `_tracely_serve` / `_tracely_unpatched` are for `_wrap.wrap_method`, whose instance-level
+    wrapper hides this class-level one when the client was wrapped first."""
+    # The raw attribute, bound per call as Python itself would: an instrumentor's wrapt wrapper
+    # fetched off the class and handed `self` as an argument reports the unbound signature, and
+    # OpenInference's google-genai wrapper then fails on a missing `self`.
+    original = inspect.getattr_static(cls, name)
     if getattr(original, "_tracely_replay", False):
         return
 
-    def _serve(model: str, kwargs: dict) -> tuple[bool, Any]:
+    def _serve(kwargs: dict) -> tuple[bool, Any]:
+        model = kwargs.get(model_key, "") or ""
         return _serve_fixture(model, kwargs, input_extractor, reconstruct)
 
     # Async-detection sees through functools.wraps chains (OpenAI decorates create with
@@ -1867,16 +1874,18 @@ def _patch_class_method(
 
         @functools.wraps(original)
         async def traced(self: Any, *a: Any, **k: Any) -> Any:
-            handled, result = _serve(k.get(model_key, "") or "", k)
-            return result if handled else await original(self, *a, **k)
+            handled, result = _serve(k)
+            return result if handled else await original.__get__(self, type(self))(*a, **k)
     else:
 
         @functools.wraps(original)
         def traced(self: Any, *a: Any, **k: Any) -> Any:
-            handled, result = _serve(k.get(model_key, "") or "", k)
-            return result if handled else original(self, *a, **k)
+            handled, result = _serve(k)
+            return result if handled else original.__get__(self, type(self))(*a, **k)
 
     traced._tracely_replay = True  # type: ignore[attr-defined]
+    traced._tracely_serve = _serve  # type: ignore[attr-defined]
+    traced._tracely_unpatched = original  # type: ignore[attr-defined]
     setattr(cls, name, traced)
 
 
@@ -1894,14 +1903,14 @@ def _stream_attempt(model: str) -> None:
 
 def _guard_stream(cls: Any, name: str = "stream") -> None:
     """Also intercept dedicated streaming APIs that bypass create(stream=True)."""
-    original = getattr(cls, name, None)
+    original = inspect.getattr_static(cls, name, None)
     if original is None or getattr(original, "_tracely_replay", False):
         return
 
     @functools.wraps(original)
-    def guarded(*args: Any, **kwargs: Any) -> Any:
+    def guarded(self: Any, *args: Any, **kwargs: Any) -> Any:
         _stream_attempt(kwargs.get("model") or f"{cls.__name__}.{name}")
-        return original(*args, **kwargs)
+        return original.__get__(self, type(self))(*args, **kwargs)
 
     guarded._tracely_replay = True
     setattr(cls, name, guarded)
