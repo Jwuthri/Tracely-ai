@@ -37,7 +37,7 @@ Starts exporting to Tracely and turns on instrumentation. Call it once at startu
 | `service_name` | The OpenTelemetry service name. Also the agent name if `agent` is empty. |
 | `agent` | The [agent name](/quickstart#name-your-agent) for every trace |
 | `tenant` | For a process that serves one customer. See [`trace`](#trace). |
-| `env` | `prod`, `staging`, `ci` or `dev` |
+| `env` | `prod`, `staging`, `ci` or `dev`. Left out, it comes from the [OpenTelemetry resource](/automatic#set-the-environment), or is `prod`. |
 | `instrument` | `"auto"`, a list of [libraries](/automatic#supported-libraries), or `False` |
 | `redact` | `True`, a list of patterns, or a function `(key, value) -> value`. See [Redaction](/automatic#redact-sensitive-data). A failed span's message arrives under the key `otel.status_description`. |
 | `tracer_provider` | Use an OpenTelemetry provider your app already has |
