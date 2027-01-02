@@ -1,0 +1,1542 @@
+[
+ {
+  "resourceSpans": [
+   {
+    "resource": {
+     "attributes": [
+      {
+       "key": "service.name",
+       "value": {
+        "stringValue": "travel"
+       }
+      },
+      {
+       "key": "telemetry.sdk.language",
+       "value": {
+        "stringValue": "nodejs"
+       }
+      },
+      {
+       "key": "telemetry.sdk.name",
+       "value": {
+        "stringValue": "tracely-sdk"
+       }
+      },
+      {
+       "key": "telemetry.sdk.version",
+       "value": {
+        "stringValue": "0.1.0"
+       }
+      }
+     ]
+    },
+    "scopeSpans": [
+     {
+      "scope": {
+       "name": "tracely-sdk",
+       "version": "0.1.0"
+      },
+      "spans": [
+       {
+        "traceId": "1f1c6e1291ee9283ceb2b4f660563e45",
+        "spanId": "15113339cd18871a",
+        "parentSpanId": "bfc4c2c416056ed9",
+        "name": "gpt-5.4-mini",
+        "kind": 1,
+        "startTimeUnixNano": "1798848051283000000",
+        "endTimeUnixNano": "1798848051311790083",
+        "attributes": [
+         {
+          "key": "gen_ai.operation.name",
+          "value": {
+           "stringValue": "chat"
+          }
+         },
+         {
+          "key": "gen_ai.request.model",
+          "value": {
+           "stringValue": "gpt-5.4-mini"
+          }
+         },
+         {
+          "key": "tracely.env",
+          "value": {
+           "stringValue": "staging"
+          }
+         },
+         {
+          "key": "tracely.agent.id",
+          "value": {
+           "stringValue": "trip-planner"
+          }
+         },
+         {
+          "key": "tracely.conversation.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "session.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "tracely.turn.index",
+          "value": {
+           "intValue": "0"
+          }
+         },
+         {
+          "key": "tracely.user.id",
+          "value": {
+           "stringValue": "u_7"
+          }
+         },
+         {
+          "key": "tracely.metadata.plan",
+          "value": {
+           "stringValue": "pro"
+          }
+         },
+         {
+          "key": "tracely.input",
+          "value": {
+           "stringValue": "[{\"role\":\"user\",\"content\":\"Weather in Oslo?\"}]"
+          }
+         },
+         {
+          "key": "tracely.completion_start_time",
+          "value": {
+           "stringValue": "1798848051310000000"
+          }
+         },
+         {
+          "key": "tracely.output",
+          "value": {
+           "stringValue": "{\"role\":\"assistant\",\"content\":\"Hello\",\"tool_calls\":[{\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Oslo\\\"}\"},\"id\":\"call_1\"}],\"finish_reason\":\"tool_calls\"}"
+          }
+         },
+         {
+          "key": "tracely.tool_calls",
+          "value": {
+           "arrayValue": {
+            "values": [
+             {
+              "stringValue": "get_weather"
+             }
+            ]
+           }
+          }
+         },
+         {
+          "key": "gen_ai.usage.input_tokens",
+          "value": {
+           "intValue": "20"
+          }
+         },
+         {
+          "key": "gen_ai.usage.output_tokens",
+          "value": {
+           "intValue": "9"
+          }
+         },
+         {
+          "key": "gen_ai.usage.reasoning_tokens",
+          "value": {
+           "intValue": "4"
+          }
+         },
+         {
+          "key": "gen_ai.usage.cache_read_input_tokens",
+          "value": {
+           "intValue": "5"
+          }
+         }
+        ],
+        "events": [],
+        "status": {
+         "code": 0,
+         "message": ""
+        }
+       },
+       {
+        "traceId": "1f1c6e1291ee9283ceb2b4f660563e45",
+        "spanId": "1382c4c8969d2bd8",
+        "parentSpanId": "bfc4c2c416056ed9",
+        "name": "get_weather",
+        "kind": 1,
+        "startTimeUnixNano": "1798848051312000000",
+        "endTimeUnixNano": "1798848051312087625",
+        "attributes": [
+         {
+          "key": "tracely.observation.type",
+          "value": {
+           "stringValue": "TOOL"
+          }
+         },
+         {
+          "key": "tracely.env",
+          "value": {
+           "stringValue": "staging"
+          }
+         },
+         {
+          "key": "tracely.agent.id",
+          "value": {
+           "stringValue": "trip-planner"
+          }
+         },
+         {
+          "key": "tracely.conversation.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "session.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "tracely.turn.index",
+          "value": {
+           "intValue": "0"
+          }
+         },
+         {
+          "key": "tracely.user.id",
+          "value": {
+           "stringValue": "u_7"
+          }
+         },
+         {
+          "key": "tracely.metadata.plan",
+          "value": {
+           "stringValue": "pro"
+          }
+         },
+         {
+          "key": "tracely.input",
+          "value": {
+           "stringValue": "{\"city\":\"Oslo\"}"
+          }
+         },
+         {
+          "key": "tracely.output",
+          "value": {
+           "stringValue": "{\"city\":\"Oslo\",\"temp_c\":3}"
+          }
+         }
+        ],
+        "events": [],
+        "status": {
+         "code": 0,
+         "message": ""
+        }
+       },
+       {
+        "traceId": "1f1c6e1291ee9283ceb2b4f660563e45",
+        "spanId": "3e79fd8f40f79af7",
+        "parentSpanId": "bfc4c2c416056ed9",
+        "name": "claude-sonnet-5-6",
+        "kind": 1,
+        "startTimeUnixNano": "1798848051312000000",
+        "endTimeUnixNano": "1798848051317909625",
+        "attributes": [
+         {
+          "key": "gen_ai.operation.name",
+          "value": {
+           "stringValue": "chat"
+          }
+         },
+         {
+          "key": "gen_ai.request.model",
+          "value": {
+           "stringValue": "claude-sonnet-5-6"
+          }
+         },
+         {
+          "key": "gen_ai.request.max_tokens",
+          "value": {
+           "intValue": "50"
+          }
+         },
+         {
+          "key": "tracely.env",
+          "value": {
+           "stringValue": "staging"
+          }
+         },
+         {
+          "key": "tracely.agent.id",
+          "value": {
+           "stringValue": "trip-planner"
+          }
+         },
+         {
+          "key": "tracely.conversation.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "session.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "tracely.turn.index",
+          "value": {
+           "intValue": "0"
+          }
+         },
+         {
+          "key": "tracely.user.id",
+          "value": {
+           "stringValue": "u_7"
+          }
+         },
+         {
+          "key": "tracely.metadata.plan",
+          "value": {
+           "stringValue": "pro"
+          }
+         },
+         {
+          "key": "tracely.input",
+          "value": {
+           "stringValue": "[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Weather in Oslo?\"}]"
+          }
+         },
+         {
+          "key": "tracely.output",
+          "value": {
+           "stringValue": "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Checking.\"},{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"get_weather\",\"input\":{\"city\":\"Oslo\"}}],\"stop_reason\":\"tool_use\"}"
+          }
+         },
+         {
+          "key": "tracely.tool_calls",
+          "value": {
+           "arrayValue": {
+            "values": [
+             {
+              "stringValue": "get_weather"
+             }
+            ]
+           }
+          }
+         },
+         {
+          "key": "gen_ai.usage.input_tokens",
+          "value": {
+           "intValue": "42"
+          }
+         },
+         {
+          "key": "gen_ai.usage.output_tokens",
+          "value": {
+           "intValue": "7"
+          }
+         },
+         {
+          "key": "gen_ai.usage.cache_read_input_tokens",
+          "value": {
+           "intValue": "30"
+          }
+         },
+         {
+          "key": "gen_ai.usage.cache_creation_input_tokens",
+          "value": {
+           "intValue": "2"
+          }
+         }
+        ],
+        "events": [],
+        "status": {
+         "code": 0,
+         "message": ""
+        }
+       },
+       {
+        "traceId": "1f1c6e1291ee9283ceb2b4f660563e45",
+        "spanId": "cca78658dd78527f",
+        "parentSpanId": "bfc4c2c416056ed9",
+        "name": "book_hotel",
+        "kind": 1,
+        "startTimeUnixNano": "1798848051318000000",
+        "endTimeUnixNano": "1798848051318278750",
+        "attributes": [
+         {
+          "key": "tracely.observation.type",
+          "value": {
+           "stringValue": "TOOL"
+          }
+         },
+         {
+          "key": "tracely.env",
+          "value": {
+           "stringValue": "staging"
+          }
+         },
+         {
+          "key": "tracely.agent.id",
+          "value": {
+           "stringValue": "trip-planner"
+          }
+         },
+         {
+          "key": "tracely.conversation.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "session.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "tracely.turn.index",
+          "value": {
+           "intValue": "0"
+          }
+         },
+         {
+          "key": "tracely.user.id",
+          "value": {
+           "stringValue": "u_7"
+          }
+         },
+         {
+          "key": "tracely.metadata.plan",
+          "value": {
+           "stringValue": "pro"
+          }
+         },
+         {
+          "key": "tracely.input",
+          "value": {
+           "stringValue": "{\"city\":\"Oslo\"}"
+          }
+         }
+        ],
+        "events": [
+         {
+          "name": "exception",
+          "timeUnixNano": "1798848051318245042",
+          "attributes": [
+           {
+            "key": "exception.type",
+            "value": {
+             "stringValue": "Error"
+            }
+           },
+           {
+            "key": "exception.message",
+            "value": {
+             "stringValue": "no rooms left"
+            }
+           }
+          ]
+         }
+        ],
+        "status": {
+         "code": 2,
+         "message": "no rooms left"
+        }
+       },
+       {
+        "traceId": "1f1c6e1291ee9283ceb2b4f660563e45",
+        "spanId": "bfc4c2c416056ed9",
+        "name": "planner",
+        "kind": 1,
+        "startTimeUnixNano": "1798848051282000000",
+        "endTimeUnixNano": "1798848051318127209",
+        "attributes": [
+         {
+          "key": "tracely.observation.type",
+          "value": {
+           "stringValue": "AGENT"
+          }
+         },
+         {
+          "key": "tracely.env",
+          "value": {
+           "stringValue": "staging"
+          }
+         },
+         {
+          "key": "tracely.agent.id",
+          "value": {
+           "stringValue": "trip-planner"
+          }
+         },
+         {
+          "key": "tracely.conversation.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "session.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "tracely.turn.index",
+          "value": {
+           "intValue": "0"
+          }
+         },
+         {
+          "key": "tracely.user.id",
+          "value": {
+           "stringValue": "u_7"
+          }
+         },
+         {
+          "key": "tracely.metadata.plan",
+          "value": {
+           "stringValue": "pro"
+          }
+         },
+         {
+          "key": "tracely.input",
+          "value": {
+           "stringValue": "Plan a trip to Oslo"
+          }
+         },
+         {
+          "key": "tracely.output",
+          "value": {
+           "stringValue": "Pack a coat 🧥"
+          }
+         }
+        ],
+        "events": [],
+        "status": {
+         "code": 0,
+         "message": ""
+        }
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "resourceSpans": [
+   {
+    "resource": {
+     "attributes": [
+      {
+       "key": "service.name",
+       "value": {
+        "stringValue": "travel"
+       }
+      },
+      {
+       "key": "telemetry.sdk.language",
+       "value": {
+        "stringValue": "nodejs"
+       }
+      },
+      {
+       "key": "telemetry.sdk.name",
+       "value": {
+        "stringValue": "tracely-sdk"
+       }
+      },
+      {
+       "key": "telemetry.sdk.version",
+       "value": {
+        "stringValue": "0.1.0"
+       }
+      }
+     ]
+    },
+    "scopeSpans": [
+     {
+      "scope": {
+       "name": "tracely-sdk",
+       "version": "0.1.0"
+      },
+      "spans": [
+       {
+        "traceId": "c860cce084bcc4fd744945a775110be0",
+        "spanId": "9f1b420d4d30f797",
+        "parentSpanId": "73aca57e450a05bc",
+        "name": "chat gpt-5.4-mini",
+        "kind": 3,
+        "startTimeUnixNano": "1798848051344000000",
+        "endTimeUnixNano": "1798848051345152083",
+        "attributes": [
+         {
+          "key": "gen_ai.operation.name",
+          "value": {
+           "stringValue": "chat"
+          }
+         },
+         {
+          "key": "gen_ai.provider.name",
+          "value": {
+           "stringValue": "openai"
+          }
+         },
+         {
+          "key": "gen_ai.request.model",
+          "value": {
+           "stringValue": "gpt-5.4-mini"
+          }
+         },
+         {
+          "key": "gen_ai.system_instructions",
+          "value": {
+           "stringValue": "[{\"type\":\"text\",\"content\":\"Be brief.\"}]"
+          }
+         },
+         {
+          "key": "gen_ai.input.messages",
+          "value": {
+           "stringValue": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"Forecast?\"}]}]"
+          }
+         },
+         {
+          "key": "gen_ai.tool.definitions",
+          "value": {
+           "stringValue": "[{\"type\":\"function\",\"name\":\"get_forecast\",\"inputSchema\":{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"],\"additionalProperties\":false},\"description\":\"Forecast for a city\"}]"
+          }
+         },
+         {
+          "key": "tracely.env",
+          "value": {
+           "stringValue": "staging"
+          }
+         },
+         {
+          "key": "tracely.agent.id",
+          "value": {
+           "stringValue": "trip-planner"
+          }
+         },
+         {
+          "key": "tracely.conversation.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "session.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "tracely.turn.index",
+          "value": {
+           "intValue": "1"
+          }
+         },
+         {
+          "key": "tracely.user.id",
+          "value": {
+           "stringValue": "u_7"
+          }
+         },
+         {
+          "key": "tracely.metadata.plan",
+          "value": {
+           "stringValue": "pro"
+          }
+         },
+         {
+          "key": "gen_ai.response.finish_reasons",
+          "value": {
+           "arrayValue": {
+            "values": [
+             {
+              "stringValue": "tool-calls"
+             }
+            ]
+           }
+          }
+         },
+         {
+          "key": "gen_ai.response.model",
+          "value": {
+           "stringValue": "gpt-5.4-mini"
+          }
+         },
+         {
+          "key": "gen_ai.usage.input_tokens",
+          "value": {
+           "intValue": "10"
+          }
+         },
+         {
+          "key": "gen_ai.usage.output_tokens",
+          "value": {
+           "intValue": "5"
+          }
+         },
+         {
+          "key": "gen_ai.usage.cache_read.input_tokens",
+          "value": {
+           "intValue": "3"
+          }
+         },
+         {
+          "key": "gen_ai.usage.cache_creation.input_tokens",
+          "value": {
+           "intValue": "0"
+          }
+         },
+         {
+          "key": "gen_ai.output.messages",
+          "value": {
+           "stringValue": "[{\"role\":\"assistant\",\"parts\":[{\"type\":\"tool_call\",\"id\":\"t1\",\"name\":\"get_forecast\",\"arguments\":{\"city\":\"Oslo\"}}],\"finish_reason\":\"tool_call\"}]"
+          }
+         }
+        ],
+        "events": [],
+        "status": {
+         "code": 0,
+         "message": ""
+        }
+       },
+       {
+        "traceId": "c860cce084bcc4fd744945a775110be0",
+        "spanId": "537f1d6907b529a9",
+        "parentSpanId": "73aca57e450a05bc",
+        "name": "execute_tool get_forecast",
+        "kind": 1,
+        "startTimeUnixNano": "1798848051346000000",
+        "endTimeUnixNano": "1798848051346338500",
+        "attributes": [
+         {
+          "key": "gen_ai.operation.name",
+          "value": {
+           "stringValue": "execute_tool"
+          }
+         },
+         {
+          "key": "gen_ai.tool.name",
+          "value": {
+           "stringValue": "get_forecast"
+          }
+         },
+         {
+          "key": "gen_ai.tool.call.id",
+          "value": {
+           "stringValue": "t1"
+          }
+         },
+         {
+          "key": "gen_ai.tool.type",
+          "value": {
+           "stringValue": "function"
+          }
+         },
+         {
+          "key": "gen_ai.tool.call.arguments",
+          "value": {
+           "stringValue": "{\"city\":\"Oslo\"}"
+          }
+         },
+         {
+          "key": "tracely.env",
+          "value": {
+           "stringValue": "staging"
+          }
+         },
+         {
+          "key": "tracely.agent.id",
+          "value": {
+           "stringValue": "trip-planner"
+          }
+         },
+         {
+          "key": "tracely.conversation.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "session.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "tracely.turn.index",
+          "value": {
+           "intValue": "1"
+          }
+         },
+         {
+          "key": "tracely.user.id",
+          "value": {
+           "stringValue": "u_7"
+          }
+         },
+         {
+          "key": "tracely.metadata.plan",
+          "value": {
+           "stringValue": "pro"
+          }
+         },
+         {
+          "key": "gen_ai.tool.call.result",
+          "value": {
+           "stringValue": "{\"city\":\"Oslo\",\"temp_c\":3}"
+          }
+         }
+        ],
+        "events": [],
+        "status": {
+         "code": 0,
+         "message": ""
+        }
+       },
+       {
+        "traceId": "c860cce084bcc4fd744945a775110be0",
+        "spanId": "73aca57e450a05bc",
+        "parentSpanId": "fa10b0dbbede335f",
+        "name": "step 1",
+        "kind": 1,
+        "startTimeUnixNano": "1798848051344000000",
+        "endTimeUnixNano": "1798848051346440542",
+        "attributes": [
+         {
+          "key": "gen_ai.operation.name",
+          "value": {
+           "stringValue": "agent_step"
+          }
+         },
+         {
+          "key": "tracely.env",
+          "value": {
+           "stringValue": "staging"
+          }
+         },
+         {
+          "key": "tracely.agent.id",
+          "value": {
+           "stringValue": "trip-planner"
+          }
+         },
+         {
+          "key": "tracely.conversation.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "session.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "tracely.turn.index",
+          "value": {
+           "intValue": "1"
+          }
+         },
+         {
+          "key": "tracely.user.id",
+          "value": {
+           "stringValue": "u_7"
+          }
+         },
+         {
+          "key": "tracely.metadata.plan",
+          "value": {
+           "stringValue": "pro"
+          }
+         }
+        ],
+        "events": [],
+        "status": {
+         "code": 0,
+         "message": ""
+        }
+       },
+       {
+        "traceId": "c860cce084bcc4fd744945a775110be0",
+        "spanId": "cc61628ec8648dc3",
+        "parentSpanId": "0379c74182698729",
+        "name": "chat gpt-5.4-mini",
+        "kind": 3,
+        "startTimeUnixNano": "1798848051348000000",
+        "endTimeUnixNano": "1798848051348576625",
+        "attributes": [
+         {
+          "key": "gen_ai.operation.name",
+          "value": {
+           "stringValue": "chat"
+          }
+         },
+         {
+          "key": "gen_ai.provider.name",
+          "value": {
+           "stringValue": "openai"
+          }
+         },
+         {
+          "key": "gen_ai.request.model",
+          "value": {
+           "stringValue": "gpt-5.4-mini"
+          }
+         },
+         {
+          "key": "gen_ai.system_instructions",
+          "value": {
+           "stringValue": "[{\"type\":\"text\",\"content\":\"Be brief.\"}]"
+          }
+         },
+         {
+          "key": "gen_ai.input.messages",
+          "value": {
+           "stringValue": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"Forecast?\"}]},{\"role\":\"assistant\",\"parts\":[{\"type\":\"tool_call\",\"id\":\"t1\",\"name\":\"get_forecast\",\"arguments\":{\"city\":\"Oslo\"}}]},{\"role\":\"tool\",\"parts\":[{\"type\":\"tool_call_response\",\"id\":\"t1\",\"response\":{\"city\":\"Oslo\",\"temp_c\":3}}]}]"
+          }
+         },
+         {
+          "key": "gen_ai.tool.definitions",
+          "value": {
+           "stringValue": "[{\"type\":\"function\",\"name\":\"get_forecast\",\"inputSchema\":{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"],\"additionalProperties\":false},\"description\":\"Forecast for a city\"}]"
+          }
+         },
+         {
+          "key": "tracely.env",
+          "value": {
+           "stringValue": "staging"
+          }
+         },
+         {
+          "key": "tracely.agent.id",
+          "value": {
+           "stringValue": "trip-planner"
+          }
+         },
+         {
+          "key": "tracely.conversation.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "session.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "tracely.turn.index",
+          "value": {
+           "intValue": "1"
+          }
+         },
+         {
+          "key": "tracely.user.id",
+          "value": {
+           "stringValue": "u_7"
+          }
+         },
+         {
+          "key": "tracely.metadata.plan",
+          "value": {
+           "stringValue": "pro"
+          }
+         },
+         {
+          "key": "gen_ai.response.finish_reasons",
+          "value": {
+           "arrayValue": {
+            "values": [
+             {
+              "stringValue": "stop"
+             }
+            ]
+           }
+          }
+         },
+         {
+          "key": "gen_ai.response.model",
+          "value": {
+           "stringValue": "gpt-5.4-mini"
+          }
+         },
+         {
+          "key": "gen_ai.usage.input_tokens",
+          "value": {
+           "intValue": "10"
+          }
+         },
+         {
+          "key": "gen_ai.usage.output_tokens",
+          "value": {
+           "intValue": "5"
+          }
+         },
+         {
+          "key": "gen_ai.usage.cache_read.input_tokens",
+          "value": {
+           "intValue": "3"
+          }
+         },
+         {
+          "key": "gen_ai.usage.cache_creation.input_tokens",
+          "value": {
+           "intValue": "0"
+          }
+         },
+         {
+          "key": "gen_ai.output.messages",
+          "value": {
+           "stringValue": "[{\"role\":\"assistant\",\"parts\":[{\"type\":\"text\",\"content\":\"Sunny\"}],\"finish_reason\":\"stop\"}]"
+          }
+         }
+        ],
+        "events": [],
+        "status": {
+         "code": 0,
+         "message": ""
+        }
+       },
+       {
+        "traceId": "c860cce084bcc4fd744945a775110be0",
+        "spanId": "0379c74182698729",
+        "parentSpanId": "fa10b0dbbede335f",
+        "name": "step 2",
+        "kind": 1,
+        "startTimeUnixNano": "1798848051347000000",
+        "endTimeUnixNano": "1798848051348260125",
+        "attributes": [
+         {
+          "key": "gen_ai.operation.name",
+          "value": {
+           "stringValue": "agent_step"
+          }
+         },
+         {
+          "key": "tracely.env",
+          "value": {
+           "stringValue": "staging"
+          }
+         },
+         {
+          "key": "tracely.agent.id",
+          "value": {
+           "stringValue": "trip-planner"
+          }
+         },
+         {
+          "key": "tracely.conversation.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "session.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "tracely.turn.index",
+          "value": {
+           "intValue": "1"
+          }
+         },
+         {
+          "key": "tracely.user.id",
+          "value": {
+           "stringValue": "u_7"
+          }
+         },
+         {
+          "key": "tracely.metadata.plan",
+          "value": {
+           "stringValue": "pro"
+          }
+         }
+        ],
+        "events": [],
+        "status": {
+         "code": 0,
+         "message": ""
+        }
+       },
+       {
+        "traceId": "c860cce084bcc4fd744945a775110be0",
+        "spanId": "fa10b0dbbede335f",
+        "name": "invoke_agent gpt-5.4-mini",
+        "kind": 1,
+        "startTimeUnixNano": "1798848051343000000",
+        "endTimeUnixNano": "1798848051348703458",
+        "attributes": [
+         {
+          "key": "gen_ai.operation.name",
+          "value": {
+           "stringValue": "invoke_agent"
+          }
+         },
+         {
+          "key": "gen_ai.provider.name",
+          "value": {
+           "stringValue": "openai"
+          }
+         },
+         {
+          "key": "gen_ai.request.model",
+          "value": {
+           "stringValue": "gpt-5.4-mini"
+          }
+         },
+         {
+          "key": "gen_ai.system_instructions",
+          "value": {
+           "stringValue": "[{\"type\":\"text\",\"content\":\"Be brief.\"}]"
+          }
+         },
+         {
+          "key": "gen_ai.input.messages",
+          "value": {
+           "stringValue": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"Forecast?\"}]}]"
+          }
+         },
+         {
+          "key": "tracely.env",
+          "value": {
+           "stringValue": "staging"
+          }
+         },
+         {
+          "key": "tracely.agent.id",
+          "value": {
+           "stringValue": "trip-planner"
+          }
+         },
+         {
+          "key": "tracely.conversation.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "session.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "tracely.turn.index",
+          "value": {
+           "intValue": "1"
+          }
+         },
+         {
+          "key": "tracely.user.id",
+          "value": {
+           "stringValue": "u_7"
+          }
+         },
+         {
+          "key": "tracely.metadata.plan",
+          "value": {
+           "stringValue": "pro"
+          }
+         },
+         {
+          "key": "tracely.observation.type",
+          "value": {
+           "stringValue": "AGENT"
+          }
+         },
+         {
+          "key": "gen_ai.response.finish_reasons",
+          "value": {
+           "arrayValue": {
+            "values": [
+             {
+              "stringValue": "stop"
+             }
+            ]
+           }
+          }
+         },
+         {
+          "key": "gen_ai.usage.input_tokens",
+          "value": {
+           "intValue": "20"
+          }
+         },
+         {
+          "key": "gen_ai.usage.output_tokens",
+          "value": {
+           "intValue": "10"
+          }
+         },
+         {
+          "key": "gen_ai.usage.cache_read.input_tokens",
+          "value": {
+           "intValue": "6"
+          }
+         },
+         {
+          "key": "gen_ai.usage.cache_creation.input_tokens",
+          "value": {
+           "intValue": "0"
+          }
+         },
+         {
+          "key": "gen_ai.output.messages",
+          "value": {
+           "stringValue": "[{\"role\":\"assistant\",\"parts\":[{\"type\":\"tool_call\",\"id\":\"t1\",\"name\":\"get_forecast\",\"arguments\":{\"city\":\"Oslo\"}},{\"type\":\"tool_call_response\",\"id\":\"t1\",\"response\":{\"city\":\"Oslo\",\"temp_c\":3}},{\"type\":\"text\",\"content\":\"Sunny\"}],\"finish_reason\":\"stop\"}]"
+          }
+         }
+        ],
+        "events": [],
+        "status": {
+         "code": 0,
+         "message": ""
+        }
+       },
+       {
+        "traceId": "511b711208d8a2c505d24dd57daa182e",
+        "spanId": "cc93930615c314bd",
+        "parentSpanId": "5574cbd19d6b1531",
+        "name": "chat gpt-5.4-mini",
+        "kind": 3,
+        "startTimeUnixNano": "1798848051768000000",
+        "endTimeUnixNano": "1798848052051490875",
+        "attributes": [
+         {
+          "key": "gen_ai.operation.name",
+          "value": {
+           "stringValue": "chat"
+          }
+         },
+         {
+          "key": "gen_ai.provider.name",
+          "value": {
+           "stringValue": "openai"
+          }
+         },
+         {
+          "key": "gen_ai.request.model",
+          "value": {
+           "stringValue": "gpt-5.4-mini"
+          }
+         },
+         {
+          "key": "gen_ai.input.messages",
+          "value": {
+           "stringValue": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"Coat?\"}]}]"
+          }
+         },
+         {
+          "key": "tracely.env",
+          "value": {
+           "stringValue": "staging"
+          }
+         },
+         {
+          "key": "tracely.agent.id",
+          "value": {
+           "stringValue": "trip-planner"
+          }
+         },
+         {
+          "key": "tracely.conversation.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "session.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "tracely.turn.index",
+          "value": {
+           "intValue": "2"
+          }
+         },
+         {
+          "key": "tracely.user.id",
+          "value": {
+           "stringValue": "u_7"
+          }
+         },
+         {
+          "key": "tracely.metadata.plan",
+          "value": {
+           "stringValue": "pro"
+          }
+         },
+         {
+          "key": "gen_ai.response.finish_reasons",
+          "value": {
+           "arrayValue": {
+            "values": [
+             {
+              "stringValue": "stop"
+             }
+            ]
+           }
+          }
+         },
+         {
+          "key": "gen_ai.response.model",
+          "value": {
+           "stringValue": "gpt-5.4-mini"
+          }
+         },
+         {
+          "key": "gen_ai.usage.input_tokens",
+          "value": {
+           "intValue": "10"
+          }
+         },
+         {
+          "key": "gen_ai.usage.output_tokens",
+          "value": {
+           "intValue": "5"
+          }
+         },
+         {
+          "key": "gen_ai.usage.cache_read.input_tokens",
+          "value": {
+           "intValue": "3"
+          }
+         },
+         {
+          "key": "gen_ai.usage.cache_creation.input_tokens",
+          "value": {
+           "intValue": "0"
+          }
+         },
+         {
+          "key": "gen_ai.output.messages",
+          "value": {
+           "stringValue": "[{\"role\":\"assistant\",\"parts\":[{\"type\":\"text\",\"content\":\"Take a coat\"}],\"finish_reason\":\"stop\"}]"
+          }
+         }
+        ],
+        "events": [],
+        "status": {
+         "code": 0,
+         "message": ""
+        }
+       },
+       {
+        "traceId": "511b711208d8a2c505d24dd57daa182e",
+        "spanId": "5574cbd19d6b1531",
+        "parentSpanId": "7b244f6981d8b9d3",
+        "name": "step 1",
+        "kind": 1,
+        "startTimeUnixNano": "1798848051768000000",
+        "endTimeUnixNano": "1798848052067176417",
+        "attributes": [
+         {
+          "key": "gen_ai.operation.name",
+          "value": {
+           "stringValue": "agent_step"
+          }
+         },
+         {
+          "key": "tracely.env",
+          "value": {
+           "stringValue": "staging"
+          }
+         },
+         {
+          "key": "tracely.agent.id",
+          "value": {
+           "stringValue": "trip-planner"
+          }
+         },
+         {
+          "key": "tracely.conversation.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "session.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "tracely.turn.index",
+          "value": {
+           "intValue": "2"
+          }
+         },
+         {
+          "key": "tracely.user.id",
+          "value": {
+           "stringValue": "u_7"
+          }
+         },
+         {
+          "key": "tracely.metadata.plan",
+          "value": {
+           "stringValue": "pro"
+          }
+         }
+        ],
+        "events": [],
+        "status": {
+         "code": 0,
+         "message": ""
+        }
+       },
+       {
+        "traceId": "511b711208d8a2c505d24dd57daa182e",
+        "spanId": "7b244f6981d8b9d3",
+        "name": "invoke_agent gpt-5.4-mini",
+        "kind": 1,
+        "startTimeUnixNano": "1798848051766000000",
+        "endTimeUnixNano": "1798848052068438667",
+        "attributes": [
+         {
+          "key": "gen_ai.operation.name",
+          "value": {
+           "stringValue": "invoke_agent"
+          }
+         },
+         {
+          "key": "gen_ai.provider.name",
+          "value": {
+           "stringValue": "openai"
+          }
+         },
+         {
+          "key": "gen_ai.request.model",
+          "value": {
+           "stringValue": "gpt-5.4-mini"
+          }
+         },
+         {
+          "key": "gen_ai.input.messages",
+          "value": {
+           "stringValue": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"Coat?\"}]}]"
+          }
+         },
+         {
+          "key": "tracely.env",
+          "value": {
+           "stringValue": "staging"
+          }
+         },
+         {
+          "key": "tracely.agent.id",
+          "value": {
+           "stringValue": "trip-planner"
+          }
+         },
+         {
+          "key": "tracely.conversation.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "session.id",
+          "value": {
+           "stringValue": "conv-1"
+          }
+         },
+         {
+          "key": "tracely.turn.index",
+          "value": {
+           "intValue": "2"
+          }
+         },
+         {
+          "key": "tracely.user.id",
+          "value": {
+           "stringValue": "u_7"
+          }
+         },
+         {
+          "key": "tracely.metadata.plan",
+          "value": {
+           "stringValue": "pro"
+          }
+         },
+         {
+          "key": "tracely.observation.type",
+          "value": {
+           "stringValue": "AGENT"
+          }
+         },
+         {
+          "key": "gen_ai.response.finish_reasons",
+          "value": {
+           "arrayValue": {
+            "values": [
+             {
+              "stringValue": "stop"
+             }
+            ]
+           }
+          }
+         },
+         {
+          "key": "gen_ai.usage.input_tokens",
+          "value": {
+           "intValue": "10"
+          }
+         },
+         {
+          "key": "gen_ai.usage.output_tokens",
+          "value": {
+           "intValue": "5"
+          }
+         },
+         {
+          "key": "gen_ai.usage.cache_read.input_tokens",
+          "value": {
+           "intValue": "3"
+          }
+         },
+         {
+          "key": "gen_ai.usage.cache_creation.input_tokens",
+          "value": {
+           "intValue": "0"
+          }
+         },
+         {
+          "key": "gen_ai.output.messages",
+          "value": {
+           "stringValue": "[{\"role\":\"assistant\",\"parts\":[{\"type\":\"text\",\"content\":\"Take a coat\"}],\"finish_reason\":\"stop\"}]"
+          }
+         }
+        ],
+        "events": [],
+        "status": {
+         "code": 0,
+         "message": ""
+        }
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ }
+]

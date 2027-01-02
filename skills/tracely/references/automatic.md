@@ -219,20 +219,25 @@ Tracely reads **conventions, not libraries**. Point any OTLP/HTTP exporter at
 | OpenInference (`openinference.span.kind`, `llm.*`) | span type, model, tokens, messages, tool calls |
 | OTel GenAI semconv (`gen_ai.*`), attribute or event form | span type, model, tokens, messages, agent name, conversation id |
 | OpenLLMetry / Traceloop (`gen_ai.prompt.<i>.*`, `traceloop.*`) | span type, model, tokens, messages |
-| Vercel AI SDK `experimental_telemetry` (`ai.*`) | generations, tool calls with args + results, model, tokens |
+| Vercel AI SDK (`ai.*`, and `gen_ai.*` from version 7) | generations, tool calls with args + results, model, tokens |
 | LiteLLM callback blobs (`llm.openai.*`) | model, tokens, messages |
 
-That table is the TypeScript story today:
+**TypeScript on Node** has its own SDK, `@tracely/sdk` in `sdk-js/` (not on npm yet, so build it with
+`pnpm pack`): `init`, `trace`, `observe`, `wrapOpenAI`, `wrapAnthropic`. Guide:
+<https://doc.tracely-ai.com/typescript>. The Vercel AI SDK emits nothing from version 7 until an
+integration is registered:
 
 ```ts
-const result = await generateText({
-  model: openai("gpt-4o"),
-  prompt: "Summarize this ticket",
-  experimental_telemetry: { isEnabled: true },
-});
+import { OpenTelemetry } from "@ai-sdk/otel";
+import { registerTelemetry } from "ai";
+import { init } from "@tracely/sdk";
+
+registerTelemetry(new OpenTelemetry({ tracer: init({ agent: "support-agent" }) }));
 ```
 
-**Set two attributes by hand whatever the stack** — they are what turns a pile of spans into a
+On versions 5 and 6, pass `experimental_telemetry: { isEnabled: true, tracer }` to each call.
+
+**With your own exporter, set two attributes by hand whatever the stack** — they are what turns a pile of spans into a
 conversation:
 
 - `tracely.conversation.id` (or semconv `gen_ai.conversation.id`) — threads turns together.

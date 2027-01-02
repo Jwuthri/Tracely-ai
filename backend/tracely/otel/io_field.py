@@ -36,6 +36,9 @@ _IO_KEYS = frozenset({
     "ai.prompt",
     "ai.prompt.messages",
     "ai.toolCall.args",
+    # OTel GenAI semconv, on `execute_tool` spans (AI SDK 7 through `@ai-sdk/otel`)
+    "gen_ai.tool.call.arguments",
+    "gen_ai.tool.call.result",
     "tracely.output",
     "langfuse.observation.output",
     "output.value",
@@ -140,12 +143,13 @@ def _io_field(attrs: dict[str, Any], direction: str) -> str | None:
         # latter the raw call argument. `ai.toolCall.*` last — only tool spans carry them.
         "input": [
             "input.value", "gen_ai.prompt", "traceloop.entity.input",
-            "ai.prompt.messages", "ai.prompt", "ai.toolCall.args", "input",
+            "ai.prompt.messages", "ai.prompt", "ai.toolCall.args",
+            "gen_ai.tool.call.arguments", "input",
         ],
         "output": [
             "output.value", "gen_ai.completion", "traceloop.entity.output",
             "ai.response.text", "ai.response.object", "ai.response.toolCalls",
-            "ai.toolCall.result", "output",
+            "ai.toolCall.result", "gen_ai.tool.call.result", "output",
         ],
     }[direction]
     raw = _first(attrs, fallback)

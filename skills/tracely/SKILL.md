@@ -26,7 +26,8 @@ Do not start writing spans. Ask what the code already looks like, then pick:
 | Uses OpenAI Agents SDK / Claude Agent SDK / Google ADK | **Automatic**, named explicitly | 1 line |
 | Has business logic worth seeing (routers, tools, retrievers) | Automatic **+ `@observe`** | 1 decorator each |
 | Needs spans the auto path can't produce (custom retrievers, guardrails, handoffs, multimodal I/O, hand-rolled providers) | **Manual context managers** | `references/manual.md` |
-| Is TypeScript / Go / Ruby / anything not Python | **Emit OTLP directly** — no SDK | `references/automatic.md` § other languages |
+| Is TypeScript on Node | **`@tracely/sdk`** — `wrapOpenAI` / `wrapAnthropic` / AI SDK / `observe` | `references/automatic.md` § other languages |
+| Is Go / Ruby / anything else | **Emit OTLP directly** — no SDK | `references/automatic.md` § other languages |
 | Already emits OpenTelemetry / OpenInference / OpenLLMetry | Point the existing exporter at Tracely, add 2 attributes | `references/automatic.md` § other languages |
 
 **Default to automatic.** Manual spans are the escape hatch, not the starting point, and the two
