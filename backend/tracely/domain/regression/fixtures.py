@@ -14,11 +14,24 @@ from typing import Any
 
 @dataclass(frozen=True, slots=True)
 class FixtureCall:
-    name: str  # tool name OR model id (for LLM calls)
+    name: str  # tool name OR the LLM span's name: a model id, or the instrumentor's ("ChatCompletion")
     args: Any  # tool input OR LLM input
     output: Any  # tool result OR LLM completion
     error: str | None = None  # the span's status_message if it errored, else None
     tool_call_id: str = ""  # only set on tool fixtures (matches assistant.tool_calls[].id)
+    # LLM calls: how replay tells a changed model from a span that isn't named after its model.
+    request_model: str = ""  # what the code asked for
+    response_model: str = ""  # only when the request is unknown; a dated snapshot, often
+
+
+def _request_model(metadata: dict) -> str:
+    for key in ("gen_ai.request.model", "ai.model.id", "tracely.model"):
+        if metadata.get(key):
+            return str(metadata[key])
+    try:  # OpenInference: `llm.model_name` is overwritten by the response, the request is in here
+        return str(json.loads(metadata["llm.invocation_parameters"])["model"] or "")
+    except (KeyError, TypeError, ValueError):
+        return ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,11 +59,14 @@ class FixtureBundle:
                     tool_call_id=s.get("tool_call_id") or "",
                 ))
             elif s.get("type") == "GENERATION":
+                requested = _request_model(s.get("metadata") or {})
                 llm.append(FixtureCall(
                     name=s.get("name") or "",
                     args=s.get("input"),
                     output=s.get("output"),
                     error=err,
+                    request_model=requested,
+                    response_model="" if requested else s.get("model_id") or "",
                 ))
         return cls(tools=tools, llm=llm)
 
@@ -70,7 +86,9 @@ class FixtureBundle:
                 for t in self.tools
             ],
             "llm": [
-                {"model": c.name, "input": c.args, "output": c.output, "error": c.error}
+                {"model": c.name, "input": c.args, "output": c.output, "error": c.error,
+                 **({"request_model": c.request_model} if c.request_model else {}),
+                 **({"response_model": c.response_model} if c.response_model else {})}
                 for c in self.llm
             ],
         }
@@ -114,7 +132,7 @@ def recording_changes(previous: dict | None, replacement: dict) -> list[dict]:
                 "kind": kind, "position": i + 1,
                 "before": str(before.get(key) or "unnamed") if before else None,
                 "after": str(after.get(key) or "unnamed") if after else None,
-                "fields": [field for field in ("input", "args", "output", "error", "tool_call_id")
+                "fields": [field for field in ("input", "args", "output", "error", "tool_call_id", "request_model", "response_model")
                            if before and after and before.get(field) != after.get(field)],
             })
     return changes

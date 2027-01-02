@@ -149,6 +149,33 @@ def test_execution_evidence_reads_replay_stamps():
     assert ex.mode == "recorded" and not ex.complete and ex.diverged == ["gpt-4o"]
 
 
+def _replayed(kind, detail="", answer="ok"):
+    return [
+        _span("a", "AGENT", "planner", metadata={"tracely.replay.mode": "recorded"}),
+        _span("g", "GENERATION", "gpt-5", parent="a",
+              metadata={"tracely.replay.divergence": kind, "tracely.replay.divergence.detail": detail}),
+    ]
+
+
+@pytest.mark.parametrize("kind", ["prompt", "model", "prompt,model", "input,model"])
+def test_a_changed_prompt_or_model_was_not_tested_by_the_recording(kind):
+    ex = execution_evidence(_replayed(kind, "system prompt changed"))
+    assert ex.complete  # the run itself is fine: a behavioural FAIL stays visible
+    out = evaluate_contract(ASSERTIONS, "superset", _traj(*CLEAN), execution=ex)
+    assert out.verdict == "INCOMPLETE"
+    check = next(c for c in out.checks if c.name == "recording")
+    assert check.status == "UNAVAILABLE" and check.required
+    assert "gpt-5: system prompt changed" in check.reason and "--live" in check.reason
+    failed = evaluate_contract(ASSERTIONS, "superset", _traj(), execution=ex)
+    assert failed.verdict == "FAIL"  # a real failure outranks it
+
+
+def test_an_input_only_divergence_is_reported_but_does_not_block():
+    # also what SDKs before 0.7.3 stamp, including on pure framing differences
+    out = evaluate_contract(ASSERTIONS, "superset", _traj(*CLEAN), execution=execution_evidence(_replayed("input")))
+    assert out.verdict == "PASS" and out.detail["execution"]["diverged"] == ["gpt-5"]
+
+
 def test_agent_raised_is_behavioural_not_an_execution_problem():
     spans = [_span("a", "AGENT", "planner", level="ERROR", status_message="agent raised: KeyError")]
     assert execution_evidence(spans).complete

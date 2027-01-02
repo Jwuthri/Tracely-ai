@@ -77,18 +77,15 @@ from tracely.api.routers import (
     traces,
     scenarios,
 )
-from sqlalchemy import select
 
 from tracely.api import agent_actions, mcp_server
 from tracely.api.routers import auth as auth_router
-from tracely.auth import AuthError
+from tracely.auth import AuthError, provisioning
 from tracely.config import settings
 from tracely.infrastructure import spans
 from tracely.infrastructure.db.engine import AsyncSessionLocal, async_engine, sync_engine
-from tracely.infrastructure.db.models import IngestKey
 from tracely.log_config import configure_logging
 from tracely.services import selfcheck_service
-from tracely.services.seeding_service import DEFAULT_KEY
 
 log = structlog.get_logger()
 
@@ -121,21 +118,12 @@ def _init_sentry() -> None:
     )
 
 
-async def _refuse_dev_key_in_prod() -> None:
-    """Defense in depth: even if the operator forgot to scrub the seed key, refuse to boot in prod
-    when `tracely_dev_key` is still a valid IngestKey. The seeding service won't create it in prod
-    going forward, but pre-existing DBs need this fail-fast at startup."""
-    if not settings.is_prod:
-        return
+async def _retire_published_key() -> None:
+    """A database that ever ran in dev mode holds the key printed in the docs. Auth refuses it once
+    login is on; this gives that workspace a private key in its place, on the first boot after."""
     async with AsyncSessionLocal() as session:
-        row = (
-            await session.execute(select(IngestKey).where(IngestKey.key == DEFAULT_KEY))
-        ).scalar_one_or_none()
-    if row is not None:
-        raise RuntimeError(
-            f"TRACELY_ENV=prod but the seeded dev ingest key '{DEFAULT_KEY}' is still active "
-            f"(project_id={row.project_id}). Delete that IngestKey row before booting."
-        )
+        await provisioning.retire_published_key(session)
+        await session.commit()
 
 
 @asynccontextmanager
@@ -143,7 +131,7 @@ async def lifespan(app: FastAPI):
     configure_logging()
     _init_sentry()
     log.info("api_startup", env=settings.tracely_env, auth_mode=settings.auth_mode)
-    await _refuse_dev_key_in_prod()
+    await _retire_published_key()
     # Model prices come from OpenRouter's published catalog, not a list we maintain. Loaded in the
     # background — a 10s network timeout must never hold up the health check.
     asyncio.create_task(asyncio.to_thread(_warm_pricing))

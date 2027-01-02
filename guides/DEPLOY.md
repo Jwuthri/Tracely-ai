@@ -39,16 +39,14 @@ The backend fails fast at startup in these cases. **Don't bypass — fix them.**
 | Guard | Where | Why |
 | --- | --- | --- |
 | `TRACELY_ENV=prod` + `AUTH_MODE=dev` → `ValueError` at config load | `tracely/config.py:_validate_auth` | Dev mode has no human auth; the ingest key is the only credential. Booting prod in dev mode is world-pwnable. |
-| `TRACELY_ENV=prod` + `tracely_dev_key` still in `ingest_keys` → `RuntimeError` in `lifespan` | `api/main.py:_refuse_dev_key_in_prod` | The dev key is published in the docs. If the prod DB still has it (e.g. migrated from a dev snapshot), shut down before serving the first request. |
 | `AUTH_MODE=local` + `SESSION_SECRET` shorter than 32 chars → `ValueError` | `tracely/config.py:_validate_auth` | Weak HS256 keys are forgeable. |
 | `AUTH_MODE=clerk` + no `CLERK_ISSUER` → `ValueError` | same | Clerk verification needs the issuer to fetch JWKS. |
 
-If `tracely_dev_key` is in your prod DB (a fresh prod deploy never seeds it — see
-`seeding_service.py`), delete it before you boot:
-
-```sql
-DELETE FROM ingest_keys WHERE key = 'tracely_dev_key';
-```
+The published `tracely_dev_key` needs no cleanup. It is refused whenever `AUTH_MODE` isn't `dev`,
+whatever `TRACELY_ENV` says, and is never seeded there. If the database still has it (say, from a
+dev snapshot), the first boot swaps it for a private key and logs `published_key_replaced`, or
+`published_key_removed` when the workspace already has another key. Clients still sending it get a
+`401` and a `published_key_refused` log line: give them the key from **Settings → API keys**.
 
 ---
 
@@ -56,7 +54,7 @@ DELETE FROM ingest_keys WHERE key = 'tracely_dev_key';
 
 ```dotenv
 # Identity
-TRACELY_ENV=prod                     # flips on the guards + tightens CORS + skips dev-key seeding
+TRACELY_ENV=prod                     # flips on the guards + tightens CORS
 
 # Auth — pick ONE
 AUTH_MODE=local                      # email/password owned by this backend
@@ -278,7 +276,7 @@ There is no automatic backup of Tracely's own data. Enable them in your provider
 
 1. Take a fresh snapshot, then restore it into a `tracely-restore` service.
 2. Point a throwaway backend at the restored URLs (`DATABASE_URL`, `CLICKHOUSE_HOST`).
-3. Boot — the refuse-to-boot guard catches a forgotten dev key here. Open `/traces`.
+3. Boot — a forgotten dev key is swapped for a private one here. Open `/traces`.
 4. Tear down. You now know your RTO.
 
 ---
@@ -404,9 +402,9 @@ HOST=https://api.your-domain.com
 # 1. /health should be 200 with both deps OK
 curl -s "$HOST/health" | jq
 
-# 2. The dev key MUST be invalid in prod
+# 2. The dev key MUST be invalid once login is on
 curl -s -w "\nHTTP %{http_code}\n" -H "Authorization: Bearer tracely_dev_key" "$HOST/api/sessions?limit=1"
-# expect:  HTTP 401   (any 2xx response = you forgot the guard)
+# expect:  HTTP 401   (any 2xx response = the backend is in AUTH_MODE=dev)
 
 # 3. CORS must NOT allow localhost
 curl -s -o /dev/null -w "%{http_code}\n" -H "Origin: http://localhost:3001" -H "Access-Control-Request-Method: GET" -X OPTIONS "$HOST/api/sessions"

@@ -202,7 +202,7 @@ The judge reads `@AGENTS`: the **declared** catalog merged with what the traces 
 
 **Two clustering systems ✅**
 1. **Signature clustering** — instant, free, structural fingerprint of each failure (so the Failures screen is never empty).
-2. **Embedding + LLM clustering** ("Analyze failures") — embeds a **mechanism-focused** signature → cosine/HDBSCAN clusters (UMAP only at scale) → a per-cluster **LangChain `create_agent`** writes a semantic title/description/severity/fix → a **meta-consolidation agent** merges/splits into clean Issues. Grounded in the actual evaluator verdicts + tool results.
+2. **Embedding + LLM clustering** ("Analyze failures") — embeds a **mechanism-focused** signature → cosine/HDBSCAN clusters (UMAP only at scale) → a per-cluster **LangChain `create_agent`** writes a semantic title/description/severity/fix. Grouping itself is rule-based, with no model deciding it: conflicting mechanisms (exception, HTTP status, tool) never merge, and an issue held together only by a bare judge label ("incorrect") is **split by subject**, one diagnosis each. Issues a person curated keep their members. Grounded in the actual evaluator verdicts + tool results.
 
 **🔬 Engine-style cluster detail ✅** *(new — LangSmith Engine parity)*
 - An **occurrence histogram** (when this failure happened, over time).
@@ -323,7 +323,7 @@ The strategic plan ("honest gate, visible moat, trustworthy evals") shipped — 
 
 ```bash
 # Whole stack (backend → :8000, frontend → :3001). The `migrate` one-shot applies CH + Alembic
-# migrations and seeds the default project + (in dev only) `tracely_dev_key`.
+# migrations and seeds the default project + (with `AUTH_MODE=dev` only) `tracely_dev_key`.
 docker compose up -d
 
 # Populate the WHOLE product in one shot — conversations, failure clusters, regression cases.
@@ -343,7 +343,7 @@ make replay   # re-run the agent (hermetic) + gate (the turnkey path)
 
 > 🔑 `OPENROUTER_API_KEY` (judge, failure-intel agents, rolling summary, meta-analysis) + `OPENAI_API_KEY` (embeddings only) live in `.env` (gitignored). Without them the core pipeline runs 100% local & free.
 
-> 🚀 **Deploying to prod?** See [**`DEPLOY.md`**](DEPLOY.md) — required env vars, the refuse-to-boot guards (no `AUTH_MODE=dev` in prod, no seeded `tracely_dev_key`), the worker pool (`CELERY_POOL=prefork`), backups, and post-deploy verification.
+> 🚀 **Deploying to prod?** See [**`DEPLOY.md`**](DEPLOY.md) — required env vars, the refuse-to-boot guards (no `AUTH_MODE=dev` in prod), the worker pool (`CELERY_POOL=prefork`), backups, and post-deploy verification.
 
 ---
 
@@ -371,7 +371,7 @@ Tracely/
 │   │   ├── gate_service.py             #   NO_COVERAGE + soft deltas + judge-in-gate
 │   │   ├── rolling_summary_service.py  #   per-span accumulating summary
 │   │   ├── meta_analysis_service.py    #   "Analyze" run + persist
-│   │   └── seeding_service.py          #   default project; dev-key seeding SKIPPED in prod
+│   │   └── seeding_service.py          #   default project; dev key seeded only with AUTH_MODE=dev
 │   ├── infrastructure/
 │   │   ├── clickhouse/                 #   async_reader, trace_reader (sync), score_writer, schema, migrations
 │   │   ├── db/                         #   engine, models, repositories

@@ -174,7 +174,7 @@ const stamp: SpanProcessor = {
       const set = (key: string, v: unknown) => {
         if (v !== undefined && v !== null && v !== "") span.setAttribute(key, scalar(v));
       };
-      // `tracely.env` and not `deployment.environment`, which the product does not filter on.
+      // `tracely.env` wins over every OpenTelemetry environment attribute.
       set("tracely.env", run.env);
       set("tracely.agent.id", run.agent);
       set("tracely.tenant.id", run.tenant);
