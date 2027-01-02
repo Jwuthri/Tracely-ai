@@ -32,10 +32,11 @@ def test_audit_mode_passes_its_inputs_as_arguments(tmp_path):
     def run(**over):
         return subprocess.run(["bash", "-c", step["run"]], env={**env, **over}, capture_output=True, text=True)
 
-    r = run(AUDIT='-Refund "$(id)" safety', SYSTEM_PROMPT_FILE="my prompt.md", MAX_RATE="0.1")
+    r = run(AUDIT='-Refund "$(id)" safety', SYSTEM_PROMPT_FILE="my prompt.md", MAX_RATE="0.1", MIN_CONVERSATIONS="5")
     assert r.returncode == 0, r.stderr
     assert r.stdout.splitlines() == [
-        "audit", "--system-prompt-file", "my prompt.md", "--max-rate", "0.1", "--", '-Refund "$(id)" safety']
+        "audit", "--system-prompt-file", "my prompt.md", "--max-rate", "0.1", "--min-conversations", "5",
+        "--", '-Refund "$(id)" safety']
     assert run(AUDIT="x").stdout.splitlines() == ["audit", "--", "x"]
     assert run().returncode == 2  # no audit named
 

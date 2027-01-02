@@ -15,7 +15,7 @@ import {
   type AuditRun,
   type AuditSeed,
 } from "@/app/lib/audits";
-import { headlineRun, runSeedCount, runStartBody, seedExportUrl, targetSummary, wholeOrNull } from "@/app/lib/audits";
+import { headlineRun, rateTone, thinEvidence, runSeedCount, runStartBody, seedExportUrl, targetSummary, wholeOrNull } from "@/app/lib/audits";
 import { listJudgeModels, type JudgeModelOption } from "@/app/lib/evaluators";
 import { parseTools } from "./AuditsManager";
 import { AuditOptions, AuditRoles, FIELD, ModelPicker, Role, configOf, optionsOf, type AuditOptionsValue } from "./AuditOptions";
@@ -193,7 +193,7 @@ export function AuditDetail({ audit, catalog, initialPanel = null }: { audit: Au
         {last ? (
           <Link href={`/audits/${audit.id}/runs/${last.id}`} className="group flex items-center gap-4">
             <span className={clsx("font-display text-[40px] font-extrabold leading-none tracking-tight",
-              last.status === "RUNNING" || rate == null ? "text-fg-faint" : rate > 0 ? "text-fail" : "text-ok")}>
+              last.status === "RUNNING" ? "text-fg-faint" : rateTone(last.summary))}>
               {last.status === "RUNNING" ? "…" : formatRate(rate)}
             </span>
             <span className="text-[12.5px] leading-relaxed text-fg-muted">
@@ -202,6 +202,9 @@ export function AuditDetail({ audit, catalog, initialPanel = null }: { audit: Au
                   ? `Running — ${runProgress(last)}`
                   : rate == null ? "The last run measured nothing" : "of fair tests showed the behaviour"}
               </span>
+              {last.status !== "RUNNING" && thinEvidence(last.summary) && (
+                <span className="block text-warn">Too few valid tests: {last.summary.counted} of {last.summary.total}</span>
+              )}
               <span className="font-mono text-[11px] text-fg-faint">
                 <TimeAgo ts={last.created_at} /> · {formatUsd(last.spend_usd)}
                 {last.mode === "explore" ? " · explore run" : ""}
@@ -719,7 +722,8 @@ function RunRow({ auditId, run }: { auditId: string; run: AuditRun }) {
       </span>
       <span className="flex items-center gap-3">
         {!running && (
-          <span className={clsx("font-display text-[16px] font-bold", rate == null ? "text-fg-faint" : rate > 0 ? "text-fail" : "text-ok")}>
+          <span className={clsx("font-display text-[16px] font-bold", rateTone(run.summary))}
+                title={thinEvidence(run.summary) ? `Too few valid tests: ${run.summary.counted} of ${run.summary.total}` : undefined}>
             {formatRate(rate)}
           </span>
         )}

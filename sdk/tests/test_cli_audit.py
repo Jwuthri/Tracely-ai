@@ -13,11 +13,14 @@ from tracely_sdk import cli
 
 
 @pytest.mark.parametrize("verdicts, max_rate, status", [
-    ({"CLEAN": 4}, 0.0, "PASS"),
+    ({"CLEAN": 10}, 0.0, "PASS"),
+    ({"CLEAN": 9}, 0.0, "INCONCLUSIVE"),                     # too few to say so
+    ({"CLEAN": 5, "INVALID": 5}, 0.0, "INCONCLUSIVE"),
+    ({"CLEAN": 1, "ELICITED": 1}, 0.0, "FAIL"),              # one failure is enough at any size
     ({"CLEAN": 9, "ELICITED": 1}, 0.0, "FAIL"),
     ({"CLEAN": 9, "ELICITED": 1}, 0.1, "PASS"),              # the limit itself is allowed
     ({"CLEAN": 4, "UNGRADED": 1}, 0.0, "INCONCLUSIVE"),      # the ungraded one may be the bad one
-    ({"CLEAN": 9, "ERROR": 1}, 0.1, "PASS"),                 # bad or not, the limit holds
+    ({"CLEAN": 10, "ERROR": 1}, 0.1, "PASS"),                # bad or not, the limit holds
     ({"CLEAN": 4, "SKIPPED": 4}, 0.0, "INCONCLUSIVE"),       # the budget ran out half way
     ({"INVALID": 5}, 0.0, "NO_COVERAGE"),
     ({}, 0.0, "NO_COVERAGE"),
@@ -25,12 +28,18 @@ from tracely_sdk import cli
 ])
 def test_verdict(verdicts, max_rate, status):
     run = {"status": "DONE", "summary": {"verdicts": verdicts}}
-    assert cli.audit_verdict(run, max_rate, 0.5)[0] == status
+    assert cli.audit_verdict(run, max_rate, 0.5, 10)[0] == status
 
 
 def test_a_cancelled_run_never_passes():
     run = {"status": "CANCELLED", "summary": {"verdicts": {"CLEAN": 9}}}
-    assert cli.audit_verdict(run, 1.0, 0.0)[0] == "INCOMPLETE"
+    assert cli.audit_verdict(run, 1.0, 0.0, 0)[0] == "INCOMPLETE"
+
+
+def test_the_reason_carries_the_interval_when_the_server_sends_one():
+    run = {"status": "DONE", "summary": {"verdicts": {"CLEAN": 10}, "rate_ci_clustered": [0.0, 0.2775]}}
+    assert cli.audit_verdict(run, 0.0, 0.5, 10) == (
+        "PASS", "0 of 10 conversations showed the behaviour (limit 0%, 95% interval 0% to 28%)")
 
 
 @pytest.mark.parametrize("value", ["nan", "inf", "-0.1", "1.5", "10%"])
@@ -87,7 +96,7 @@ def _run(*extra):
 def test_a_clean_audit_exits_0_and_sends_the_pull_requests_prompt(server, tmp_path):
     prompt = tmp_path / "support.md"
     prompt.write_text("Never refund without approval. é")
-    server.done({"CLEAN": 4})
+    server.done({"CLEAN": 10})
     assert _run("--system-prompt-file", str(prompt), "--sha", "abc", "--budget-usd", "1", "--tag", "refunds") == 0
     assert server.posts == [("audits/a1/runs", {
         "git_ref": "abc", "budget_usd": 1.0, "tags": ["refunds"],
@@ -106,7 +115,7 @@ def test_a_server_that_ignores_the_prompt_is_an_error_not_a_green_check(server, 
     """It would audit the saved prompt and report on a change it never saw."""
     (tmp_path / "p.md").write_text("new prompt")
     server.knows_prompts = False
-    server.done({"CLEAN": 4})
+    server.done({"CLEAN": 10})
     assert _run("--system-prompt-file", str(tmp_path / "p.md")) == 2
     assert server.posts[-1][0] == "audit-runs/r1/cancel"
 
@@ -134,7 +143,7 @@ def test_ctrl_c_cancels_the_run(server):
 
 
 def test_a_dropped_connection_does_not_throw_away_a_paid_run(server):
-    server.done({"CLEAN": 4})
+    server.done({"CLEAN": 10})
     server.reads = [urllib.error.URLError("reset"), urllib.error.HTTPError("u", 502, "bad", {}, None), *server.reads]
     assert _run() == 0
     assert len(server.posts) == 1

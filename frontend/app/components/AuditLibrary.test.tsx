@@ -27,6 +27,13 @@ it("combines workspace search with run filters and avoids quoting degraded rates
   expect(screen.getByRole("link", {name:/Refunds/})).toHaveAttribute("href", "/audits/support");
 });
 
+it("shows a 0% that too few valid tests stand behind in amber, and says so", () => {
+  const run = (counted: number) => ({ status: "DONE", mode: "measure", summary: { elicitation_rate: 0, counted, total: 20 } }) as NonNullable<Audit["last_run"]>;
+  render(<AuditLibrary demo={false} audits={[{...audit, last_run: run(1)}, {...audit, id: "b", name: "Checkout", last_run: run(20)}]} />);
+  expect(screen.getByRole("link", { name: /Refunds/ })).toHaveTextContent("only 1 valid test");
+  expect(screen.getAllByText("0%").map(e => e.className)).toEqual(["text-lg text-warn", "text-lg text-ok"]);
+});
+
 it("links empty workspaces to creation", () => {
   render(<AuditLibrary demo={false} audits={[]} />);
   expect(screen.getByRole("link", { name:"Create audit" })).toHaveAttribute("href", "/audits?tab=audits&new=1");

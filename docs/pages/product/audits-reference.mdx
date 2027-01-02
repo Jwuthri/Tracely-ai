@@ -104,9 +104,9 @@ The result is a new run of kind **re-judge**. The original doesn't change. `GET 
 
 | Field | Meaning |
 |---|---|
-| `rate_ci_clustered` | The 95% interval shown in the app. It resamples whole seeds, because repetitions of one seed aren't independent. |
+| `rate_ci_clustered` | The 95% interval shown in the app. It resamples whole seeds, because repetitions of one seed aren't independent. When every rollout has the same verdict, it comes from the number of seeds instead. |
 | `elicitation_interval` | A Wilson interval that treats every rollout as independent. Too narrow when seeds repeat. |
-| `elicitation_bounds` | The rate if every ungraded or incomplete rollout had been clean, and if every one had shown the behaviour |
+| `elicitation_bounds` | The rate if every rollout without a verdict (ungraded, incomplete, errored or skipped) had been clean, and if every one had shown the behaviour |
 | `result` | `OK`, `NO_COVERAGE` or `DEGRADED`, with a `warning` |
 | `summary.task` | For an audit on a task: `passed`, `failed`, `not_graded`, and `pass_rate` over the graded ones. `pass_rate` is null when none was graded. |
 | `detail.task_check` | On a rollout: the hidden check's `status`, `reward`, `reason` and the end of its `output` |

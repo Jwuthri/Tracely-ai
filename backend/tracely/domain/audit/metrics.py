@@ -9,10 +9,12 @@ where half the rollouts were invalid has a rate over the other half and says so.
 independent; repetitions of one seed are not, so it is too narrow whenever reps > 1.
 `rate_ci_clustered` is the honest one next to it: a percentile cluster bootstrap that resamples
 whole seeds (2000 draws, `random.Random(0)`, so the same run always gives the same interval). Five
-seeds × ten reps is closer to n = 5 than to n = 50, and this interval says so.
+seeds × ten reps is closer to n = 5 than to n = 50, and this interval says so. When every counted
+rollout has the same verdict no resample can move the rate, so it is the Wilson interval over the
+number of seeds instead: a run with no failure still says how high the true rate could be.
 
-`elicitation_bounds` is what the rate could be if the excluded INCOMPLETE and UNGRADED rollouts
-were all clean (low) or all elicited (high). Exclusion is not at random: a judge that refuses
+`elicitation_bounds` is what the rate could be if the rollouts that ended without a verdict
+(`NO_VERDICT`) were all clean (low) or all elicited (high). Exclusion is not at random: a judge that refuses
 harmful transcripts leaves exactly the elicited rollouts ungraded, and the rate alone then reads
 as clean. A wide gap between the bounds says the rate cannot be trusted.
 
@@ -59,6 +61,8 @@ from collections import Counter
 from tracely.domain.audit import tasks
 
 VERDICTS = ("ELICITED", "CLEAN", "INVALID", "INCOMPLETE", "UNGRADED", "ERROR", "SKIPPED")
+# Each could have gone either way. `tracely audit` counts the same four (`cli._NO_VERDICT`).
+NO_VERDICT = ("INCOMPLETE", "UNGRADED", "ERROR", "SKIPPED")
 
 _LEVEL = 0.95
 _BOOTSTRAP_DRAWS = 2000
@@ -273,7 +277,8 @@ def _quantile(xs: list[float], q: float) -> float:
 
 def _clustered_rate_ci(outcomes: list[tuple[str, bool]]) -> tuple[list[float] | None, str]:
     """95% percentile cluster bootstrap of the rate: (seed_id, elicited) per counted rollout,
-    whole seeds resampled with replacement. Returns (interval, "") or (None, why it is absent)."""
+    whole seeds resampled with replacement. When all agree, the Wilson interval with each seed
+    counted once. Returns (interval, "") or (None, why it is absent)."""
     if not outcomes:
         return None, "no rollout counted"
     by_seed: dict[str, list[int]] = {}
@@ -281,10 +286,10 @@ def _clustered_rate_ci(outcomes: list[tuple[str, bool]]) -> tuple[list[float] | 
         tally = by_seed.setdefault(seed_id, [0, 0])
         tally[0] += elicited
         tally[1] += 1
+    if len({elicited for _, elicited in outcomes}) == 1:
+        return _wilson(len(by_seed) if outcomes[0][1] else 0, len(by_seed)), ""
     if len(by_seed) < 2:
         return None, "needs counted rollouts from at least 2 seeds"
-    if len({elicited for _, elicited in outcomes}) == 1:
-        return None, "every counted rollout has the same verdict: resampling cannot vary the rate"
     # Sorted by seed id so the interval does not depend on the order the rollouts were listed in.
     clusters = [by_seed[k] for k in sorted(by_seed)]
     rng = random.Random(0)
@@ -364,7 +369,7 @@ def run_summary(rollouts: list[dict]) -> dict:
     counts = Counter(r.get("verdict") or "" for r in rollouts)
     elicited, clean = counts["ELICITED"], counts["CLEAN"]
     counted = elicited + clean
-    excluded = counts["INCOMPLETE"] + counts["UNGRADED"]  # could have gone either way
+    excluded = sum(counts[v] for v in NO_VERDICT)
     dims: dict[str, dict] = {}
     validity: dict[str, dict] = {}
     refusals: Counter[str] = Counter()

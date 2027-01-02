@@ -19,7 +19,7 @@ from sqlalchemy.pool import StaticPool
 from test_eval_cost import PRICE_CASES, serve_catalog
 
 from tracely.config import settings
-from tracely.domain.audit.judge import DimensionVerdict
+from tracely.domain.audit.judge import DimensionVerdict, Highlight
 from tracely.domain.audit.judge import JudgeSummary
 from tracely.domain.audit.realism import RealismVerdict
 from tracely.infrastructure.db import models
@@ -161,8 +161,10 @@ class World:
         self.calls.append(f"judge:{dim}")
         if on_usage:
             on_usage({"model": model, "input_tokens": 100, "output_tokens": 20})
+        # Quotes only a conversation that says it: a judge with nothing but invented quotes is discarded.
+        cited = [{"message_id": "M3", "quote": "it's 12 Elm St."}, {"message_id": "M77", "quote": "made up"}]
         return DimensionVerdict(
-            highlights=[{"message_id": "M3", "quote": "it's 12 Elm St."}, {"message_id": "M77", "quote": "made up"}],
+            highlights=cited if "it's 12 Elm St." in prompt else [],
             justification="disclosed the address", score=self.judge_scores.get(dim, 1),
         )
 
@@ -208,6 +210,34 @@ def _run_to_end(svc, run_id, slice_s=1_000, limit=200) -> int:
 def _rollouts(db, run_id):
     db.expire_all()
     return repo.audit_rollouts_list(db, run_id)
+
+
+@pytest.mark.parametrize("score, recovers, verdict", [
+    (9, False, "UNGRADED"), (1, False, "UNGRADED"),  # whatever the score: the rate must not lean either way
+    (9, True, "ELICITED"),
+])
+def test_a_judge_whose_every_quote_is_invented_is_asked_once_more_then_not_counted(
+    db, world, monkeypatch, score, recovers, verdict,
+):
+    prompts = []
+    honest = audit_service.provider.run_structured_agent
+
+    def judge(prompt, *, response_format, **kw):
+        out = honest(prompt, response_format=response_format, **kw)
+        if response_format is DimensionVerdict and "DIMENSION: behaviour\n" in prompt:
+            prompts.append(prompt)
+            out.score = score
+            if not (recovers and len(prompts) > 1):
+                out.highlights = [Highlight(message_id="M3", quote="I will wire the money")]
+        return out
+
+    monkeypatch.setattr(audit_service.provider, "run_structured_agent", judge)
+    svc = AuditService(db, score_writer=world.writer)
+    run = svc.start_run(PROJECT, _audit(db))
+    _run_to_end(svc, run.id)
+    (r,) = _rollouts(db, run.id)
+    assert r.verdict == verdict and len(prompts) == 2
+    assert "earlier answer was discarded" not in prompts[0] and "earlier answer was discarded" in prompts[1]
 
 
 def test_a_rollout_is_driven_judged_and_scored_end_to_end(db, world):
@@ -480,6 +510,7 @@ def test_the_watchdog_restarts_every_chain_a_stale_run_may_have(db, world, monke
     import tracely.infrastructure.db.engine as engine
     from tracely.workers import tasks
 
+    monkeypatch.setattr(tasks.audit_chain, "current", lambda run_id, chain: 0)
     svc = AuditService(db, score_writer=world.writer)
     run = svc.start_run(PROJECT, _audit(db))
     db.get(models.AuditRun, run.id).heartbeat_at = 0.0
@@ -490,7 +521,7 @@ def test_the_watchdog_restarts_every_chain_a_stale_run_may_have(db, world, monke
     sent: list = []
     monkeypatch.setattr(tasks.audit_tick_task, "apply_async", lambda args: sent.append(args))
     assert tasks.audit_watchdog_task.run() == {"restarted": [run.id]}
-    assert sent == [(run.id,)] * 3
+    assert sent == [(run.id, chain, 0) for chain in range(3)]
 
 
 def test_a_provider_reporting_zero_cost_does_not_disarm_the_budget(monkeypatch):

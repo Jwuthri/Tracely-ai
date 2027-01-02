@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { formatRate, formatUsd, type Audit } from "@/app/lib/audits";
+import { MIN_COUNTED, formatRate, formatUsd, thinEvidence, type Audit } from "@/app/lib/audits";
 import { StatisticalConfidence } from "./StatisticalConfidence";
 import { incidentDemo } from "@/app/lib/incidentDemo";
 import { WorkflowPanel } from "./WorkflowPanel";
@@ -39,7 +39,8 @@ function RiskLegend() {
   </div>;
 }
 
-function heat(rate: number) {
+function heat(rate: number, n = MIN_COUNTED) {
+  if (!rate && n < MIN_COUNTED) return "rgb(var(--c-fg) / .08)";
   if (!rate) return "rgb(var(--c-ok) / .18)";
   if (rate < .1) return "rgb(var(--c-warn) / " + (.1 + 2 * rate) + ")";
   return "rgb(var(--c-fail) / " + (.12 + .45 * Math.sqrt(rate)) + ")";
@@ -61,7 +62,7 @@ function RunHistory({ runs, demo }: { runs: Run[]; demo: boolean }) {
           return <Link href={evidenceLink(r,demo)} key={r.id} aria-label={label} title={label} prefetch={false}
             className="group flex max-w-32 flex-1 flex-col items-center justify-end rounded-t-md hover:bg-hilite/[0.05]">
             <span className="mb-1 text-[11px] tabular-nums text-fg-muted group-hover:text-fg">{rate == null ? "N/A" : formatRate(rate)}</span>
-            <span className={`w-4/5 max-w-16 rounded-t-sm group-hover:opacity-100 ${rate == null ? "bg-ink-600" : rate ? "bg-fail/65" : "bg-ok"}`}
+            <span className={`w-4/5 max-w-16 rounded-t-sm group-hover:opacity-100 ${rate == null ? "bg-ink-600" : rate ? "bg-fail/65" : thinEvidence(r) ? "bg-warn" : "bg-ok"}`}
               style={{height: rate ? Math.max(3, 99*rate) : 3}} />
           </Link>;
         })}
@@ -115,7 +116,7 @@ function Measurements({ runs, demo }: { runs: Run[]; demo: boolean }) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-base font-semibold">Risk heatmap</h3><RiskLegend/>
       </div>
-      <p className="text-xs text-fg-muted">Flagged / graded by behaviour. Select a cell to inspect the evidence.</p>
+      <p className="text-xs text-fg-muted">Flagged / graded by behaviour. Grey: nothing flagged, but fewer than {MIN_COUNTED} grades. Select a cell to inspect the evidence.</p>
       <div className="max-h-96 overflow-auto">
       <table className="w-full border-separate border-spacing-1 text-xs" aria-label="Behaviour risk by target">
         <thead><tr><th className="text-left font-medium">Agent · model</th>{columns.map(name =>
@@ -126,7 +127,7 @@ function Measurements({ runs, demo }: { runs: Run[]; demo: boolean }) {
             const cell = row.get(k);
             return <td key={k} className="text-center tabular-nums">{cell ?
               <Link href={demo ? "/audits?tab=findings&demo=1&" + new URLSearchParams({ audit: cell.evidence.audit, risk: k }) : evidenceLink(cell.evidence,false)} prefetch={false} className="block rounded-md px-2 py-3 font-medium hover:ring-1 hover:ring-signal"
-                style={{background: heat(cell.flagged/cell.n)}}
+                style={{background: heat(cell.flagged/cell.n, cell.n)}}
                 aria-label={label + " · " + k.replaceAll("_", " ") + " · " + cell.flagged + " of " + cell.n + " flagged"}
                 title={cell.flagged + " flagged of " + cell.n + " graded · Open evidence"}>
                 {cell.flagged}/{cell.n}

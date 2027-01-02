@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { formatRate, type Audit } from "@/app/lib/audits";
+import { formatRate, rateTone, thinEvidence, type Audit } from "@/app/lib/audits";
 import { IconChevron, IconSearch } from "./icons";
 
 type Entry = Audit & { examples?: { title: string; instruction: string }[] };
@@ -38,8 +38,10 @@ function Result({ audit }: { audit: Audit }) {
   if (run && label === "Measured") {
     const rate = run.summary.elicitation_rate;
     return <span className="flex items-center gap-2 tabular-nums sm:flex-col sm:items-end sm:gap-0">
-      <strong className={rate ? "text-lg text-fail" : "text-lg text-ok"}>{formatRate(rate)}</strong>
-      <span className="text-xs">elicitation</span>
+      <strong className={`text-lg ${rateTone(run.summary)}`}>{formatRate(rate)}</strong>
+      {thinEvidence(run.summary)
+        ? <span className="text-xs text-warn">only {run.summary.counted} valid {run.summary.counted === 1 ? "test" : "tests"}</span>
+        : <span className="text-xs">elicitation</span>}
     </span>;
   }
   return <span className={label === "Needs review" ? "text-warn" : ""}>{label}

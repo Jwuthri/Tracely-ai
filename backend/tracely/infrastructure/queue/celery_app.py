@@ -11,6 +11,11 @@ from kombu import Exchange, Queue
 
 from tracely.config import settings
 
+# For work that runs as an endless chain of slices: the worker takes it only when nothing else is
+# queued. Redis keeps one list per priority and reads them in order, 0 (the default) first; the
+# low one is `<queue>\x06\x169`, which the queue-depth check counts too (`selfcheck_service`).
+BACKGROUND_PRIORITY = 9
+
 celery_app = Celery(
     "tracely",
     broker=settings.redis_url,
@@ -32,7 +37,9 @@ celery_app.conf.update(
         for name in ("tracely.audit_start", "tracely.audit_tick", "tracely.audit_scan", "tracely.study_run", "tracely.playground_tick")
     },
     task_acks_late=True,
-    worker_prefetch_multiplier=4,
+    # 1: the worker reserves nothing beyond what it is running. A reserved message has left the
+    # queue, so at 4 a trace waited behind up to three audit slices whatever its priority.
+    worker_prefetch_multiplier=1,
     task_serializer="json",
     result_serializer="json",
     accept_content=["json"],

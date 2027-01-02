@@ -63,6 +63,10 @@ inputs:
     description: "audit only. Highest share of conversations that may show the behaviour, 0-1 (default 0)."
     required: false
     default: ""
+  min-conversations:
+    description: "audit only. Fewest valid, graded conversations for a pass (default 10)."
+    required: false
+    default: ""
   budget-usd:
     description: "audit only. Spend limit for this run. It can lower the audit's own budget, never raise it."
     required: false
@@ -131,6 +135,7 @@ runs:
         AUDIT: ${{ inputs.audit }}
         SYSTEM_PROMPT_FILE: ${{ inputs.system-prompt-file }}
         MAX_RATE: ${{ inputs.max-rate }}
+        MIN_CONVERSATIONS: ${{ inputs.min-conversations }}
         BUDGET_USD: ${{ inputs.budget-usd }}
         # The identity of THIS workflow attempt. `mode=gate` pairs candidates to traces stamped
         # with it, so an older trace with the same input can never satisfy this run. Export the
@@ -198,6 +203,9 @@ runs:
           fi
           if [ -n "$MAX_RATE" ]; then
             args+=(--max-rate "$MAX_RATE")
+          fi
+          if [ -n "$MIN_CONVERSATIONS" ]; then
+            args+=(--min-conversations "$MIN_CONVERSATIONS")
           fi
           if [ -n "$BUDGET_USD" ]; then
             args+=(--budget-usd "$BUDGET_USD")
