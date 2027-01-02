@@ -481,7 +481,7 @@ with Tracely() as client:
         <dl className="space-y-3 border-y border-line py-4 text-[13px]">
           {[
             ["Model", modelLabel(model) || "—"],
-            ["Scenarios", (preset?.seeds.length ?? 0) + (suite?.pairs.length ?? 0) * 2 || "Add after saving"],
+            ["Scenarios", (preset?.seeds.length ?? 0) + (suite?.pairs.length ?? 0) * 2 || (box && opts.task ? "From the task" : "Add after saving")],
             ["Tools", toolMode === "none" ? "Disabled" : box ? "Linux sandbox" : "Simulated"],
             ["Turns per conversation", `Up to ${opts.maxTurns}`],
             ["Spending limit", `$${opts.budget} per run`],

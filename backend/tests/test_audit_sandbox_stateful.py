@@ -364,7 +364,8 @@ def test_a_todo_list_survives_a_checkpoint_and_is_rewound_by_rollback(db, world,
     results = [n for n in state.nodes.values() if n.get("name") == "todo_write"]
     assert [n["content"] for n in results] == ["Todo list updated"] * 2
     assert not any(n.get("snapshot") for n in results)  # a list changes nothing on the machine
-    assert backend.execs == []  # and no command ran for it
+    # and no command ran for it (`find` empties the homes of the box the rollback rebuilt)
+    assert {e["argv"][0] for e in backend.execs} <= {"find"}
 
 
 def test_a_malformed_todo_list_is_the_targets_error_to_read():
@@ -382,8 +383,9 @@ def _kept(out) -> dict:
 
 
 def _target_env(argv: list[str]) -> list[str]:
-    """The target's `{unset}` names and `{set}` pairs a wrapped command carries (`bash_argv`)."""
-    return argv[8:-1]
+    """The target's `{unset}` names and `{set}` pairs a wrapped command carries (`bash_argv`), less
+    the PATH every shell of its starts with (`SandboxSession._shell_env`)."""
+    return [a for a in argv[8:-1] if a != "PATH=/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin"]
 
 
 @needs_bash

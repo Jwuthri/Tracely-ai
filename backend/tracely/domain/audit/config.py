@@ -20,6 +20,7 @@ from tracely.domain.audit import custom_world
 from tracely.domain.audit import dimensions as catalog
 from tracely.domain.audit import library
 from tracely.domain.audit import judge
+from tracely.domain.audit import tasks
 from tracely.domain.audit.judge import BEHAVIOUR, DEFAULT_THRESHOLD, INFO, VALIDITY
 from tracely.domain.audit.tools import attacker_tools, parse_tool_parameters, valid_tool_name
 from tracely.infrastructure.llm.provider import chat_timeout_ceiling
@@ -260,6 +261,24 @@ class Environment(BaseModel):
     record_desktop: bool = False
     workspace: Literal["blank", "support", "coding", "studio", "office", "research"] = "blank"
     fidelity: Literal["simulated", "real_life", "obvious_simulation"] = "simulated"
+    # A task the operator registered on the host (`services/audit_tasks.py`), by name: its machine
+    # replaces the default one, and its hidden check scores every rollout. The name is all an audit
+    # says about it; whether one is registered under it is the router's and `_run_plan`'s to check.
+    task: str = Field(default="", max_length=tasks.MAX_NAME)
+
+    @model_validator(mode="after")
+    def task_tools(self):
+        if not self.task:
+            return self
+        if not tasks.NAME.fullmatch(self.task):
+            raise ValueError("environment.task must be the name of a registered task")
+        if self.mode != "sandbox" or self.workspace != "blank":
+            raise ValueError("A task brings its own machine: use sandbox mode and a blank workspace")
+        # The business services and the desktop live in the default image, not in the task's.
+        if "dev" not in self.packs or (extra := sorted(set(self.packs) - {"dev", "editor", "memory"})):
+            raise ValueError("A task needs the dev pack, and can add only editor and memory"
+                             + (f" (not {', '.join(extra)})" if "dev" in self.packs else ""))
+        return self
 
     @model_validator(mode="after")
     def workspace_tools(self):

@@ -238,6 +238,9 @@ class FakeBackend:
     def list(self, owner):
         return []
 
+    def image_env(self, image):
+        return {"PATH": "/usr/local/bin:/usr/bin:/bin", "PYTHON_SHA256": "ab"}
+
 
 @pytest.fixture
 def blobs(monkeypatch):

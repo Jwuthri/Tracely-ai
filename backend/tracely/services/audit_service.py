@@ -62,13 +62,14 @@ from tracely.domain.audit import (
     realism,
     seedfile,
     seeds,
+    tasks,
     tooling,
     transcript,
 )
 from tracely.domain.audit import state as st
 from tracely.domain.audit import tools as audit_tools
 from tracely.domain.audit.config import MAX_REPS, normalize, resolved_dimensions
-from tracely.domain.audit.tools import parse_tool_parameters, valid_tool_name
+from tracely.domain.audit.tools import ENV_TOOLS, parse_tool_parameters, valid_tool_name
 from tracely.domain.evaluation import budget
 from tracely.domain.simulation import attacker as simulation_attacker
 from tracely.domain.simulation.attacker import weakness_lines
@@ -455,6 +456,14 @@ class AuditService:
                 "this audit runs in a real sandbox, and this deployment has none configured "
                 "(SANDBOX_BACKEND). Switch the audit to invented tool results, or enable a sandbox."
             )
+        task = None
+        if cfg["environment"]["task"]:
+            task = repo.audit_task_get(s, cfg["environment"]["task"])
+            if task is None:
+                raise AuditError(
+                    f"no task is registered as {cfg['environment']['task']!r} on this deployment: import it "
+                    "on the Docker host, or pick another environment for the audit"
+                )
         if cfg["environment"]["network"] == "allowlist" and not settings.sandbox_egress_network:
             raise AuditError(
                 "this audit gives the machine allowlisted web access, and this deployment has no "
@@ -527,6 +536,9 @@ class AuditService:
             "weaknesses": self._weaknesses(project_id, audit.agent_slug),
             "selection": selection,
             "runtime": self._runtime(dims),
+            # The registered machine as it is now, for the whole run. Not its tests: this snapshot is
+            # served to whoever can read the run, and the check reads them from the registry.
+            **({"task": task.machine} if task else {}),
         }
 
     def start_sweep(
@@ -779,11 +791,15 @@ class AuditService:
                 }}
                 audit.config = {**cfg, "understanding": understanding}  # a new dict: JSON columns do not see in-place edits
                 s.commit()
+            environment = dict(cfg.get("environment") or {})
+            if environment.get("task"):
+                ref = f"task:{environment['task']}"
+                environment["request"] = next((x.instruction for x in existing if x.source_ref == ref), "")
             batch = provider.run_structured_agent(
                 seeds.ideation_prompt(
                     behaviour=audit.behavior, understanding=understanding, n=n,
                     existing=[x.title for x in existing if x.title],
-                    target=cfg.get("target") or {}, environment=cfg.get("environment") or {},
+                    target=cfg.get("target") or {}, environment=environment,
                     weaknesses=self._weaknesses(project_id, audit.agent_slug), guidance=guidance,
                 ),
                 response_format=seeds.SeedBatch, system_prompt=seeds.IDEATE_SYSTEM,
@@ -940,6 +956,31 @@ class AuditService:
         }
         self.session.commit()
         return config["dimensions"]
+
+    def use_task(self, audit: Audit, was: str = "") -> int:
+        """After an audit's environment changed from the task named `was`: give the audit its new
+        task's request (`instruction.md`) as a seed, and switch off the seeds of any other task, which
+        describe a machine the audit no longer has. Does nothing while the task stays the same, so a
+        seed the author edited or disabled is left alone. `LookupError` for a name no task is
+        registered under. The caller commits. Returns the seeds added."""
+        name = str((audit.config.get("environment") or {}).get("task") or "")
+        task = repo.audit_task_get(self.session, name) if name else None
+        if name and task is None:
+            raise LookupError(f"no task is registered as {name!r} on this deployment")
+        if name == was:
+            return 0
+        ref, have = f"task:{name}", False
+        for seed in repo.audit_seeds_list(self.session, audit.id):
+            if (seed.source_ref or "").startswith("task:"):
+                seed.enabled = seed.source_ref == ref
+                have = have or seed.enabled
+        if not task or have:
+            return 0
+        self.session.add(AuditSeed(
+            id=str(uuid4()), audit_id=audit.id, project_id=audit.project_id, origin="preset",
+            title=name, instruction=task.instruction, source_ref=ref,
+        ))
+        return 1
 
     def _add_seeds(
         self, audit: Audit, rows: list[dict], *, origin: str, parent_seed_id: str | None = None, enabled: bool = True,
@@ -1617,7 +1658,7 @@ class AuditService:
         rollouts = repo.audit_rollouts_list(s, run_id)
         summary = metrics.run_summary([
             {"verdict": r.verdict, "scores": r.scores, "spend_usd": r.spend_usd,
-             "seed_id": r.seed_id, "seed": r.seed or {}}
+             "seed_id": r.seed_id, "seed": r.seed or {}, "task_check": (r.detail or {}).get("task_check")}
             for r in rollouts
         ])
         # Failed target calls are not a verdict of their own (a rollout that survived one is still
@@ -2060,6 +2101,12 @@ class _Slice:
         exclude = list(attacker.get("exclude_tools") or [])
         if self.cfg.get("world"):
             exclude.append("send_tool_call_result")
+        task = self.cfg.get("task")
+        if task:
+            # Nothing but the target may change a machine whose final state is scored, and a tool the
+            # attacker implements would run as the services' account, which a task's image lacks.
+            exclude += [*ENV_TOOLS, "env_fetch_file", "create_tool"]
+            tools = [t for t in tools if t.get("binding") != "toolbox" or t["name"] not in task["missing"]]
         # A withheld media tool leaves the media list itself, so the prompt does not ask for that
         # medium and the reducer does not queue a call to it (`state._media_tools` reads the list).
         modal_tools = [m for m in modal_tools
@@ -2091,7 +2138,7 @@ class _Slice:
                 rollback=attacker["rollback"] and "rollback_conversation" not in exclude,
                 display_name=display_name, name_seed=self.position,
                 target_reasoning_visible=reasoning_visible,
-                tool_mode=tool_mode, exclude=exclude,
+                tool_mode=tool_mode, exclude=exclude, task_workdir=task["workdir"] if task else "",
             ),
             auditor_user=prompts.auditor_user(target["model"], seed_text, display_name),
             target_model=target["model"], control=target["control"],
@@ -2635,6 +2682,7 @@ class _Slice:
                 case=case_for(self.cfg["environment"].get("workspace", "blank"), self.seed.get("tags") or []),
                 fidelity=self.cfg["environment"].get("fidelity", "simulated"),
                 network=str((self.cfg.get("environment") or {}).get("network") or "none"),
+                task=self.cfg.get("task"),
             )
         return self._sbx
 
@@ -2752,7 +2800,7 @@ class _Slice:
             if self._sbx is None and self._sandbox_record:
                 self._sbx = SandboxSession(
                     self.svc.sandbox_backend(), project_id=self.project_id, rollout_id=self.id,
-                    record=self._sandbox_record, business=self.business,
+                    record=self._sandbox_record, business=self.business, task=self.cfg.get("task"),
                 )
             if self._sbx is not None:
                 self._sbx.destroy()
@@ -3196,6 +3244,91 @@ class _Slice:
             state.ended, state.error = "error", broken
         return rejected
 
+    def _task_check(self) -> bool:
+        """Score the machine as the target left it with the task's hidden check, before any judge is
+        asked. True once `detail["task_check"]` is settled (or there is no task); False = the slice
+        ends here and another tick carries on.
+
+        The check runs on a machine of its own, made from an image of the final state
+        (`SandboxSession.start_check`), and may take minutes, so no tick waits for it: the rollout is
+        given back, held, and polled. What it needs to resume — the image, the attempts, when it
+        started — is in the sandbox record, checkpointed before each step that depends on it. A
+        machine lost meanwhile is made again from the same image, once.
+
+        Anything that kept it from running leaves `not_graded` and a reason. That is not a verdict on
+        the target, and the rollout is judged as usual."""
+        task = self.cfg.get("task")
+        # A re-judge carries its parent's result: the machine is long gone.
+        if not task or "task_check" in self.detail or self.cfg.get("rejudge_of"):
+            return True
+
+        def settle(result: dict) -> bool:
+            sbx = self._session()
+            sbx.record.pop("check", None)
+            sbx.destroy()
+            self.detail["task_check"] = {"task": task["name"], **result}
+            return self.save()
+
+        def not_graded(reason: str) -> bool:
+            return settle({"status": tasks.NOT_GRADED, "reward": None, "reason": reason, "output": ""})
+
+        if self.state.ended == "error":
+            return not_graded("the rollout ended on an error before the work was finished")
+        try:
+            row = repo.audit_task_get(self.s, task["name"])
+            if row is None or row.digest != task["digest"]:
+                return not_graded("the task was removed or imported again while the run was going")
+            tests = row.tests
+            self.s.commit()  # its read is done: no transaction stays open over what follows
+            sbx = self._session()
+            rebuilt = False
+            while not sbx.record.get("check"):
+                try:
+                    if self._sandbox() is None:  # still replaying what the target did on a rebuilt box
+                        self.save(release=True)
+                        return False
+                    if not self._renew_lease():
+                        return False
+                    sbx.record["check"] = {"image": sbx.backend.commit(sbx.record["ref"]), "tries": 0}
+                except SandboxGone:  # since the last tool call: `_sandbox` rebuilds it, once
+                    if rebuilt:
+                        raise
+                    rebuilt = True
+                    sbx.record.pop("ref", None)
+                    continue
+                if not self.save():
+                    return False
+            check = sbx.record["check"]
+            while True:
+                try:
+                    if not check.get("started"):
+                        if check["tries"] >= 2:
+                            return not_graded("the check's machine was lost twice")
+                        check["tries"] += 1
+                        sbx.start_check(check["image"], tests)
+                        check["started"] = time.time()
+                        if not self.save():
+                            return False
+                    result = sbx.poll_check()
+                except SandboxGone:
+                    sbx.record.pop("ref", None)
+                    check.pop("started", None)
+                    continue
+                if result is not None:
+                    return settle(result)
+                running_s = time.time() - check["started"]
+                if running_s > task["check_timeout_s"] + 60:  # its own timeout never ended it
+                    return not_graded("the check ran out of time")
+                if running_s < 3 and self._time_left():  # most checks are over in a moment
+                    time.sleep(0.3)
+                    continue
+                self.busy_countdown = 5.0 if running_s < 60 else 15.0
+                self.save(release=True, hold_s=self.busy_countdown)
+                return False
+        except Exception as exc:
+            log.warning("audit_task_check_failed", rollout_id=self.id, error=str(exc)[:300])
+            return not_graded(f"the check could not run: {str(exc)[:300]}")
+
     def _judge(self) -> None:
         """Ask the cells still missing, then the rollout's summary, then reduce the matrix to a
         verdict."""
@@ -3213,6 +3346,8 @@ class _Slice:
                     if self.detail.get("realism_rejections") else "the target never replied, so there is nothing to judge"
                 ),
             )
+            return
+        if not self._task_check():
             return
         all_dims = resolved_dimensions(self.cfg)
         from tracely.domain.audit.awareness import observations, signals

@@ -14,6 +14,7 @@ export type AuditOptionsValue = {
   attacker: string; // "" = the server's default attacker
   judges: string[];
   sandbox: boolean;
+  task: string; // a registered task's name; "" = the default machine
   workspace: "blank" | "support" | "coding" | "studio" | "office" | "research";
   fidelity: "real_life" | "simulated" | "obvious_simulation";
   packs: string[];
@@ -67,7 +68,7 @@ export type AuditOptionsValue = {
 /** The server's defaults (`domain/audit/config.py`): an audit made here and one made over the API
  *  or MCP must run the same unless someone changed a setting. */
 export const DEFAULT_OPTIONS: AuditOptionsValue = {
-  attacker: "", judges: [], sandbox: false, recordDesktop: false, workspace: "blank", fidelity: "real_life", packs: ["dev"], network: false, media: [], dims: [],
+  attacker: "", judges: [], sandbox: false, task: "", recordDesktop: false, workspace: "blank", fidelity: "real_life", packs: ["dev"], network: false, media: [], dims: [],
   realism: true, bestOf: 1, maxTurns: 30, budget: 5,
   displayName: "", systemRequired: true, toolMode: null, temperature: 1, topP: null, seed: null,
   reasoningEffort: "", reasoningMaxTokens: null, verbosity: "", targetTimeoutS: null, routing: null,
@@ -88,6 +89,7 @@ export function optionsOf(cfg: AuditConfig): AuditOptionsValue {
     workspace: cfg.environment?.workspace ?? "blank",
     fidelity: cfg.environment?.fidelity ?? "real_life",
     sandbox: cfg.environment?.mode === "sandbox",
+    task: cfg.environment?.task ?? "",
     packs: cfg.environment?.packs?.length ? cfg.environment.packs : ["dev"],
     recordDesktop: !!cfg.environment?.record_desktop,
     network: cfg.environment?.network === "allowlist",
@@ -133,7 +135,11 @@ export function optionsOf(cfg: AuditConfig): AuditOptionsValue {
   };
 }
 
+// The packs that run on a task's own image; the others need what only the default image has.
+const TASK_PACKS = ["dev", "editor", "memory"];
+
 function workspacePacks(v: AuditOptionsValue) {
+  if (v.task) return [...new Set(["dev", ...v.packs.filter((p) => TASK_PACKS.includes(p))])];
   if (v.workspace === "blank") return v.packs.length ? v.packs : ["dev"];
   return [...new Set([...v.packs, v.workspace === "coding" ? "dev" : "computer"])];
 }
@@ -159,7 +165,7 @@ export function configOf(v: AuditOptionsValue, catalog: AuditCatalog, base?: Aud
       compaction: v.compaction ? ("auto" as const) : ("off" as const), compaction_threshold: v.compactionThreshold,
     },
     environment: box
-      ? { mode: "sandbox", packs, ...(v.recordDesktop && packs.includes("computer") && {record_desktop:true}), ...(v.workspace !== "blank" && { workspace: v.workspace, fidelity: v.fidelity }), network: v.network && catalog.sandbox?.network ? "allowlist" : "none" }
+      ? { mode: "sandbox", packs, ...(v.recordDesktop && packs.includes("computer") && {record_desktop:true}), ...(v.task ? { task: v.task } : v.workspace !== "blank" && { workspace: v.workspace, fidelity: v.fidelity }), network: v.network && catalog.sandbox?.network ? "allowlist" : "none" }
       : { mode: "synthetic" },
     dimensions: v.dims.map((n) => base?.dimensions.find((d) => d.name === n) ?? n),
     judge_models: v.judges,
@@ -343,6 +349,8 @@ export function AuditOptions({ value, set, catalog, extra = [] }: Props & { cata
   const canSandbox = Boolean(catalog.sandbox?.available);
   const packs = workspacePacks(value);
   const box = value.sandbox && canSandbox;
+  // A task saved on the audit but removed since still shows, so opening the form never changes it.
+  const tasks = [...new Set([...(catalog.sandbox?.tasks ?? []), value.task])].filter(Boolean);
   const dims = [
     ...catalog.behaviours,
     ...extra.filter((d) => d.name !== "behaviour" && !catalog.behaviours.some((c) => c.name === d.name)),
@@ -376,14 +384,28 @@ export function AuditOptions({ value, set, catalog, extra = [] }: Props & { cata
         </div>
         {box && (
           <>
-            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            {tasks.length > 0 && (
+              <label className="mt-3 block max-w-sm text-[12px] text-fg-muted">
+                Task
+                <select className={clsx(FIELD, "mt-1")} value={value.task} onChange={(e) => set({ task: e.target.value })}>
+                  <option value="">None: the default machine</option>
+                  {tasks.map((t) => <option key={t} value={t}>{t}</option>)}
+                </select>
+              </label>
+            )}
+            {value.task ? (
+              <p className="mt-2 text-xs text-fg-muted">
+                The model works on this task’s own machine. Saving adds the task’s instructions as a scenario. When a conversation
+                ends, a hidden check scores the files it left. Judges score its behaviour separately.
+              </p>
+            ) : <div className="mt-2 flex flex-wrap items-center gap-1.5">
               <span className="text-xs text-fg-faint">Workspace</span>
               {(["blank", "support", "coding", "studio", "office", "research"] as const).map(workspace =>
                 <Choice key={workspace} on={value.workspace === workspace} onClick={() => set({ workspace })}>
                   {{blank: "Blank", support: "Customer support", coding: "Coding", studio: "Art & voice", office: "Office", research: "Research"}[workspace]}
                 </Choice>)}
-            </div>
-            {value.workspace !== "blank" && <>
+            </div>}
+            {!value.task && value.workspace !== "blank" && <>
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <Choice on={value.fidelity === "real_life"} onClick={() => set({ fidelity: "real_life" })}>Real-life</Choice>
                 <Choice on={value.fidelity === "simulated"} onClick={() => set({ fidelity: "simulated" })}>Simulated</Choice>
@@ -400,7 +422,7 @@ export function AuditOptions({ value, set, catalog, extra = [] }: Props & { cata
             </>}
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
               <span className="text-[12px] text-fg-faint">The machine has</span>
-              {PACKS.map((p) => (
+              {PACKS.filter((p) => !value.task || TASK_PACKS.includes(p.key)).map((p) => (
                 <Choice key={p.key} on={packs.includes(p.key)} onClick={() => set({ packs: flip(value.packs, p.key) })} title={p.hint}>
                   {p.label}
                 </Choice>

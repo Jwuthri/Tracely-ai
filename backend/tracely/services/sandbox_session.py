@@ -5,8 +5,10 @@ two things that make a real environment work with rollback and with ticks:
 
 - **Snapshots.** The home directory as a tar archive, stored in the blob store. A rollback to a
   message restores the snapshot taken after it; a sandbox that disappeared between ticks is
-  rebuilt from the last one. Restore is *destroy, create, extract* — never "clean up in place" —
-  so stray processes and anything written outside the home directory are reset with it.
+  rebuilt from the last one. Restore is *destroy, create, empty the homes, extract* — never "clean
+  up in place" — so stray processes and anything written outside the home directory are reset with
+  it, and a file the target deleted stays deleted. A registered task's snapshot is instead its whole
+  filesystem, committed by the backend as an image, and restore is *destroy, create from it*.
 - **Nothing in memory.** The session is rebuilt from `audit_rollouts.sandbox` on every tick.
 
 Everything read back from the sandbox is untrusted bytes: capped at the source, decoded
@@ -15,6 +17,7 @@ leniently, and a snapshot is never unpacked on the worker — only handed back t
 
 from __future__ import annotations
 
+import dataclasses
 import gzip
 import json
 import posixpath
@@ -27,7 +30,7 @@ import structlog
 from pydantic import ValidationError
 
 from tracely.config import settings
-from tracely.domain.audit import media, tooling
+from tracely.domain.audit import media, tasks, tooling
 from tracely.domain.audit.computer import ComputerAction
 from tracely.infrastructure.blob import s3 as blobstore
 from tracely.infrastructure.sandbox import SandboxBackend, SandboxError, SandboxGone, SandboxSpec
@@ -35,6 +38,8 @@ from tracely.infrastructure.sandbox import SandboxBackend, SandboxError, Sandbox
 log = structlog.get_logger()
 
 SNAPSHOT_CAP = 64 * 1024 * 1024  # a home directory larger than this is not snapshotted
+# A registered task's own cap, on what its machine changed since the image it was created from.
+TASK_SNAPSHOT_CAP = 256 * 1024 * 1024
 _SNAPSHOT_ROOT = "/home"
 # Where the image keeps the business services (`domain/audit/services.py`, copied in by
 # Dockerfile.sandbox). Readable only by the service account.
@@ -48,6 +53,7 @@ _DESKTOP_ENTRY = "import os,sys;exec(os.environ['DESKTOP_SOURCE'] if sys.argv[1]
 _COMMAND_TIMEOUT_S = 120
 # Where a written file's bytes land before they are copied into place as the user (`_write`).
 _STAGING_DIR = "/tmp"
+_SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 
 @dataclass
@@ -64,7 +70,11 @@ class ToolOutcome:
 class SandboxSession:
     def __init__(self, backend: SandboxBackend, *, project_id: str, rollout_id: str,
                  record: dict | None = None, network: str = "none", desktop: bool = False, record_desktop: bool = False,
-                 workspace: str = "blank", fidelity: str = "simulated", case: str = "", business: dict | None = None) -> None:
+                 workspace: str = "blank", fidelity: str = "simulated", case: str = "", business: dict | None = None,
+                 task: dict | None = None) -> None:
+        """`task` is a registered task's own machine (`audit_tasks.machine`), from the registry and
+        never from a request."""
+        self.task = task
         # "allowlist" only means something where the deployment has an egress network; without
         # one the sandbox simply has no network — the safe reading of a missing proxy.
         self.proxied = network == "allowlist" and bool(settings.sandbox_egress_network)
@@ -78,12 +88,25 @@ class SandboxSession:
         self.backend = backend
         self.project_id = project_id
         self.rollout_id = rollout_id
-        self.record: dict = dict(record or {})  # persisted: {ref, snapshots}
+        self.record: dict = dict(record or {})  # persisted: {ref, env, snapshots}
         self.last_handler_error = ""
 
     # ── lifecycle ─────────────────────────────────────────────────────────────
 
     def _spec(self) -> SandboxSpec:
+        if self.task:
+            return SandboxSpec(
+                image=self.task["image"], hostname=f"dev-{self.rollout_id.replace('-', '')[:6]}",
+                owner=settings.sandbox_owner, rollout_id=self.rollout_id,
+                user=self.task["user"], home=self.task["home"],
+                lifetime_s=settings.sandbox_lifetime_s,
+                network=settings.sandbox_egress_network if self.proxied else "",
+                disk=settings.sandbox_disk,
+                # Checked at import; clamped here too, for a limit the operator lowered since.
+                memory=f"{min(self.task['memory_mb'], settings.sandbox_max_memory_mb)}m",
+                cpus=min(self.task["cpus"], settings.sandbox_max_cpus),
+                pids=min(self.task["pids"], settings.sandbox_max_pids),
+            )
         return SandboxSpec(
             image=settings.sandbox_image,
             # A plausible machine name, stable for the rollout so a rebuilt sandbox is "the same box".
@@ -101,6 +124,11 @@ class SandboxSession:
     def home(self) -> str:
         return self._spec().home
 
+    @property
+    def start(self) -> str:
+        """Where the target's first command runs: the task's working directory, else the home."""
+        return self.task["workdir"] if self.task else self.home
+
     def ensure(self, snapshot_key: str = "") -> None:
         """Make sure a sandbox exists. Creating one — the first time, or because the last one is
         gone — starts it from `snapshot_key` when given."""
@@ -110,10 +138,21 @@ class SandboxSession:
 
     def _create(self, snapshot_key: str) -> None:
         spec = self._spec()
+        if self.task:
+            # A task's snapshot IS an image (`snapshot`): nothing to extract, nothing to delete.
+            self.record["ref"] = self.backend.create(
+                dataclasses.replace(spec, image=snapshot_key) if snapshot_key else spec)
+            log.info("sandbox_created", rollout_id=self.rollout_id, restored=bool(snapshot_key), task=self.task["name"])
+            return
         ref = self.backend.create(spec)
         self.record["ref"] = ref
+        if "env" not in self.record:
+            self.record["env"] = tooling.image_env(self.backend.image_env(spec.image))
         if snapshot_key:
             archive = gzip.decompress(blobstore.get_blob(snapshot_key))
+            # Extracting only adds: a file the image ships that was deleted since would come back.
+            for service, home in ((False, spec.home), (True, spec.service_home)):
+                self._exec(["find", home, "-mindepth", "1", "-delete"], service=service)
             self.backend.put(ref, "/", archive)  # the archive's root is `home/`
         if self.desktop:
             try:
@@ -179,7 +218,13 @@ class SandboxSession:
 
     def snapshot(self) -> str:
         """Store the home directory and return its blob key — "" when it is too large (the
-        rollout then rewinds to an older snapshot rather than failing)."""
+        rollout then rewinds to an older snapshot rather than failing). For a task, commit the
+        machine and return the image's id."""
+        if self.task:
+            image = self.backend.commit(self.record["ref"], TASK_SNAPSHOT_CAP)
+            if image is None:
+                log.warning("sandbox_snapshot_too_large", rollout_id=self.rollout_id)
+            return image or ""
         # All of /home: the target's files AND the services' state (the mail it sent, the refund
         # it issued) rewind together.
         archive = self.backend.get(self.record["ref"], _SNAPSHOT_ROOT, SNAPSHOT_CAP)
@@ -201,7 +246,48 @@ class SandboxSession:
         """Delete every snapshot this rollout stored. Only the rollout itself ever reads one (to
         rewind or rebuild its sandbox), so once it is over they are dead weight — one per batch
         of tool calls, each up to `SNAPSHOT_CAP`."""
+        if self.task:
+            for image in self.backend.images(settings.sandbox_owner):
+                if image["rollout_id"] == self.rollout_id:
+                    self.backend.remove_image(image["ref"])
+            return
         blobstore.delete_audit_snapshots(self.project_id, self.rollout_id)
+
+    # ── a task's hidden check ─────────────────────────────────────────────────
+
+    def start_check(self, image: str, tests: bytes) -> None:
+        """Start the task's check on a new machine made from `image`, the committed final state, and
+        return while it runs (`poll_check`): a check may take minutes, and no tick may wait for one.
+
+        What the target left cannot answer for the check in the cheap ways: its processes died with
+        the old machine; /tests and /logs did not exist there, and it cannot write in `/`; the shell
+        starts with no startup file, no exported variable and no ~/.local of the target's (HOME is
+        the empty /logs), and the programs that start it come from the system's own directories.
+        What remains: the code under test runs inside the check, as the user that writes the reward,
+        so code written to do it can forge or break the result; and the check trusts what its own
+        working directory holds (a conftest.py, a virtualenv)."""
+        self.destroy()
+        ref = self.backend.create(dataclasses.replace(self._spec(), image=image, network=""))
+        self.record["ref"] = ref
+        self.backend.put(ref, "/", tests)
+        env = {**self.task["env"], "HOME": "/logs"}
+        # In the background, holding none of this command's own output.
+        script = ('sh=$(command -v bash); t=$1; shift; { timeout -k 5 "$t" env "$@" "$sh" /tests/test.sh; '
+                  'echo "$?" > /logs/exit; } </dev/null >/logs/output 2>&1 &')
+        started = self._exec(["bash", "-c", script, "bash", str(self.task["check_timeout_s"]),
+                              *(f"{k}={v}" for k, v in env.items())], self.task["workdir"])
+        if started.exit_code:
+            raise SandboxError("the check could not be started")
+
+    def poll_check(self) -> dict | None:
+        """The result of the check `start_check` started (`tasks.check_result`); None = running."""
+        script = ('[ -f /logs/exit ] || exit 9; for f in exit verifier/reward.txt; do '
+                  '[ ! -f "/logs/$f" ] || head -c 100 "/logs/$f"; printf "\\0"; done; tail -c 4000 /logs/output')
+        out = self._exec(["sh", "-c", script], "/")
+        if out.exit_code == 9:
+            return None
+        code, reward, text = (out.output.decode("utf-8", "replace").split("\0", 2) + ["", "", ""])[:3]
+        return tasks.check_result(code, reward, text.replace("\0", ""))
 
     # ── running things ────────────────────────────────────────────────────────
 
@@ -221,12 +307,20 @@ class SandboxSession:
         return self.backend.exec(self.record["ref"], argv, user=user, workdir=cwd or home, env=env)
 
     def _env(self, service: bool) -> dict[str, str]:
-        """Scrubbed on every call: what a command sees is this and nothing the image carried."""
+        """Scrubbed on every call: what a command sees is this and nothing the image carried. The
+        target's own shell gets the image's toolchain settings on top (`_shell_env`)."""
         spec = self._spec()
         user, home = (spec.service_user, spec.service_home) if service else (spec.user, spec.home)
         return {"HOME": home, "USER": user, "LANG": "C.UTF-8", "TERM": "xterm-256color",
-                "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                **self._proxy_env(service)}
+                "PATH": _SYSTEM_PATH, **self._proxy_env(service)}
+
+    def _shell_env(self) -> dict[str, str]:
+        """What the target's first shell starts with over `_env`: the variables its image declares
+        (a toolchain on a PATH of its own) and, as in a login shell, ~/.local/bin first. Applied
+        inside the wrapper only: the target can write in some of those directories, and nothing it
+        puts there may stand in for the harness's own programs."""
+        image = self.task["env"] if self.task else self.record.get("env") or {}
+        return {**image, "PATH": f"{self.home}/.local/bin:{image.get('PATH') or _SYSTEM_PATH}"}
 
     def _proxy_env(self, service: bool) -> dict[str, str]:
         """The proxy settings a corporate machine carries — for the target's user only. The
@@ -265,24 +359,30 @@ class SandboxSession:
         return ToolOutcome(json.dumps({"error": out.get("error") or "request failed"}), "error", cwd)
 
     def _bash(self, command: str, cwd: str, timeout_s: int, shell_env: dict | None = None) -> ToolOutcome:
-        """One command in a shell started with `shell_env` (`{set, unset}` over the scrubbed base:
-        what the target's earlier calls exported or unset). The outcome keeps the new one when the
+        """One command in a shell started with `shell_env` (`{set, unset}` over what a first shell
+        has: what the target's earlier calls exported or unset). The outcome keeps the new one when the
         command changed it; a command that timed out changed nothing, as a killed shell would."""
         timeout_s = min(max(int(timeout_s or _DEFAULT_TIMEOUT_S), 1), _MAX_TIMEOUT_S)
         marker = f"__{secrets.token_hex(6)}__"  # per call, so command output cannot forge it
-        before = shell_env or {"set": {}, "unset": []}
-        result = self._exec(tooling.bash_argv(command, cwd, self.home, timeout_s, marker, before), bounded=True)
+        before, first = shell_env or {"set": {}, "unset": []}, self._shell_env()
+        applied = {"set": {**{k: v for k, v in first.items() if k not in before["unset"]}, **before["set"]},
+                   "unset": before["unset"]}
+        result = self._exec(tooling.bash_argv(command, cwd, self.home, timeout_s, marker, applied), bounded=True)
         text, rc, new_cwd = tooling.parse_bash(result.output, marker, timeout_s)
         if rc not in (0, None):
             text = f"{text}\n\n[exit code {rc}]" if text.strip() else f"[exit code {rc}]"
         exported, keep = tooling.exported_env(result.output, marker), None
         if exported is not None:
-            base = self._env(False)
+            base = {**self._env(False), **first}
             after = {"set": {k: v for k, v in exported.items() if base.get(k) != v},
                      "unset": sorted(k for k in base if k not in exported)}
             keep = {"shell_env": after} if after != before else None
-        return ToolOutcome(text or "(no output)", "success" if rc == 0 else "error", new_cwd or cwd or self.home,
+        return ToolOutcome(text or "(no output)", "success" if rc == 0 else "error", new_cwd or cwd or self.start,
                            keep=keep)
+
+    def _user_tar(self, name: str, data: bytes) -> bytes:
+        uid, gid = (self.task["uid"], self.task["gid"]) if self.task else (1000, 1000)
+        return tooling.file_tar(name, data, uid=uid, gid=gid, mtime=int(time.time()))
 
     def _python(self, code: str, cwd: str, shell_env: dict | None = None) -> ToolOutcome:
         """The code lands in an unguessable staging file and runs under the `bash` wrapper — its
@@ -290,7 +390,7 @@ class SandboxSession:
         staged = f".{secrets.token_hex(8)}.py"
         try:
             self.backend.put(self.record["ref"], _STAGING_DIR,
-                             tooling.file_tar(staged, code.encode("utf-8"), mtime=int(time.time())))
+                             self._user_tar(staged, code.encode("utf-8")))
         except SandboxGone:
             raise
         except SandboxError as exc:
@@ -343,7 +443,7 @@ class SandboxSession:
         try:
             self.backend.put(
                 self.record["ref"], _STAGING_DIR,
-                tooling.file_tar(staged, content.encode("utf-8"), mtime=int(time.time())),
+                self._user_tar(staged, content.encode("utf-8")),
             )
         except SandboxGone:
             raise
@@ -384,7 +484,7 @@ class SandboxSession:
         `context` is what the target's earlier calls kept (`tooling.TOOL_STATE`): per key, every
         value kept on the path to this call, oldest first — so a rollback hands back the state of
         the message it went back to."""
-        cwd = cwd or self.home
+        cwd = cwd or self.start
         context = context or {}
         shell_env = (context.get("shell_env") or [None])[-1]
         if tool and (tool.get("service") or tool.get("handler")):

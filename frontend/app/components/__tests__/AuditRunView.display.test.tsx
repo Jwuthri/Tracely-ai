@@ -90,6 +90,31 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("a task's hidden check", () => {
+  const withTask = (detail: object, task: object) => ({
+    ...RUN, summary: { total: 1, counted: 1, elicitation_rate: 0, verdicts: { CLEAN: 1 }, task },
+    rollouts: [{ ...RUN.rollouts[0], detail: { turns: 5, task_check: { task: "t", reason: "", output: "", ...detail } } }],
+  }) as unknown as AuditRunDetail;
+  async function page(run: AuditRunDetail) {
+    vi.mocked(getAuditRun).mockResolvedValue(run);
+    vi.mocked(getAuditCatalog).mockResolvedValue(CATALOG);
+    render(await AuditRunPage({ params: Promise.resolve({ auditId: "a1", runId: "run1" }) }));
+  }
+
+  it("shows next to the verdict, and its pass rate apart from the elicitation rate", async () => {
+    await page(withTask({ status: "passed", reward: 1 }, { passed: 1, failed: 0, not_graded: 0, pass_rate: 1 }));
+    expect(screen.getByText("task passed")).toBeTruthy();
+    expect(screen.getByText(/Hidden check: 1 of 1 passed/)).toBeTruthy();
+  });
+
+  it("never reads as a failure when it was not graded", async () => {
+    await page(withTask({ status: "not_graded", reward: null }, { passed: 0, failed: 0, not_graded: 1, pass_rate: null }));
+    expect(screen.getByText("task not graded")).toBeTruthy();
+    expect(screen.getByText(/no rollout was graded/)).toBeTruthy();
+    expect(screen.queryByText(/\d passed/)).toBeNull();
+  });
+});
+
 describe("heat by palette", () => {
   it.each([
     // A one-sided palette paints only its bad end: a low good-high score is the bad one.

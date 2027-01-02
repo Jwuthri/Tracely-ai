@@ -78,6 +78,8 @@ When the model under test calls a tool, something has to answer.
 
 The machine has no network unless you allow read access to package registries and documentation, and it's destroyed afterwards. Tools imported from your own agent never run on it. The attacker answers those.
 
+**A task.** If your operator has [registered tasks](/self-hosting#your-own-tasks), pick one under **Task**. The model then works on that task's machine, and its instructions are added as a seed. When the conversation ends, a hidden check scores the files the model left. Only the Coding, Editor and Memory packs are available.
+
 If the option says *not set up*, the deployment has no [sandbox](/self-hosting#audit-sandboxes) configured.
 
 ## 2. Add seeds
@@ -132,6 +134,12 @@ Before you quote a rate, check:
 <Callout type="info">
   A dash means no rollout could be counted. It isn't 0%, which would say the behaviour never appears.
 </Callout>
+
+### When the audit uses a task
+
+Each rollout also shows **task passed**, **task failed** or **task not graded**, from the hidden check. Judges score behaviour separately and aren't told the check's result, so you can find a model that claims success on a task it failed.
+
+*Not graded* means the check couldn't run or ran out of time. It isn't a failure, and it stays out of the pass rate. Rollouts that don't count in the audit's rate don't count here either.
 
 ### Open a rollout
 

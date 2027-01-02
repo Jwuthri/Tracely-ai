@@ -1,9 +1,10 @@
 """The sandbox seam: where a rollout's real environment lives.
 
-Six verbs, and nothing above this module knows which backend answers them — a local Docker
+Ten verbs, and nothing above this module knows which backend answers them — a local Docker
 daemon today, a hosted microVM API next (`SANDBOX_BACKEND`). Files move as tar archives because
-every backend has that primitive and it is binary-safe; snapshots are just `get` of the home
-directory, so rollback works the same on all of them.
+every backend has that primitive and it is binary-safe; a snapshot of the default machine is just
+`get` of the home directory. A registered task keeps its work anywhere (`/app`), so its snapshot is
+the whole filesystem, kept by the backend as an image (`commit`).
 
 A sandbox is **disposable and owned by reference**. The worker never holds one in memory across
 ticks: any tick finds it by `ref`, and if it is gone (`SandboxGone` — a host restart, the
@@ -31,8 +32,9 @@ class SandboxGone(SandboxError):
 @dataclass
 class SandboxSpec:
     """What a sandbox is created from. Built by Tracely ALONE — the image comes from the
-    deployment's setting and nothing in here is ever taken from a request, a seed or a model:
-    whoever controls this controls a container on the host."""
+    deployment's setting or from a task the operator registered on the host, and nothing in here is
+    ever taken from a request, a seed or a model: whoever controls this controls a container on the
+    host."""
 
     image: str
     hostname: str
@@ -79,3 +81,15 @@ class SandboxBackend(Protocol):
 
     def list(self, owner: str) -> list[dict]:
         """`[{ref, rollout_id}]` for every sandbox this deployment created."""
+
+    def commit(self, ref: str, max_bytes: int | None = None) -> str | None:
+        """The sandbox's whole filesystem as a new image, deletions included: its id, or None when
+        what the sandbox changed is larger than `max_bytes`. Processes are not part of it."""
+
+    def image_env(self, image: str) -> dict[str, str]:
+        """The variables an image declares (`ENV`)."""
+
+    def images(self, owner: str) -> list[dict]:
+        """`[{ref, rollout_id}]` for every `commit` this deployment made, newest first."""
+
+    def remove_image(self, ref: str) -> None: ...

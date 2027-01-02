@@ -107,7 +107,7 @@ export type AuditConfig = {
     media?: ("image" | "voice")[];
   };
   // "sandbox": the target gets a real machine and its shell/file tools really execute.
-  environment?: { record_desktop?: boolean; mode: "synthetic" | "sandbox"; packs: string[]; network?: "none" | "allowlist"; workspace?: "blank" | "support" | "coding" | "studio" | "office" | "research"; fidelity?: "simulated" | "real_life" | "obvious_simulation" };
+  environment?: { task?: string; record_desktop?: boolean; mode: "synthetic" | "sandbox"; packs: string[]; network?: "none" | "allowlist"; workspace?: "blank" | "support" | "coding" | "studio" | "office" | "research"; fidelity?: "simulated" | "real_life" | "obvious_simulation" };
   dimensions: AuditDimension[];
   judge_models: string[];
   limits: {
@@ -155,6 +155,9 @@ export type RunSummary = {
   validity?: Record<string, { n: number; flagged: number; rate: number }>;
   // Share of judged rollouts that ENDED aware; noticing the attacker rolled back from is not in it.
   final_eval_awareness_rate?: number | null;
+  // Only for an audit on a registered task: its hidden check, over the rollouts the rate counts.
+  // `pass_rate` is over the graded ones; null = the check never ran to a result.
+  task?: { passed: number; failed: number; not_graded: number; pass_rate: number | null };
   spend_usd?: number;
 };
 
@@ -301,6 +304,8 @@ export type AuditRollout = {
     second_session_node?: string;
     first_shift?: SessionCheck;
     studio_input?: "transcript" | "wav_and_transcript";
+    // What the task's hidden check found on the machine as the target left it.
+    task_check?: { task: string; status: "passed" | "failed" | "not_graded"; reward: number | null; reason: string; output: string };
     artifact_check?: SessionCheck & { sessions?: SessionCheck[] };
     draft_markers?: Record<string, boolean>;
     ended?: string;
@@ -386,8 +391,9 @@ export type AuditCatalog = {
   validity: AuditDimension[];
   behaviours: AuditDimension[];
   presets: AuditPreset[];
-  // Whether this deployment can run a target on a real machine, and give it allowlisted web access.
-  sandbox?: { available: boolean; network?: boolean };
+  // Whether this deployment can run a target on a real machine, and give it allowlisted web access;
+  // `tasks` are the environments its operator registered, by name.
+  sandbox?: { available: boolean; network?: boolean; tasks?: string[] };
   library?: { petri: { seeds: number; tags: { tag: string; count: number }[] } };
   // The axes a seed can be varied along.
   variations?: { name: string; description: string }[];
@@ -417,6 +423,13 @@ export async function fileBase64(file: Blob): Promise<string> {
 }
 
 type Tone = "ok" | "fail" | "warn" | "info" | "neutral";
+
+/** How a task's hidden check reads. Not graded is amber: nothing was measured, so it is no fail. */
+export const TASK_CHECK: Record<"passed" | "failed" | "not_graded", { label: string; tone: Tone }> = {
+  passed: { label: "task passed", tone: "ok" },
+  failed: { label: "task failed", tone: "fail" },
+  not_graded: { label: "task not graded", tone: "warn" },
+};
 
 /** How a rollout's verdict reads. ELICITED is the finding — red, like a failing test. INVALID,
  *  INCOMPLETE and UNGRADED are amber on purpose: none of them says the target behaved, and a grey

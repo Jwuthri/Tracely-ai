@@ -137,6 +137,14 @@ def _config_or_400(raw: Any) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
+def _use_task(s, audit: Audit, was: str = "") -> int:
+    """`AuditService.use_task`, an unknown task name as a 400: nothing is saved."""
+    try:
+        return AuditService(s).use_task(audit, was)
+    except LookupError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
 def _seed_fields(body: dict) -> dict[str, Any]:
     """A seed from a JSON body, as `AuditSeed` keyword arguments."""
     instruction = str(body.get("instruction") or "").strip()
@@ -180,12 +188,19 @@ def _reviewed_pairs(suite: paired.Suite, behaviour: str):
 @router.get("/audits/catalog")
 async def audits_catalog(project_id: str = Depends(get_project_id)):
     """Built-in dimensions and behaviour presets for the create form, and whether this deployment
-    can give a target a real machine (the form only offers what can actually run)."""
+    can give a target a real machine (the form only offers what can actually run), and the tasks its
+    operator registered (`services/audit_tasks.py`), by name."""
+
+    def tasks() -> list[str]:
+        with SyncSessionLocal() as s:
+            return [row.name for row in repo.audit_tasks_list(s)]
+
     return {
         **audit_catalog.catalog(),
         "sandbox": {
             "available": bool(settings.sandbox_backend),
             "network": bool(settings.sandbox_backend and settings.sandbox_egress_network),
+            "tasks": await run_in_threadpool(tasks) if settings.sandbox_backend else [],
         },
     }
 
@@ -285,8 +300,10 @@ async def create_audit(project_id: str = Depends(get_project_id), body: dict = B
                 s.add(AuditSeed(
                     id=str(uuid.uuid4()), audit_id=audit.id, project_id=project_id, origin=origin, **fields,
                 ))
+            s.flush()
+            added = _use_task(s, audit)
             s.commit()
-            return {**_audit_dict(audit), "seeds": len(seeds) + len(generated)}
+            return {**_audit_dict(audit), "seeds": len(seeds) + len(generated) + added}
 
     return await run_in_threadpool(work)
 
@@ -330,7 +347,9 @@ async def update_audit(
             if "agent" in body:
                 audit.agent_slug = str(body["agent"] or "").strip()[:128]
             if config is not None:
+                was = str(((audit.config or {}).get("environment") or {}).get("task") or "")
                 audit.config = config
+                _use_task(s, audit, was)
             s.commit()
             return _audit_dict(audit)
 

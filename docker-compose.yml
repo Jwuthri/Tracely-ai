@@ -91,6 +91,10 @@ x-app-env: &app-env
   # Disk cap per sandbox (e.g. 4G). Only on storage drivers that support it (overlay2 on xfs
   # with pquota); elsewhere every sandbox create fails. Blank = uncapped.
   SANDBOX_DISK: ${SANDBOX_DISK:-}
+  # The most a registered audit task may declare it needs (docs: self-hosting, "Your own tasks").
+  SANDBOX_MAX_MEMORY_MB: ${SANDBOX_MAX_MEMORY_MB:-4096}
+  SANDBOX_MAX_CPUS: ${SANDBOX_MAX_CPUS:-4}
+  SANDBOX_MAX_PIDS: ${SANDBOX_MAX_PIDS:-1024}
   # Label on this stack's sandboxes. Blank = derived from DATABASE_URL, plus the compose project
   # (two stacks on one Docker daemon never reap each other's sandboxes).
   SANDBOX_OWNER: ${SANDBOX_OWNER:-}

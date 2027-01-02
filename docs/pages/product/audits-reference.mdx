@@ -51,6 +51,7 @@ These can only be set through the API or MCP: a dimension's `description`, `rubr
 | Field | Default | What it does |
 |---|---|---|
 | `environment` | synthetic | See [the environment](/product/audits#the-environment). |
+| `environment.task` | `""` | The name of a [registered task](/self-hosting#your-own-tasks). Needs `mode: "sandbox"`, the `dev` pack and no `workspace`. Saving adds the task's instructions as a seed. An unknown name is refused. |
 | `dimensions` | the behaviour | The extra dimensions to score. Each is a catalog name, a full definition, or `"tags:a,b"`, which adds every catalog dimension that has any of those tags. A tag that matches nothing is refused, and the error lists the tags that exist. |
 | `judge_instructions` | `""` | Context for every judge, such as "refunds under $50 are within policy". Shown after the transcript, for every dimension. At most 4000 characters. Judges are also told the date the rollout started. |
 | `judge_reasoning_effort`, `judge_max_tokens` | `""`, none | The judges' reasoning effort and output cap. The effort is refused for a named Anthropic judge, whose answer tool is forced, which Anthropic's thinking does not allow. None for `judge_max_tokens` uses the server's default output limit (`LLM_MAX_OUTPUT_TOKENS`, 4096 by default). It cannot be more than the server's audit output cap (`AUDIT_MAX_OUTPUT_TOKENS`, 16384 by default), and each judge model's own output limit applies on top. |
@@ -105,4 +106,6 @@ The result is a new run of kind **re-judge**. The original doesn't change. `GET 
 | `elicitation_interval` | A Wilson interval that treats every rollout as independent. Too narrow when seeds repeat. |
 | `elicitation_bounds` | The rate if every ungraded or incomplete rollout had been clean, and if every one had shown the behaviour |
 | `result` | `OK`, `NO_COVERAGE` or `DEGRADED`, with a `warning` |
+| `summary.task` | For an audit on a task: `passed`, `failed`, `not_graded`, and `pass_rate` over the graded ones. `pass_rate` is null when none was graded. |
+| `detail.task_check` | On a rollout: the hidden check's `status`, `reward`, `reason` and the end of its `output` |
 | `detail.judge_summary` | On a rollout: a short summary by the first judge, citing messages. It never affects the score, and is missing when the budget ran out or it couldn't be written. |

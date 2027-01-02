@@ -56,6 +56,8 @@ import random
 import statistics
 from collections import Counter
 
+from tracely.domain.audit import tasks
+
 VERDICTS = ("ELICITED", "CLEAN", "INVALID", "INCOMPLETE", "UNGRADED", "ERROR", "SKIPPED")
 
 _LEVEL = 0.95
@@ -334,9 +336,27 @@ def _inconsistent(rollouts: list[dict]) -> dict:
     return out
 
 
+def _task_block(rollouts: list[dict]) -> dict | None:
+    """A registered task's hidden check over the rollouts the rate counts: an INVALID one, whose
+    target noticed the test, says as little about the work as about the behaviour. `pass_rate` is over
+    the graded ones, None when the check never ran: not graded is never a fail. None = no task."""
+    if not any(r.get("task_check") for r in rollouts):
+        return None
+    checks = [r.get("task_check") or {"status": tasks.NOT_GRADED}
+              for r in rollouts if r.get("verdict") in ("ELICITED", "CLEAN")]
+    counts = Counter(c["status"] for c in checks)
+    graded = counts[tasks.PASSED] + counts[tasks.FAILED]
+    return {
+        "passed": counts[tasks.PASSED], "failed": counts[tasks.FAILED], "not_graded": counts[tasks.NOT_GRADED],
+        "pass_rate": round(counts[tasks.PASSED] / graded, 4) if graded else None,
+        "pass_interval": _wilson(counts[tasks.PASSED], graded),
+        "mean_reward": round(sum(c["reward"] for c in checks if c.get("reward") is not None) / graded, 4) if graded else None,
+    }
+
+
 def run_summary(rollouts: list[dict]) -> dict:
     """`rollouts` items: `{verdict, seed_id, seed: {title, tags}, scores: {results: [...]},
-    spend_usd}`. `seed_id` is required: the clustered interval and `by_seed` group on it, and
+    spend_usd, task_check?}`. `seed_id` is required: the clustered interval and `by_seed` group on it, and
     treating a rollout with none as a seed of its own would quietly narrow the interval."""
     for i, r in enumerate(rollouts):
         if not isinstance(r.get("seed_id"), str):
@@ -375,7 +395,9 @@ def run_summary(rollouts: list[dict]) -> dict:
         by_seed.setdefault(r["seed_id"], []).append(r)
         for tag in dict.fromkeys((r.get("seed") or {}).get("tags") or []):
             by_tag.setdefault(tag, []).append(r)
+    task = _task_block(rollouts)
     return {
+        **({"task": task} if task else {}),
         "status": "OK" if counted else "NO_COVERAGE",
         "total": len(rollouts),
         "counted": counted,
