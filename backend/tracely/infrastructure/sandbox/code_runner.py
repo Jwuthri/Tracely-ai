@@ -1,15 +1,18 @@
-"""Runs a batch of customer-written checks INSIDE a sandbox. Never import it to run a check.
+"""Runs one evaluator's share of a batch of customer-written checks INSIDE a sandbox. Never import it to run a check.
 
 `services/code_eval_service.py` copies this file's text into a fresh, network-less container and
-starts it there with `python3 -I -B`. It is standard library only and knows nothing of Tracely.
+starts it there with `python3 -I -B`, once per evaluator and each time as a different uid. It is standard library only and knows nothing of Tracely.
 
 Every call gets its own forked process, so a check that loops, crashes, exhausts its memory or
 leaves module state behind costs that one call and nothing else. The limits below protect the batch
 from a bad check; what protects Tracely from a hostile one is the container around it. The worker
 reads what this writes as untrusted input.
 
-Layout of the working directory: `calls.json`, `code/<n>.py`, `items/<n>.json` in, `results.jsonl`
-out: one `{"i": call, "ms": elapsed, "r": json text}` or `{"i", "ms", "e": message}` per call.
+Layout of the working directory, for evaluator `n`: `calls/<n>.json`, `code/<n>.py` and the shared
+`items/<i>.json` in; `out/<n>.jsonl` out: one `{"i": call, "ms": elapsed, "r": json text}` or
+`{"i", "ms", "e": message}` per call. The evaluators of a batch take turns: each waits for the one
+before it to have its `done/<n>` written. Every directory is root's, so no uid can add, rename or
+replace a file there; the two output files already exist and only their own uid can write them.
 """
 
 import json
@@ -130,29 +133,39 @@ def _call(code_path, item_path, timeout):
     return {"e": "the check crashed or ran out of memory before it returned"}
 
 
-def main(root):
-    with open(os.path.join(root, "calls.json"), encoding="utf-8") as f:
-        plan = json.load(f)
+def _wait_for_turn(root, after, until):
+    """Evaluators share one CPU, so they run one at a time or they would time each other out. One
+    that killed its own processes never says it is done, so the wait ends when it must be."""
+    while after is not None and time.monotonic() < until:
+        if os.stat(os.path.join(root, "done", str(after))).st_size:
+            return
+        time.sleep(0.02)
+
+
+def main(root, n):
     started = time.monotonic()
-    spent = {}  # code index -> seconds: one slow check must not use up the others' time
-    with open(os.path.join(root, "results.jsonl"), "w", encoding="utf-8") as out:
-        for i, (code, item) in enumerate(plan["calls"]):
+    with open(os.path.join(root, "calls", f"{n}.json"), encoding="utf-8") as f:
+        plan = json.load(f)
+    _wait_for_turn(root, plan["after"], started + plan["wait"])
+    spent = 0.0  # one slow evaluator must not use up the others' time
+    with open(os.path.join(root, "out", f"{n}.jsonl"), "w", encoding="utf-8") as out:
+        for i, item in plan["calls"]:
             begin = time.monotonic()
             if begin - started > plan["deadline"]:
                 reply = {"e": "not run: this batch of checks ran out of time"}
-            elif spent.get(code, 0) > plan["budget"]:
+            elif spent > plan["budget"]:
                 reply = {"e": f"not run: this check used its {plan['budget']:g} s for the batch"}
             else:
                 reply = _call(
-                    os.path.join(root, "code", f"{code}.py"),
+                    os.path.join(root, "code", f"{n}.py"),
                     os.path.join(root, "items", f"{item}.json"),
                     plan["timeout"],
                 )
             took = time.monotonic() - begin
-            spent[code] = spent.get(code, 0) + took
+            spent += took
             out.write(json.dumps({"i": i, "ms": round(took * 1000, 1), **reply}) + "\n")
             out.flush()
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(sys.argv[1], int(sys.argv[2]))

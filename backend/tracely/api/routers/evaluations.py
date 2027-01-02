@@ -121,6 +121,8 @@ async def run_evaluations(
                 elif frame["type"] == "timeout":
                     queue.put_nowait({"type": "target_error", "target": "code evaluators",
                                       "detail": "still running in the worker; their scores appear when it is done"})
+        except code_eval_service.TooManyRuns as exc:
+            queue.put_nowait({"type": "target_error", "target": "code evaluators", "detail": str(exc)})
         except Exception as exc:
             log.warning("eval_run_code_failed", project_id=project_id, error=str(exc))
             queue.put_nowait({"type": "target_error", "target": "code evaluators", "detail": "could not be queued"})

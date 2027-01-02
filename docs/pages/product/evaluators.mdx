@@ -74,7 +74,7 @@ Checks run in a locked-down container with the standard library only. They have 
 | Data per item | 2 MB. A larger item scores `ERROR`, never a shortened one. |
 | Returned value | 4 KB |
 
-Scores appear several seconds after those of the other evaluators, because checks run in batches. All checks of one workspace share a container, so they aren't protected from each other.
+Scores appear several seconds after those of the other evaluators, because checks run in batches. The checks of a batch share a container, but each runs as its own user, so one can't read another's code or change its result. If you edit a check while it runs, the old result is dropped and the new version runs. A workspace can have five on-demand runs and editor tests in progress at once.
 
 Python checks don't run when a [regression case](/product/cases) is replayed. A case that names one is reported as incomplete.
 

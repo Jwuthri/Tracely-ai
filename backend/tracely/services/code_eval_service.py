@@ -3,7 +3,9 @@
 The function never runs in the worker or the API. A batch of pending items from ONE project is
 copied into a fresh container with no network, no mounts and none of our environment; the runner
 there (`infrastructure/sandbox/code_runner.py`) forks once per call; the container is destroyed
-when its results are read. It is never reused and never holds two projects' data.
+when its results are read. It is never reused and never holds two projects' data. Inside it each
+evaluator is a uid of its own that can write its own output and nothing else, so one check cannot
+write another's verdict.
 
 The worker usually has one slot, so nothing here waits for a check to finish:
 
@@ -13,6 +15,8 @@ The worker usually has one slot, so nothing here waits for a check to finish:
 
 The CI gate is the exception. It already owns the slot and must read the scores it asked for, so it
 calls `run_now()`, which does the same three steps in place.
+
+How many sandboxes run at once is bounded per project and per deployment (see "the slots").
 
 Jobs: `job=""` is the ingest queue of a project. An on-demand run and an editor test run each get a
 job id of their own, so they neither wait behind ingest nor share its lock, and their rows are
@@ -26,6 +30,7 @@ import io
 import json
 import secrets
 import tarfile
+import threading
 import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -58,6 +63,13 @@ UNAVAILABLE = (
     "configured. On a single-tenant deployment, set SANDBOX_BACKEND=docker."
 )
 
+BUSY = "Too many runs of code evaluators are in progress in this workspace. Try again when one has finished."
+
+
+class TooManyRuns(Exception):
+    """The project already has MAX_JOBS_PER_PROJECT on-demand runs waiting or running."""
+
+
 # ── limits ──────────────────────────────────────────────────────────────────
 CALL_TIMEOUT_S = 5
 CHECK_BUDGET_S = 60  # one evaluator's share of a batch, so a slow one cannot starve the others
@@ -66,18 +78,24 @@ MAX_TARGETS = 50
 MAX_CALLS = 2000
 MAX_ITEM_BYTES = 2_000_000
 MAX_BATCH_BYTES = 16_000_000
-MAX_OUTPUT_BYTES = 10_000_000
+MAX_CHECKS = 10  # evaluators in one batch: each is a waiting process in a 64-process sandbox
+MAX_RESULT_LINE = 5_000  # the runner writes one line per call, holding at most 4 KB of result
+EXEC_TIMEOUT_S = 30  # the longest the worker waits on one command in a sandbox, whatever it does
 MAX_ATTEMPTS = 3  # for OUR failures (a daemon hiccup); a check that fails is never retried
+# Sandboxes at once (512 MB and one CPU each), and on-demand runs and editor tests waiting or running.
+MAX_SANDBOXES = 4
+MAX_SANDBOXES_PER_PROJECT = 2
+MAX_JOBS_PER_PROJECT = 5
 TEST_ITEMS = 8
 TEST_ITEMS_PER_TARGET = 3
 # The container outlives the batch so that a worker busy with something else can still read it.
 _LIFETIME_S = 900
 
 _DIR = "/tmp/run"
-_CHECK_USER = "1000:1000"
+_FIRST_UID = 20_000  # evaluator n runs as 20000 + n, which is nobody else in any image
 # The results are read by another uid, one no check runs as, so a check cannot tamper with the
 # reading process. It is the uid the container's own `sleep` has.
-_READ_USER = "65534:65534"
+_READ_UID = 65534
 _ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": "/tmp"}
 _RUNNER = Path(__file__).parents[1] / "infrastructure" / "sandbox" / "code_runner.py"
 
@@ -130,21 +148,32 @@ def _context(reader, project_id: str, target: dict) -> RunContext | None:
 
 
 def prepare(project_id: str, targets: list[dict], specs: list[dict], *, reader=None, draft: bool = False) -> dict:
-    """Read the targets and lay out the batch: `{files, calls, used, left}`.
+    """Read the targets and lay out the batch: `{files, plan, calls, used, left}`.
 
-    `calls[i]` says what the runner's call `i` is about. One that cannot be sent (too large)
-    carries its own error instead. `left` is the targets that did not fit, for the next batch."""
+    `plan[i]` is the runner's call `i`: [evaluator, item]. `calls` says what each one is about; one
+    that cannot be sent (too large) carries its own error instead. `left` is the targets that did
+    not fit, for the next batch."""
     from tracely.infrastructure.spans import TraceReader
 
     reader = reader or TraceReader()
-    files: dict[str, bytes] = {f"code/{n}.py": s["config"]["code"].encode() for n, s in enumerate(specs)}
+    # Evaluators past the first MAX_CHECKS wait for the next batch, with the same targets.
+    wanted = {i for t in targets for i in t["ids"]}
+    asked = [n for n, s in enumerate(specs) if s["id"] in wanted]
+    later = {specs[n]["id"] for n in asked[MAX_CHECKS:]}
+    postponed = [{**t, "ids": ids} for t in targets if (ids := [i for i in t["ids"] if i in later])]
+    targets = [{**t, "ids": ids} for t in targets if (ids := [i for i in t["ids"] if i not in later])]
+    files: dict[str, bytes] = {
+        f"code/{n}.py": specs[n]["config"]["code"].encode() for n in asked[:MAX_CHECKS]
+    }
     plan: list[list[int]] = []
     calls: list[dict] = []
     size = items = 0
     used: list[dict] = []
     for position, target in enumerate(targets):
-        if used and (len(plan) >= (TEST_ITEMS if draft else MAX_CALLS) or size >= MAX_BATCH_BYTES):
-            return {"files": files, "plan": plan, "calls": calls, "used": used, "left": targets[position:]}
+        full = len(plan) >= (TEST_ITEMS if draft else MAX_CALLS) or size >= MAX_BATCH_BYTES
+        if used and (full or len(used) >= MAX_TARGETS):
+            left = targets[position:] + postponed
+            return {"files": files, "plan": plan, "calls": calls, "used": used, "left": left}
         used.append(target)
         ctx = _context(reader, project_id, target)
         if ctx is None:
@@ -175,80 +204,151 @@ def prepare(project_id: str, targets: list[dict], specs: list[dict], *, reader=N
                     call["call"] = len(plan)
                     plan.append([n, item_index[key]])
                 calls.append(call)
-    return {"files": files, "plan": plan, "calls": calls, "used": used, "left": []}
+    return {"files": files, "plan": plan, "calls": calls, "used": used, "left": postponed}
 
 
-def _tar(files: dict[str, bytes]) -> bytes:
-    """The working directory as a tar. Only the directory belongs to the check's user: the runner
-    writes its output there, and the inputs stay ours."""
-    out = io.BytesIO()
+def _tar(files: dict[str, bytes], checks: list[int]) -> bytes:
+    """The working directory as a tar, which the daemon unpacks as root with these owners.
+
+    Every directory is root's, so a check cannot add, rename, unlink or replace anything in them:
+    an output file stays the regular file it is here, and never becomes a FIFO or a link. Evaluator
+    `n` can read its own code and the items, and write its own `out` and `done`; the reader can
+    read those two through their group. Nobody else can do either."""
+    out, now = io.BytesIO(), int(time.time())
+
+    def add(tar, name: str, body: bytes | None, uid: int, gid: int, mode: int) -> None:
+        entry = tarfile.TarInfo(name)
+        entry.uid, entry.gid, entry.mode, entry.mtime = uid, gid, mode, now
+        if body is None:
+            entry.type = tarfile.DIRTYPE
+        else:
+            entry.size = len(body)
+        tar.addfile(entry, io.BytesIO(body or b""))
+
     with tarfile.open(fileobj=out, mode="w") as tar:
-        for name in ("run", "run/code", "run/items"):
-            entry = tarfile.TarInfo(name)
-            entry.type, entry.mode, entry.mtime = tarfile.DIRTYPE, 0o755, int(time.time())
-            entry.uid = entry.gid = 1000 if name == "run" else 0
-            tar.addfile(entry)
+        for name in ("run", "run/code", "run/calls", "run/items", "run/out", "run/done"):
+            add(tar, name, None, 0, 0, 0o755)
         for name, body in files.items():
-            entry = tarfile.TarInfo(f"run/{name}")
-            entry.size, entry.mode, entry.mtime = len(body), 0o644, int(time.time())
-            tar.addfile(entry, io.BytesIO(body))
+            folder, _, rest = name.partition("/")
+            if folder in ("code", "calls"):
+                add(tar, f"run/{name}", body, 0, _uid(int(rest.split(".")[0])), 0o640)
+            else:
+                add(tar, f"run/{name}", body, 0, 0, 0o644)
+        for n in checks:
+            for name in (f"run/out/{n}.jsonl", f"run/done/{n}"):
+                add(tar, name, b"", _uid(n), _READ_UID, 0o640)
     return out.getvalue()
 
 
+def _uid(check: int) -> int:
+    return _FIRST_UID + check
+
+
+def _exec(backend, ref: str, script: str, *, uid: int, workdir: str):
+    """Run a shell command in the sandbox, for at most EXEC_TIMEOUT_S of the worker's time.
+
+    The Docker SDK waits on an exec with no timeout at all, and the worker may have a single slot:
+    a command that never ended stopped ingestion for every project until the container died. The
+    thread left behind ends when its sandbox is destroyed, which every caller does on an error."""
+    box: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            box["result"] = backend.exec(
+                ref, ["sh", "-c", script], user=f"{uid}:{uid}", workdir=workdir, env=_ENV
+            )
+        except BaseException as exc:  # noqa: BLE001 — carried to the caller below
+            box["error"] = exc
+
+    thread = threading.Thread(target=run, daemon=True, name="code-eval-exec")
+    thread.start()
+    thread.join(EXEC_TIMEOUT_S)
+    if "error" in box:
+        raise box["error"]
+    if "result" not in box:
+        raise SandboxError(f"the sandbox did not answer within {EXEC_TIMEOUT_S} s")
+    return box["result"]
+
+
+def _destroy(backend, ref: str) -> None:
+    """Best effort: a daemon that does not answer must not stop the batch from being closed. The
+    container ends at its lifetime cap in any case."""
+    try:
+        backend.destroy(ref)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("code_eval_destroy_failed", ref=ref[:12], error=str(exc))
+
+
 def launch(backend, batch_id: str, prepared: dict) -> str:
-    """Create the sandbox and start the batch in it, detached. Returns its ref at once."""
-    plan = {
-        "timeout": CALL_TIMEOUT_S, "budget": CHECK_BUDGET_S, "deadline": BATCH_DEADLINE_S,
-        "calls": prepared["plan"],
-    }
-    files = {**prepared["files"], "calls.json": json.dumps(plan).encode(), "runner.py": _RUNNER.read_bytes()}
+    """Create the sandbox and start every evaluator in it, detached. Returns its ref at once."""
+    mine: dict[int, list[list[int]]] = {}
+    for i, (n, item) in enumerate(prepared["plan"]):
+        mine.setdefault(n, []).append([i, item])
+    checks = sorted(mine)
+    files = {**prepared["files"], "runner.py": _RUNNER.read_bytes()}
+    for turn, (before, n) in enumerate(zip([None, *checks], checks, strict=False)):
+        files[f"calls/{n}.json"] = json.dumps({
+            "timeout": CALL_TIMEOUT_S, "budget": CHECK_BUDGET_S, "deadline": BATCH_DEADLINE_S,
+            "after": before, "wait": turn * (CHECK_BUDGET_S + CALL_TIMEOUT_S + 1), "calls": mine[n],
+        }).encode()
     ref = backend.create(sandbox_spec(batch_id))
     try:
-        backend.put(ref, "/tmp", _tar(files))
-        # `done` is written by the shell, so it appears even when the runner itself was killed.
-        started = backend.exec(
-            ref,
-            ["sh", "-c", f"(python3 -I -B {_DIR}/runner.py {_DIR}; touch {_DIR}/done) </dev/null >/dev/null 2>&1 &"],
-            user=_CHECK_USER, workdir=_DIR, env=_ENV,
-        )
-        if started.exit_code != 0:
-            raise SandboxError(f"the sandbox could not start the batch (exit {started.exit_code})")
+        backend.put(ref, "/tmp", _tar(files, checks))
+        for n in checks:
+            # `done` is written by the shell, so it appears even when the runner itself was killed.
+            started = _exec(
+                backend, ref,
+                f"(python3 -I -B {_DIR}/runner.py {_DIR} {n}; echo 1 > {_DIR}/done/{n})"
+                " </dev/null >/dev/null 2>&1 &",
+                uid=_uid(n), workdir=_DIR,
+            )
+            if started.exit_code != 0:
+                raise SandboxError(f"the sandbox could not start the batch (exit {started.exit_code})")
     except Exception:
-        backend.destroy(ref)
+        _destroy(backend, ref)
         raise
     return ref
 
 
-def poll(backend, ref: str, *, final: bool = False) -> dict[int, dict] | None:
-    """`{call: outcome}` once the batch is done, else None. `final` takes whatever there is.
+def poll(backend, ref: str, calls: list[dict], *, final: bool = False) -> dict[int, dict] | None:
+    """`{call: outcome}` once every evaluator is done, else None. `final` takes whatever there is.
 
     Read with `head` inside the sandbox rather than `backend.get`: that asks the Docker daemon
-    (root on the host) to follow a path the check's user can replace with a link."""
-    ready = "true" if final else f"test -f {_DIR}/done"
-    out = backend.exec(
-        ref, ["sh", "-c", f"{ready} && exec head -c {MAX_OUTPUT_BYTES} {_DIR}/results.jsonl"],
-        user=_READ_USER, workdir="/", env=_ENV,
+    (root on the host) to follow a path in a machine that ran a stranger's code. Each line comes
+    back with the number of the evaluator whose file it was in, and counts only for a call of
+    that evaluator."""
+    owner = {c["call"]: c["spec"] for c in calls if "call" in c}
+    sizes: dict[int, int] = {}
+    for n in owner.values():
+        sizes[n] = sizes.get(n, 0) + MAX_RESULT_LINE
+    ready = "" if final else "".join(f"test -s {_DIR}/done/{n} || exit 1; " for n in sizes)
+    read = "; ".join(
+        f"head -c {size} {_DIR}/out/{n}.jsonl | sed 's/^/{n} /'; echo" for n, size in sizes.items()
     )
+    out = _exec(backend, ref, ready + read, uid=_READ_UID, workdir="/")
     if out.exit_code != 0 and not final:
         return None
     outcomes: dict[int, dict] = {}
-    for line in out.output[:MAX_OUTPUT_BYTES].splitlines():
+    for line in out.output.split(b"\n"):
+        n, _, text = line.partition(b" ")
         try:
-            row = json.loads(line)
+            row = json.loads(text)
         except (ValueError, RecursionError):
             continue
-        if isinstance(row, dict) and type(row.get("i")) is int:
-            outcomes.setdefault(row["i"], row)
+        if isinstance(row, dict) and type(i := row.get("i")) is int and n == str(owner.get(i)).encode():
+            outcomes.setdefault(i, row)
     return outcomes
 
 
 def finish(
     project_id: str, batch: dict, outcomes: dict[int, dict] | None, why: str = "",
     on_result: Callable[[dict], None] | None = None, on_row: Callable[[dict], None] | None = None,
+    still_valid: Callable[[dict], list[str]] | None = None,
 ) -> dict[str, set[str]]:
     """Turn a batch's outcomes into scores, through the same code every other evaluator's results
     take (`evaluate_trace` / `evaluate_conversation`: stamping, writing, retraction, clustering,
     alerts). `outcomes=None` means the batch never ran: every call becomes an error saying `why`.
+    `still_valid` is asked, right before a target is written, which of its evaluators may be.
     Returns `{trace or thread id: evaluators that ran}`. A draft writes nothing and emits rows."""
     from tracely.services.evaluation_service import EvaluationService
 
@@ -278,9 +378,10 @@ def finish(
         return ran
     svc = EvaluationService()
     for t, target in enumerate(batch["targets"]):
+        ids = still_valid(target) if still_valid else target["ids"]
         done = [
             {**s, "config": {**s["config"], CFG_CODE_RESULTS: results.get((t, n), [])}}
-            for n, s in enumerate(specs) if s["id"] in target["ids"]
+            for n, s in enumerate(specs) if s["id"] in ids
         ]
         if not done:
             continue
@@ -311,7 +412,10 @@ def _specs(project_id: str, targets: list[dict]) -> list[dict]:
 def run_now(project_id: str, targets: list[dict], specs: list[dict]) -> dict[str, set[str]]:
     """Run these checks and wait. For the CI gate only, which holds the worker's slot anyway and
     grades a whole run's turns as one batch. What could not run comes back as an error, so the
-    gate reports the conversation as not graded."""
+    gate reports the conversation as not graded.
+
+    It takes no slot: a slot's holder may need this very worker to finish, so waiting for one would
+    deadlock. It runs one sandbox at a time, so the gates add at most one per worker process."""
     ran: dict[str, set[str]] = {}
     while targets:
         backend, ref, outcomes, why = get_backend(), "", None, UNAVAILABLE
@@ -323,9 +427,9 @@ def run_now(project_id: str, targets: list[dict], specs: list[dict]) -> dict[str
                 if prepared["plan"]:
                     ref = launch(backend, batch_id, prepared)
                     deadline = time.monotonic() + BATCH_DEADLINE_S + 2 * CALL_TIMEOUT_S
-                    while (outcomes := poll(backend, ref)) is None:
+                    while (outcomes := poll(backend, ref, batch["calls"])) is None:
                         if time.monotonic() > deadline:
-                            outcomes = poll(backend, ref, final=True)
+                            outcomes = poll(backend, ref, batch["calls"], final=True)
                             break
                         time.sleep(0.2)
                 else:
@@ -335,7 +439,7 @@ def run_now(project_id: str, targets: list[dict], specs: list[dict]) -> dict[str
                 outcomes, why = None, "the sandbox failed"
             finally:
                 if ref:
-                    backend.destroy(ref)
+                    _destroy(backend, ref)
         for key, names in finish(project_id, batch, outcomes, why).items():
             ran.setdefault(key, set()).update(names)
         targets = prepared["left"] + targets[MAX_TARGETS:]
@@ -348,7 +452,9 @@ def run_now(project_id: str, targets: list[dict], specs: list[dict]) -> dict[str
 _TTL_S = 24 * 3600
 _OUT_TTL_S = 900
 _LOCK_TTL_S = _LIFETIME_S
+_SLOT_TTL_S = _LIFETIME_S + 60  # longer than any sandbox lives, so a dead worker's slot comes back
 _GATHER_S = 3  # how long an ingest batch waits for more items before it starts
+_WAIT_S = 3  # how often a queue with no free slot asks again
 
 
 def _key(part: str, project_id: str, job: str) -> str:
@@ -363,12 +469,48 @@ def new_job() -> str:
     return secrets.token_hex(16)
 
 
+# The slots. Each is one Redis key with an owner and an expiry, so taking one is atomic and a
+# worker that dies gives it back.
+# ponytail: a queue with no slot asks again every _WAIT_S; MAX_JOBS_PER_PROJECT bounds how many do.
+
+
+def _take(name: str, limit: int, owner: str, ttl: int) -> bool:
+    r = sync_redis()
+    return any(r.set(f"tracely:code:slot:{name}:{i}", owner, nx=True, ex=ttl) for i in range(limit))
+
+
+def _give(name: str, limit: int, owner: str) -> None:
+    r = sync_redis()
+    for i in range(limit):
+        if r.get(key := f"tracely:code:slot:{name}:{i}") == owner.encode():
+            r.delete(key)
+
+
+def _take_sandbox(project_id: str, batch_id: str) -> bool:
+    if not _take(f"project:{project_id}", MAX_SANDBOXES_PER_PROJECT, batch_id, _SLOT_TTL_S):
+        return False
+    if _take("all", MAX_SANDBOXES, batch_id, _SLOT_TTL_S):
+        return True
+    _give(f"project:{project_id}", MAX_SANDBOXES_PER_PROJECT, batch_id)
+    return False
+
+
+def _close(project_id: str, batch: dict) -> None:
+    """Destroy a batch's sandbox and give its slots back."""
+    if batch.get("ref") and (backend := get_backend()) is not None:
+        _destroy(backend, batch["ref"])
+    _give(f"project:{project_id}", MAX_SANDBOXES_PER_PROJECT, batch["id"])
+    _give("all", MAX_SANDBOXES, batch["id"])
+
+
 def enqueue(project_id: str, targets: list[dict], job: str = "", draft: dict | None = None) -> None:
     """Queue items and make sure a batch will pick them up. Raises when Redis is unreachable, so an
-    ingest task retries instead of dropping the grade."""
+    ingest task retries instead of dropping the grade, and `TooManyRuns` for a job over the limit."""
     if not targets:
         return
     r = sync_redis()
+    if job and not _take(f"job:{project_id}", MAX_JOBS_PER_PROJECT, job, _OUT_TTL_S):
+        raise TooManyRuns(BUSY)
     pipe = r.pipeline()
     queue = _key("queue", project_id, job)
     pipe.rpush(queue, *(json.dumps(t) for t in targets))
@@ -376,10 +518,18 @@ def enqueue(project_id: str, targets: list[dict], job: str = "", draft: dict | N
     if draft is not None:
         pipe.set(_key("draft", project_id, job), json.dumps(draft), ex=_OUT_TTL_S)
     pipe.execute()
-    # One start task per gathering window, not one per trace. The mark expires no later than the
-    # task runs, so an item queued after it always schedules another.
-    if job or r.set(_key("kick", project_id, job), "1", nx=True, ex=_GATHER_S):
-        _schedule_start(project_id, job, 0 if job else _GATHER_S)
+    if job:
+        _schedule_start(project_id, job, 0)
+    else:
+        _kick(project_id, job, _GATHER_S)
+
+
+def _kick(project_id: str, job: str, delay: int) -> None:
+    """Start this queue in `delay` seconds, unless that is already arranged: one start per window,
+    not one per trace. The mark expires before the task runs, so an item queued after it, or the
+    task itself, always arranges another."""
+    if sync_redis().set(_key("kick", project_id, job), "1", nx=True, ex=delay):
+        _schedule_start(project_id, job, delay + 0.5)
 
 
 async def stream(project_id: str, job: str, timeout_s: float) -> AsyncIterator[dict]:
@@ -426,13 +576,19 @@ def start(project_id: str, job: str = "") -> dict:
     queue = _key("queue", project_id, job)
     if not r.set(lock, batch_id, nx=True, ex=_LOCK_TTL_S):
         return {"skipped": "in flight"}
-    # A batch that is still recorded was orphaned by a worker that died: its items go first.
-    orphan = json.loads(r.get(held) or "null")
-    raw = [] if orphan else r.lrange(queue, 0, MAX_TARGETS - 1)
-    targets = _again(orphan["targets"]) if orphan else [json.loads(t) for t in raw]
+    if orphan := json.loads(r.get(held) or "null"):
+        # Still recorded with no lock: the worker that had it died.
+        return _retry_or_record(project_id, job, orphan, "the worker stopped while it was running")
+    raw = r.lrange(queue, 0, MAX_TARGETS - 1)
+    targets = [json.loads(t) for t in raw]
     if not targets:
-        r.delete(lock, held)
+        r.delete(lock)
         return {"skipped": "empty"}
+    backend = get_backend()
+    if backend is not None and not _take_sandbox(project_id, batch_id):
+        r.delete(lock)
+        _kick(project_id, job, _WAIT_S)
+        return {"skipped": "no free sandbox"}
     draft = json.loads(r.get(_key("draft", project_id, job)) or "null")
     batch: dict[str, Any] = {
         "id": batch_id, "targets": targets, "specs": [], "calls": [], "draft": bool(draft), "ref": "",
@@ -442,7 +598,6 @@ def start(project_id: str, job: str = "") -> dict:
     pipe.ltrim(queue, len(raw), -1)
     pipe.execute()
 
-    backend = get_backend()
     try:
         batch["specs"] = [draft] if draft else _specs(project_id, targets)
         prepared = prepare(project_id, targets, batch["specs"], draft=bool(draft))
@@ -462,12 +617,6 @@ def start(project_id: str, job: str = "") -> dict:
     return {"started": len(prepared["plan"])}
 
 
-def _again(targets: list[dict]) -> list[dict]:
-    """The targets that may have another try after a failure of ours."""
-    tried = [{**t, "n": t.get("n", 0) + 1} for t in targets]
-    return [t for t in tried if t["n"] < MAX_ATTEMPTS]
-
-
 def collect(project_id: str, job: str, batch_id: str, polls: int = 0) -> dict:
     """Read a batch's results if it is done, else look again shortly."""
     r = sync_redis()
@@ -476,9 +625,9 @@ def collect(project_id: str, job: str, batch_id: str, polls: int = 0) -> dict:
         return {"skipped": "superseded"}
     backend = get_backend()
     try:
-        outcomes = poll(backend, batch["ref"])
+        outcomes = poll(backend, batch["ref"], batch["calls"])
         if outcomes is None and time.time() > batch["deadline"]:
-            outcomes = poll(backend, batch["ref"], final=True)
+            outcomes = poll(backend, batch["ref"], batch["calls"], final=True)
         if outcomes is None:
             r.expire(_key("lock", project_id, job), _LOCK_TTL_S)
             _schedule_collect(project_id, job, batch_id, polls + 1)
@@ -492,45 +641,89 @@ def _complete(
     project_id: str, job: str, batch: dict, outcomes: dict[int, dict] | None, why: str = ""
 ) -> dict:
     out: list[dict] = []
-    if not batch["draft"]:
-        # Deleting a column retracts its scores, so one deleted while its batch ran must not
-        # write new ones: nothing would ever clean them up.
-        live = {s["id"] for s in _specs(project_id, batch["targets"])}
-        batch["targets"] = [{**t, "ids": [i for i in t["ids"] if i in live]} for t in batch["targets"]]
+    ran_as = {s["id"]: s["revision"] for s in batch["specs"]} if not batch["draft"] else {}
+    edited: list[dict] = []
+
+    def still_valid(target: dict) -> list[str]:
+        """Only what is still defined as it was when it ran. A deleted or switched-off check writes
+        nothing: deleting a column and moving it to another level retract its scores, and nothing
+        would ever clean up one written afterwards. An edited one runs again, as edited."""
+        now = {s["id"]: s["revision"] for s in _specs(project_id, [target])}
+        mine = [i for i in target["ids"] if i in ran_as and i in now]
+        if changed := [i for i in mine if now[i] != ran_as[i]]:
+            edited.append({**target, "ids": changed})
+        return [i for i in mine if now[i] == ran_as[i]]
+
     finish(
         project_id, batch, outcomes, why,
         on_result=(lambda score: out.append({"type": "result", "score": score})) if job else None,
         on_row=lambda row: out.append({"type": "row", "row": row}),
+        still_valid=still_valid,
     )
+    if edited:
+        sync_redis().rpush(_key("queue", project_id, job), *(json.dumps(t) for t in edited))
     _release(project_id, job, batch, out)
     return {"graded": len(batch["calls"])}
 
 
 def _failed(project_id: str, job: str, batch: dict, exc: Exception) -> dict:
-    """Something of ours broke. Ingest items go back for another try; once they have had
-    `MAX_ATTEMPTS`, or when someone is waiting, every item becomes a visible error instead."""
+    """Something of ours broke. Ingest items get another try; when someone is waiting, every item
+    becomes a visible error at once."""
     log.warning("code_eval_batch_failed", project_id=project_id, job=job, error=str(exc))
-    retry = [] if job else _again(batch["targets"])
-    if retry:
-        sync_redis().rpush(_key("queue", project_id, job), *(json.dumps(t) for t in retry))
-        _release(project_id, job, batch, [], delay=30)
-        return {"retrying": len(retry)}
     if job:
         sync_redis().rpush(
             out_key(project_id, job), json.dumps({"type": "error", "detail": "the sandbox failed"})
         )
+    return _retry_or_record(project_id, job, batch, "the sandbox failed", retry=not job, delay=30)
+
+
+def _retry_or_record(
+    project_id: str, job: str, batch: dict, why: str, *, retry: bool = True, delay: int = 0
+) -> dict:
+    """Close a batch that did not finish. Each target goes back to the queue until it has had
+    MAX_ATTEMPTS; then it is recorded as an ERROR saying `why`. Either way the queue moves on."""
+    r, held = sync_redis(), _key("batch", project_id, job)
+    _close(project_id, batch)
+    # A draft's request has its answer, or gave up long ago: there is nothing to record.
+    tried = [] if batch["draft"] else [{**t, "n": t.get("n", 0) + 1} for t in batch["targets"]]
+    again = [t for t in tried if retry and t["n"] < MAX_ATTEMPTS]
+    spent = [t for t in tried if not (retry and t["n"] < MAX_ATTEMPTS)]
+    batch = {**batch, "targets": spent, "specs": [], "calls": [], "ref": ""}
+    pipe = r.pipeline()
+    if again:
+        pipe.rpush(_key("queue", project_id, job), *(json.dumps(t) for t in again))
+    pipe.set(held, json.dumps(batch), ex=_TTL_S)
+    pipe.execute()
+    out: list[dict] = []
     try:
-        return _complete(project_id, job, batch, None, "the sandbox failed")
-    except Exception as again_exc:  # noqa: BLE001 — the store is down too: nothing can be recorded
-        log.error("code_eval_batch_lost", project_id=project_id, job=job, error=str(again_exc))
-        _release(project_id, job, batch, [])
-        return {"lost": len(batch["targets"])}
+        _record_errors(project_id, spent, why, out if job else None)
+    except Exception as exc:  # noqa: BLE001 — a store is down too: nothing can be recorded now
+        if min(t["n"] for t in spent) < 2 * MAX_ATTEMPTS:
+            # It stays recorded, so the next start finds it here again, one attempt older.
+            log.warning("code_eval_errors_not_recorded", project_id=project_id, job=job, error=str(exc))
+            r.delete(_key("lock", project_id, job))
+            _kick(project_id, job, 30)
+            return {"unrecorded": len(spent)}
+        log.error("code_eval_batch_lost", project_id=project_id, job=job, targets=len(spent), error=str(exc))
+    _release(project_id, job, batch, out, delay=delay if again else 0)
+    return {"retrying": len(again), "errors": len(spent)}
+
+
+def _record_errors(project_id: str, targets: list[dict], why: str, out: list[dict] | None) -> None:
+    """One ERROR per item each target's checks would have been given. Nothing runs."""
+    while targets:
+        specs = _specs(project_id, targets)
+        prepared = prepare(project_id, targets, specs)
+        finish(
+            project_id, {"specs": specs, "targets": prepared["used"], "calls": prepared["calls"]}, None, why,
+            on_result=(lambda score: out.append({"type": "result", "score": score})) if out is not None else None,
+        )
+        targets = prepared["left"]
 
 
 def _release(project_id: str, job: str, batch: dict, out: list[dict], delay: float = 0) -> None:
     """Destroy the sandbox, publish what a waiting request asked for, and start the next batch."""
-    if batch.get("ref") and (backend := get_backend()) is not None:
-        backend.destroy(batch["ref"])
+    _close(project_id, batch)
     r = sync_redis()
     queue = _key("queue", project_id, job)
     # The lock goes before the queue is checked: an item added in between finds no lock, and one
@@ -545,17 +738,19 @@ def _release(project_id: str, job: str, batch: dict, out: list[dict], delay: flo
             pipe.rpush(key, *rows)
             pipe.expire(key, _OUT_TTL_S)
             pipe.execute()
+        if not more:
+            _give(f"job:{project_id}", MAX_JOBS_PER_PROJECT, job)
     if more:
         _schedule_start(project_id, job, delay)
 
 
 def sweep() -> int:
-    """Restart every ingest queue that still holds items or an unfinished batch (beat). Normally a
-    batch starts the next one; this is for a worker that died between the two."""
-    r, kicked = sync_redis(), set()
+    """Restart every queue that still holds items or an unfinished batch (beat). Normally a batch
+    starts the next one; this is for a worker that died between the two."""
+    r, waiting = sync_redis(), set()
     for part in ("queue", "batch"):
-        for key in r.scan_iter(match=f"tracely:code:{part}:*:"):
-            kicked.add(key.decode().split(":")[3])
-    for project_id in kicked:
-        _schedule_start(project_id, "", 0)
-    return len(kicked)
+        for key in r.scan_iter(match=f"tracely:code:{part}:*"):
+            waiting.add(tuple(key.decode().split(":")[3:5]))
+    for project_id, job in waiting:
+        _kick(project_id, job, 1)
+    return len(waiting)

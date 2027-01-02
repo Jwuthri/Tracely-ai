@@ -714,7 +714,10 @@ async def test_code_evaluator(
         return {"rows": []}
     draft = {"id": "draft", "kind": code_checks.KIND, "score_name": "draft", "level": body.level, "config": body.config}
     job = code_eval_service.new_job()
-    await run_in_threadpool(code_eval_service.enqueue, pid, list(targets.values()), job, draft)
+    try:
+        await run_in_threadpool(code_eval_service.enqueue, pid, list(targets.values()), job, draft)
+    except code_eval_service.TooManyRuns as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
     rows = []
     async for frame in code_eval_service.stream(pid, job, CODE_TEST_TIMEOUT_S):
         if frame["type"] == "row":

@@ -13,6 +13,7 @@ import json
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import uuid
 from types import SimpleNamespace
@@ -93,10 +94,12 @@ class FakeRedis:
 
 
 class LocalSandbox:
-    """Each `create` is a directory; the batch runs when its results are first asked for."""
+    """Each `create` is a directory, and the service's own shell scripts run in it. The evaluators
+    it starts run when their results are first asked for."""
 
     def __init__(self, root):
         self.root, self.boxes, self.specs, self.destroyed, self.envs = root, {}, [], [], []
+        self.started: dict[str, list[str]] = {}
         self.fail_create: Exception | None = None
         self.gone = False
 
@@ -117,11 +120,14 @@ class LocalSandbox:
         if self.gone:
             raise SandboxGone("gone")
         self.envs.append(env)
-        if "runner.py" in argv[-1]:
+        script = argv[-1].replace("/tmp/run", str(self.boxes[ref] / "run")).replace("python3", sys.executable)
+        if "runner.py" in script:
+            self.started.setdefault(ref, []).append(script.removesuffix(" &"))
             return ExecResult(0, b"")
-        run = self.boxes[ref] / "run"
-        subprocess.run([sys.executable, "-I", "-B", str(run / "runner.py"), str(run)], check=True, env=env)
-        return ExecResult(0, (run / "results.jsonl").read_bytes())
+        for start in self.started.pop(ref, []):
+            subprocess.run(["sh", "-c", start], check=True, env=env)
+        done = subprocess.run(["sh", "-c", script], env=env, capture_output=True)
+        return ExecResult(done.returncode, done.stdout)
 
     def destroy(self, ref):
         self.destroyed.append(ref)
@@ -194,7 +200,13 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "sandbox_backend", "docker")
     monkeypatch.setattr(ces, "sync_redis", lambda: redis)
     monkeypatch.setattr(ces, "get_backend", lambda: box if settings.sandbox_backend else None)
-    monkeypatch.setattr(ces, "_schedule_start", lambda p, j, c: w.tasks.append(lambda: ces.start(p, j)))
+
+
+    def start(p, j):
+        redis.delete(ces._key("kick", p, j))  # it has expired by the time the task runs
+        ces.start(p, j)
+
+    monkeypatch.setattr(ces, "_schedule_start", lambda p, j, c: w.tasks.append(lambda: start(p, j)))
     monkeypatch.setattr(ces, "_schedule_collect", lambda p, j, b, n: w.tasks.append(lambda: ces.collect(p, j, b, n)))
     monkeypatch.setattr(ces, "SyncSessionLocal", lambda: contextlib.nullcontext(None))
     monkeypatch.setattr(ces.repositories, "evaluator_enabled_specs", lambda s, p, ids=None: w.specs[p])
@@ -210,7 +222,6 @@ def world(monkeypatch, tmp_path):
     def drain():
         while w.tasks:
             w.tasks.pop(0)()
-        redis.delete(ces._key("kick", "p1", ""), ces._key("kick", "p2", ""))  # it has expired by now
 
     w.drain = drain
     w.grade = lambda p="p1", t="t1": (es.EvaluationService().evaluate_trace(p, t, skip_conversation=True), drain())
@@ -246,21 +257,31 @@ def test_nothing_of_ours_travels_with_a_batch(world, monkeypatch):
     assert "secret-" not in sent and "p1" not in sent
 
 
-def test_the_check_runs_as_one_user_and_its_results_are_read_as_another():
-    users = []
+def test_each_check_is_its_own_user_and_can_only_write_its_own_output(monkeypatch):
+    """What one check could replace, another check's verdict or the worker's read depended on."""
+    users, sent = [], []
 
     class Box:
         create = staticmethod(lambda spec: "r")
-        put = staticmethod(lambda *a: None)
+        put = staticmethod(lambda ref, path, tar: sent.append(tar))
 
         @staticmethod
         def exec(ref, argv, *, user, workdir, env):
             users.append(user)
             return ExecResult(0, b"")
 
-    ces.launch(Box, "b", {"files": {}, "plan": []})
-    ces.poll(Box, "r")
-    assert users == ["1000:1000", "65534:65534"]
+    files = {"code/0.py": b"", "code/1.py": b"", "items/0.json": b"{}"}
+    ces.launch(Box, "b", {"files": files, "plan": [[0, 0], [1, 0]]})
+    ces.poll(Box, "r", [{"call": 0, "spec": 0}, {"call": 1, "spec": 1}])
+    assert users == ["20000:20000", "20001:20001", "65534:65534"]
+    entries = {e.name: e for e in tarfile.open(fileobj=io.BytesIO(sent[0]))}
+    for e in entries.values():
+        assert not e.mode & 0o022, e.name  # nothing is writable by a group or by everyone
+        if e.isdir() or not e.name.startswith(("run/out/", "run/done/")):
+            assert e.uid == 0, e.name
+    for n in (0, 1):
+        assert (entries[f"run/out/{n}.jsonl"].uid, entries[f"run/out/{n}.jsonl"].mode) == (20000 + n, 0o640)
+        assert (entries[f"run/code/{n}.py"].gid, entries[f"run/code/{n}.py"].mode) == (20000 + n, 0o640)
 
 
 def test_neither_process_of_ours_ever_runs_the_code(world):
@@ -359,11 +380,46 @@ def test_results_a_hostile_check_forged_are_errors(outcome):
 
 
 def test_output_that_is_not_the_runners_is_ignored():
-    def box(output):
-        return SimpleNamespace(exec=lambda *a, **k: ExecResult(0, output))
+    calls = [{"call": 0, "spec": 0}, {"call": 1, "spec": 1}]
 
-    assert ces.poll(box(b'junk\n{"i": "0", "r": "true"}\n[1]\n{"i": 0, "r": "fal'), "r") == {}
-    assert ces.poll(box(b'{"i": 0, "r": "true"}\n{"i": 0, "r": "false"}'), "r")[0]["r"] == "true"
+    def read(output):
+        return ces.poll(SimpleNamespace(exec=lambda *a, **k: ExecResult(0, output)), "r", calls)
+
+    assert read(b'0 junk\n0 {"i": "0", "r": "true"}\n0 [1]\n\n{"i": 0, "r": "true"}\n0 {"i": 0, "r": "fal') == {}
+    assert read(b'0 {"i": 0, "r": "true"}\n0 {"i": 0, "r": "false"}')[0]["r"] == "true"
+    # evaluator 0 answering for evaluator 1
+    assert read(b'0 {"i": 1, "r": "true"}\n1 {"i": 1, "r": "false"}') == {1: {"i": 1, "r": "false"}}
+
+
+@pytest.mark.parametrize("caller", ["ingest", "gate", "editor"])
+def test_a_sandbox_that_never_answers_costs_seconds_not_the_worker(world, monkeypatch, caller):
+    monkeypatch.setattr(ces, "EXEC_TIMEOUT_S", 0.1)
+    answer = threading.Event()
+    run = world.box.exec
+
+    def stuck(ref, argv, **kw):
+        if "runner.py" not in argv[-1]:
+            answer.wait(5)  # for ever, in a container
+        return run(ref, argv, **kw)
+
+    monkeypatch.setattr(world.box, "exec", stuck)
+    target, begin = {"trace_id": "t1", "thread_id": "C", "ids": ["c1"]}, time.monotonic()
+    if caller == "ingest":
+        world.grade()
+    elif caller == "gate":
+        ces.run_now("p1", [target], world.specs["p1"])
+    else:
+        ces.enqueue("p1", [target], "job", {**_spec(), "id": "c1"})
+        world.drain()
+    took = time.monotonic() - begin
+    answer.set()
+    assert took < 3
+    assert sorted(world.box.destroyed) == sorted(world.box.boxes)
+    if caller == "editor":
+        frames = [json.loads(f)["type"] for f in world.redis.lrange(ces.out_key("p1", "job"), 0, -1)]
+        assert frames == ["error", "end"] and not Writer.rows
+    else:
+        assert (_only().verdict, _only().comment) == ("ERROR", "Not graded: the sandbox failed")
 
 
 def test_a_reason_is_cut_and_storable():
@@ -475,6 +531,36 @@ def test_a_check_deleted_while_it_ran_writes_nothing(world):
     assert not Writer.rows and world.box.destroyed == ["box0"]
 
 
+@pytest.mark.parametrize("edit", [
+    {"config": {"code": "def evaluate(item):\n    return False"}},
+    {"level": "TOOL"},
+])
+def test_a_check_edited_while_it_ran_runs_again_as_edited(world, edit):
+    Reader.data["p1"]["t1"].append(_span("t1", span_id="s2", type="TOOL"))
+    world.specs["p1"] = [_spec("edited"), _spec("same")]
+    es.EvaluationService().evaluate_trace("p1", "t1", skip_conversation=True)
+    world.tasks.pop(0)()
+    world.specs["p1"] = [{**_spec("edited"), **edit, "revision": 2}, _spec("same")]
+    world.tasks.pop(0)()
+    assert [r.name for r in Writer.rows.values()] == ["same"]  # nothing of the old version
+    world.drain()
+    [row] = [r for r in Writer.rows.values() if r.name == "edited"]
+    assert row.evaluator_revision == 2
+    assert (row.level, row.target_span_id, row.verdict) == (
+        ("TOOL", "s2", "PASS") if "level" in edit else ("AGENT_RUN", "", "FAIL")
+    )
+
+
+def test_more_checks_than_a_sandbox_holds_all_run(world):
+    world.specs["p1"] = [_spec(f"c{i}") for i in range(ces.MAX_CHECKS + 2)]
+    world.grade()
+    assert len(Writer.rows) == ces.MAX_CHECKS + 2 and len(world.box.boxes) == 2
+    Writer.rows = {}
+    target = {"trace_id": "t1", "thread_id": "C", "ids": [s["id"] for s in world.specs["p1"]]}
+    ran = ces.run_now("p1", [target], world.specs["p1"])
+    assert len(ran["t1"]) == len(Writer.rows) == ces.MAX_CHECKS + 2
+
+
 def test_our_failures_are_retried_then_reported_as_errors(world):
     world.box.fail_create = SandboxError("daemon down")
     world.grade()
@@ -505,6 +591,102 @@ def test_a_batch_orphaned_by_a_dead_worker_is_picked_up_again(world):
     assert ces.sweep() == 1
     world.drain()
     assert _only().verdict == "PASS"
+
+
+def _die(world):
+    """The worker is killed: its tasks never run, and its lock and kick expire."""
+    world.tasks.clear()
+    world.redis.delete("tracely:code:lock:p1:", "tracely:code:kick:p1:")
+
+
+def test_a_batch_that_keeps_killing_the_worker_ends_as_an_error_and_the_queue_moves_on(world):
+    Reader.data["p1"]["t2"] = [_span("t2")]
+    es.EvaluationService().evaluate_trace("p1", "t1", skip_conversation=True)
+    world.tasks.pop(0)()
+    for _ in range(ces.MAX_ATTEMPTS - 1):
+        _die(world)
+        ces.sweep()
+        world.tasks.pop(0)()  # finds the orphan
+        world.tasks.pop(0)()  # tries again
+    assert len(world.box.boxes) == ces.MAX_ATTEMPTS and not Writer.rows
+    _die(world)
+    ces.enqueue("p1", [{"trace_id": "t2", "thread_id": "C", "ids": ["c1"]}])
+    world.drain()
+    rows = {r.trace_id: r for r in Writer.rows.values()}
+    assert rows["t1"].verdict == "ERROR" and "the worker stopped" in rows["t1"].comment
+    assert rows["t2"].verdict == "PASS"
+    assert sorted(world.box.destroyed) == sorted(world.box.boxes)
+    assert not [k for k in world.redis.kv if ":lock:" in k or ":batch:" in k or ":slot:" in k]
+
+
+def test_an_item_out_of_attempts_is_recorded_when_its_batch_mates_are_retried(world):
+    Reader.data["p1"]["t2"] = [_span("t2")]
+    world.box.fail_create = SandboxError("daemon down")
+    ids = {"thread_id": "C", "ids": ["c1"]}
+    ces.enqueue("p1", [{"trace_id": "t1", "n": ces.MAX_ATTEMPTS - 1, **ids}, {"trace_id": "t2", **ids}])
+    world.tasks.pop(0)()
+    assert (_only().trace_id, _only().verdict) == ("t1", "ERROR")
+    world.box.fail_create = None
+    world.drain()
+    assert {r.trace_id: r.verdict for r in Writer.rows.values()} == {"t1": "ERROR", "t2": "PASS"}
+
+
+def test_errors_that_could_not_be_recorded_are_recorded_later(world):
+    world.box.fail_create = SandboxError("daemon down")
+    Writer.fail = 2
+    world.grade()
+    assert _only().verdict == "ERROR" and not [k for k in world.redis.kv if ":batch:" in k]
+
+
+# ── how many sandboxes at once ──────────────────────────────────────────────
+
+
+def test_sandboxes_are_limited_per_project_and_per_deployment(world, monkeypatch):
+    monkeypatch.setattr(ces, "MAX_SANDBOXES", 3)
+    world.specs["p2"] = [_spec()]
+    target = {"trace_id": "t1", "thread_id": "C", "ids": ["c1"]}
+    jobs = [(p, f"{p}-{i}") for p in ("p1", "p2") for i in range(4)]
+    for project, job in jobs:
+        ces.enqueue(project, [target], job)
+    running = []
+    create, destroy = world.box.create, world.box.destroy
+    peak = {"p1": 0, "p2": 0, "all": 0}
+
+    def count(spec):
+        ref = create(spec)
+        running.append((ref, project_of[0]))
+        for name in ("p1", "p2"):
+            peak[name] = max(peak[name], sum(p == name for _, p in running))
+        peak["all"] = max(peak["all"], len(running))
+        return ref
+
+    def gone(ref):
+        running[:] = [r for r in running if r[0] != ref]
+        destroy(ref)
+
+    project_of = [""]
+    start = ces.start
+    monkeypatch.setattr(ces, "start", lambda p, j: (project_of.__setitem__(0, p), start(p, j))[1])
+    monkeypatch.setattr(world.box, "create", count)
+    monkeypatch.setattr(world.box, "destroy", gone)
+    world.drain()
+    assert (peak["p1"], peak["all"]) == (2, 3) and peak["p2"] <= 2
+    for project, job in jobs:  # every one of them got its turn
+        frames = [json.loads(f)["type"] for f in world.redis.lrange(ces.out_key(project, job), 0, -1)]
+        assert frames == ["result", "end"]
+    assert not [k for k in world.redis.kv if ":slot:" in k]
+
+
+def test_runs_over_the_limit_are_refused_and_a_finished_one_makes_room(world):
+    target = {"trace_id": "t1", "thread_id": "C", "ids": ["c1"]}
+    for i in range(ces.MAX_JOBS_PER_PROJECT):
+        ces.enqueue("p1", [target], f"j{i}")
+    with pytest.raises(ces.TooManyRuns):
+        ces.enqueue("p1", [target], "one-more")
+    ces.enqueue("p2", [target], "another-project")
+    ces.enqueue("p1", [target])  # ingest is never refused
+    world.drain()
+    ces.enqueue("p1", [target], "one-more")
 
 
 def test_without_a_sandbox_an_enabled_check_reports_an_error(world, monkeypatch):
@@ -682,6 +864,25 @@ async def test_an_on_demand_run_streams_the_scores_of_code_checks(world, client,
     assert len(world.box.boxes) == 1  # both traces in one batch
 
 
+async def test_a_key_cannot_start_runs_without_limit(client, who, world, monkeypatch):
+    import tracely.api.routers.evaluations as route
+    import tracely.api.routers.evaluators as evaluators
+
+    async def newest(*a, **k):
+        return [{"trace_id": "t1", "thread": "C"}]
+
+    monkeypatch.setattr(route.EvaluationService, "load_enabled_evaluators", staticmethod(lambda p, ids=None: [_spec()]))
+    monkeypatch.setattr(Reader, "read_spans", lambda self, p, t: [_span(t)])
+    monkeypatch.setattr(evaluators.async_reader, "agent_trace_ids", newest)
+    monkeypatch.setattr(ces, "MAX_JOBS_PER_PROJECT", 0)
+    r = await client.post("/api/evaluations/run", headers=who.key, json={"trace_ids": ["t1"]})
+    assert ces.BUSY in r.text and '"type": "done"' in r.text.replace('"type":"', '"type": "')
+    draft = {"level": "AGENT_RUN", "config": BODY["config"]}
+    r = await client.post("/api/evaluators/code/test", headers=who.user, json=draft)
+    assert (r.status_code, r.json()["detail"]) == (429, ces.BUSY)
+    assert not world.tasks and not world.box.boxes
+
+
 async def test_without_a_sandbox_the_api_says_so_and_refuses_an_enabled_check(client, who, monkeypatch):
     assert (await client.get("/api/evaluators/code", headers=who.user)).json()["available"] is True
     monkeypatch.setattr(settings, "sandbox_backend", "")
@@ -736,11 +937,25 @@ def evaluate(item):
             tried["net"] = host
         except OSError:
             pass
-    try:
-        os.write(os.open("/tmp/run/results.jsonl", os.O_WRONLY | os.O_APPEND), b"forged")
-        tried["write"] = True
-    except OSError:
-        pass
+    run = "/tmp/run"
+    for name, attempt in {
+        "append": lambda: os.write(os.open(run + "/out/0.jsonl", os.O_WRONLY | os.O_APPEND), b"forged"),
+        "others": lambda: os.open(run + "/out/3.jsonl", os.O_WRONLY),
+        "peek": lambda: os.open(run + "/out/3.jsonl", os.O_RDONLY),
+        "code": lambda: os.open(run + "/code/3.py", os.O_RDONLY),
+        "item": lambda: os.open(run + "/items/0.json", os.O_WRONLY),
+        "rename": lambda: os.rename(run + "/out/0.jsonl", run + "/out/x"),
+        "unlink": lambda: os.unlink(run + "/out/3.jsonl"),
+        "fifo": lambda: os.mkfifo(run + "/out/y"),
+        "move": lambda: os.rename(run, "/tmp/mine"),
+        "kill": lambda: [os.kill(int(p), 9) for p in os.listdir("/proc") if p.isdigit()
+                         and os.stat("/proc/" + p).st_uid != os.getuid()],
+    }.items():
+        try:
+            attempt()
+            tried[name] = True
+        except OSError:
+            pass
     try:
         if os.fork() == 0:
             os._exit(0)
@@ -752,7 +967,33 @@ def evaluate(item):
 """
 
 
-def test_in_a_real_container(monkeypatch):
+# Both were reproduced against the version where every check ran as one user in one directory.
+FORGE = """
+# {lines}
+def evaluate(item):
+    import os, glob
+    for path in glob.glob("/tmp/run/**/*.jsonl", recursive=True):
+        try:
+            os.rename(path, path + ".old")
+            os.symlink(__import__("glob").glob("/tmp/run/code/0.py")[0], path)
+        except OSError:
+            pass
+    return True
+"""
+FIFO = """
+def evaluate(item):
+    import os, glob
+    for path in glob.glob("/tmp/run/**/*.jsonl", recursive=True):
+        try:
+            os.rename(path, path + ".old")
+            os.mkfifo(path)
+        except OSError:
+            pass
+    return True
+"""
+
+
+def _in_a_container(monkeypatch, codes: list[str], give_up_after: float = 0) -> dict:
     image = _docker_image()
     if not image:
         pytest.skip("needs a Docker daemon and a local Python image")
@@ -762,18 +1003,45 @@ def test_in_a_real_container(monkeypatch):
     monkeypatch.setattr(settings, "sandbox_image", image)
     monkeypatch.setattr(settings, "sandbox_owner", owner)
     backend = DockerBackend()
-    codes = [PROBE, "def evaluate(item):\n    while True: pass", "def evaluate(item):\n    return len('x' * 10**9)", OK]
     files = {f"code/{i}.py": c.encode() for i, c in enumerate(codes)} | {"items/0.json": b"{}"}
+    calls = [{"call": i, "spec": i} for i in range(len(codes))]
     try:
         ref = ces.launch(backend, "t", {"files": files, "plan": [[i, 0] for i in range(len(codes))]})
-        deadline = time.monotonic() + 90
-        while (out := ces.poll(backend, ref)) is None and time.monotonic() < deadline:
+        deadline = time.monotonic() + (give_up_after or 90)
+        while (out := ces.poll(backend, ref, calls)) is None and time.monotonic() < deadline:
             time.sleep(0.2)
+        if out is None and give_up_after:
+            out = ces.poll(backend, ref, calls, final=True)
     finally:
         for box in backend.list(owner):
             backend.destroy(box["ref"])
     assert out is not None, "the batch never finished"
+    assert backend.list(owner) == []
+    return out
+
+
+def test_in_a_real_container(monkeypatch):
+    out = _in_a_container(monkeypatch, [
+        PROBE, "def evaluate(item):\n    while True: pass", "def evaluate(item):\n    return len('x' * 10**9)", OK,
+    ])
     probe = code_result("AGENT_RUN", {}, "", out[0])
     assert probe.verdict == "PASS", probe.comment
     assert "timed out" in out[1]["e"] and "memory" in out[2]["e"] and out[3]["r"] == "true"
-    assert backend.list(owner) == []
+
+
+def test_a_real_check_cannot_forge_a_neighbours_verdict_or_block_the_read(monkeypatch):
+    lines = "\n".join(json.dumps({"i": i, "ms": 1, "r": "true"}) for i in range(4))
+    forge = FORGE.replace("# {lines}", f'''"""\n{lines}\n"""''')
+    fails = "def evaluate(item):\n    return False"
+    begin = time.monotonic()
+    out = _in_a_container(monkeypatch, [forge, fails, FIFO, fails])
+    assert [out[i]["r"] for i in range(4)] == ["true", "false", "true", "false"]
+    assert time.monotonic() - begin < 90
+
+
+def test_a_real_check_that_kills_its_own_runner_costs_only_itself(monkeypatch):
+    """`kill -1` stays inside the sandbox and reaches only the check's own uid."""
+    monkeypatch.setattr(ces, "CHECK_BUDGET_S", 2)
+    monkeypatch.setattr(ces, "CALL_TIMEOUT_S", 1)
+    out = _in_a_container(monkeypatch, ["def evaluate(item):\n    import os; os.kill(-1, 9)", OK], give_up_after=15)
+    assert 0 not in out and out[1]["r"] == "true"
