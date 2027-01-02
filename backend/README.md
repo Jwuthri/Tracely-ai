@@ -218,6 +218,7 @@ The package is layered: **domain** (pure logic, no I/O), **infrastructure** (DB 
 | `evaluation/evaluators/` | `Evaluator` ABC + `EvaluatorRegistry` + one class per check (`RunOutcomeEvaluator`, `ToolSuccessEvaluator`, `ToolConsistencyEvaluator`, `LatencyEvaluator`, `RequiredToolsEvaluator`, `LLMJudgeEvaluator`) + `TEMPLATES` catalog + `DEFAULT_JUDGE_PROMPT`. |
 | `evaluation/evaluator_suggestion.py` | Generate a starting-point evaluator **draft** (structural check or judge rubric) from a cluster's failure mechanism. |
 | `analysis/statistics.py` | Deterministic cross-metric stats for meta-analysis — Spearman correlations (tie-averaged ranks) + z-score outliers. Pure, numpy-only. |
+| `prompts.py` | Prompt versions and playground grids: shapes, caps, diff and output checks. Variables are filled in by `tracely_sdk.prompts`, so the playground and the SDK cannot differ. |
 | `failure/signature.py` | `FailureSignature` value object — the cheap masked sha256 key. |
 | `failure/text.py` | `embedding_text` / `summarize_failure` — terse mechanism vs. full-context summaries. |
 | `failure/clustering.py` | `ClusterEngine` — UMAP+HDBSCAN regime selection, and `split`: clearly different groups only. |
@@ -236,6 +237,7 @@ The package is layered: **domain** (pure logic, no I/O), **infrastructure** (DB 
 | `db/session.py` | `get_session()` / `sync_session()` helpers. |
 | `db/models.py` | Postgres registry entities + enums (Project, IngestKey, Agent, AgentVersion, EvaluationSuite/Case, GateRun/Case, FailureCluster/Member, FailureEmbedding, Evaluator, CaseReplay, User, Membership, Invitation, MetaAnalysis, RollingSummary, ConversationAgents). |
 | `db/repositories.py` | Query helpers for every model (`evaluator_enabled_specs`, user/membership/invitation CRUD, etc.). |
+| `db/prompt_queries.py` | Prompt versions, labels and playground runs: the routers' async queries, and the worker's sync lease (claim, batch write, release). |
 | `db/{audit,agent,experiment}_queries.py` · `studies.py` · `incidents.py` · `scenario_library.py` | The routers' queries for audits, agents, experiments, studies, incidents and the scenario library. |
 | `clickhouse/client.py` | sync + async clients; `insert_rows()`. |
 | `clickhouse/events_schema.py` | `EVENT_COLUMNS` + `to_rows()`. |
@@ -257,6 +259,7 @@ The package is layered: **domain** (pure logic, no I/O), **infrastructure** (DB 
 |---|---|
 | `IngestionService` | `process_blob` — blob → events → registry resolve → CH insert. Plus the producer `ingest_otlp()` module function. |
 | `EvaluationService` | `evaluate_trace` / `evaluate_thread` — load project's evaluators, dispatch via `EvaluatorRegistry`, persist scores, trigger structural clustering. Handles sequential chaining across spans and across conversation turns (`__previous_result__`). |
+| `prompt_playground` (module) | `estimate`: calls, highest cost and why a grid can't run. `tick`: one slice of a grid, then `tracely.playground_tick` re-enqueues itself, as audits do. It opens no recording, so a playground call never becomes a trace. `experiments`: a finished dataset grid as one `PythonRun` per column. |
 | `RegressionService` | `promote_trace`, `replay_case`. |
 | `GateService` | `run_gate`, `replay_suite`, `resolve_agent_id`. |
 | `FailureIntelService` | `rebuild_clusters` — embed → separate subjects → cluster → analyze. |

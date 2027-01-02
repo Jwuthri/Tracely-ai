@@ -866,6 +866,17 @@ def expire_replays_task() -> dict:
     return sweep()
 
 
+@celery_app.task(name="tracely.playground_tick", max_retries=0)
+def playground_tick(run_id: str) -> dict:
+    """Advance one prompt playground grid by one slice, then re-enqueue itself (see `audit_tick`)."""
+    from tracely.services.prompt_playground import tick
+
+    result = tick(run_id)
+    if result["more"]:
+        playground_tick.apply_async((run_id,), countdown=result.get("countdown"))
+    return {"run_id": run_id, **result}
+
+
 @celery_app.task(name="tracely.study_dispatch", max_retries=0)
 def study_dispatch():
     from tracely.services.study_runs import dispatch

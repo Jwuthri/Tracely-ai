@@ -1,13 +1,16 @@
 "use client";
 
 import clsx from "clsx";
+import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SpanOut } from "../lib/api";
 import { spanMeta } from "../lib/meta";
+import { promptHref } from "../lib/prompts";
 import { useHiddenTypes } from "../lib/typePrefs";
 import { CopyId } from "./CopyId";
 import { IO } from "./IO";
 import { JsonPill } from "./JsonView";
+import { PlaygroundLink } from "./PlaygroundLink";
 import { IconError } from "./icons";
 import { Badge, normalizeType, TypeChip } from "./ui";
 
@@ -118,7 +121,11 @@ function buildTimeline(spans: SpanOut[]): {
 
 const TICKS = [0, 0.25, 0.5, 0.75, 1];
 
-export function Waterfall({ spans }: { spans: SpanOut[] }) {
+export function Waterfall({ spans, traceOf }: {
+  spans: SpanOut[];
+  /** The trace a span belongs to. Without it (the public share page) nothing links to the playground. */
+  traceOf?: (span: SpanOut) => string | undefined;
+}) {
   // Defer the initial selection to after the visibility filter has run — otherwise the default
   // would be the first raw span, which may be hidden.
   const [internalSel, setInternalSel] = useState<string | null>(null);
@@ -318,7 +325,7 @@ export function Waterfall({ spans }: { spans: SpanOut[] }) {
       </div>
 
       <div className="min-w-0 lg:flex-1">
-        <SpanPanel span={selected} />
+        <SpanPanel span={selected} trace={selected ? traceOf?.(selected) : undefined} />
       </div>
     </div>
   );
@@ -336,7 +343,7 @@ function Row({ k, v }: { k: string; v: React.ReactNode }) {
 const TABS = ["input", "output", "attributes"] as const;
 type Tab = (typeof TABS)[number];
 
-function SpanPanel({ span }: { span: SpanOut | null }) {
+function SpanPanel({ span, trace }: { span: SpanOut | null; trace?: string }) {
   const [tab, setTab] = useState<Tab>("input");
   if (!span) {
     return (
@@ -345,6 +352,7 @@ function SpanPanel({ span }: { span: SpanOut | null }) {
       </div>
     );
   }
+  const meta = spanMeta(span);
   const attrs = Object.entries(span.metadata || {}).sort(([a], [b]) => a.localeCompare(b));
   return (
     <div className="card sticky top-20 h-fit overflow-hidden">
@@ -362,6 +370,17 @@ function SpanPanel({ span }: { span: SpanOut | null }) {
           )}
         </div>
         <div className="mt-2.5 font-mono text-[14px] text-fg">{span.name}</div>
+        {trace && (
+          <div className="mt-2 flex flex-wrap gap-3 text-[12px] text-signal">
+            {span.type === "GENERATION" && <PlaygroundLink trace={trace} span={span.span_id} className="hover:underline" />}
+            {/* `tracely.trace(**prompt.metadata)` put these on the run. */}
+            {meta.prompt_name != null && meta.prompt_version != null && (
+              <Link className="hover:underline" href={promptHref(String(meta.prompt_name), String(meta.prompt_version))}>
+                Prompt {String(meta.prompt_name)} v{String(meta.prompt_version)}
+              </Link>
+            )}
+          </div>
+        )}
       </div>
       <dl className="divide-y divide-line/50 text-[12px]">
         <Row k="Duration" v={fmtMs(span.latency_ms)} />
@@ -369,7 +388,7 @@ function SpanPanel({ span }: { span: SpanOut | null }) {
         {span.tokens > 0 && <Row k="Tokens" v={span.tokens.toLocaleString()} />}
         {span.cost > 0 && <Row k="Cost" v={`$${span.cost.toFixed(4)}`} />}
         {/* LLM sampling params + any user metadata (temperature, top_p, …) */}
-        {Object.entries(spanMeta(span)).map(([k, v]) => (
+        {Object.entries(meta).map(([k, v]) => (
           <Row key={k} k={k} v={typeof v === "object" ? JSON.stringify(v) : String(v)} />
         ))}
         {span.status_message && (

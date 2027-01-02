@@ -11,6 +11,7 @@ import { FloatingPanel, IconBox, JsonPill, Pill, Plain } from "../JsonView";
 import { IconCheck, IconCopy } from "../icons";
 import { TypeChip } from "../ui";
 import { AgentBadge, MessageContent, ModelBadge, RoleBadge, StateCell, stateWritesOf, TurnMessage } from "./content";
+import { PlaygroundLink } from "../PlaygroundLink";
 import { asRoleMessage, deriveTitle, durationMs, lastTurnMessage, fmtDateTime, fmtMs, fmtPanelOutput, fmtScoreValue, jsonResultLabel, nearestAgentLabel, selfMs } from "./format";
 import type { Col } from "./columns";
 import { EvalViewContext, RollingSummaryContext, useLiveScore } from "./contexts";
@@ -447,6 +448,17 @@ function EvalColumnCell({ evaluator, ctx }: { evaluator: EvaluatorDef; ctx: RowC
   );
 }
 
+function GenerationName({ span, trace, children }: { span: SpanOut; trace: string; children: ReactNode }) {
+  const { playground } = useContext(EvalViewContext);
+  if (!playground) return children;
+  return (
+    <span className="inline-flex min-w-0 items-center gap-3">
+      {children}
+      <PlaygroundLink trace={trace} span={span.span_id} className="whitespace-nowrap text-[11px] text-signal hover:underline" />
+    </span>
+  );
+}
+
 // ── row context + per-column dispatch ───────────────────────────────────────────
 export type RowCtx =
   | { level: "C"; conv: ConvNode; agentCount: number }
@@ -589,6 +601,13 @@ export function renderCell(col: Col, ctx: RowCtx): ReactNode {
       return ctx.level === "S" && ctx.span.model_id ? <ModelBadge model={ctx.span.model_id} /> : null;
     case "name":
       if (ctx.level !== "S") return null;
+      if (ctx.span.type === "GENERATION") {
+        return (
+          <GenerationName span={ctx.span} trace={ctx.turn.trace_id}>
+            <Plain text={ctx.span.step_name || ctx.span.name || ""} />
+          </GenerationName>
+        );
+      }
       // For TOOL spans the framework `step_name` is usually the dispatching node ("tools" in
       // LangGraph), not the tool itself — prefer the actual tool name so the column shows
       // `get_order_status` instead of `tools`.

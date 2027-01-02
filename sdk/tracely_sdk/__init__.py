@@ -60,6 +60,7 @@ from tracely_sdk.datasets import Dataset, dataset, from_huggingface, from_traces
 from tracely_sdk.runner import Response, chat_model
 from tracely_sdk.experiments import Experiment, evaluator, experiment
 from tracely_sdk.export import download_export, export_conversations, remember_connection
+from tracely_sdk.prompts import Prompt, get_prompt
 
 __all__ = [
     "Response", "chat_model",
@@ -97,6 +98,8 @@ __all__ = [
     "ReplayReport",
     "export_conversations",
     "download_export",
+    "Prompt",
+    "get_prompt",
 ]
 
 log = logging.getLogger("tracely")

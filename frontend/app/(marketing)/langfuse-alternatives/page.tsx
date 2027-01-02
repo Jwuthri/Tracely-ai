@@ -37,7 +37,7 @@ const TOOLS = [
     oss: "MIT core",
     bestFor: "The default. Mature tracing, prompt management with versioning, evaluators, datasets and experiments — and the biggest community here.",
     watchOut:
-      "Evaluators read one observation in isolation — no conversation-level target. CI experiments need a dataset you author and make live model calls on every run. Prompt management is a large surface to carry if your prompts live in Git.",
+      "Evaluators read one observation in isolation — no conversation-level target. CI experiments need a dataset you author and make live model calls on every run.",
     pick: "You want one mature tool for tracing, prompts and evals, and the largest community in the category.",
   },
   {
@@ -72,7 +72,7 @@ const TOOLS = [
     name: "Tracely",
     oss: "MIT, whole product",
     bestFor: "Judges that grade a whole conversation, and production failures that become hermetic CI tests with no dataset to author.",
-    watchOut: "Youngest project here, smallest community. No prompt management — deliberately.",
+    watchOut: "Youngest project here, smallest community. Prompt versions and the playground are new.",
     pick: "The same production failure keeps shipping twice and you're tired of maintaining the test set that was supposed to stop it.",
   },
 ];
@@ -182,7 +182,7 @@ export default function Page() {
           live in the trajectory, not in a single span.
         </Verdict>
         <Verdict label="When to stay">
-          You want prompt management, you value the largest community in the category, and your failures
+          You rely on its prompt management, you value the largest community in the category, and your failures
           are single-call quality problems rather than multi-step ones.
         </Verdict>
       </div>
