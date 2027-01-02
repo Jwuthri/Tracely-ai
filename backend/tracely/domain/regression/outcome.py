@@ -82,7 +82,7 @@ def execution_evidence(spans: list[dict]) -> Execution:
     """Execution facts the SDK stamps on a replayed trace: the root's `tracely.replay.mode`, a
     root error the CLI prefixed `replay error:` (fixtures unavailable, a strict miss), and any
     span served despite a divergence. Only a changed prompt or model makes the run `untested`; a
-    changed `input` (history, tool results) is evidence, and is also all an SDK before 0.7.3 ever
+    changed `input` (history, tool results) is evidence, and is also all an SDK before 0.7.2 ever
     stamps, framing differences included."""
     if not spans:
         return Execution()

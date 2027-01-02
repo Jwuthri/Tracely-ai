@@ -206,6 +206,6 @@ Tracely uses the first of these that is set: `tracely.env`, `deployment.environm
   **New traces only.** Tracely used to ignore every attribute except `tracely.env` here, so older staging traces may be stored as `prod`. They are not rewritten. Expect production counts to drop if your staging traffic was included.
 </Callout>
 
-With the Python SDK, `init(env="staging")` takes priority over `OTEL_RESOURCE_ATTRIBUTES`. Leave `env` out to use the resource attribute. Versions up to 0.7.2 send `prod` when `env` is left out, so pass it there.
+With the Python SDK, `init(env="staging")` takes priority over `OTEL_RESOURCE_ATTRIBUTES`. Leave `env` out to use the resource attribute. Versions up to 0.7.1 send `prod` when `env` is left out, so pass it there.
 
 The [full attribute list](/api-reference#what-tracely-reads) is in the reference.
