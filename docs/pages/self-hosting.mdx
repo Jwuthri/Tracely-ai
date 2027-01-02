@@ -83,9 +83,9 @@ On Railway, the template asks for `SESSION_SECRET` and `SECRETS_ENCRYPTION_KEY`.
   **No model key?** Tracing, structural checks, clustering, cases and replay all work. LLM judges and written analyses stay off until a key is added in [Settings](/product/settings#openrouter-key).
 </Callout>
 
-## Audit sandboxes
+## Sandboxes
 
-[Audits](/product/audits#the-environment) can give the audited model a real machine. To allow it with Docker, build the image and add the second compose file:
+[Audits](/product/audits#the-environment) can give the audited model a real machine, and [Python checks](/product/evaluators#write-a-check-in-python) run your code in one. To allow both with Docker, build the image and add the second compose file:
 
 ```bash
 docker build -t tracely-sandbox:latest -f Dockerfile.sandbox .

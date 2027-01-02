@@ -165,6 +165,22 @@ def evaluate_conversation_task(self, project_id: str, thread_id: str, gen: int =
         raise self.retry(exc=exc)
 
 
+@celery_app.task(name="tracely.code_eval_start")
+def code_eval_start_task(project_id: str, job: str = "") -> dict:
+    """Launch one batch of a project's code evaluators in a sandbox. Returns without waiting."""
+    from tracely.services import code_eval_service
+
+    return code_eval_service.start(project_id, job)
+
+
+@celery_app.task(name="tracely.code_eval_collect")
+def code_eval_collect_task(project_id: str, job: str, batch_id: str, polls: int = 0) -> dict:
+    """Write the batch's scores once it is done; otherwise look again in a moment."""
+    from tracely.services import code_eval_service
+
+    return code_eval_service.collect(project_id, job, batch_id, polls)
+
+
 @celery_app.task(name="tracely.rebuild_clusters", bind=True, max_retries=0)
 def rebuild_clusters_task(self, project_id: str) -> dict:
     return FailureIntelService().rebuild_clusters(project_id)
@@ -713,7 +729,12 @@ def reap_sandboxes_task(self) -> dict:
     from tracely.infrastructure.db.engine import SyncSessionLocal
     from tracely.infrastructure.db.models import AuditRollout
     from tracely.infrastructure.sandbox import get_backend
+    from tracely.services import code_eval_service
 
+    try:
+        code_eval_service.sweep()
+    except Exception as exc:  # noqa: BLE001 — Redis away: the next tick sweeps
+        log.warning("code_eval_sweep_failed", error=str(exc))
     backend = get_backend()
     if backend is None:
         return {"reaped": 0}
@@ -722,8 +743,9 @@ def reap_sandboxes_task(self) -> dict:
         sandboxes = backend.list(settings.sandbox_owner)
         with SyncSessionLocal() as s:
             for box in sandboxes:
-                # Interactive desktops have no rollout. Docker expires them at the lifetime cap.
-                if box["rollout_id"].startswith("desktop-"):
+                # Interactive desktops and code evaluator batches have no rollout. Docker expires
+                # them at the lifetime cap.
+                if box["rollout_id"].startswith(("desktop-", code_eval_service.BOX_PREFIX)):
                     continue
                 rollout = s.get(AuditRollout, box["rollout_id"]) if box["rollout_id"] else None
                 if rollout is None or rollout.phase == "DONE":

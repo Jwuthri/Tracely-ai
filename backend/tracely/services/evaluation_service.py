@@ -31,6 +31,8 @@ from tracely.config import settings
 from tracely.domain import introspection
 from tracely.domain.evaluation import decision
 from tracely.domain.evaluation.evaluators import EvalResult, RunContext, decision_batch, default_registry
+from tracely.domain.evaluation.evaluators.code import CFG_CODE_RESULTS
+from tracely.domain.evaluation.evaluators.code import KIND as CODE
 from tracely.domain.evaluation.evaluators.base import (
     CFG_CHAIN_PASS,
     CFG_DEPENDENCIES,
@@ -53,6 +55,14 @@ from tracely.services.structural_clustering_service import StructuralClusteringS
 log = structlog.get_logger()
 
 OnResult = Callable[[dict], None]
+# Takes the code checks that apply to one item: `(project_id, {trace_id, thread_id, ids})`.
+CodeSink = Callable[[str, dict], None]
+
+
+def _queue_code(project_id: str, target: dict) -> None:
+    from tracely.services.code_eval_service import enqueue
+
+    enqueue(project_id, [target])
 
 
 def _execution_mode(spec: dict) -> str:
@@ -103,6 +113,8 @@ def _spec_json(spec: dict, previews: list[dict] | None = None) -> str:
             out["model"] = cfg["model"]
     elif cfg.get("check"):
         out["check"] = cfg["check"]
+    elif spec.get("kind") == CODE:
+        out["code"] = str(cfg.get("code") or "")[:4000]
     if cfg.get("threshold") is not None:
         out["threshold"] = cfg["threshold"]
     if cfg.get("advisory"):
@@ -261,10 +273,14 @@ class EvaluationService:
         trace_reader: TraceReader | None = None,
         score_writer: ScoreWriter | None = None,
         registry=default_registry,
+        code_sink: CodeSink = _queue_code,
     ) -> None:
         self.trace_reader = trace_reader or TraceReader()
         self._score_writer = score_writer
         self.registry = registry
+        # Code evaluators never run in this process. Whatever applies to an item goes here: the
+        # project's queue by default, so a caller that forgets them still gets them graded.
+        self.code_sink = code_sink
 
     # Lazy on purpose: building the writer reads `trace_reader.client`, and *that* property is what
     # opens the ClickHouse socket. Doing it in __init__ made merely constructing the service a
@@ -321,6 +337,7 @@ class EvaluationService:
         if execution_mode is not None:
             trace_specs = [s for s in trace_specs if _execution_mode(s) == execution_mode]
         conv_specs = [] if skip_conversation else [s for s in specs if s["level"] == CONVERSATION]
+        trace_specs = self._send_code(project_id, trace_specs, trace_id, thread_id)
 
         # Advanced judges that read @HISTORY/@PREVIOUS_* need the whole thread (one extra read,
         # gated). `evaluate_thread` passes `thread_spans` in so the per-turn loop fetches once.
@@ -657,14 +674,28 @@ class EvaluationService:
 
     # ── internals ─────────────────────────────────────────────────────────────
 
+    def _send_code(
+        self, project_id: str, specs: list[dict], trace_id: str, thread_id: str
+    ) -> list[dict]:
+        """Hand the code checks to the sink and return the rest. One that already carries its
+        sandbox results (`code_eval_service.finish`) stays: it is graded like any other."""
+        code = [s for s in specs if s.get("kind") == CODE and CFG_CODE_RESULTS not in (s.get("config") or {})]
+        if not code:
+            return specs
+        self.code_sink(
+            project_id, {"trace_id": trace_id, "thread_id": thread_id, "ids": [s["id"] for s in code]}
+        )
+        return [s for s in specs if s not in code]
+
     def evaluate_conversation(
         self,
         project_id: str,
         thread_id: str,
         on_result: OnResult | None = None,
         apply_targeting: bool = True,
+        specs: list[dict] | None = None,
     ) -> dict:
-        """Grade a thread with its CONVERSATION-level evaluators, once.
+        """Grade a thread with its CONVERSATION-level evaluators (or just `specs`), once.
 
         `apply_targeting=False` grades with every enabled column regardless of target/sampling —
         for explicit runs (the CI gate) where thinning the suite would silently weaken it.
@@ -675,9 +706,9 @@ class EvaluationService:
         rows in the recording. Callers run this once after the thread settles (the ingest hop
         debounces it per thread; the gate calls it after driving every turn).
         """
-        specs = [
-            s for s in self.load_enabled_evaluators(project_id) if s["level"] == CONVERSATION
-        ]
+        if specs is None:
+            specs = self.load_enabled_evaluators(project_id)
+        specs = [s for s in specs if s["level"] == CONVERSATION]
         if not specs:
             return {"scores": 0}
         ran: list[str] = []
@@ -708,6 +739,7 @@ class EvaluationService:
             return 0
         if apply_targeting:
             specs = self._apply_conversation_targeting(project_id, specs, spans, thread_id)
+        specs = self._send_code(project_id, specs, "", thread_id)
         if not specs:
             return 0
         ctx = RunContext(project_id, "", "", spans, root_span(spans), thread_id=thread_id)

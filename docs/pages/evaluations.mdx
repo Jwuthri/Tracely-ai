@@ -9,15 +9,16 @@ import { Callout } from "nextra/components";
 
 An evaluator scores your traces, and each one is a column in the Traces table. This page explains the choices you make when you write one. To create it in the app, see [Evaluators](/product/evaluators).
 
-## Three kinds
+## Four kinds
 
 | Kind | How it grades | Needs a model key |
 |---|---|---|
 | **Structural check** | Reads the spans: did the run error, did the tools work, was a requested tool ever run? | No |
+| **Python** | A function you write returns pass, fail or a score. | No |
 | **Decision model** | A classifier answers one question with a probability. Fast and cheap. | Yes |
 | **LLM judge** | A model grades against a rubric you write, and explains its score. | Yes |
 
-Start with the structural checks, which are free. Then add a decision model for anything you can phrase as a question, and an LLM judge where you need reasoning.
+Start with the structural checks, which are free. Write a [Python check](/product/evaluators#write-a-check-in-python) for a rule of your own that code can decide. Then add a decision model for anything you can phrase as a question, and an LLM judge where you need reasoning.
 
 ## Pick a level
 

@@ -215,7 +215,7 @@ export const chapters: Chapter[] = [
       { id: "adaptive", title: "Adaptive testing", href: "/assurance?tab=adaptive&demo=1", docs: "/product/intelligent-adaptive",
         what: "Takes the tests that found something and writes harder variations of them. A campaign repeats this for several rounds within a budget you set.",
         tryIt: "Pick a branch, then expand Autonomous campaign and choose Next demo round." },
-      { id: "desktop", title: "Sandbox desktop", href: "/desktop", docs: "/self-hosting#audit-sandboxes",
+      { id: "desktop", title: "Sandbox desktop", href: "/desktop", docs: "/self-hosting#sandboxes",
         what: "A disposable Linux desktop with a browser, files and a terminal, for agents that use a computer. It is only available where a sandbox is set up.",
         tryIt: "Start a session and click the screen to type." },
     ],

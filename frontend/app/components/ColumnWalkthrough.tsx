@@ -6,7 +6,7 @@ type Props = {
   step: "type" | "library" | "config" | "schema";
   aiOpen: boolean;
   hasName: boolean;
-  kind: "structural" | "decision" | "prompt";
+  kind: "structural" | "code" | "decision" | "prompt";
   problem: string;
   needsSchema: boolean;
   onExit: () => void;
@@ -30,6 +30,7 @@ function tips({ step, aiOpen, hasName, kind, problem, needsSchema }: Props): Tip
     { target: "name", title: "Name the column", hint: "Use a short name you’ll recognize in Traces, like “Refund accuracy”.", blocked: !hasName },
     { target: kind, title: "Define the check", blocked: !!problem,
       hint: kind === "structural" ? "Review the built-in check’s parameters. Keep the defaults or adjust them for your agent."
+        : kind === "code" ? "Write evaluate(item) and return True or False. Test it on recent traces before you save."
         : kind === "decision" ? "Ask one question, describe each possible answer and choose which answers pass."
         : "Tell the judge what to look for and how to score it. For example, give full credit only when the refund matches the policy." },
     { target: "save", title: needsSchema ? "Continue to the schema" : "Review and create",

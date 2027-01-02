@@ -1,6 +1,6 @@
 ---
 title: Evaluators
-description: "Create, edit and switch off the checks and LLM judges that decide what counts as a failure."
+description: "Create, edit and switch off the checks, Python functions and LLM judges that decide what counts as a failure."
 ---
 
 import { Callout } from "nextra/components";
@@ -22,9 +22,65 @@ Mark an evaluator advisory while you're still tuning it. You'll see its scores w
 - **New evaluator** opens the [editor](/product/traces#add-column). Start from the library, write your own, or describe what you want to catch.
 - Select a name to edit it. Changes apply to new traces. To grade older ones, run the column from the Traces table.
 - The toggle stops an evaluator without losing its past scores.
-- Deleting one removes its column, and needs a signed-in user rather than an ingest key.
+- Deleting one removes its column, and needs a signed-in user rather than an ingest key. So does anything that touches a Python check.
 
 [Evaluations](/evaluations) covers how to choose a level, a model and a prompt.
+
+## Write a check in Python
+
+Choose **New evaluator**, then **Python**. Define `evaluate(item)`. Tracely calls it once per conversation, message or step, depending on the level.
+
+```python
+def evaluate(item):
+    refunds = [s for s in item["spans"] if s["name"] == "issue_refund"]
+    if len(refunds) > 1:
+        return {"pass": False, "reason": f"{len(refunds)} refunds in one turn"}
+    return True
+```
+
+**What it returns**
+
+| Return | Score |
+|---|---|
+| `True` or `False` | PASS or FAIL |
+| a number | PASS at or above the **Pass threshold**. With no threshold, the number is recorded without a verdict. |
+| `{"pass": …, "score": …, "reason": …}` | any of the three, with at least `pass` or `score`. `pass` wins over the threshold. |
+
+**What it receives**
+
+| Level | `item` |
+|---|---|
+| Message | `trace_id`, `thread_id`, `env`, `input`, `output`, `duration_ms`, `spans` |
+| Step | `id`, `parent_id`, `trace_id`, `thread_id`, `type`, `name`, `model`, `input`, `output`, `is_error`, `error`, `start_time`, `duration_ms`, `tokens`, `cost`, `metadata` |
+| Conversation | `thread_id`, `turns` (each one shaped like a message) |
+
+Each entry of `spans` has the step fields. A step's `input` and `output` are parsed when they hold JSON.
+
+**Test on recent traces** runs the draft on a few real items and shows each result, error and time. Nothing is saved.
+
+### When a check breaks
+
+A check that raises, times out, or returns something else scores `ERROR`. An `ERROR` is neither a pass nor a failure of your agent. In a [CI gate](/product/gates) it counts as not graded, so the gate can't pass on a check that didn't run.
+
+### Limits
+
+Checks run in a locked-down container with the standard library only. They have no network, no environment variables of ours and no access to other workspaces. Each batch gets a new container.
+
+| | Limit |
+|---|---|
+| Time per item | 5 seconds |
+| Time per check in one batch | 60 seconds |
+| Memory per item | 256 MB |
+| Data per item | 2 MB. A larger item scores `ERROR`, never a shortened one. |
+| Returned value | 4 KB |
+
+Scores appear several seconds after those of the other evaluators, because checks run in batches. All checks of one workspace share a container, so they aren't protected from each other.
+
+Python checks don't run when a [regression case](/product/cases) is replayed. A case that names one is reported as incomplete.
+
+<Callout type="info">
+  Python checks need a sandbox, which is available on self-hosted deployments that only you operate. Without one, the editor says so and saves the check switched off. See [Sandboxes](/self-hosting#sandboxes).
+</Callout>
 
 ## Compare and restore versions
 
@@ -47,7 +103,7 @@ Open an evaluator or start a new one, then expand **Playground** near the save b
 3. Compare **Recorded** and **Draft** and expand **Reasons**. A **New failure** means the old verdict was PASS and the draft says FAIL. A false positive requires a conflicting PASS from [your calibration labels](/product/calibration). A dash means no matching grade.
 4. Revise the draft and estimate again. Save separately when ready. Playground results never replace scores, trigger alerts or affect gates.
 
-The sample spans the workspace, regardless of automatic targeting or sampling. Conversation judges see distinct threads, and step judges use the first eligible step per trace. Prerequisites use recorded scores. Sequential judges require a full ordered run and are unavailable in the playground.
+The sample spans the workspace, regardless of automatic targeting or sampling. Conversation judges see distinct threads, and step judges use the first eligible step per trace. Prerequisites use recorded scores. Sequential judges require a full ordered run and are unavailable in the playground. Python checks have their own test button, and their versions can be compared and restored but not run side by side.
 
 The estimate assumes four bytes per input token and 256 output tokens for a text model. A decision model has no generated text. Unknown pricing is shown explicitly. The playground rejects estimates over $1 and individual inputs estimated above 32,000 tokens. Actual charges can vary with tokenization, retries, output length and fallback models. Preview spend is separate from recorded online grades.
 

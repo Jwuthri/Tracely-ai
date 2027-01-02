@@ -11,6 +11,7 @@ Frame protocol (`data: <json>\n\n`, terminated by `data: [DONE]\n\n`):
                             verdict, comment, data_type, trace_id, session_id}}
   {"type":"target_done","target":"<id>","scores":n} | {"type":"target_error","target":"<id>",...}
   {"type":"done"}
+Code evaluators run in the worker's sandbox, after the targets: their `result` frames come last.
 
 Execution: bounded-concurrency (3) over targets, each target evaluated in a worker thread
 (the engine is sync). Re-runs are idempotent — score ids are deterministic, so ReplacingMergeTree
@@ -32,6 +33,7 @@ from starlette.concurrency import run_in_threadpool
 from tracely.api.auth import get_project_id
 from tracely.domain import introspection
 from tracely.infrastructure.spans import async_reader
+from tracely.services import code_eval_service
 from tracely.services.evaluation_service import EvaluationService
 
 log = structlog.get_logger()
@@ -41,6 +43,7 @@ router = APIRouter(prefix="/api")
 MAX_TARGETS = 200
 CONCURRENCY = 3
 QUEUE_TIMEOUT_S = 600
+CODE_TIMEOUT_S = 540  # under QUEUE_TIMEOUT_S, so the run says what happened instead of timing out
 
 
 class RunRequest(BaseModel):
@@ -83,8 +86,11 @@ async def run_evaluations(
 
     targets = [("thread", t) for t in threads] + [("trace", t) for t in traces]
 
+    code_targets: list[dict] = []  # list.append is atomic across the worker threads
+
     async def run_target(kind: str, target_id: str) -> None:
         svc = EvaluationService()
+        svc.code_sink = lambda _project, target: code_targets.append(target)
         on_result = lambda score: emit({"type": "result", "score": score})  # noqa: E731
 
         def work() -> dict:
@@ -101,6 +107,24 @@ async def run_evaluations(
             log.warning("eval_run_target_failed", target=target_id, error=str(exc))
             emit({"type": "target_error", "target": target_id, "detail": str(exc)[:300]})
 
+    async def run_code() -> None:
+        """The code evaluators of every target, as one job. This process has no sandbox.
+
+        Frames go straight into the queue: `emit` defers to the loop's next turn, which is after
+        `run_all` has queued its completion mark, so the stream would end without them."""
+        job = code_eval_service.new_job()
+        try:
+            await run_in_threadpool(code_eval_service.enqueue, project_id, code_targets, job)
+            async for frame in code_eval_service.stream(project_id, job, CODE_TIMEOUT_S):
+                if frame["type"] == "result":
+                    queue.put_nowait(frame)
+                elif frame["type"] == "timeout":
+                    queue.put_nowait({"type": "target_error", "target": "code evaluators",
+                                      "detail": "still running in the worker; their scores appear when it is done"})
+        except Exception as exc:
+            log.warning("eval_run_code_failed", project_id=project_id, error=str(exc))
+            queue.put_nowait({"type": "target_error", "target": "code evaluators", "detail": "could not be queued"})
+
     async def run_all() -> None:
         sem = asyncio.Semaphore(CONCURRENCY)
 
@@ -109,6 +133,8 @@ async def run_evaluations(
                 await run_target(kind, target_id)
 
         await asyncio.gather(*(guarded(k, t) for k, t in targets))
+        if code_targets:
+            await run_code()
         queue.put_nowait({"type": "__complete__"})
 
     async def gen():

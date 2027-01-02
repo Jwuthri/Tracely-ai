@@ -211,7 +211,10 @@ class GateService:
         self.session = session
         self.trace_reader = trace_reader or TraceReader()
         # Used to re-grade answer quality on a replayed trace (the judge-in-the-gate).
-        self.eval_service = eval_service or EvaluationService(trace_reader=self.trace_reader)
+        # Its code checks are not queued: `_run_code_checks` runs them as one batch and waits.
+        self.eval_service = eval_service or EvaluationService(
+            trace_reader=self.trace_reader, code_sink=lambda _project, _target: None
+        )
         # Per-turn scenario expectations are written as ordinary scores, by the ordinary writer.
         self.score_writer = ScoreWriter()
 
@@ -1198,7 +1201,31 @@ class GateService:
                 ran[thread] = set(res.get("ran") or ())
             except Exception as exc:
                 log.warning("scenario_conv_eval_failed", thread_id=thread, error=str(exc))
+        self._run_code_checks(project_id, [t for t in trace_ids if t in ran], threads, specs, ran)
         return specs, ran
+
+    @staticmethod
+    def _run_code_checks(
+        project_id: str, trace_ids: list[str], threads: list[str], specs: list[dict],
+        ran: dict[str, set[str]],
+    ) -> None:
+        """The run's code evaluators, as one sandbox batch rather than one per turn. Waited for
+        here because the verdict below needs them. Whatever goes wrong leaves them out of `ran` or
+        writes an error, and both read as "not graded"."""
+        code = [s for s in specs if s.get("kind") == "code"]
+        turn_ids = [s["id"] for s in code if s["level"] != CONVERSATION]
+        thread_ids = [s["id"] for s in code if s["level"] == CONVERSATION]
+        targets = [{"trace_id": t, "thread_id": t, "ids": turn_ids} for t in trace_ids if turn_ids]
+        targets += [{"trace_id": "", "thread_id": t, "ids": thread_ids} for t in threads if thread_ids]
+        if not targets:
+            return
+        from tracely.services import code_eval_service
+
+        try:
+            for key, names in code_eval_service.run_now(project_id, targets, code).items():
+                ran.setdefault(key, set()).update(names)
+        except Exception as exc:
+            log.warning("scenario_code_eval_failed", error=str(exc))
 
     # ── internals ─────────────────────────────────────────────────────────────
 

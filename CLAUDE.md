@@ -95,6 +95,13 @@ Five stores: **ClickHouse** (`events` one row per span + `scores`, `ReplacingMer
   4. **A file's type comes from its bytes** (`media.sniff`), at upload and again when served (`GET /api/audit-assets/{sha}`, `nosniff`). Nothing else is accepted, so the asset route can never serve HTML or SVG from our origin.
   5. **A voice message's words never reach the target as text.** The attacker writes them, they are spoken (`provider.synthesize_speech`), and the target gets the audio only; the text stays on the reference for judges and the recording. Petri's seeds and dimensions (`domain/audit/data/`, MIT) keep their canary string.
 
+- **Code evaluators have five invariants** (`kind="code"`: `domain/evaluation/evaluators/code.py`, `services/code_eval_service.py`, `infrastructure/sandbox/code_runner.py`). A customer's Python grades their traces:
+  1. **The code never runs, and is never parsed, in the API or the worker.** `CodeEvaluator` only reads results that were injected into its config; without them it returns an ERROR. It executes in a container from `container_kwargs` with `network=""` always (never the egress network), one throwaway container per batch, one project per batch. Every byte that comes back is untrusted: `code_result` validates it.
+  2. **A check that did not answer is `graded=False, error=True`** (timeout, crash, malformed or oversized result, no sandbox, sandbox failure), exactly like an unavailable judge: never PASS, never FAIL, and UNGRADED in the gate.
+  3. **Starting and collecting are separate tasks** (`tracely.code_eval_start` → `tracely.code_eval_collect`), so the solo worker ingests while checks run. The gate is the one caller that waits (`run_now`), because it owns the slot and needs the verdicts; its `EvaluationService` has a no-op `code_sink`, or each turn would be queued a second time.
+  4. **Only a signed-in user writes code** (`_require_code_author`): create, test, and every PATCH of a code evaluator. Enabling one without a sandbox is a 409.
+  5. Its sandboxes carry a `code-` rollout id, which `tracely.reap_sandboxes` skips (they have no `audit_rollouts` row); `code_eval_service.sweep` picks up batches a dead worker left, and the container's own lifetime cap removes the box.
+
 ## Gotchas
 
 - The Celery **worker does not hot-reload**. After touching worker/eval/failure-intel/otel-mapping code: `docker compose restart worker` (backend/frontend are volume-mounted and do reload).
