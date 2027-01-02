@@ -279,7 +279,7 @@ export const chapters: Chapter[] = [
         what: "What this workspace stores, with tools to add sample data, remove old agents or delete everything.",
         tryIt: "Expand Add sample data to this workspace if you want something to explore." },
       { id: "team", title: "Team", href: "/settings/team", docs: "/product/settings#team",
-        what: "Invites people by email and sets what each person can do.",
+        what: "Invites people by email, sets what each person can do and shows owners who changed what.",
         tryIt: "Invite a teammate. A personal account needs a company organization first." },
       { id: "billing", title: "Usage and billing", href: "/settings/billing", docs: "/product/settings#usage--billing",
         what: "Counts this month’s traces against your plan, across every workspace in your organization.",

@@ -77,7 +77,8 @@ async def test_clerk_jwt_upserts_and_is_idempotent(session, clerk_mode):
     assert await _count(models.Organization) == 1
     assert await _count(models.Project) == 1
     assert await _count(models.OrgMembership) == 1
-    assert await _count(models.IngestKey) == 1  # provisioned a key for the new workspace
+    # None is minted: its value could be shown to nobody, and a revoked last key would come back.
+    assert await _count(models.IngestKey) == 0
 
 
 async def test_clerk_org_is_a_company_account(session, clerk_mode):

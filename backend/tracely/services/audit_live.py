@@ -141,17 +141,19 @@ class _OneRequest:
         self.seconds = seconds
         self.response: httpx.Response | None = None
 
-    def post(self, url: str, *, json: dict, headers: dict) -> httpx.Response:
+    def post(
+        self, url: str, *, json: dict, headers: dict, follow_redirects: bool = False
+    ) -> httpx.Response:
         try:
-            self.response = asyncio.run(asyncio.wait_for(self._send(url, json, headers), self.seconds))
+            self.response = asyncio.run(asyncio.wait_for(self._send(url, json, headers, follow_redirects), self.seconds))
         except TimeoutError:
             raise httpx.ReadTimeout(f"no complete reply within {self.seconds:.0f} seconds") from None
         return self.response
 
-    async def _send(self, url: str, body: dict, headers: dict) -> httpx.Response:
+    async def _send(self, url: str, body: dict, headers: dict, follow: bool) -> httpx.Response:
         received = bytearray()
         async with (
-            httpx.AsyncClient(timeout=self.seconds) as client,
+            httpx.AsyncClient(timeout=self.seconds, follow_redirects=follow) as client,
             client.stream("POST", url, json=body, headers=headers) as resp,
         ):
             async for chunk in resp.aiter_bytes():

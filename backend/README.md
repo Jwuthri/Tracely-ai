@@ -277,7 +277,7 @@ The package is layered: **domain** (pure logic, no I/O), **infrastructure** (DB 
 | `MetaAnalysisService` | `analyze_and_save` — compute stats + LLM synthesis + merge + persist a per-agent meta-analysis. |
 | `ConversationAgentsService` | `for_thread` — read the declared agent catalog (guarded; degrades to spans). |
 | `MonitoringService` | `evaluate_all` / `evaluate_one` — the **polled** half of alerting (threshold over a window, beat-driven). Its module also owns `notify_event`, the **event** half the pipeline calls inline. |
-| `seeding_service` | `main()` — default project + ingest key + recommended evaluators. |
+| `seeding_service` | `main()` — default project + dev ingest key (never in prod) + recommended evaluators. |
 
 ### `tracely/workers/tasks.py`
 Three Celery tasks, each a thin dispatch into a service class: `ingest_otlp_blob` → `IngestionService` (then debounce-enqueues evaluation), `evaluate_run` → `EvaluationService` (then folds the turn into the thread's `RollingSummaryService`, best-effort), `rebuild_clusters` → `FailureIntelService`.
@@ -423,6 +423,8 @@ email), which is what every row created before flows existed still uses.
 | `POST /auth/register` · `/login` · `/change-password` · `POST/GET /auth/invitations` · `DELETE /auth/invitations/{id}` · `POST /auth/invitations/accept` | `auth.py` | local-mode auth + invitations. |
 | `POST /auth/sync` | `auth.py` | Clerk-mode user sync. |
 | `DELETE /api/project/data` | `admin.py` | wipe the project: every trace/score in ClickHouse + all derived registry rows (agents, cases, gates, clusters, meta-analyses, summaries, annotations). Keeps configuration — keys, users, evaluators, monitors. Requires `{"confirm": "DELETE"}`. |
+| `GET/POST /api/ingest-keys` · `DELETE /api/ingest-keys/{id}` | `ingest_keys.py` | named ingest keys: list (name, prefix, created, last used), create (the value is returned once, stored hashed), revoke. Create and revoke need a signed-in OWNER/ADMIN. |
+| `GET /api/user-actions` | `user_actions.py` | the organization's log of user actions, newest first; OWNER/ADMIN only. Filters: `area`, `search`, `since`, `until`, `before`, `limit`. |
 | `GET /api/monitors` · `POST /api/monitors` · `GET/PATCH/DELETE /api/monitors/{id}` | `monitors.py` | alert rule CRUD, including `steps` + `flow_layout` (steps are replaced wholesale when present — the canvas is the source of truth while you edit). Writes need `require_user`: a leaked CI key must not re-point where a workspace's alerts go. |
 | `GET /api/monitors/step-types` · `/inputs/schema?trigger=` · `/inputs/sample?trigger=&subject_id=` · `/subjects?trigger=` | `monitors.py` | what the editor needs: each step type's declared outputs, the chip catalog for a trigger, that catalog joined with one real subject's values, and the subjects a rule can be tested against. Declared **before** `/{monitor_id}` — a path parameter registered first swallows every literal after it. |
 | `GET /api/monitors/{id}/executions` · `POST /api/monitors/{id}/test` | `monitors.py` | the rule's runs with their per-step audit trail · run it now against a chosen subject (real side effects, the same code path the alert uses). A rule with no flow falls back to the channel behaviour: evaluate the window, or send a sample alert. |

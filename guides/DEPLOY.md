@@ -44,9 +44,8 @@ The backend fails fast at startup in these cases. **Don't bypass — fix them.**
 
 The published `tracely_dev_key` needs no cleanup. It is refused whenever `AUTH_MODE` isn't `dev`,
 whatever `TRACELY_ENV` says, and is never seeded there. If the database still has it (say, from a
-dev snapshot), the first boot swaps it for a private key and logs `published_key_replaced`, or
-`published_key_removed` when the workspace already has another key. Clients still sending it get a
-`401` and a `published_key_refused` log line: give them the key from **Settings → API keys**.
+dev snapshot), the first boot deletes it and logs `published_key_removed`. Clients still sending it
+get a `401` and a `published_key_refused` log line: create a key for them in **Settings → API keys**.
 
 ---
 
@@ -276,8 +275,24 @@ There is no automatic backup of Tracely's own data. Enable them in your provider
 
 1. Take a fresh snapshot, then restore it into a `tracely-restore` service.
 2. Point a throwaway backend at the restored URLs (`DATABASE_URL`, `CLICKHOUSE_HOST`).
-3. Boot — a forgotten dev key is swapped for a private one here. Open `/traces`.
+3. Boot — a forgotten dev key is deleted here. Open `/traces`.
 4. Tear down. You now know your RTO.
+
+### Rolling back past hashed ingest keys (migration 0082)
+
+From 0082 on, ingest keys are stored as a hash. The release before it can only read plaintext, which
+is kept for **14 days** after the migration runs and then cleared by the nightly sweep.
+
+| | Older release on the migrated schema | `alembic downgrade` below 0082 |
+| --- | --- | --- |
+| Keys made before the upgrade, within 14 days | work | kept |
+| Keys made before the upgrade, after 14 days | **rejected** | **deleted** |
+| Keys made after the upgrade | **rejected** | **deleted** |
+
+**Day 14 is the point of no return:** after it, going back means every agent needs a new key. A
+downgrade deletes every key that exists only as a hash, and drops the log of user actions. Nothing
+brings those keys back except a Postgres snapshot from before, so take one first. Prefer putting the
+older release back without downgrading: it runs on the new schema and deletes nothing.
 
 ---
 

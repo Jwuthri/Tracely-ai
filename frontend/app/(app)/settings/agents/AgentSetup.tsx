@@ -144,7 +144,7 @@ export function AgentSetup({ dev, devKey, workspace, api }: {
             </div>
             {!secret && <button disabled={busy} onClick={createKey} className="btn-primary min-h-11">{busy ? "Creating…" : scopes.length === 1 ? "Create read-only key" : "Create access key"}</button>}
           </>}
-        {dev && !secret && <p role="alert">No ingest key is available. Check the workspace connection or use your existing key.</p>}
+        {dev && !secret && <p role="alert">Use the key your server has in TRACELY_KEY.</p>}
         {error && <p role="alert" className="text-fail">{error}</p>}
         {secret && <div className="flex flex-wrap items-center gap-3">
           <Copy label="Copy key" value={secret} />

@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import USER_ROLES, get_principal, get_project_id, require_user
+from tracely.api.user_actions import note
 from tracely.api.routers import incidents
 from tracely.auth import Principal
 from tracely.domain.alerting import (
@@ -448,6 +449,8 @@ async def update_monitor(
 async def delete_monitor(monitor_id: str, project_id: str = Depends(get_project_id)) -> dict:
     def work():
         with SyncSessionLocal() as s:
+            if row := repo.monitor_get(s, project_id, monitor_id):
+                note(target=row.name)
             return repo.monitor_delete(s, project_id, monitor_id)
 
     ok = await run_in_threadpool(work)

@@ -6,8 +6,6 @@ and a CI key has no business with it. None of them is in the agent action catalo
 """
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
 from tracely.api.auth import require_user
@@ -29,24 +27,7 @@ def manager(principal: Principal = Depends(person)) -> Principal:
     return principal
 
 
-class NoEcho(APIRoute):
-    """FastAPI answers a bad request with the input it was given, and here that holds a token."""
-
-    def get_route_handler(self):
-        handle = super().get_route_handler()
-
-        async def quiet(request):
-            try:
-                return await handle(request)
-            except RequestValidationError as exc:
-                raise RequestValidationError(
-                    [{k: e[k] for k in ("type", "loc", "msg")} for e in exc.errors()]
-                ) from None
-
-        return quiet
-
-
-router = APIRouter(prefix="/api", route_class=NoEcho)
+router = APIRouter(prefix="/api")
 
 
 class Repository(BaseModel):

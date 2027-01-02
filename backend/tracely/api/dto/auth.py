@@ -100,7 +100,6 @@ class MeOut(BaseModel):
     organization_plan: str | None = None
     projects: list[ProjectRef] = []
     organizations: list[OrgRef] = []
-    ingest_keys: list[str] = []
     # Server-decided so the menu never offers an action the plan will reject.
     can_create_organization: bool = False
 

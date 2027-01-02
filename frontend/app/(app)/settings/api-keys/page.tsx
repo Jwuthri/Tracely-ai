@@ -1,20 +1,14 @@
 import { WatchLink } from "@/app/components/WatchLink";
 import { ExperimentKeys } from "@/app/components/ExperimentKeys";
 import { DocLink } from "@/app/components/DocLink";
-import { CopyId } from "@/app/components/CopyId";
+import { IngestKeys } from "@/app/components/IngestKeys";
 import { LlmKeyPanel } from "@/app/components/LlmKeyPanel";
 import { AssistantModelPanel } from "@/app/components/AssistantModelPanel";
 import { ProjectModelsPanel } from "@/app/components/ProjectModelsPanel";
 import { getAuthMode, getMe } from "@/app/lib/auth";
 
-function mask(k: string) {
-  return k.length > 12 ? `${k.slice(0, 6)}…${k.slice(-4)}` : k;
-}
-
 export default async function ApiKeysPage() {
   const me = await getMe();
-  const keys = me?.ingest_keys ?? [];
-  const sample = keys[0] ?? "<your-ingest-key>";
 
   return (
     <div className="space-y-7">
@@ -25,22 +19,8 @@ export default async function ApiKeysPage() {
         </p>
       </header>
 
-      <section className="card overflow-hidden">
-        <div className="hairline px-4 py-3 text-[13px] font-semibold text-fg">Ingest keys</div>
-        {keys.length === 0 ? (
-          <div className="px-4 py-8 text-center text-[13px] text-fg-faint">No ingest keys yet.</div>
-        ) : (
-          keys.map((k) => (
-            <div
-              key={k}
-              className="flex items-center justify-between border-b border-line/50 px-4 py-3 last:border-0"
-            >
-              <code className="font-mono text-[12.5px] text-fg">{mask(k)}</code>
-              <CopyId value={k} text="copy" label="ingest key" />
-            </div>
-          ))
-        )}
-      </section>
+      <IngestKeys key={"ingest-" + me?.project_id} dev={getAuthMode() === "dev"}
+        canManage={me?.role === "OWNER" || me?.role === "ADMIN"} />
 
       <a href="/settings/agents" className="btn-ghost min-h-11">Connect MCP &amp; skills →</a>
       <ExperimentKeys key={me?.project_id} dev={getAuthMode() === "dev"} />
@@ -55,7 +35,7 @@ export default async function ApiKeysPage() {
 
 tracely.init(
     endpoint="${process.env.NEXT_PUBLIC_TRACELY_PUBLIC_API ?? "https://your-tracely-host"}",
-    api_key="${sample}",
+    api_key="<your-ingest-key>",
 )`}
         </pre>
       </section>

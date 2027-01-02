@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import USER_ROLES, get_principal, get_project_id, require_user
+from tracely.api.user_actions import note
 from tracely.api.trend_window import bounds
 from tracely.auth import Principal
 from tracely.domain.evaluation import conditions, decision
@@ -540,6 +541,7 @@ async def create_evaluator(
                 level=body.level, enabled=body.enabled, config=config,
                 score_name=body.score_name,
             )
+            note(target=e.name, revision=e.revision)
             return _evaluator_dict(e)
 
     return await run_in_threadpool(work)
@@ -633,7 +635,13 @@ async def update_evaluator(
                     status_code=403,
                     detail=f"{'; '.join(loosened)}, so it needs a signed-in user, not an ingest key",
                 )
+            current = repo.evaluator_revision(s, existing, existing.revision)
+            changed = sorted(k for k, v in patch.items() if current[k] != v)
             e = repo.evaluator_update(s, existing, patch, restored_from=body.restore_revision)
+            # Field names, never values: a config holds the prompt.
+            note(target=e.name, revision=e.revision, changed=changed)
+            if body.restore_revision is not None:
+                note(restored_from=body.restore_revision)
             return _evaluator_dict(e), level_changed
 
     res = await run_in_threadpool(work)
@@ -654,9 +662,13 @@ async def delete_evaluator(
     def work():
         with SyncSessionLocal() as s:
             existing = repo.evaluator_get(s, project_id, evaluator_id)
-            if existing is None or not repo.evaluator_delete(s, project_id, evaluator_id):
+            if existing is None:
                 return None
-            return existing.score_name
+            name, score_name = existing.name, existing.score_name
+            if not repo.evaluator_delete(s, project_id, evaluator_id):
+                return None
+            note(target=name)
+            return score_name
 
     score_name = await run_in_threadpool(work)
     if score_name is None:

@@ -88,7 +88,7 @@ All are **Server Components** unless noted; each lists the `lib/api.ts` calls it
 | `/gates/[gateId]` | `getGate` | Gate detail — status banner, soft warnings, per-case verdicts. |
 | `/trends` | `getTrends` | Insights — daily traces/failures and gate pass/fail charts + `EvalCostPanel` + `MetaAnalysisPanel` (per-agent cross-metric analysis). |
 | `/trends?view=dashboards` | `getDashboards` | Custom dashboards. Each `MetricChart` posts its own query to `/api/metrics/query`; `lib/metrics.ts` holds the choices the editor offers. Series colours are the `--c-s1…8` tokens, in a fixed colour-blind-safe order. |
-| `/settings/api-keys` | — | API key management (create/revoke ingest keys). |
+| `/settings/api-keys` | — | API key management (create/revoke ingest keys; a value is shown once). |
 | `/settings/alerts` | `getMonitors` | Alert rules — a use-case gallery that opens a pre-drawn flow, plus each rule's trigger, its flow as a strip, arm toggle and last-fired line (`AlertsList`). |
 | `/settings/alerts/new` | `getAgents`, `getEvaluators` | A new rule, optionally seeded from `?recipe=<i>` (ids are minted here, so a recipe is data, not a half-saved rule). |
 | `/settings/alerts/[monitorId]` | `getMonitor`, `getAgents`, `getEvaluators` | The flow builder: React Flow canvas + docked inspector, the assistant panel, a real test run and the last ten runs (`RuleEditor`). |

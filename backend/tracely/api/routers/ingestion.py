@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 import httpx
@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tracely.api.auth import get_project_id, require_user
+from tracely.auth import ingest_keys
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.session import get_session
 from tracely.services import ingestion_diagnostics as diagnostics
@@ -56,7 +57,6 @@ class CheckResult(BaseModel):
         "verified",
         "pending",
         "read_failed",
-        "no_key",
         "unauthorized",
         "quota",
         "delivery_failed",
@@ -109,10 +109,13 @@ async def check_connection(
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """Exercise real key auth and the entire write path. Never accept an endpoint or key."""
-    key = await session.run_sync(repo.project_ingest_key, project_id)
     await session.close()
-    status = await diagnostics.reserve_probe(project_id) if key else "no_key"
+    status = await diagnostics.reserve_probe(project_id)
     if status is None:
+        # Stored keys can't be read back, so the probe signs in with one of its own.
+        key_id, key = await ingest_keys.mint_internal(
+            session, project_id, "Connection check", timedelta(minutes=1)
+        )
         trace_id, span_id, payload = diagnostics.probe_payload()
         try:
             async with (
@@ -135,4 +138,6 @@ async def check_connection(
                 status = "delivery_failed"
         except Exception:
             status = "delivery_failed"
+        finally:
+            await ingest_keys.revoke(session, project_id, key_id)
     return {"status": status, "checked_at": datetime.now(UTC)}

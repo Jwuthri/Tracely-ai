@@ -25,6 +25,7 @@ from starlette.concurrency import run_in_threadpool
 
 from tracely.api.advisory import advisory_score_names
 from tracely.api.auth import get_project_id
+from tracely.api.user_actions import note
 from tracely.config import settings
 from tracely.auth.tokens import (
     SHARE_KINDS,
@@ -68,6 +69,7 @@ async def create_share(body: ShareBody, project_id: str = Depends(get_project_id
     """Mint a public link. Minting again returns a fresh token with a new expiry; earlier tokens
     keep working until theirs runs out or the subject is revoked."""
     kind, subject_id = _subject(body)
+    note(target=subject_id, kind=kind)
     try:
         token = issue_share(project_id, subject_id, kind=kind)
     except SharingDisabled as exc:
@@ -84,6 +86,7 @@ async def revoke_share(body: ShareBody, project_id: str = Depends(get_project_id
     data. It is also scoped by `project_id`, so a key can only revoke its own workspace's links.
     """
     kind, subject_id = _subject(body)
+    note(target=subject_id, kind=kind)
 
     def work():
         with SyncSessionLocal() as s:

@@ -19,6 +19,11 @@ DESTRUCTIVE = [
     ("DELETE", "/api/project/models/qwen/qwen3.7-vl", None),
     ("POST", "/api/project/agents/prune", None),
     ("POST", "/api/project/seed", None),
+    # A key that could mint keys would outlive its own revocation.
+    ("GET", "/api/ingest-keys", None),
+    ("POST", "/api/ingest-keys", {"name": "backdoor"}),
+    ("DELETE", "/api/ingest-keys/k1", None),
+    ("GET", "/api/user-actions", None),
     ("DELETE", "/api/sessions", {"threads": ["t1"]}),
     ("DELETE", "/api/clusters", {"cluster_ids": ["c1"]}),
     ("DELETE", "/api/cases/c1", None),

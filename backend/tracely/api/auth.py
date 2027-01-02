@@ -16,6 +16,7 @@ from typing import Any
 from fastapi import Depends, Header, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from tracely.api import user_actions
 from tracely.auth import AuthError, Principal, resolve_principal
 from tracely.config import settings
 from tracely.infrastructure.db.session import get_session
@@ -41,10 +42,13 @@ async def get_principal(
         if token.startswith("tr_exp_"):
             from tracely.api.experiment_keys import resolve_key
 
-            return await resolve_key(session, token, x_tracely_project, request)
-        return await resolve_principal(
-            token=token, x_project=x_tracely_project, session=session
-        )
+            principal = await resolve_key(session, token, x_tracely_project, request)
+        else:
+            principal = await resolve_principal(
+                token=token, x_project=x_tracely_project, session=session
+            )
+        user_actions.identify(principal, session)
+        return principal
     except AuthError as e:
         raise HTTPException(status_code=e.status, detail=e.detail) from None
     finally:
@@ -66,6 +70,7 @@ def require_role(
     async def _require(principal: Principal = Depends(get_principal)) -> Principal:
         if principal.role not in roles:
             raise HTTPException(status_code=403, detail="insufficient role")
+        user_actions.role_checked()
         return principal
 
     return _require

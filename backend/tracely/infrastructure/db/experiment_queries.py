@@ -87,13 +87,16 @@ async def recent_audit_runs(s: AsyncSession, project_id: str):
     )
 
 
-async def key_delete(s: AsyncSession, project_id: str, key_id: str, user_id: str):
-    return await s.execute(
-        delete(ExperimentKey).where(
+async def key_delete(s: AsyncSession, project_id: str, key_id: str, user_id: str) -> str | None:
+    """The deleted key's name, or None when there was no such key to delete."""
+    return await s.scalar(
+        delete(ExperimentKey)
+        .where(
             ExperimentKey.id == key_id,
             ExperimentKey.project_id == project_id,
             ExperimentKey.user_id == user_id,
         )
+        .returning(ExperimentKey.name)
     )
 
 

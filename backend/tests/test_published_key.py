@@ -16,6 +16,7 @@ from structlog.testing import capture_logs
 
 from tracely.api import main
 from tracely.api.internal_client import api_call
+from tracely.auth import ingest_keys
 from tracely.config import settings
 from tracely.infrastructure.db import models
 from tracely.services import seeding_service
@@ -72,39 +73,37 @@ async def test_still_works_in_dev_mode(client, session, sessionmaker, monkeypatc
     assert r.status_code == 200 and r.json()["project_id"] == project_id
 
 
-async def test_first_registration_gets_a_private_key(client, session):
+async def test_first_registration_deletes_it(client, session, sessionmaker):
     project_id = await _seed(session, PUBLISHED)
     r = await client.post("/auth/register", json=OWNER)
-    me = (await client.get("/auth/me", headers=_bearer(r.json()["token"]))).json()
+    owner = _bearer(r.json()["token"])
+    me = (await client.get("/auth/me", headers=owner)).json()
 
     assert me["project_id"] == project_id, "the seeded project must still be adopted"
-    [key] = me["ingest_keys"]
-    assert key != PUBLISHED and key.startswith("tk_")
-    assert (await client.get("/auth/me", headers=_bearer(key))).json()["project_id"] == project_id
+    assert await _keys(sessionmaker) == []
+    # The owner makes their own, and it opens the same workspace.
+    made = (await client.post("/api/ingest-keys", json={"name": "ci"}, headers=owner)).json()
+    r = await client.get("/auth/me", headers=_bearer(made["key"]))
+    assert r.status_code == 200 and r.json()["project_id"] == project_id
 
 
-async def test_startup_replaces_it_on_an_existing_deployment(session, sessionmaker, monkeypatch):
-    await _seed(session, PUBLISHED)
+@pytest.mark.parametrize("hashed", [False, True])
+async def test_startup_deletes_it_and_nothing_else(session, sessionmaker, monkeypatch, hashed):
+    """`hashed`: as migration 0082, or dev mode since, stores it."""
+    project_id = await _seed(session, "tk_mine", *([] if hashed else [PUBLISHED]))
+    if hashed:
+        session.add(ingest_keys.build(project_id, "Development", raw=PUBLISHED)[0])
+        await session.commit()
     monkeypatch.setattr(main, "AsyncSessionLocal", sessionmaker)
 
     with capture_logs() as logs:
         await main._retire_published_key()
-    [key] = await _keys(sessionmaker)
-    assert key != PUBLISHED and key.startswith("tk_")
-    assert any(e["event"] == "published_key_replaced" for e in logs)
-    assert key not in str(logs), "a real key must never be logged"
-
-    await main._retire_published_key()  # the next boot
-    assert await _keys(sessionmaker) == [key], "a second boot must not rotate the private key"
-
-
-async def test_startup_adds_no_key_when_the_workspace_has_its_own(
-    session, sessionmaker, monkeypatch
-):
-    await _seed(session, PUBLISHED, "tk_mine")
-    monkeypatch.setattr(main, "AsyncSessionLocal", sessionmaker)
-    await main._retire_published_key()
     assert await _keys(sessionmaker) == ["tk_mine"]
+    assert [e["event"] for e in logs] == ["published_key_removed"]
+
+    with capture_logs() as logs:
+        await main._retire_published_key()  # the next boot
+    assert await _keys(sessionmaker) == ["tk_mine"] and not logs
 
 
 @pytest.mark.parametrize("mode,expected", [("dev", [PUBLISHED]), ("local", []), ("clerk", [])])
@@ -120,5 +119,17 @@ def test_seeding_creates_it_only_in_dev_mode(tmp_path, monkeypatch, mode, expect
     seeding_service.main()
 
     with maker() as s:
-        assert list(s.execute(select(models.IngestKey.key)).scalars()) == expected
+        stored = s.execute(select(models.IngestKey)).scalars().all()
+        assert [k.digest for k in stored] == [ingest_keys.digest(k) for k in expected]
+        assert all(k.key is None for k in stored), "stored hashed, like any other"
     eng.dispose()
+
+
+async def test_a_rejected_key_is_not_sent_back(client, make_workspace):
+    from tracely.auth import tokens
+
+    _, user, _ = await make_workspace("ws", "tk", "o@x.test")
+    headers = _bearer(tokens.issue_session(user.id, token_version=user.token_version or 0))
+    secret = "sk-or-v1-" + "a1b2" * 60
+    r = await client.put("/api/project/llm-key", json={"api_key": secret}, headers=headers)
+    assert r.status_code == 422 and r.json()["detail"][0]["msg"] and "a1b2" not in r.text

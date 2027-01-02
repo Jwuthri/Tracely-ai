@@ -77,6 +77,7 @@ _AUTH_TABLES = [
     models.Evaluator.__table__,
     # The OTLP edge's quota gate reads it whenever a billing test flips BILLING_ENABLED on.
     models.UsageCounter.__table__,
+    models.UserAction.__table__,
 ]
 
 

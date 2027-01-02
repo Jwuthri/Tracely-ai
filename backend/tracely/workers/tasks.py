@@ -428,6 +428,21 @@ def prune_chats_task(self) -> dict:
         return {"error": str(exc)}
 
 
+@celery_app.task(name="tracely.expire_user_actions", bind=True, max_retries=0)
+def expire_user_actions_task(self) -> dict:
+    """Drop log entries past their stated retention and tidy ingest keys (beat, nightly)."""
+    from tracely.auth import ingest_keys
+    from tracely.infrastructure.db import user_actions
+    from tracely.infrastructure.db.engine import SyncSessionLocal
+
+    try:
+        with SyncSessionLocal() as s:
+            return {"actions": user_actions.expire(s), "keys": ingest_keys.sweep(s)}
+    except Exception as exc:  # noqa: BLE001 — a missed night is caught up the next one
+        log.warning("expire_user_actions_failed", error=str(exc))
+        return {"error": str(exc)}
+
+
 @celery_app.task(name="tracely.enforce_retention", bind=True, max_retries=0)
 def enforce_retention_task(self) -> dict:
     """Delete traces past their plan's retention window (beat, nightly).

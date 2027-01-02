@@ -36,6 +36,7 @@ from starlette.types import Message, Receive
 
 from tracely.api.auth import get_principal, get_project_id, require_user
 from tracely.api.routers.audit_live import person_confirmed
+from tracely.api.user_actions import note
 from tracely.auth import Principal
 from tracely.config import settings
 from tracely.domain.audit import dimensions as audit_catalog
@@ -388,6 +389,8 @@ async def import_dimensions(
 async def delete_audit(audit_id: str, project_id: str = Depends(get_project_id)):
     def work():
         with SyncSessionLocal() as s:
+            if row := repo.audit_get(s, project_id, audit_id):
+                note(target=row.name)
             return repo.audit_delete(s, project_id, audit_id)
 
     if not await run_in_threadpool(work):

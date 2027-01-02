@@ -21,6 +21,14 @@ The error list shows the latest occurrence of each recorded problem in the last 
 
 An **ingest key** lets your agents send traces, and signs in the [CLI](/cli) and [MCP server](/mcp). Create one per service or environment, so you can revoke one without stopping the others.
 
+Owners and admins create and revoke keys. Name the key, choose **Create key** and copy the value: Tracely stores only a hash, so it's shown once. A new workspace starts with no key. Every member can see each key's name, first characters, creation date and last use, which is updated at most every five minutes.
+
+Revoking a key takes effect on the next request and can't be undone. To replace a key, create the new one, move your service to it, then revoke the old one.
+
+<Callout>
+  Keys created before hashing was added keep working, but their value can no longer be shown or copied. Tracely erases the stored value 14 days after the upgrade. If you've lost one, create a new key.
+</Callout>
+
 An ingest key can send and read. It can't delete data, change settings or manage people. Treat it as a secret anyway.
 
 ## OpenRouter key
@@ -69,6 +77,25 @@ Connect an agent to its repository so an issue can [propose a fix](/product/fix-
 Invite people by email, set their role and cancel invitations that haven't been accepted. Workspaces belong to an organization, and its members can open all of them.
 
 A personal account has one workspace and can't be shared. Create a company organization to work with others.
+
+### Activity log
+
+Owners and admins can see who did what across the organization, under **Settings → Team → Activity log**. Filter it by person or item, area and date.
+
+It records:
+
+- sign-ins, failed sign-ins, password changes and resets
+- invitations and members joining, leaving or being removed
+- ingest and experiment keys created or revoked
+- OpenRouter key and agent endpoint changes
+- evaluator edits, with the revision and the names of the changed fields
+- deletions, and other changes that need a signed-in user
+
+Each entry has the time, the person or key, the action and the item. Secret values, prompts and trace content are never stored. Entries are kept for 365 days, then removed. Nobody can edit or delete one from Tracely, and deleting a workspace or organization doesn't remove its entries.
+
+<Callout>
+  A failed sign-in is recorded only when the email has an account. With Clerk, sign-ins and members are managed in Clerk, so look there for those events. Local development mode has no users and records nothing.
+</Callout>
 
 ## Usage & billing
 

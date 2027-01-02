@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 
 import structlog
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -85,6 +86,9 @@ from tracely.api.routers import (
 
 from tracely.api import agent_actions, mcp_server
 from tracely.api.routers import auth as auth_router
+from tracely.api.routers import ingest_keys as ingest_keys_router
+from tracely.api.routers import user_actions as user_actions_router
+from tracely.api.user_actions import UserActionMiddleware
 from tracely.auth import AuthError, provisioning
 from tracely.config import settings
 from tracely.infrastructure import spans
@@ -125,7 +129,7 @@ def _init_sentry() -> None:
 
 async def _retire_published_key() -> None:
     """A database that ever ran in dev mode holds the key printed in the docs. Auth refuses it once
-    login is on; this gives that workspace a private key in its place, on the first boot after."""
+    login is on; this deletes it, on the first boot after."""
     async with AsyncSessionLocal() as session:
         await provisioning.retire_published_key(session)
         await session.commit()
@@ -158,6 +162,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Tracely API", version="0.1.0", lifespan=lifespan)
 
+app.add_middleware(UserActionMiddleware)
+
 # The web app fetches the API via same-origin Next proxy routes. Allow direct browser calls from a
 # local dev frontend on any port (dev/staging only — never punch a localhost hole in prod), plus the
 # hosted frontend origin when configured (CORS for SaaS).
@@ -173,6 +179,13 @@ app.add_middleware(
 @app.exception_handler(AuthError)
 async def _auth_error_handler(request: Request, exc: AuthError) -> JSONResponse:
     return JSONResponse(status_code=exc.status, content={"detail": exc.detail})
+
+
+@app.exception_handler(RequestValidationError)
+async def _invalid_request_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """FastAPI's own handler sends back the rejected input, which may be a key, token or password."""
+    detail = [{k: e[k] for k in ("type", "loc", "msg")} for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": detail})
 
 
 @app.exception_handler(Exception)
@@ -198,6 +211,8 @@ async def _unhandled_error_handler(request: Request, exc: Exception) -> JSONResp
 app.include_router(health.router)
 app.include_router(agent_actions.router)
 app.include_router(ingestion.router)
+app.include_router(ingest_keys_router.router)
+app.include_router(user_actions_router.router)
 app.include_router(otlp.router)
 app.include_router(traces.router)
 app.include_router(sessions.router)
