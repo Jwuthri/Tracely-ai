@@ -50,7 +50,7 @@ Cases are checked against the agent's latest traces with `env="ci"`. Scenarios c
 | **PASS** | Everything passed | |
 | **FAIL** | A production failure came back, or a scenario failed | Open the failing row and compare the runs |
 | **NO_COVERAGE** | No run matched a case, or the agent has no enabled scenario and no promoted case | Check that CI sends traces, or that the endpoint is registered |
-| **INCOMPLETE** | A run or a required judge didn't finish | Look at the reason on the row, often a missing model key |
+| **INCOMPLETE** | A run or a required judge didn't finish, or a replay answered a changed prompt or model [from the recording](/replay#what-happens-on-a-mismatch) | Look at the reason on the row, often a missing model key |
 | **INCONCLUSIVE** | A required comparison, scenario expectation or non-advisory evaluator lacked evidence | Fix the evaluator named in the warning (often a missing model key), restore the missing one or establish a baseline, then rerun |
 | **UNGRADED** | A conversation got no scores | Add an evaluator that covers this agent |
 

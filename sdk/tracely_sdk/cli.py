@@ -150,7 +150,15 @@ def case_reason(detail: dict) -> str:
         bits.append(str(d["execution"]["problem"]))
     for c in d.get("checks") or []:
         if c.get("status") == "UNAVAILABLE" and c.get("required"):
-            bits.append(f"unavailable: {c.get('name')} — {c.get('reason')}")
+            bits.append(
+                str(c.get("reason"))  # says it all: "answered from the recording: … not tested"
+                if c.get("name") == "recording"
+                else f"unavailable: {c.get('name')} — {c.get('reason')}"
+            )
+    execution = d.get("execution") or {}
+    if execution.get("diverged") and not execution.get("untested"):  # noted, not blocking
+        names = ", ".join(dict.fromkeys(execution["diverged"]))
+        bits.append(f"answered from the recording despite a changed input: {names}")
     # ── emulated conversation ────────────────────────────────────────────────
     if d.get("error"):  # the endpoint never answered — that IS the failure
         bits.append(str(d["error"]))
@@ -225,7 +233,8 @@ def render_console(data: dict, sha: str) -> None:
     if data["status"] == "INCOMPLETE":
         print(
             f"\n  ⚠ INCOMPLETE — {data.get('incomplete', 0)} case(s) could not be fully checked "
-            "(a required judge returned nothing, or the replay did not complete). Nothing "
+            "(a required judge returned nothing, the replay did not complete, or it answered a "
+            "changed prompt or model from the recording). Nothing "
             "failed, but nothing was shown to pass either; the merge blocks until the check "
             "can run."
         )
@@ -352,8 +361,9 @@ def render_markdown(data: dict, web_url: str, sha: str, context: str = STATUS_CO
     if status == "INCOMPLETE":
         lines.append(
             f"> ⚠️ **Incomplete.** {data.get('incomplete', 0)} case(s) could not be fully "
-            "checked — a required judge returned no result (no LLM key, judge disabled) or the "
-            "replay did not complete. Nothing failed, but nothing was shown to pass either. "
+            "checked — a required judge returned no result (no LLM key, judge disabled), the "
+            "replay did not complete, or it answered a changed prompt or model from the recording. "
+            "Nothing failed, but nothing was shown to pass either. "
             "Blocking until the check can actually run."
         )
         lines.append("")
@@ -1218,7 +1228,8 @@ def _replay_notes(rep) -> list[str]:
     if rep.unused:
         notes.append(f"unused recorded calls: {', '.join(rep.unused[:6])}")
     if rep.diverged:
-        notes.append(f"input diverged from recording: {', '.join(e.key for e in rep.diverged[:6])}")
+        said = dict.fromkeys(f"{e.key}: {'; '.join(e.changed)}" for e in rep.diverged)
+        notes.append(f"answered from the recording, not tested: {' | '.join(list(said)[:6])}")
     if rep.live:
         notes.append(f"ran live: {', '.join(rep.live[:6])}")
     for e in rep.errors[:3]:

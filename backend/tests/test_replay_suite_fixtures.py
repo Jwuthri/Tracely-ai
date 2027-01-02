@@ -91,3 +91,15 @@ def test_decode_rejects_garbage(raw):
 def test_decode_round_trips():
     b = FixtureBundle.capture([{"type": "TOOL", "name": "t", "input": '{"a": 1}', "output": "o"}])
     assert FixtureBundle.decode(b.encode())["tools"][0]["args"] == '{"a": 1}'
+
+
+def test_bundle_records_the_model_beside_the_span_name():
+    def gen(**kw):
+        call = FixtureBundle.capture([{"type": "GENERATION", "name": "ChatCompletion", "input": "i", "output": "o", **kw}]).to_dict()["llm"][0]
+        return {k: v for k, v in call.items() if k.endswith("model")}
+
+    # the request is what a PR changes; the response names the snapshot it resolved to
+    assert gen(model_id="gpt-4o-2024-08-06", metadata={"gen_ai.request.model": "gpt-4o"}) == {"model": "ChatCompletion", "request_model": "gpt-4o"}
+    assert gen(model_id="gpt-4o-2024-08-06", metadata={"llm.invocation_parameters": '{"model": "gpt-4o"}'}) == {"model": "ChatCompletion", "request_model": "gpt-4o"}
+    assert gen(model_id="gpt-4o-2024-08-06") == {"model": "ChatCompletion", "response_model": "gpt-4o-2024-08-06"}
+    assert gen() == {"model": "ChatCompletion"}
