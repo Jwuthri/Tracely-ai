@@ -3,6 +3,7 @@ import { DocLink } from "@/app/components/DocLink";
 import { DeleteOrganizationPanel } from "@/app/components/DeleteOrganizationPanel";
 import { InviteManager } from "@/app/components/InviteManager";
 import { MembersList } from "@/app/components/MembersList";
+import { UserActionsLog } from "@/app/components/UserActionsLog";
 import { getAuthMode, getMe } from "@/app/lib/auth";
 
 export default async function TeamPage() {
@@ -53,6 +54,7 @@ export default async function TeamPage() {
           />
         </>
       )}
+      {allowed && mode !== "dev" && <UserActionsLog />}
     </div>
   );
 }

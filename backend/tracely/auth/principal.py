@@ -13,9 +13,9 @@ from typing import Literal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from tracely.auth import classify, tokens
+from tracely.auth import classify, ingest_keys, tokens
 from tracely.config import settings
-from tracely.infrastructure.db.models import IngestKey, OrgMembership, Project, User
+from tracely.infrastructure.db.models import OrgMembership, Project, User
 
 
 class AuthError(Exception):
@@ -41,6 +41,9 @@ class Principal:
     # session). The one Clerk membership we can verify, so it decides which Clerk orgs are
     # reachable (`auth/clerk.py`).
     clerk_org_id: str | None = None
+    # Which ingest key this is, so the log of user actions can name it.
+    key_id: str | None = None
+    key_name: str | None = None
 
 
 async def resolve_principal(
@@ -58,9 +61,7 @@ async def resolve_principal(
 
 
 async def _resolve_ingest_key(key: str, session: AsyncSession) -> Principal:
-    row = (
-        await session.execute(select(IngestKey).where(IngestKey.key == key))
-    ).scalar_one_or_none()
+    row = await ingest_keys.resolve(session, key)
     if not row:
         raise AuthError(401, "invalid ingest key")
     # A machine credential has no role, so `require_user` endpoints (wipe, secrets, deletes)
@@ -68,7 +69,12 @@ async def _resolve_ingest_key(key: str, session: AsyncSession) -> Principal:
     # exception: it has no human auth at all, the UI itself runs on this key, and prod refuses
     # to boot in it (`config._validate_auth`).
     role = "OWNER" if settings.auth_mode == "dev" else None
-    return Principal(project_id=row.project_id, user_id=None, role=role, kind="ingest")
+    principal = Principal(
+        project_id=row.project_id, user_id=None, role=role, kind="ingest",
+        key_id=row.id, key_name=row.name or row.prefix,
+    )
+    await ingest_keys.touch(session, row)
+    return principal
 
 
 async def _resolve_local_jwt(

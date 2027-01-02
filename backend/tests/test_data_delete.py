@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
 
+from tracely.auth import ingest_keys
 from tracely.config import settings
 from tracely.infrastructure.db import models
 from tracely.infrastructure.db.base import Base
@@ -218,6 +219,7 @@ async def test_wipe_clears_derived_data_but_keeps_config(client, sync_db, no_cli
                     human_verdict="PASS",
                 ),
                 models.Monitor(id=str(uuid4()), project_id=project_id, name="fail rate"),
+                ingest_keys.build(project_id, "Production agent")[0],
                 # Looks trace-derived, must survive the wipe: it is the BILLING record, and
                 # wiping it would make Data → wipe a self-serve monthly quota reset.
                 models.UsageCounter(project_id=project_id, period="2026-08", traces=12345),

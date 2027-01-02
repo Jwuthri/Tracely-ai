@@ -81,7 +81,10 @@ from sqlalchemy import select
 
 from tracely.api import agent_actions, mcp_server
 from tracely.api.routers import auth as auth_router
-from tracely.auth import AuthError
+from tracely.api.routers import ingest_keys as ingest_keys_router
+from tracely.api.routers import user_actions as user_actions_router
+from tracely.api.user_actions import UserActionMiddleware
+from tracely.auth import AuthError, ingest_keys
 from tracely.config import settings
 from tracely.infrastructure import spans
 from tracely.infrastructure.db.engine import AsyncSessionLocal, async_engine, sync_engine
@@ -129,7 +132,7 @@ async def _refuse_dev_key_in_prod() -> None:
         return
     async with AsyncSessionLocal() as session:
         row = (
-            await session.execute(select(IngestKey).where(IngestKey.key == DEFAULT_KEY))
+            await session.execute(select(IngestKey).where(ingest_keys.matches(DEFAULT_KEY)))
         ).scalar_one_or_none()
     if row is not None:
         raise RuntimeError(
@@ -164,6 +167,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Tracely API", version="0.1.0", lifespan=lifespan)
+
+app.add_middleware(UserActionMiddleware)
 
 # The web app fetches the API via same-origin Next proxy routes. Allow direct browser calls from a
 # local dev frontend on any port (dev/staging only — never punch a localhost hole in prod), plus the
@@ -205,6 +210,8 @@ async def _unhandled_error_handler(request: Request, exc: Exception) -> JSONResp
 app.include_router(health.router)
 app.include_router(agent_actions.router)
 app.include_router(ingestion.router)
+app.include_router(ingest_keys_router.router)
+app.include_router(user_actions_router.router)
 app.include_router(otlp.router)
 app.include_router(traces.router)
 app.include_router(sessions.router)

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import delete, select
 
 from tracely.api.routers import otlp
 from tracely.auth.tokens import issue_session
@@ -216,20 +217,26 @@ async def test_probe_never_reports_receipt_without_evidence(
             otlp, "quota_gate", AsyncMock(side_effect=HTTPException(status, "secret"))
         )
     if mode == "bad_key":
-        monkeypatch.setattr(
-            "tracely.api.routers.ingestion.repo.project_ingest_key", lambda *a: "tk_bad"
-        )
+        mint = AsyncMock(return_value=("gone", "tk_bad"))
+        monkeypatch.setattr("tracely.api.routers.ingestion.ingest_keys.mint_internal", mint)
     monkeypatch.setattr(diagnostics.async_reader, "trace_spans", reader)
     response = await client.post(PATH + "/check", headers=headers)
     assert response.json()["status"] == expected
     assert "secret" not in response.text
 
 
-async def test_check_never_substitutes_another_projects_key(workspace, client, monkeypatch):
-    _, headers, _ = workspace
-    monkeypatch.setattr("tracely.api.routers.ingestion.repo.project_ingest_key", lambda *a: None)
+async def test_check_needs_no_key_and_leaves_none_behind(workspace, client, monkeypatch, session):
+    project, headers, _ = workspace
+    await session.execute(delete(models.IngestKey).where(models.IngestKey.project_id == project))
+    await session.commit()
     send = Mock()
     monkeypatch.setattr(otlp, "ingest_otlp", send)
+    monkeypatch.setattr(diagnostics, "_PROBE_TIMEOUT", 0.02)
+    monkeypatch.setattr(diagnostics.async_reader, "trace_spans", AsyncMock(return_value=[]))
     response = await client.post(PATH + "/check", headers=headers)
-    assert response.json()["status"] == "no_key"
-    send.assert_not_called()
+    assert response.json()["status"] == "pending"
+    assert send.mock_calls
+    left = await session.scalars(
+        select(models.IngestKey).where(models.IngestKey.project_id == project)
+    )
+    assert left.all() == []

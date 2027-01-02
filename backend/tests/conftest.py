@@ -77,6 +77,7 @@ _AUTH_TABLES = [
     models.Evaluator.__table__,
     # The OTLP edge's quota gate reads it whenever a billing test flips BILLING_ENABLED on.
     models.UsageCounter.__table__,
+    models.UserAction.__table__,
 ]
 
 
@@ -86,6 +87,19 @@ def _no_demo_seed_subprocesses(monkeypatch):
     constantly — without this every one forks a python process against a backend that isn't
     there."""
     monkeypatch.setattr(settings, "seed_new_workspaces", False)
+
+
+@pytest.fixture(autouse=True)
+def _no_live_user_actions(monkeypatch):
+    """Every successful write is logged through a session of its own. A test that builds its own
+    client must not reach a developer's Postgres with it; the `client` fixture points it at the
+    in-memory database."""
+    from tracely.api import user_actions
+
+    def refuse():
+        raise RuntimeError("no user-action database in this test")
+
+    monkeypatch.setattr(user_actions, "sessions", refuse)
 
 
 @pytest.fixture(autouse=True)
@@ -141,7 +155,11 @@ async def session(sessionmaker):
 
 
 @pytest_asyncio.fixture
-async def client(sessionmaker):
+async def client(sessionmaker, monkeypatch):
+    from tracely.api import user_actions
+
+    monkeypatch.setattr(user_actions, "sessions", sessionmaker)
+
     async def _override():
         async with sessionmaker() as s:
             yield s

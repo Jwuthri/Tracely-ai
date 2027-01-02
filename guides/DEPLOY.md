@@ -47,7 +47,7 @@ If `tracely_dev_key` is in your prod DB (a fresh prod deploy never seeds it — 
 `seeding_service.py`), delete it before you boot:
 
 ```sql
-DELETE FROM ingest_keys WHERE key = 'tracely_dev_key';
+DELETE FROM ingest_keys WHERE key = 'tracely_dev_key' OR prefix = 'tracely_de';
 ```
 
 ---

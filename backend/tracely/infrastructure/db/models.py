@@ -187,10 +187,42 @@ class IngestKey(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
-    key: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    # Plaintext of a key made before 0076, until the nightly sweep clears it. Never read back to
+    # anyone, never written for a new key (`auth/ingest_keys.py`).
+    key: Mapped[str | None] = mapped_column(String(128), unique=True, index=True, nullable=True)
+    digest: Mapped[str | None] = mapped_column(String(64), unique=True, index=True, nullable=True)
+    name: Mapped[str] = mapped_column(String(100), default="", server_default="")
+    prefix: Mapped[str] = mapped_column(String(16), default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Set only on the short-lived keys Tracely mints for itself (connection check, demo seeder).
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     project: Mapped[Project] = relationship(back_populates="ingest_keys")
+
+
+class UserAction(Base):
+    """Who did what, when. Append-only: the product has no route that edits or deletes a row, and
+    only the retention sweep removes one. No foreign keys, so an entry outlives whatever it names."""
+
+    __tablename__ = "user_actions"
+    __table_args__ = (Index("ix_user_actions_org_id", "organization_id", "id"),)
+
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
+    )
+    at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    organization_id: Mapped[str] = mapped_column(String(36))
+    project_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    actor_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    actor: Mapped[str] = mapped_column(String(320))  # email or key name, as it was at the time
+    actor_kind: Mapped[str] = mapped_column(String(16))  # local | clerk | experiment | ingest
+    area: Mapped[str] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(128))
+    target: Mapped[str] = mapped_column(String(300), default="")
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
 class User(Base):

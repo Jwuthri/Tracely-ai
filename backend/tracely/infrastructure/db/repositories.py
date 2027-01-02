@@ -232,13 +232,6 @@ def usage_traces(s: Session, project_id: str, period: str) -> int:
     return int(row.traces) if row else 0
 
 
-def project_ingest_key(s: Session, project_id: str) -> str | None:
-    """Any ingest key for this workspace — what a server-side seeder authenticates with."""
-    return s.execute(
-        select(IngestKey.key).where(IngestKey.project_id == project_id).limit(1)
-    ).scalar_one_or_none()
-
-
 def project_rolling_summary_config_get(s: Session, project_id: str) -> dict:
     proj = project_get(s, project_id)
     cfg = proj.rolling_summary_config if proj else None

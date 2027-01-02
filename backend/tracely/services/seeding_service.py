@@ -2,7 +2,7 @@
 
 In prod (`TRACELY_ENV=prod`) the dev ingest key is NEVER seeded — `tracely_dev_key` is published
 in the docs and would be a world-pwnable credential if it survived into prod. The default project
-still gets created (operators add their own real keys via the UI / `IngestKey` API)."""
+still gets created (owners create their own keys in Settings → API keys)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
+from tracely.auth import ingest_keys
 from tracely.config import settings
 from tracely.domain.evaluation.evaluators import TEMPLATES
 from tracely.infrastructure.db.engine import SyncSessionLocal
@@ -58,9 +59,9 @@ def main() -> None:
         if settings.is_prod:
             seeded_key = "(skipped: TRACELY_ENV=prod)"
         else:
-            key = s.execute(select(IngestKey).where(IngestKey.key == DEFAULT_KEY)).scalar_one_or_none()
+            key = s.execute(select(IngestKey).where(ingest_keys.matches(DEFAULT_KEY))).scalar_one_or_none()
             if not key:
-                s.add(IngestKey(id=str(uuid4()), project_id=project.id, key=DEFAULT_KEY))
+                s.add(ingest_keys.build(project.id, "Development", raw=DEFAULT_KEY)[0])
                 s.commit()
             seeded_key = DEFAULT_KEY
 

@@ -86,8 +86,8 @@ function Step({ number, title, status, children }: {
   );
 }
 
-export function Setup({ projectId, userId, ingestKey, linked }: {
-  projectId?: string; userId?: string | null; ingestKey?: string; linked?: { id: string; agent: string };
+export function Setup({ projectId, userId, canCreateKey, linked }: {
+  projectId?: string; userId?: string | null; canCreateKey?: boolean; linked?: { id: string; agent: string };
 }) {
   const { items, error, retry } = useMilestones(projectId);
   const trace = items?.find((m) => m.name === "first_trace_received");
@@ -122,7 +122,7 @@ export function Setup({ projectId, userId, ingestKey, linked }: {
   const caseUrl = caseId ? "/cases/" + encodeURIComponent(caseId) : "/cases";
   const reproduced = items?.some((m) => m.name === "case_reproduced");
   const verified = items?.some((m) => m.name === "candidate_verified");
-  const connect = <ConnectAgent ingestKey={ingestKey} />;
+  const connect = <ConnectAgent canCreateKey={canCreateKey} />;
 
   return (
     <ol aria-label="Setup steps" className="card divide-y divide-line">

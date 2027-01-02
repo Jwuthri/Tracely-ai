@@ -23,6 +23,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from tracely.auth import ingest_keys
 from tracely.auth.invitations import hash_token
 from tracely.auth.principal import AuthError, Principal
 from tracely.config import settings
@@ -35,18 +36,12 @@ from tracely.domain.billing import (
 from tracely.domain.evaluation.evaluators import TEMPLATES
 from tracely.infrastructure.db.models import (
     Evaluator,
-    IngestKey,
     Invitation,
     Organization,
     OrgMembership,
     Project,
     User,
 )
-
-
-def new_ingest_key() -> str:
-    """Opaque, dot-free ingest key — the classifier must never mistake it for a JWT."""
-    return "tk_" + secrets.token_urlsafe(32)
 
 
 async def seed_recommended_evaluators(session: AsyncSession, project_id: str) -> int:
@@ -274,16 +269,6 @@ async def get_singleton_local_project(session: AsyncSession) -> Project | None:
     ).scalars().first()
 
 
-async def _ensure_ingest_key(session: AsyncSession, project_id: str) -> None:
-    existing = (
-        await session.execute(
-            select(IngestKey).where(IngestKey.project_id == project_id).limit(1)
-        )
-    ).scalars().first()
-    if not existing:
-        session.add(IngestKey(id=str(uuid4()), project_id=project_id, key=new_ingest_key()))
-
-
 def _new_local_user(email: str, password_hash: str, display_name: str) -> User:
     return User(
         id=str(uuid4()),
@@ -317,7 +302,6 @@ async def bootstrap_owner(
         session.add(project)
         await session.flush()
     project.organization_id = org.id
-    await _ensure_ingest_key(session, project.id)
     await seed_recommended_evaluators(session, project.id)
     await session.commit()
     return project, user
@@ -341,7 +325,7 @@ async def create_personal_org(
     org = await create_organization(
         session, name=name, kind=KIND_PERSONAL, owner_user_id=user_id
     )
-    project, _key = await create_workspace(
+    project = await create_workspace(
         session, name=(workspace_name or "My workspace"), organization_id=org.id
     )
     return project
@@ -371,10 +355,10 @@ async def signup_personal(
 
 async def create_workspace(
     session: AsyncSession, *, name: str, organization_id: str
-) -> tuple[Project, IngestKey]:
-    """Create a workspace inside an org, with its own ingest key. Backs the UI's "New workspace"
-    action: any member of the org can then switch to it (X-Tracely-Project) and push traces with
-    the returned key. The slug gets a short random suffix so same-named workspaces never collide
+) -> Project:
+    """Create a workspace inside an org. Backs the UI's "New workspace" action: any member of the
+    org can then switch to it (X-Tracely-Project). It starts with no ingest key: a key's value is
+    shown once, to the person who creates it. The slug gets a short random suffix so same-named workspaces never collide
     on the unique constraint.
 
     Callers that act on a user's request must call `assert_can_add_workspace` first — this
@@ -389,8 +373,6 @@ async def create_workspace(
     )
     session.add(project)
     await session.flush()
-    key = IngestKey(id=str(uuid4()), project_id=project.id, key=new_ingest_key())
-    session.add(key)
     await seed_recommended_evaluators(session, project.id)
     if settings.seed_new_workspaces:
         from tracely.services.audit_demo import seed
@@ -407,8 +389,12 @@ async def create_workspace(
     if settings.seed_new_workspaces:
         from tracely.services import demo_seed  # lazy: keeps subprocess/pathing out of import time
 
-        demo_seed.launch(key.key)
-    return project, key
+        # The seeder runs for minutes; an hour is ample.
+        _, key = await ingest_keys.mint_internal(
+            session, project.id, "Demo data", timedelta(hours=1)
+        )
+        demo_seed.launch(key)
+    return project
 
 
 async def create_invitation(
@@ -542,7 +528,7 @@ async def upsert_clerk_principal(
     org_id: str | None,
     role: str,
 ) -> Principal:
-    """Idempotently upsert User + Organization + Project (+ IngestKey) + OrgMembership from
+    """Idempotently upsert User + Organization + Project + OrgMembership from
     verified Clerk claims. Concurrent first-requests can't create duplicates (unique constraints
     + race-safe get-or-create)."""
     external_project = org_id or f"user:{clerk_user_id}"
@@ -590,7 +576,6 @@ async def upsert_clerk_principal(
     )
     if project.organization_id is None:  # a pre-0023 row meeting the org layer for the first time
         project.organization_id = org.id
-    await _ensure_ingest_key(session, project.id)
     if project_created:
         await seed_recommended_evaluators(session, project.id)
 

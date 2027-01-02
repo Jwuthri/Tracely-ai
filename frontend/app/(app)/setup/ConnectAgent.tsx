@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { IconCheck, IconCopy } from "@/app/components/icons";
 import { DocLink } from "@/app/components/DocLink";
+import { NewIngestKey } from "@/app/components/IngestKeys";
 
 const endpoint = (process.env.NEXT_PUBLIC_TRACELY_PUBLIC_API || "http://localhost:8000").replace(/\/+$/, "");
 const python = `import os
@@ -39,7 +40,7 @@ export function Copy({ value, label }: { value: string; label: string }) {
   );
 }
 
-export function ConnectAgent({ ingestKey }: { ingestKey?: string }) {
+export function ConnectAgent({ canCreateKey }: { canCreateKey?: boolean }) {
   const [method, setMethod] = useState("Python SDK");
   const sdk = method === "Python SDK";
   const snippet = sdk ? python : otlp;
@@ -47,7 +48,7 @@ export function ConnectAgent({ ingestKey }: { ingestKey?: string }) {
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-3">
         <p>Save your ingest key as <code className="text-fg">TRACELY_KEY</code> in your agent’s environment.</p>
-        {ingestKey && <Copy label="Copy ingest key" value={ingestKey} />}
+        {canCreateKey && <NewIngestKey label="Create ingest key" />}
         <Link href="/settings/api-keys" className="text-signal hover:underline">API keys</Link>
       </div>
       <div className="overflow-hidden rounded-lg border border-line bg-ink-900">

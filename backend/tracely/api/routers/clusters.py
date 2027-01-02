@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import get_project_id, require_user
+from tracely.api.user_actions import note
 from tracely.config import settings
 from tracely.domain.evaluation.evaluator_suggestion import suggest_evaluator
 from tracely.domain.failure.histogram import histogram
@@ -391,6 +392,7 @@ async def delete_clusters(body: DeleteClustersBody, project_id: str = Depends(ge
     ids = [c for c in dict.fromkeys(body.cluster_ids) if c]
     if not ids:
         raise HTTPException(status_code=400, detail="no clusters given")
+    note(clusters=len(ids))
 
     def work():
         with SyncSessionLocal() as s:
