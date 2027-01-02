@@ -124,15 +124,23 @@ class DockerBackend:
             raise SandboxError(str(exc)) from exc
 
     def create(self, spec: SandboxSpec) -> str:
+        from docker.errors import ImageNotFound
+
         spec = dataclasses.replace(spec, owner=self._owner(spec.owner))
-        return self._call(self.client.containers.run, **container_kwargs(spec)).id
+        try:
+            return self._call(self.client.containers.run, **container_kwargs(spec)).id
+        except SandboxGone as exc:
+            if isinstance(exc.__cause__, ImageNotFound):  # no box came or went: rebuilding cannot help
+                raise SandboxError(f"the image {spec.image[:80]} is not on this Docker host") from exc
+            raise
 
     def exec(self, ref, argv, *, user, workdir, env) -> ExecResult:
         container = self._container(ref)
         # `env -i`, not exec's own `environment=`: Docker ADDS that to the image's variables, and
         # a base image carries its build's (PYTHON_SHA256, GPG_KEY, …) into every command. The
-        # contract is that `env` is the whole environment.
-        clean = ["env", "-i", *(f"{k}={v}" for k, v in env.items()), *argv]
+        # contract is that `env` is the whole environment. By its full path: Docker looks a bare name
+        # up on the image's PATH, which may begin with a directory the target can write.
+        clean = ["/usr/bin/env", "-i", *(f"{k}={v}" for k, v in env.items()), *argv]
         code, output = self._call(container.exec_run, clean, user=user, workdir=workdir)
         return ExecResult(exit_code=int(code if code is not None else -1), output=output or b"")
 
@@ -160,3 +168,34 @@ class DockerBackend:
     def list(self, owner):
         found = self.client.containers.list(all=True, filters={"label": f"{LABEL_OWNER}={self._owner(owner)}"})
         return [{"ref": c.id, "rollout_id": (c.labels or {}).get(LABEL_ROLLOUT, "")} for c in found]
+
+    def commit(self, ref, max_bytes=None):
+        # The image inherits the container's labels, which is how `images` finds it again. It has no
+        # tag: `docker image prune` during a run removes the snapshots no container is using.
+        if max_bytes is not None:
+            (row,) = self._call(self.client.api.containers, all=True, size=True, filters={"id": ref}) or [{}]
+            if int(row.get("SizeRw") or 0) > max_bytes:
+                return None
+        return self._call(self._container(ref).commit).id
+
+    def image_env(self, image):
+        from docker.errors import ImageNotFound
+
+        try:
+            found = self.client.images.get(image)
+        except ImageNotFound as exc:
+            raise SandboxError(f"the image {image[:80]} is not on this Docker host") from exc
+        return dict(pair.partition("=")[::2] for pair in found.attrs["Config"].get("Env") or [])
+
+    def images(self, owner):
+        found = self.client.images.list(filters={"label": f"{LABEL_OWNER}={self._owner(owner)}"})
+        found.sort(key=lambda i: i.attrs.get("Created") or 0, reverse=True)  # a child before its parent
+        return [{"ref": i.id, "rollout_id": (i.labels or {}).get(LABEL_ROLLOUT, "")} for i in found]
+
+    def remove_image(self, ref) -> None:
+        from docker.errors import APIError, NotFound
+
+        try:
+            self.client.images.remove(ref)
+        except (NotFound, APIError):
+            pass  # gone, or still under a sandbox or a later snapshot: the next reap takes it

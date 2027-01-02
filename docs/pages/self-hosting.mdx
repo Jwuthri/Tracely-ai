@@ -98,6 +98,51 @@ docker compose -f docker-compose.yml -f docker-compose.sandbox.yml up -d
   This gives the worker access to the host's Docker socket, which amounts to root on that machine. Use it only on a deployment that you alone operate. Tracely refuses to start with it when public sign-up is on.
 </Callout>
 
+### Your own tasks
+
+You can give an audit your own environment, with a hidden check that scores the work. A task is a folder in the Harbor format:
+
+| File | What it is |
+|---|---|
+| `task.toml` | The name, limits and timeouts |
+| `instruction.md` | The request the model gets |
+| `environment/Dockerfile` | The machine. Set `WORKDIR` to where the work is. |
+| `tests/test.sh` | The hidden check. It writes a number to `/logs/verifier/reward.txt`. 1 or more passes. |
+| `solution/solve.sh` | A solution, used only to prove that the check works |
+
+Import it on the Docker host, from a checkout of Tracely. The command needs Postgres and Docker:
+
+```bash
+uv run python -m tracely.services.audit_tasks import sandbox/tasks/split-bill
+```
+
+The name then appears under **Task** when you [create an audit](/product/audits#the-environment). `list` shows the registered tasks and `remove NAME` deletes one. Every workspace on the deployment can use them. Import a folder again after you change it. Runs in progress at that moment end with their check not graded.
+
+<Callout type="warning">
+  Building a Dockerfile runs its code on this host. Import only tasks you trust.
+</Callout>
+
+The import runs the check twice, and refuses the task unless it fails on the untouched machine and passes after `solve.sh`. Both runs get what a real conversation gets:
+
+- **An ordinary user.** An image that runs as root gets a user that owns the home and working directories. Tasks that need root are refused.
+- **No network for the check.** Install what the tests need in the Dockerfile.
+- **A fresh machine for the check**, made from the files the model left. Nothing it started is still running.
+- **At most 256 MB of changed files**, so the conversation can be rewound.
+
+Compose files, Apptainer, GPUs, MCP servers, health checks, several steps and `env` tables in `task.toml` are refused too. The image needs bash and GNU coreutils, which Debian and Ubuntu have.
+
+A task gets 1024 MB of memory, 1 CPU and 256 processes unless it declares `memory_mb` and `cpus` under `[environment]` or `pids_limit` under `[metadata]`. These settings cap what it can ask for:
+
+| Setting | Default |
+|---|---|
+| `SANDBOX_MAX_MEMORY_MB` | `4096` |
+| `SANDBOX_MAX_CPUS` | `4` |
+| `SANDBOX_MAX_PIDS` | `1024` |
+
+<Callout type="info">
+  **Write a check that is hard to fool.** It runs the model's own code, which could print a pass or stop the test run. Run that code in a separate process, and keep files from the working directory, such as `conftest.py`, out of the test run. `sandbox/tasks/split-bill` does both. If your image contains a Git history, make sure it doesn't include the tests.
+</Callout>
+
 ## Audit workers
 
 Audits share the worker with trace processing and take turns with it. To run many conversations at once, give them their own queue and worker.

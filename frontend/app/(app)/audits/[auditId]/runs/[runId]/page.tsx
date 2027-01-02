@@ -105,6 +105,11 @@ export default async function AuditRunPage({
                 <Badge key={v} variant={verdictTone(v)}>{n} {v.toLowerCase()}</Badge>
               ))
             )}
+            {s.task && <span className="ml-auto text-[12.5px] text-fg-muted">
+              Hidden check: {s.task.pass_rate == null ? "no rollout was graded"
+                : `${s.task.passed} of ${s.task.passed + s.task.failed} passed`}
+              {s.task.pass_rate != null && s.task.not_graded > 0 && `, ${s.task.not_graded} not graded`}
+            </span>}
           </div>
         </div>
       </div>

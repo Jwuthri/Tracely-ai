@@ -20,6 +20,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -1045,6 +1046,25 @@ class AuditSeed(Base):
     tools: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     meta: Mapped[dict | None] = mapped_column("metadata", JSON(none_as_null=True), nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AuditTask(Base):
+    """A task environment the operator registered on the host (`services/audit_tasks.py`): a Harbor
+    task folder, its image built and its check proven. Of the deployment, not of a project: a sandbox
+    exists only on a single-tenant deployment, and only its operator can add one. An audit names it
+    (`config.environment.task`); everything that reaches a sandbox comes from this row."""
+
+    __tablename__ = "audit_tasks"
+
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    digest: Mapped[str] = mapped_column(String(64))  # of the folder as imported
+    # {name, digest, image, user, uid, gid, home, workdir, env, memory_mb, cpus, pids,
+    #  check_timeout_s, missing}: copied whole into a run's config.
+    machine: Mapped[dict] = mapped_column(JSON, default=dict)
+    instruction: Mapped[str] = mapped_column(Text, default="")
+    # /tests and the empty /logs, as the tar the check extracts. Never in an image or a snapshot.
+    tests: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

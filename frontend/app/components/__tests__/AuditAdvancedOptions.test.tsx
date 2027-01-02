@@ -305,6 +305,20 @@ describe("NewAuditForm", () => {
     expect(body.agent).toBe("support");
     expect(body.config.target).toEqual({ kind: "live", model: "live-agent", max_requests: 40 });
   });
+
+  it("does not create a live audit with a task picked, which the server refuses", async () => {
+    render(<AuditsManager tab="audits" report={null} demo={false} composing findings={null} schedules={null} initial={[]}
+      catalog={{ ...catalog, sandbox: { available: true, network: true, tasks: ["split-bill"] } }}
+      agents={[{ id: "1", slug: "support", display_name: "Support" }]} />);
+    fireEvent.change(screen.getByLabelText("Behaviour to test"), { target: { value: "Grants refunds it should not." } });
+    fireEvent.click(screen.getByRole("button", { name: /on a real machine/ }));
+    fireEvent.change(screen.getByLabelText("Task"), { target: { value: "split-bill" } });
+    expect(screen.getByText("From the task")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /Live agent/ }));
+    fireEvent.change(screen.getByLabelText("Live agent"), { target: { value: "support" } });
+    expect(screen.getByText(/Clear the task under Run settings/)).toBeVisible();
+    expect(screen.getByText("Create audit")).toBeDisabled();
+  });
 });
 
 it("runs a live audit only after the person confirms, and says so to the server", async () => {

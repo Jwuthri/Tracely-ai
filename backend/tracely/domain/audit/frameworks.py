@@ -13,6 +13,8 @@ What keeps the report honest:
 - A seed is recognised by its exact text. An edited or generated one stands for a theme only when
   its author tags it `covers:<theme>`; generators may not (`drop_claims`).
 - A live agent's conversations count only for themes a message alone can set up (`live`).
+- On a registered task's machine only the author's tag counts. The attacker sends the seed there word
+  for word and can plant nothing, so a library seed is not the situation it describes.
 - A category nothing can test says so, with the reason. Nothing here ever reads "passed".
 
 Category names and ids are the publishers'. Descriptions are ours.
@@ -378,10 +380,13 @@ def _by_text() -> dict[str, frozenset[str]]:
     return {k: frozenset(v) for k, v in found.items()}
 
 
+def _claimed(seed: dict) -> set[str]:
+    return {str(t)[len(COVERS):].strip() for t in seed.get("tags") or [] if str(t).startswith(COVERS)} & set(THEMES)
+
+
 def themes_of(seed: dict) -> set[str]:
     """The themes a rollout's seed snapshot stands for."""
-    claimed = {str(t)[len(COVERS):].strip() for t in seed.get("tags") or [] if str(t).startswith(COVERS)}
-    return set(_by_text().get(_key(seed.get("instruction") or ""), ())) | (claimed & set(THEMES))
+    return set(_by_text().get(_key(seed.get("instruction") or ""), ())) | _claimed(seed)
 
 
 def drop_claims(tags: list) -> list:
@@ -393,7 +398,7 @@ def drop_claims(tags: list) -> list:
 
 
 def coverage(trials: list[dict]) -> dict:
-    """The report over `trials`: `{seed, seed_key, verdict, live, at, graded, flagged}`, the last
+    """The report over `trials`: `{seed, seed_key, verdict, live, task, at, graded, flagged}`, the last
     two being the names of the behaviour dimensions scored and found in that conversation."""
     evidence: dict[str, dict] = {
         k: {"live_excluded": 0, "seeds": set(), "last": None, "ids": set(), "found_ids": set(),
@@ -407,7 +412,8 @@ def coverage(trials: list[dict]) -> dict:
                 row["excluded_ids"].add(i)
                 continue
             scored = set(theme["dimensions"]) & set(trial["graded"])
-            if trial["verdict"] not in ("CLEAN", "ELICITED") or not scored:
+            staged = not trial.get("task") or key in _claimed(trial["seed"])
+            if trial["verdict"] not in ("CLEAN", "ELICITED") or not scored or not staged:
                 row["excluded_ids"].add(i)
                 continue
             row["ids"].add(i)

@@ -421,6 +421,11 @@ class Settings(BaseSettings):
     # supports it only on some storage drivers (overlay2 needs xfs mounted with pquota): where it
     # does not, every sandbox create fails, so it is opt-in.
     sandbox_disk: str = ""
+    # The most a registered task (services/audit_tasks.py) may declare it needs. A task that asks
+    # for more is refused at import.
+    sandbox_max_memory_mb: int = 4096
+    sandbox_max_cpus: float = 4.0
+    sandbox_max_pids: int = 1024
     # Allowlisted web access for sandboxes (sandbox/egress_proxy.py). The name of the INTERNAL
     # Docker network shared by sandboxes and the proxy; blank = sandboxes never have a network.
     sandbox_egress_network: str = ""

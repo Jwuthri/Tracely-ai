@@ -44,3 +44,5 @@ select = ["E4", "E7", "E9", "F"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# A bare `pytest` must not collect an example task's own tests (sandbox/tasks/).
+testpaths = ["backend/tests", "sdk/tests"]

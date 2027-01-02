@@ -205,6 +205,7 @@ def framework_trials(
             AuditRollout.seed,
             AuditRollout.scores["results"],
             AuditRun.config["target"]["kind"].as_string(),
+            AuditRun.config["environment"]["task"].as_string(),
             AuditRun.finished_at,
         )
         .join(AuditRun, AuditRun.id == AuditRollout.run_id)

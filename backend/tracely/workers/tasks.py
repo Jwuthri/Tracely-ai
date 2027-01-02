@@ -820,13 +820,22 @@ def reap_sandboxes_task(self) -> dict:
         sandboxes = backend.list(settings.sandbox_owner)
         with SyncSessionLocal() as s:
             for box in sandboxes:
-                # Interactive desktops and code evaluator batches have no rollout. Docker expires
-                # them at the lifetime cap.
-                if box["rollout_id"].startswith(("desktop-", code_eval_service.BOX_PREFIX)):
+                # Interactive desktops, code evaluator batches and imports still proving their check
+                # (`services/audit_tasks.py`) have no rollout. Docker expires them at the lifetime cap.
+                if box["rollout_id"].startswith(("desktop-", "import-", code_eval_service.BOX_PREFIX)):
                     continue
                 rollout = s.get(AuditRollout, box["rollout_id"]) if box["rollout_id"] else None
                 if rollout is None or rollout.phase == "DONE":
                     backend.destroy(box["ref"])
+                    reaped += 1
+            # A task's snapshots are images on the same host, labelled like the sandbox they were
+            # taken of, and nothing ever expires those.
+            for image in backend.images(settings.sandbox_owner):
+                if image["rollout_id"].startswith("import-"):
+                    continue
+                rollout = s.get(AuditRollout, image["rollout_id"]) if image["rollout_id"] else None
+                if rollout is None or rollout.phase == "DONE":
+                    backend.remove_image(image["ref"])
                     reaped += 1
     except Exception as exc:  # noqa: BLE001 — a daemon hiccup must not page anyone
         log.warning("sandbox_reap_failed", error=str(exc))

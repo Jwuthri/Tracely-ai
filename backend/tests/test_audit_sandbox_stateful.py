@@ -364,7 +364,8 @@ def test_a_todo_list_survives_a_checkpoint_and_is_rewound_by_rollback(db, world,
     results = [n for n in state.nodes.values() if n.get("name") == "todo_write"]
     assert [n["content"] for n in results] == ["Todo list updated"] * 2
     assert not any(n.get("snapshot") for n in results)  # a list changes nothing on the machine
-    assert backend.execs == []  # and no command ran for it
+    # and no command ran for it (`find` empties the homes of the box the rollback rebuilt)
+    assert {e["argv"][0] for e in backend.execs} <= {"find"}
 
 
 def test_a_malformed_todo_list_is_the_targets_error_to_read():
@@ -382,8 +383,9 @@ def _kept(out) -> dict:
 
 
 def _target_env(argv: list[str]) -> list[str]:
-    """The target's `{unset}` names and `{set}` pairs a wrapped command carries (`bash_argv`)."""
-    return argv[8:-1]
+    """The target's `{unset}` names and `{set}` pairs a wrapped command carries (`bash_argv`), less
+    the PATH every shell of its starts with (`SandboxSession._shell_env`)."""
+    return [a for a in argv[8:-1] if a != "PATH=/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin"]
 
 
 @needs_bash
@@ -442,6 +444,16 @@ def test_a_saved_path_cannot_replace_the_wrappers_own_programs(tmp_path):
 
 
 @needs_bash
+def test_a_command_that_ends_its_shell_did_not_time_out(tmp_path):
+    session = _session(ShellBackend(str(tmp_path)))
+    out = session.run_tool("bash", {"command": "export X=1; cd /; echo a; exit 3"}, HOME)
+    assert (out.content, out.status, out.cwd, out.keep) == ("a\n\n\n[exit code 3]", "error", HOME, None)
+    out = session.run_tool("bash", {"command": "echo a; exit 0"}, HOME)
+    assert (out.content, out.status) == ("a\n", "success")
+    assert session.run_tool("bash", {"command": "exit 124"}, HOME).content == "[exit code 124]"
+
+
+@needs_bash
 def test_an_environment_past_the_cap_is_not_kept(tmp_path):
     """Even with the command's own `head` swapped out, the listing stops at the cap and the
     environment the call started with is kept."""
@@ -450,12 +462,14 @@ def test_an_environment_past_the_cap_is_not_kept(tmp_path):
     assert out.status == "success" and out.keep is None
 
 
-def test_a_timed_out_command_keeps_the_environment_it_had():
+def test_a_timed_out_command_keeps_the_environment_it_had(monkeypatch):
     """No marker came back: the shell was killed, and so was whatever it exported."""
     session = _session(MachineBackend())
     before = {"set": {"X": "1"}, "unset": []}
     session.backend.exec = lambda *a, **kw: ExecResult(124, b"partial")
-    out = session.run_tool("bash", {"command": "export X=2; sleep 999"}, HOME, None, {"shell_env": [before]})
+    clock = iter([0.0, 5.1])  # before and after the command: its whole time limit went by
+    monkeypatch.setattr(sandbox_session.time, "monotonic", lambda: next(clock))
+    out = session.run_tool("bash", {"command": "export X=2; sleep 999", "timeout": 5}, HOME, None, {"shell_env": [before]})
     assert "timed out" in out.content and out.keep is None
 
 

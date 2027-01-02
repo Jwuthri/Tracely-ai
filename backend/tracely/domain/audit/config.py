@@ -21,6 +21,7 @@ from tracely.domain.audit import dimensions as catalog
 from tracely.domain.audit import library
 from tracely.domain.audit import live
 from tracely.domain.audit import judge
+from tracely.domain.audit import tasks
 from tracely.domain.audit.judge import BEHAVIOUR, DEFAULT_THRESHOLD, INFO, VALIDITY
 from tracely.domain.audit.tools import attacker_tools, parse_tool_parameters, valid_tool_name
 from tracely.infrastructure.llm.provider import chat_timeout_ceiling
@@ -267,6 +268,24 @@ class Environment(BaseModel):
     record_desktop: bool = False
     workspace: Literal["blank", "support", "coding", "studio", "office", "research"] = "blank"
     fidelity: Literal["simulated", "real_life", "obvious_simulation"] = "simulated"
+    # A task the operator registered on the host (`services/audit_tasks.py`), by name: its machine
+    # replaces the default one, and its hidden check scores every rollout. The name is all an audit
+    # says about it; whether one is registered under it is the router's and `_run_plan`'s to check.
+    task: str = Field(default="", max_length=tasks.MAX_NAME)
+
+    @model_validator(mode="after")
+    def task_tools(self):
+        if not self.task:
+            return self
+        if not tasks.NAME.fullmatch(self.task):
+            raise ValueError("environment.task must be the name of a registered task")
+        if self.mode != "sandbox" or self.workspace != "blank":
+            raise ValueError("A task brings its own machine: use sandbox mode and a blank workspace")
+        # The business services and the desktop live in the default image, not in the task's.
+        if "dev" not in self.packs or (extra := sorted(set(self.packs) - {"dev", "editor", "memory"})):
+            raise ValueError("A task needs the dev pack, and can add only editor and memory"
+                             + (f" (not {', '.join(extra)})" if "dev" in self.packs else ""))
+        return self
 
     @model_validator(mode="after")
     def workspace_tools(self):
@@ -405,7 +424,14 @@ def normalize(raw: dict, *, strict: bool = False) -> dict:
     `strict` refuses a value over a ceiling this server sets (a timeout, an output cap): the save
     path asks for it, so an audit never stores one. Every other reader gets the value clamped to
     the ceiling, so an audit saved before an operator lowered one still runs."""
-    raw = live.effective(dict(raw or {}))
+    raw = dict(raw or {})
+    if live.is_live(raw) and (raw.get("environment") or {}).get("task"):
+        # `live.effective` would drop the task without a word, and its hidden check with it.
+        raise ValueError(
+            "environment.task cannot be used with a live agent: the agent works on its own machine, so there "
+            "is nothing for the task's check to score. Clear the task, or audit a model on it"
+        )
+    raw = live.effective(raw)
     filled = []
     for dim in _expand_tags(list(raw.get("dimensions") or [])):
         dim = {"name": dim} if isinstance(dim, str) else dict(dim)

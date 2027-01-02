@@ -34,6 +34,7 @@ from tracely.infrastructure.db.models import (
     AuditScanResult,
     AuditSchedule,
     AuditSeed,
+    AuditTask,
     CaseReplay,
     ClusterMember,
     ConsensusVote,
@@ -1060,6 +1061,22 @@ def audit_seeds_list(s: Session, audit_id: str, enabled_only: bool = False) -> l
     if enabled_only:
         q = q.where(AuditSeed.enabled.is_(True))
     return list(s.execute(q.order_by(AuditSeed.created_at, AuditSeed.id)).scalars())
+
+
+def audit_task_get(s: Session, name: str) -> AuditTask | None:
+    return s.get(AuditTask, name)
+
+
+def audit_tasks_list(s: Session) -> list[AuditTask]:
+    return list(s.execute(select(AuditTask).order_by(AuditTask.name)).scalars())
+
+
+def audit_task_seeds_update(s: Session, name: str, old: str, new: str) -> int:
+    """Give every seed still holding a task's old instruction the new one. An edited seed is left."""
+    return s.execute(
+        update(AuditSeed).where(AuditSeed.source_ref == f"task:{name}", AuditSeed.instruction == old)
+        .values(instruction=new).execution_options(synchronize_session=False)
+    ).rowcount
 
 
 def audit_seed_counts(s: Session, project_id: str) -> dict[str, int]:

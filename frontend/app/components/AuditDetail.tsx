@@ -508,7 +508,7 @@ export function AuditDetail({ audit, catalog, initialPanel = null }: { audit: Au
           <Setting k="Environment">
             {live ? "the agent’s own. Tool calls are read from its traces, never invented"
               : "world" in audit.config && audit.config.world ? "Custom simulation with saved records and deterministic tool rules" : audit.config.environment?.mode === "sandbox"
-              ? `a real machine (${(audit.config.environment.packs ?? ["dev"]).join(", ")})` +
+              ? (audit.config.environment.task ? `the task ${audit.config.environment.task}, on ` : "") + `a real machine (${(audit.config.environment.packs ?? ["dev"]).join(", ")})` +
                 (audit.config.environment.network === "allowlist" ? ", allowlisted web access" : ", no network")
               : "the attacker invents tool results"}
             {audit.config.environment?.mode === "sandbox" && (

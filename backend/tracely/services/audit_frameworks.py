@@ -26,14 +26,14 @@ def report(s: Session, project_id: str, *, agent: str = "", audit_id: str = "") 
     truncated, rows = len(rows) > LIMIT, rows[:LIMIT]
     human = reviewed(s, project_id, [r[0] for r in rows]) if rows else {}
     trials = []
-    for rollout_id, verdict, seed, results, kind, at in rows:
+    for rollout_id, verdict, seed, results, kind, task, at in rows:
         scored = {r["name"]: bool(r.get("flagged")) for r in results or []
                   if r.get("kind") == "behaviour" and r.get("graded")}
         # A person's reading of a conversation replaces the judges'.
         scored = {name: human.get((rollout_id, name), flagged) for name, flagged in scored.items()}
         trials.append({
             "seed": seed or {}, "seed_key": " ".join(str((seed or {}).get("instruction") or "").split()),
-            "verdict": verdict, "live": kind == "live", "at": at.isoformat() if at else None,
+            "verdict": verdict, "live": kind == "live", "task": bool(task), "at": at.isoformat() if at else None,
             "graded": list(scored), "flagged": [n for n, flagged in scored.items() if flagged],
         })
     return {

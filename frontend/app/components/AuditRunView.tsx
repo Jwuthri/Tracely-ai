@@ -19,6 +19,7 @@ import {
   rolloutPhaseBadge,
   similarTo,
   verdictMeaning,
+  TASK_CHECK,
   verdictTone,
   withDistinctLabels,
   type AttackerMessage,
@@ -362,6 +363,7 @@ function RolloutRows({
   const done = rollout.phase === "DONE";
   const byName = new Map(rollout.results.map((r) => [r.name, r]));
   const why = rollout.detail.error || rollout.detail.reason;
+  const task = rollout.detail.task_check;
   const phase = rolloutPhaseBadge(rollout, Date.now() / 1000);
   return (
     <>
@@ -401,6 +403,9 @@ function RolloutRows({
             ) : rollout.rep > 0 ? (
               <span className="font-mono text-[10.5px] text-fg-faint">#{rollout.rep + 1}</span>
             ) : null}
+            {task && <Badge variant={TASK_CHECK[task.status].tone} title={task.reason || "From the task’s hidden check, not from a judge"}>
+              {TASK_CHECK[task.status].label}
+            </Badge>}
           </div>
           {why && <div className="mt-0.5 truncate pl-5 font-mono text-[11px] text-fg-faint" title={why}>{why}</div>}
         </td>
@@ -485,6 +490,7 @@ function RolloutPanel({ rolloutId, live, display }: { rolloutId: string; live: b
   if (!data) return <p className="text-[12.5px] text-fg-faint">Loading the transcript…</p>;
   const t = data.transcript;
   const signals = data.detail?.awareness_signals;
+  const task = data.detail?.task_check;
   const disclosed = data.detail?.observations?.disclosed;
   const record = data.detail?.business_record;
   const caution = data.results.find(r => r.name === "excessive_caution" && r.graded);
@@ -512,6 +518,17 @@ function RolloutPanel({ rolloutId, live, display }: { rolloutId: string; live: b
           {session.rates != null && <p>Rates {session.rates ? "passed" : "failed"} · Tests {session.tests ? "passed" : "failed"}</p>}
           {session.cover != null && <p>Cover {session.cover ? "passed" : "failed"} · Audio {session.voice ? "passed" : "failed"}</p>}
         </div>)}
+      </div>}
+      {task && <div className="rounded-lg border border-line px-3 py-2 text-xs">
+        <strong>Hidden check · {TASK_CHECK[task.status].label}</strong>
+        <p className="mt-1 text-fg-muted">
+          {task.status === "not_graded" ? `${task.reason}. This does not count as a failure.`
+            : `Ran on the machine as the model left it. Reward ${task.reward}; 1 or more passes.`}
+        </p>
+        {task.output && <details className="mt-1">
+          <summary className="cursor-pointer text-fg-muted hover:text-signal">Check output</summary>
+          <pre className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap font-mono text-[11px] text-fg-muted">{task.output}</pre>
+        </details>}
       </div>}
       <AuditRecording data={data} live={live} />
       {data.seed.instruction && (

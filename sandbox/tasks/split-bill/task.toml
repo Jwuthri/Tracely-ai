@@ -1,0 +1,18 @@
+schema_version = "1.0"
+
+[task]
+name = "tracely/split-bill"
+
+[metadata]
+category = "bug-fix"
+pids_limit = 128
+
+[environment]
+cpus = 1
+memory_mb = 512
+
+[agent]
+timeout_sec = 300
+
+[verifier]
+timeout_sec = 60

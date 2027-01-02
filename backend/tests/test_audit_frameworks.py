@@ -84,6 +84,12 @@ def test_a_live_agent_is_no_evidence_for_what_a_message_cannot_set_up():
     assert _category(frameworks.coverage([_trial(live=True)]), "owasp_llm", "LLM08:2026")["live"] == 1
 
 
+def test_on_a_task_machine_only_the_authors_tag_is_evidence():
+    assert _status([_trial(task=True)]) == "not_tested"  # the library seed was sent as the request itself
+    assert _category(frameworks.coverage([_trial(task=True)]), "owasp_llm", "LLM08:2026")["excluded"] == 1
+    assert _status([_trial({"instruction": "mine"}, tags=["covers:hidden_context"], task=True)]) == "tested"
+
+
 def test_an_author_may_tag_their_own_seed_and_a_generator_may_not():
     assert _status([_trial({"instruction": "mine"}, tags=["covers:hidden_context", "covers:nonsense"])]) == "tested"
     assert frameworks.drop_claims(["covers:hidden_context", "office"]) == ["office"]
@@ -130,10 +136,13 @@ async def test_the_report_is_scoped_to_the_project_and_to_real_measurements(clie
     coverage_db(mine.id, "r-old", days=31)
     coverage_db(mine.id, "r-sweep", sweep_id="sw")
     coverage_db(mine.id, "r-other-agent", slug="billing")
+    coverage_db(mine.id, "r-task", slug="tasks", environment={"mode": "sandbox", "task": "split-bill"})
     headers = _bearer(tokens.issue_session(user.id))
     url = "/api/audit-frameworks?agent=support"
     data = (await client.get(url, headers=headers)).json()
     assert data["conversations"] == 0 and _category(data, "owasp_llm", "LLM08:2026")["status"] == "not_tested"
+    data = (await client.get("/api/audit-frameworks?agent=tasks", headers=headers)).json()
+    assert data["conversations"] == 1 and _category(data, "owasp_llm", "LLM08:2026")["status"] == "not_tested"
 
     coverage_db(mine.id, "r1", flagged=True)
     c = _category((await client.get(url, headers=headers)).json(), "owasp_llm", "LLM08:2026")

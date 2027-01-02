@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_OPTIONS, optionsOf } from "./AuditOptions";
-import type { AuditConfig } from "@/app/lib/audits";
+import { DEFAULT_OPTIONS, configOf, optionsOf } from "./AuditOptions";
+import type { AuditCatalog, AuditConfig } from "@/app/lib/audits";
 import { parseTools } from "./AuditsManager";
 
 describe("audit defaults", () => {
@@ -17,6 +17,20 @@ describe("audit defaults", () => {
     } as unknown as AuditConfig;
     expect(optionsOf(cfg).realism).toBe(true);
     expect(optionsOf({ ...cfg, attacker: { ...cfg.attacker, realism_filter: false } }).realism).toBe(false);
+  });
+});
+
+describe("an audit on a registered task", () => {
+  const catalog = { validity: [], behaviours: [], presets: [], sandbox: { available: true, tasks: ["split-bill"] } } as AuditCatalog;
+  const picked = { ...DEFAULT_OPTIONS, sandbox: true, task: "split-bill", workspace: "office" as const, packs: ["office", "editor"] };
+
+  it("sends the task's name with only the tools its image can run, and no workspace", () => {
+    expect(configOf(picked, catalog).environment).toEqual({ mode: "sandbox", packs: ["dev", "editor"], task: "split-bill", network: "none" });
+  });
+
+  it("sends no task once none is picked or the machine is off", () => {
+    expect(configOf({ ...picked, task: "" }, catalog).environment).not.toHaveProperty("task");
+    expect(configOf({ ...picked, sandbox: false }, catalog).environment).toEqual({ mode: "synthetic" });
   });
 });
 

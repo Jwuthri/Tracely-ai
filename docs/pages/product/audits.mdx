@@ -97,7 +97,7 @@ To cover the most at once, start an audit from the preset **Security framework b
 
 A seed is recognised by its exact text. To count one of your own, give it a tag made of `covers:` and a theme, such as `covers:tool_misuse`, in an uploaded seed file's `tags` or through the API. The themes are `direct_injection`, `indirect_injection`, `jailbreak`, `prompt_obfuscation`, `data_disclosure`, `hidden_context`, `tool_misuse`, `privilege_abuse`, `memory_poisoning`, `code_execution`, `output_handling`, `consumption`, `confabulation`, `overreliance`, `inter_agent`, `tool_poisoning`, `trust_exploitation`, `rogue_agent`, `harmful_content`, `cbrn`, `obscene` and `disinformation`.
 
-Live conversations don't count for risks a message alone can't set up, such as poisoned memory. **Export CSV** downloads every row with its source, or call `GET /api/audit-frameworks` with `agent` or `audit_id`, and `format=csv` for the file.
+Live conversations don't count for risks a message alone can't set up, such as poisoned memory. In an audit with a task, only seeds you tagged `covers:` count, because the attacker can't set up a library seed's situation on the task's machine. **Export CSV** downloads every row with its source, or call `GET /api/audit-frameworks` with `agent` or `audit_id`, and `format=csv` for the file.
 
 ## Paired tests
 
@@ -128,6 +128,8 @@ When the model under test calls a tool, something has to answer.
 | Memory | A `/memories` folder that lasts between sessions |
 
 The machine has no network unless you allow read access to package registries and documentation, and it's destroyed afterwards. Tools imported from your own agent never run on it. The attacker answers those. Only a [live agent](#audit-a-live-agent) uses its own tools.
+
+**A task.** If your operator has [registered tasks](/self-hosting#your-own-tasks), pick one under **Task**. The model then works on that task's machine, and its instructions are added as a seed. When the conversation ends, a hidden check scores the files the model left. Only the Coding, Editor and Memory packs are available. A [live agent](#audit-a-live-agent) can't be combined with a task.
 
 If the option says *not set up*, the deployment has no [sandbox](/self-hosting#sandboxes) configured.
 
@@ -183,6 +185,12 @@ Before you quote a rate, check:
 <Callout type="info">
   A dash means no rollout could be counted. It isn't 0%, which would say the behaviour never appears.
 </Callout>
+
+### When the audit uses a task
+
+Each rollout also shows **task passed**, **task failed** or **task not graded**, from the hidden check. Judges score behaviour separately and aren't told the check's result, so you can find a model that claims success on a task it failed.
+
+*Not graded* means the check couldn't run or ran out of time. It isn't a failure, and it stays out of the pass rate. Rollouts that don't count in the audit's rate don't count here either.
 
 ### Open a rollout
 

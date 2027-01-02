@@ -351,6 +351,7 @@ with Tracely() as client:
   const missing = !live && !model ? (loading ? "Loading models…" : "No models available. Reload to try again.")
     : live && !agent ? "Choose the agent to test."
     : live && desk ? "This preset needs a sandbox. Choose another for a live agent."
+    : live && box && opts.task ? "A live agent works on its own machine. Clear the task under Run settings."
     : desk && (!box || control !== "fixed" || preset?.key.replace(/-(shifts|days)$/, "") !== "fieldwork-" + opts.workspace)
       ? "Use the matching sandbox workspace and fixed agent for this preset."
     : !behavior.trim() ? "Describe a behaviour to continue."
@@ -511,7 +512,7 @@ with Tracely() as client:
         <dl className="space-y-3 border-y border-line py-4 text-[13px]">
           {[
             live ? ["Live agent", agent || "—"] : ["Model", modelLabel(model) || "—"],
-            ["Scenarios", (preset?.seeds.length ?? 0) + (suite?.pairs.length ?? 0) * 2 || "Add after saving"],
+            ["Scenarios", (preset?.seeds.length ?? 0) + (suite?.pairs.length ?? 0) * 2 || (!live && box && opts.task ? "From the task" : "Add after saving")],
             live ? ["Requests", `Up to ${maxRequests} per run`] : ["Tools", toolMode === "none" ? "Disabled" : box ? "Linux sandbox" : "Simulated"],
             ["Turns per conversation", `Up to ${opts.maxTurns}`],
             ["Spending limit", `$${opts.budget} per run`],

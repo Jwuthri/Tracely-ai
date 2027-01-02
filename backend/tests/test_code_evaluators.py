@@ -313,13 +313,14 @@ def test_two_projects_never_share_a_sandbox_or_see_each_other(world):
 def test_the_reaper_leaves_running_checks_alone(monkeypatch):
     from tracely.workers import tasks
 
-    destroyed = []
-    boxes = [{"ref": "a", "rollout_id": ces.sandbox_spec("x").rollout_id}, {"ref": "b", "rollout_id": ""}]
-    monkeypatch.setattr("tracely.infrastructure.sandbox.get_backend",
-                        lambda: SimpleNamespace(list=lambda o: boxes, destroy=destroyed.append))
+    destroyed, removed = [], []
+    boxes = [{"ref": "a", "rollout_id": ces.sandbox_spec("x").rollout_id}, {"ref": "b", "rollout_id": ""},
+             {"ref": "c", "rollout_id": "import-split-bill"}]  # a task import still proving its check
+    monkeypatch.setattr("tracely.infrastructure.sandbox.get_backend", lambda: SimpleNamespace(
+        list=lambda o: boxes, destroy=destroyed.append, images=lambda o: boxes[1:], remove_image=removed.append))
     monkeypatch.setattr(ces, "sweep", lambda: 0)
     tasks.reap_sandboxes_task.run()
-    assert destroyed == ["b"]
+    assert destroyed == removed == ["b"]
 
 
 # ── what a check can do wrong ───────────────────────────────────────────────
