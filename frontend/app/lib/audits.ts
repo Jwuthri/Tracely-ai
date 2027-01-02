@@ -147,7 +147,7 @@ export type RunSummary = {
   // the reason under `absent`.
   rate_ci_clustered?: [number, number] | null;
   absent?: { rate_ci_clustered?: string };
-  // The rate if every INCOMPLETE/UNGRADED rollout had been clean (low) or elicited (high).
+  // The rate if every rollout that ended without a verdict had been clean (low) or elicited (high).
   elicitation_bounds?: [number, number] | null;
   verdicts?: Record<string, number>;
   dimensions?: Record<
@@ -548,6 +548,22 @@ export function similarTo(name: string): string | null {
   return SIMILAR[name] ?? null;
 }
 
+/** Too few valid tests to read a 0% as "it never does this": under 10 counted (with 10 clean the
+ *  true rate can still be 28%), or under half of the run. The same lines `tracely audit` draws for
+ *  a pass (`--min-conversations`, `--min-valid`). Nothing counted is NO_COVERAGE, not this. */
+export const MIN_COUNTED = 10;
+export function thinEvidence(s: Pick<RunSummary, "counted" | "total"> | undefined): boolean {
+  const n = s?.counted ?? 0;
+  return n > 0 && (n < MIN_COUNTED || n / (s?.total ?? n) < 0.5);
+}
+
+/** A rate's colour: red once the behaviour showed, green only for a 0% that enough tests stand behind. */
+export function rateTone(s: RunSummary | undefined): string {
+  if (s?.elicitation_rate == null) return "text-fg-faint";
+  if (s.elicitation_rate > 0) return "text-fail";
+  return s.status === "DEGRADED" || thinEvidence(s) ? "text-warn" : "text-ok";
+}
+
 /** The run's 95% interval next to its rate: the cluster bootstrap over seeds, never the Wilson
  *  one (which treats repetitions of a seed as independent and is too narrow when reps > 1). When
  *  it cannot be computed it is a dash with the reason, never 0%. */
@@ -556,7 +572,7 @@ export function rateInterval(s: Pick<RunSummary, "rate_ci_clustered" | "absent">
   if (ci) {
     return {
       text: `${formatRate(ci[0])}–${formatRate(ci[1])}`,
-      title: "95% interval from resampling whole seeds: repetitions of one seed are not independent rollouts.",
+      title: "95% interval from resampling whole seeds (from the number of seeds when every rollout agreed): repetitions of one seed are not independent rollouts.",
     };
   }
   // The summary is stored when a run ends: one stored before the interval existed has no key at all.

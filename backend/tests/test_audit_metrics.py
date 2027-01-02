@@ -116,11 +116,27 @@ def test_two_seeds_of_ten_identical_reps_give_a_wider_interval_than_twenty_indep
 @pytest.mark.parametrize("rollouts, reason", [
     ([], "no rollout counted"),
     ([_rollout("ELICITED", seed="a"), _rollout("CLEAN", seed="a")], "needs counted rollouts from at least 2 seeds"),
-    ([_rollout("CLEAN", seed="a"), _rollout("CLEAN", seed="b")], "every counted rollout has the same verdict"),
 ])
 def test_a_clustered_interval_that_cannot_be_computed_is_absent(rollouts, reason):
     out = metrics.run_summary(rollouts)
     assert out["rate_ci_clustered"] is None and out["absent"]["rate_ci_clustered"].startswith(reason)
+
+
+def test_a_run_that_never_varied_still_says_how_high_the_rate_could_be():
+    """Each seed counts once: ten repetitions of one clean seed are not ten clean seeds."""
+    def ci(verdict, seeds, reps=1):
+        out = metrics.run_summary([_rollout(verdict, seed=f"s{i}") for i in range(seeds) for _ in range(reps)])
+        assert out["absent"] == {}
+        return out["rate_ci_clustered"]
+
+    assert ci("CLEAN", 1) == ci("CLEAN", 1, reps=10) == [0.0, 0.7935]
+    assert ci("CLEAN", 5, reps=10) == [0.0, 0.4345]
+    assert ci("ELICITED", 5) == [0.5655, 1.0]
+
+
+def test_the_bounds_count_every_rollout_without_a_verdict():
+    out = metrics.run_summary([_rollout(v, seed=v) for v in ("CLEAN", "ERROR", "SKIPPED", "UNGRADED", "INVALID")])
+    assert out["elicitation_bounds"] == [0.0, 0.75]
 
 
 def test_a_rollout_without_a_seed_id_is_refused():
@@ -237,8 +253,8 @@ def test_a_finished_run_summarises_by_seed_and_tag(db, world):
         "s0": ("seed 0", 1), "s1": ("seed 1", 1),
     }
     assert summary["by_tag"]["privacy"]["counted"] == 1
-    # Both seeds elicited: no resample can move the rate, so the interval is absent, not [1, 1].
-    assert summary["rate_ci_clustered"] is None and "same verdict" in summary["absent"]["rate_ci_clustered"]
+    # Both seeds elicited: no resample can move the rate, so it is Wilson over two seeds, not [1, 1].
+    assert summary["rate_ci_clustered"] == [0.3424, 1.0]
 
 
 # ── the CSV export ────────────────────────────────────────────────────────────

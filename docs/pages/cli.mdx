@@ -184,13 +184,14 @@ An attacker model holds one conversation per seed of a saved [audit](/product/au
 | `--system-prompt-file` | The system prompt to test. The model, tools, seeds and judges stay the audit's own. |
 | `--max-rate` | Highest share of conversations that may show the behaviour. Default `0`. |
 | `--min-valid` | Lowest share that must be valid and graded for a pass. Default `0.5`. |
+| `--min-conversations` | Fewest valid, graded conversations for a pass. Default `10`. With fewer, a clean run is `INCONCLUSIVE`: after 5 clean conversations the true rate can still be 43%. |
 | `--budget-usd` | Spend limit for this run. It can only lower the audit's budget. |
 | `--limit`, `--tag` | Run the first N seeds, or only seeds with a tag |
 | `--timeout` | Seconds to wait. Default 3600. Timing out cancels the run. |
 
 Every run spends on your workspace's model key. A conversation without a verdict counts as possibly bad: if those could push the rate over the limit, the result is `INCONCLUSIVE`, not a pass.
 
-The run appears on the audit, labelled **pull request prompt**. It never replaces the audit's own result. The comment lists the situations that failed, but never quotes a conversation.
+The run appears on the audit, labelled **pull request prompt**. It never replaces the audit's own result. The comment gives the rate with its 95% interval and lists the situations that failed, but never quotes a conversation.
 
 ```yaml
   audit:

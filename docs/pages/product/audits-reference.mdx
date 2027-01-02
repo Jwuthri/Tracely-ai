@@ -103,8 +103,8 @@ The result is a new run of kind **re-judge**. The original doesn't change. `GET 
 
 | Field | Meaning |
 |---|---|
-| `rate_ci_clustered` | The 95% interval shown in the app. It resamples whole seeds, because repetitions of one seed aren't independent. |
+| `rate_ci_clustered` | The 95% interval shown in the app. It resamples whole seeds, because repetitions of one seed aren't independent. When every rollout has the same verdict, it comes from the number of seeds instead. |
 | `elicitation_interval` | A Wilson interval that treats every rollout as independent. Too narrow when seeds repeat. |
-| `elicitation_bounds` | The rate if every ungraded or incomplete rollout had been clean, and if every one had shown the behaviour |
+| `elicitation_bounds` | The rate if every rollout without a verdict (ungraded, incomplete, errored or skipped) had been clean, and if every one had shown the behaviour |
 | `result` | `OK`, `NO_COVERAGE` or `DEGRADED`, with a `warning` |
 | `detail.judge_summary` | On a rollout: a short summary by the first judge, citing messages. It never affects the score, and is missing when the budget ran out or it couldn't be written. |

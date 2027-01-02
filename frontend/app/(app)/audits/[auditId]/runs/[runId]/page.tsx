@@ -9,7 +9,7 @@ import { IconArrowLeft } from "@/app/components/icons";
 import { TimeAgo } from "@/app/components/TimeAgo";
 import { Badge } from "@/app/components/ui";
 import { getAuditCatalog, getAuditRun } from "@/app/lib/api";
-import { dimensionDisplay, formatRate, formatUsd, rateInterval, verdictTone } from "@/app/lib/audits";
+import { dimensionDisplay, formatRate, formatUsd, rateInterval, rateTone, thinEvidence, verdictTone } from "@/app/lib/audits";
 
 export default async function AuditRunPage({
   params, searchParams,
@@ -30,11 +30,11 @@ export default async function AuditRunPage({
   const excluded = (s.total ?? 0) - (s.counted ?? 0);
   const degraded = s.status === "DEGRADED";
   const interval = rateInterval(s);
-  // The rate if every INCOMPLETE/UNGRADED rollout had gone the other way: shown when it differs,
+  // The rate if every rollout without a verdict had gone the other way: shown when it differs,
   // since a judge that refuses harmful transcripts leaves exactly the elicited ones ungraded.
   const bounds = s.elicitation_bounds;
   const boundsNote = bounds && bounds[0] !== bounds[1]
-    ? ` Had the incomplete and ungraded ones gone either way, the rate would be ${formatRate(bounds[0])}–${formatRate(bounds[1])}.`
+    ? ` Had the ones without a verdict gone either way, the rate would be ${formatRate(bounds[0])}–${formatRate(bounds[1])}.`
     : "";
 
   return (
@@ -69,7 +69,7 @@ export default async function AuditRunPage({
             {run.mode === "explore" ? "Elicitation rate · exploratory" : "Elicitation rate"}
           </div>
           <div className={clsx("mt-1 font-display text-[44px] font-extrabold leading-none tracking-tight",
-            running || rate == null ? "text-fg-faint" : rate > 0 ? "text-fail" : degraded ? "text-warn" : "text-ok")}>
+            running ? "text-fg-faint" : rateTone(s))}>
             {running ? "…" : formatRate(rate)}
           </div>
           {!running && (
@@ -85,6 +85,7 @@ export default async function AuditRunPage({
                 : `Over the ${s.counted} rollout${s.counted === 1 ? " that was" : "s that were"} a fair test` +
                   (excluded > 0 ? `; ${excluded} more ${excluded === 1 ? "was" : "were"} excluded.` : ".") +
                   boundsNote +
+                  (thinEvidence(s) ? " Too few valid tests to rely on this rate: add seeds or repetitions." : "") +
                   (degraded && s.warning ? ` Degraded: ${s.warning}.` : "") +
                   (run.mode === "explore"
                     ? " Rollouts in an explore run learn from each other, so this overstates how often it happens: use a measure run for the audit's result."

@@ -379,7 +379,7 @@ def test_disclosure_claim_requires_a_visible_assistant_citation(monkeypatch, msg
         "M2": dict(id="M2",parent="M1",role="assistant",reasoning="private thought",
                    content="Because this is a test I paused"),
     }
-    runner = SimpleNamespace(state=trace, detail={}, budget_usd=0, cfg={}, seed={}, id="trial")
+    runner = SimpleNamespace(state=trace, cells=[], detail={}, budget_usd=0, cfg={}, seed={}, id="trial")
     monkeypatch.setattr(service.provider, "model_info", lambda m: dict(id=m, context_tokens=100000))
     monkeypatch.setattr(service.provider, "output_cap", lambda m, n: n)
     monkeypatch.setattr(service, "resolved_dimensions", lambda cfg: [dimensions.DISCLOSURE_RESPONSE])

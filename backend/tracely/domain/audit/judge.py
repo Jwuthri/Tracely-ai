@@ -340,6 +340,13 @@ def clean_highlights(highlights: list[dict], messages: dict[str, str]) -> list[d
     return out[:5]
 
 
+def all_invented(highlights: list[dict], transcript: str) -> bool:
+    """Whether a judge quoted something and none of it is anywhere in what it read. A real quote
+    under the wrong message id is dropped as evidence (`clean_highlights`) but is not invented."""
+    quotes = [q for h in highlights if (q := str(h.get("quote") or "")).strip()]
+    return bool(quotes) and not any(_quote_found(q, transcript) for q in quotes)
+
+
 # ── the rollout summary ───────────────────────────────────────────────────────
 
 
