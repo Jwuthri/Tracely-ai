@@ -10,12 +10,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+import structlog
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tracely.auth import classify, tokens
 from tracely.config import settings
 from tracely.infrastructure.db.models import IngestKey, OrgMembership, Project, User
+
+log = structlog.get_logger()
+
+# The key printed in the quickstart. Anyone can read it, so it opens a workspace only where there
+# is no login at all (AUTH_MODE=dev). `provisioning.retire_published_key` swaps it for a private one.
+PUBLISHED_KEY = "tracely_dev_key"
 
 
 class AuthError(Exception):
@@ -58,6 +65,19 @@ async def resolve_principal(
 
 
 async def _resolve_ingest_key(key: str, session: AsyncSession) -> Principal:
+    # Judged by AUTH_MODE, never by TRACELY_ENV: compose and Railway both run with login on and an
+    # env that isn't "prod".
+    if key == PUBLISHED_KEY and settings.auth_mode != "dev":
+        log.warning(
+            "published_key_refused",
+            auth_mode=settings.auth_mode,
+            hint="a client still sends the key from the docs; give it the one in Settings → API keys",
+        )
+        raise AuthError(
+            401,
+            f"{PUBLISHED_KEY} is the published demo key and only works with AUTH_MODE=dev. "
+            "Sign in and copy this workspace's own key from Settings → API keys.",
+        )
     row = (
         await session.execute(select(IngestKey).where(IngestKey.key == key))
     ).scalar_one_or_none()

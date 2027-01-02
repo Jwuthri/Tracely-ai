@@ -48,6 +48,13 @@ from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace import Span, Status, StatusCode
 
+from tracely_sdk._replay_match import (
+    google_input,
+    input_changes,
+    model_change,
+    read_llm_input,
+    same_turn,
+)
 from tracely_sdk.client import AsyncTracely, Tracely
 from tracely_sdk.datasets import Dataset, dataset, from_huggingface, from_traces
 from tracely_sdk.runner import Response, chat_model
@@ -123,6 +130,7 @@ class ReplayEvent:
     kind: str  # tools | llm
     key: str
     message: str = ""
+    changed: list[str] = field(default_factory=list)  # a divergence: what differs, in words
 
 
 @dataclass
@@ -164,7 +172,9 @@ class ReplayReport:
 
 _tracer: otel_trace.Tracer | None = None
 _provider: TracerProvider | None = None
-_env: str = "prod"
+# init(env=…). Empty means nobody chose one: nothing is stamped, and the backend reads the OTel
+# `deployment.environment.name` resource attribute, then falls back to `prod`.
+_env: str = ""
 # init(agent=…) / init(service_name=…): the agent name every span falls back to when the run
 # context doesn't name one.
 _agent: str = ""
@@ -188,7 +198,7 @@ class TracelyContextSpanProcessor(SpanProcessor):
     context (a contextvar) and stamp `tracely.*` hints onto the span. That's how zero-touch
     provider spans inherit the run's agent/conversation/turn/user/env without the instrumentor
     knowing Tracely exists. Manual spans set the same attributes after start, so they win on
-    conflict; `tracely.env` is owned here (run-ctx value, else the init() default)."""
+    conflict; `tracely.env` is owned here (run-ctx value, else init(env=…), else not stamped)."""
 
     def on_start(self, span: Span, parent_context: Any = None) -> None:  # noqa: ARG002
         ctx = _run_ctx.get() or {}
@@ -418,7 +428,7 @@ def init(
     service_name: str = _DEFAULT_SERVICE_NAME,
     agent: str = "",
     tenant: str = "",
-    env: str = "prod",
+    env: str = "",
     instrument: str | list[str] | bool = "auto",
     redact: bool | list[str] | Callable[[str, str], str] | None = None,
     tracer_provider: TracerProvider | None = None,
@@ -437,6 +447,9 @@ def init(
 
     `tenant` — for a process that serves exactly one customer / workspace / bot: the same as passing
     `tracely.trace(tenant=…)` on every run. See `trace()` for what a tenant is.
+
+    `env` — `prod`, `staging`, `ci` or `dev`. Left out, the environment comes from the OpenTelemetry
+    resource (`OTEL_RESOURCE_ATTRIBUTES="deployment.environment.name=staging"`), or is `prod`.
 
     `instrument`:
       - "auto" (default) — activate instrumentors for whatever provider SDKs are importable.
@@ -466,7 +479,7 @@ def init(
     Call once at startup; idempotent (provider built once; instrumentor activation de-duped, R7).
     Streaming token usage requires `stream_options={"include_usage": True}` on OpenAI calls (R3)."""
     global _tracer, _provider, _env, _agent, _tenant, _initialized
-    _env = env
+    _env = env or _env
     _agent = agent or (service_name if service_name != _DEFAULT_SERVICE_NAME else "") or _agent
     _tenant = tenant or _tenant
     # The read path (`export_conversations`) reuses this, so a process that traces can also export
@@ -1409,6 +1422,10 @@ def _normalize_bundle(bundle: dict | None) -> dict:
                         "args": e.get("args") if kind == "tools" else e.get("input", e.get("args")),
                         "output": e.get("output"),
                         "error": e.get("error"),
+                        # what `model_change` compares (LLM entries only)
+                        "name": e.get(key_field),
+                        "request_model": e.get("request_model"),
+                        "response_model": e.get("response_model"),
                     }
                 )
         elif isinstance(section, dict):  # v1: {name: output}
@@ -1497,38 +1514,19 @@ def _args_match(recorded: Any, live: Any) -> bool:
     return _canon(recorded) == _canon(live)
 
 
-def _user_text(v: Any) -> str:
-    """The user-turn text inside an LLM input, whatever shape it came in: a messages list (last
-    user message), one message dict, a content-parts list, or a plain string (parsed as JSON
-    when it is)."""
-    if isinstance(v, str):
-        try:
-            parsed = json.loads(v)
-        except (ValueError, TypeError):
-            return v.strip()
-        return _user_text(parsed) if isinstance(parsed, (list, dict)) else v.strip()
-    if isinstance(v, dict):
-        if v.get("role") and v.get("role") != "user":
-            return ""
-        return _user_text(v.get("content", v.get("text", "")))
-    if isinstance(v, list):
-        if v and all(isinstance(m, dict) and "role" in m for m in v):  # a messages list
-            for m in reversed(v):
-                if m.get("role") == "user":
-                    return _user_text(m.get("content", ""))
-            return ""
-        return " ".join(t for t in (_user_text(p) for p in v) if t).strip()  # content parts
-    return str(v).strip() if v is not None else ""
+def _pick_llm(entries: list[tuple[str, dict]], model: str, args: Any) -> tuple[str, dict, list]:
+    """The recorded LLM call to answer with, and what changed since it was recorded. In order of
+    preference: nothing changed, same user turn, fewest changes, recorded order."""
+    live = read_llm_input(args)
 
+    def rank(i: int) -> tuple:
+        entry = entries[i][1]
+        recorded = read_llm_input(entry.get("args"))
+        changes = input_changes(recorded, live) + model_change(entry, model)
+        return bool(changes), not same_turn(recorded, live), len(changes), i, changes
 
-def _llm_input_match(recorded: Any, live: Any) -> bool:
-    """The LLM matching strategy: exact canonical equality first; else the two inputs carry the
-    same user turn (the recording keeps the full messages list, a manual `call_llm` often
-    passes just the prompt — same call, different framing). Anything else is a divergence."""
-    if _args_match(recorded, live):
-        return True
-    rec_turn, live_turn = _user_text(recorded), _user_text(live)
-    return bool(rec_turn) and rec_turn == live_turn
+    *_, i, changes = min(map(rank, range(len(entries))), key=lambda r: r[:4])
+    return (*entries[i], changes)
 
 
 def _pop_fixture(kind: str, key: str, args: Any = None) -> dict | None:
@@ -1536,13 +1534,13 @@ def _pop_fixture(kind: str, key: str, args: Any = None) -> dict | None:
     in lenient mode on a miss (the caller then runs the real function).
 
     Lookup: the queue under `key`; for LLM calls whose model id was never recorded under that name
-    (auto-instrumentor span names ≠ model ids) the next recorded LLM call of ANY name — explicit,
-    reported via `served`. Then, if `args` were given, the first entry that `_args_match`es;
-    a tool whose recorded args don't match is a strict `ReplayError("mismatch")` — a different
-    call is never consumed just because the name matches. An LLM input mismatch is served in
-    order but reported as `diverged` (and stamped on the span): recorded-model replay tests the
-    orchestration under the recorded conditions, and a changed prompt is exactly the divergence
-    the report must show. Missing/exhausted names raise in strict mode."""
+    (auto-instrumentor span names ≠ model ids, or the change under test swapped the model) the
+    recorded LLM calls of ANY name — explicit, reported via `served`. Then, if `args` were given,
+    the first entry that `_args_match`es; a tool whose recorded args don't match is a strict
+    `ReplayError("mismatch")` — a different call is never consumed just because the name matches.
+    An LLM call is always served (`_pick_llm`), but a changed prompt, input or model is reported as
+    `diverged` and stamped on the span: the recorded answer says nothing about the new prompt, and
+    the gate must not read it as if it did. Missing/exhausted names raise in strict mode."""
     store = _fixtures.get()
     if not store:
         return None
@@ -1550,7 +1548,9 @@ def _pop_fixture(kind: str, key: str, args: Any = None) -> dict | None:
     strict = rep.mode == "recorded"
     by_key = store[kind]
     served_key, queue = key, by_key.get(key)
+    pool = [(key, e) for e in queue or []]
     if queue is None and kind == "llm":
+        pool = [(k, e) for k, q in by_key.items() for e in q]
         served_key, queue = next(((k, q) for k, q in by_key.items() if q), (key, None))
     if not queue:
         n = store["counts"][kind].get(served_key, 0)
@@ -1566,11 +1566,24 @@ def _pop_fixture(kind: str, key: str, args: Any = None) -> dict | None:
             raise ReplayError(reason, kind, key, msg, detail={"recorded": n})
         rep.live.append(f"{kind}:{key}")
         return None
+    if kind == "llm":
+        served_key, entry, changes = _pick_llm(pool, key, args)
+        # by identity: two recorded calls can be equal
+        by_key[served_key][:] = [e for e in by_key[served_key] if e is not entry]
+        if changes:
+            changed = [text for _, text in changes]
+            rep.diverged.append(ReplayEvent(
+                "mismatch", kind, key,
+                f"replay: {kind}:{key} was answered from the recording but not tested: {'; '.join(changed)}",
+                changed,
+            ))
+            entry = dict(entry, changes=changes)
+        rep.served.append(f"{kind}:{served_key}")
+        return entry
     entry: dict | None = None
     if args is not None:
-        match = _llm_input_match if kind == "llm" else _args_match
         for i, e in enumerate(queue):
-            if match(e.get("args"), args):
+            if _args_match(e.get("args"), args):
                 entry = queue.pop(i)
                 break
         else:
@@ -1580,14 +1593,14 @@ def _pop_fixture(kind: str, key: str, args: Any = None) -> dict | None:
                 f"(asked: {json.dumps(args, default=str)[:200]}; "
                 f"recorded: {json.dumps(recorded, default=str)[:400]})"
             )
-            ev = ReplayEvent("mismatch", kind, key, msg)
-            if strict and kind == "tools":
+            ev = ReplayEvent("mismatch", kind, key, msg, ["arguments changed"])
+            if strict:
                 rep.errors.append(ev)
                 raise ReplayError(
                     "mismatch", kind, key, msg, detail={"args": args, "recorded": recorded}
                 )
             rep.diverged.append(ev)
-            entry = dict(queue.pop(0), diverged=True)
+            entry = dict(queue.pop(0), changes=[("input", "arguments changed")])
     if entry is None:
         entry = queue.pop(0)
     rep.served.append(f"{kind}:{served_key}")
@@ -1598,8 +1611,11 @@ def _serve_entry(span: Span, entry: dict) -> Any:
     """Stamp a served fixture onto its span and return the recorded output — or reproduce the
     recorded error (span ERROR + `ToolError`) so the agent's own error handling runs."""
     span.set_attribute("tracely.replay.fixture", True)
-    if entry.get("diverged"):
-        span.set_attribute("tracely.replay.divergence", "input")
+    if entry.get("changes"):
+        # kinds the backend decides on, and the words a person reads
+        kinds = dict.fromkeys(kind for kind, _ in entry["changes"])
+        span.set_attribute("tracely.replay.divergence", ",".join(kinds))
+        span.set_attribute("tracely.replay.divergence.detail", "; ".join(t for _, t in entry["changes"]))
     if entry.get("output") is not None:
         set_io(span, output=entry.get("output"))
     if entry.get("error"):
@@ -1652,7 +1668,8 @@ def call_llm(
     """Execute an LLM call inside a GENERATION span — but in hermetic replay serve the recorded
     completion (in recorded order) and never call `fn`. A recorded error is reproduced on the span
     and raised as a `ToolError`; a recording with nothing left for this model raises `ReplayError`.
-    Pass `input` so an input that differs from the recording is reported as a divergence, and
+    Pass `input` as the full messages list, so a changed prompt is reported as a divergence (a
+    system prompt you don't pass can't be compared), and
     `usage=(input_tokens, output_tokens)` to report token usage (feeds the gate's cost/token soft
     gate)."""
     with llm(model, agent=agent) as span:
@@ -1833,12 +1850,19 @@ def _patch_class_method(
     reconstruct: Callable[[Any], Any],
 ) -> None:
     """Class-level wrap of a provider create-method: serve a fixture in replay, else call through.
-    Idempotent (sentinel-guarded); handles sync + async create methods."""
-    original = getattr(cls, name)
+    Idempotent (sentinel-guarded); handles sync + async create methods.
+
+    `_tracely_serve` / `_tracely_unpatched` are for `_wrap.wrap_method`, whose instance-level
+    wrapper hides this class-level one when the client was wrapped first."""
+    # The raw attribute, bound per call as Python itself would: an instrumentor's wrapt wrapper
+    # fetched off the class and handed `self` as an argument reports the unbound signature, and
+    # OpenInference's google-genai wrapper then fails on a missing `self`.
+    original = inspect.getattr_static(cls, name)
     if getattr(original, "_tracely_replay", False):
         return
 
-    def _serve(model: str, kwargs: dict) -> tuple[bool, Any]:
+    def _serve(kwargs: dict) -> tuple[bool, Any]:
+        model = kwargs.get(model_key, "") or ""
         return _serve_fixture(model, kwargs, input_extractor, reconstruct)
 
     # Async-detection sees through functools.wraps chains (OpenAI decorates create with
@@ -1850,16 +1874,18 @@ def _patch_class_method(
 
         @functools.wraps(original)
         async def traced(self: Any, *a: Any, **k: Any) -> Any:
-            handled, result = _serve(k.get(model_key, "") or "", k)
-            return result if handled else await original(self, *a, **k)
+            handled, result = _serve(k)
+            return result if handled else await original.__get__(self, type(self))(*a, **k)
     else:
 
         @functools.wraps(original)
         def traced(self: Any, *a: Any, **k: Any) -> Any:
-            handled, result = _serve(k.get(model_key, "") or "", k)
-            return result if handled else original(self, *a, **k)
+            handled, result = _serve(k)
+            return result if handled else original.__get__(self, type(self))(*a, **k)
 
     traced._tracely_replay = True  # type: ignore[attr-defined]
+    traced._tracely_serve = _serve  # type: ignore[attr-defined]
+    traced._tracely_unpatched = original  # type: ignore[attr-defined]
     setattr(cls, name, traced)
 
 
@@ -1877,14 +1903,14 @@ def _stream_attempt(model: str) -> None:
 
 def _guard_stream(cls: Any, name: str = "stream") -> None:
     """Also intercept dedicated streaming APIs that bypass create(stream=True)."""
-    original = getattr(cls, name, None)
+    original = inspect.getattr_static(cls, name, None)
     if original is None or getattr(original, "_tracely_replay", False):
         return
 
     @functools.wraps(original)
-    def guarded(*args: Any, **kwargs: Any) -> Any:
+    def guarded(self: Any, *args: Any, **kwargs: Any) -> Any:
         _stream_attempt(kwargs.get("model") or f"{cls.__name__}.{name}")
-        return original(*args, **kwargs)
+        return original.__get__(self, type(self))(*args, **kwargs)
 
     guarded._tracely_replay = True
     setattr(cls, name, guarded)
@@ -1927,7 +1953,7 @@ def _patch_google_replay() -> None:
             cls,
             "generate_content",
             model_key="model",
-            input_extractor=lambda kw: kw.get("contents"),
+            input_extractor=google_input,  # folds config.system_instruction in
             reconstruct=_reconstruct_google,
         )
 

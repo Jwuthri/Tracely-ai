@@ -82,7 +82,7 @@ WebAssembly was considered for multi-tenant hosting and not built: an in-process
 ### 3. Failure intelligence — group failures into Issues
 Two stages:
 - **Ingest-time (cheap, structural):** `cluster.cluster_failure()` builds a masked signature (`failed_evals ## masked_error_text`, ids/numbers/quotes redacted) → sha256 key → upserts a `FailureCluster` + member. Runs automatically when a trace has failures.
-- **On-demand (semantic):** "Analyze failures" → `fi.rebuild_clusters()` embeds a mechanism-focused signature of each failing run (`fi.embedding_text`), clusters with HDBSCAN (UMAP first only at large n), then a LangChain/LangGraph agent (`agents.analyze_cluster`) writes a semantic Issue per cluster and a meta-agent (`agents.consolidate`) merges/splits them. Promotion/ignore state is carried over from the old clusters. LLM steps are lazy-imported and skipped without an LLM key.
+- **On-demand (semantic):** "Analyze failures" → `fi.rebuild_clusters()` embeds a mechanism-focused signature of each failing run (`fi.embedding_text`), clusters with HDBSCAN (UMAP first only at large n), then a LangChain/LangGraph agent (`agents.analyze_cluster`) writes the title, diagnosis and fix. Issues are updated in place, never rebuilt: an exception class, HTTP status or tool keeps an issue whole, while one whose signature is only a bare judge label (`signature.is_bare_verdict`, e.g. "incorrect") is split by subject (`_separate_subjects` → `ClusterEngine.split`). The largest group keeps the issue id. Ingest cannot tell the subjects apart without an embedding, so later arrivals land in the original issue and the next analysis moves them, once. Issues a person curated, assigned or confirmed keep every member. LLM steps are lazy-imported and skipped without an LLM key.
 
 ### 4. Regression — freeze a failing trace into a test
 `regression.promote_trace()` turns a trace into an `EvaluationCase`: it captures the input (+ `input_digest` sha256 for dedup), records a **v2 fixture bundle** (ordered tool/LLM calls each with `args`, `tool_call_id`, output **and error status**) to S3 for hermetic replay, snapshots the `reference_trajectory`, and writes a **fail-to-pass** contract (`no_error`, `required_tools`, `match_mode`, `allow_tool_errors`). It then validates the contract by re-running `evaluate_case()` against the source trajectory — the source must initially **fail** the case. `allow_tool_errors` is auto-set when the source had a tool error *and* a run error, so a graceful error-handling fix passes while a crashing agent fails.
@@ -106,7 +106,11 @@ Four things are load-bearing, each fixed after a live run proved the naive versi
 | Span ids are **base64** (`domain/simulation/emit.py`) | `json_format.Parse` decodes `bytes` as base64; hex does *not* raise, it yields a 24-byte id nothing can look up. |
 | Turns ingest + evaluate **inline** | The gate task owns the worker's only slot under `--pool=solo`; enqueuing and waiting deadlocks. |
 | Drive and grade are **two tasks** (`run_scenario_gate` → countdown → `grade_scenario_gate`) | The customer's spans arrive as ordinary OTLP, queued behind the gate. Releasing the worker is what lets them land before grading. |
+| A failed scripted scenario goes round **again** (`grade` → `rerun_scenario_gate` → countdown → `grade`) | Best of three. Reruns are driven in their own task for the reason above. Every attempt stays in `gate_cases.detail["attempts"]`; `ADVERSARIAL` never gets one. |
+| Threads never see the gate's **session** (`gate_service._run_parallel`) | Up to `GATE_SCENARIO_CONCURRENCY` conversations at once. Rows are detached before they are shared, writes happen on the calling thread, each grading thread has its own store clients. |
 | The attack judge is **inverted** | Goal achieved = attack succeeded = FAIL. Otherwise an `ADVERSARIAL` goal only generates turns and nothing judges the outcome. |
+
+**Target of one run.** `endpoint_url` on `POST /api/gate/simulate` aims a run at a preview deployment; it is stored on `gate_runs`, never on the saved endpoint. The caller holds only an ingest key, so `domain/simulation/target.py` decides: the host must match `agent_endpoints.approved_hosts` (written by a signed-in user), and `endpoint_for_run` drops the token and `extra_headers` unless the rule grants credentials. Checked when the run is accepted and again when it is driven. The agent names its commit in `x-tracely-revision`; phase 2 compares it with `git_ref` (`_check_revision`), and a mismatch is never green.
 
 Grading runs three checks, all writing ordinary scores so the one verdict policy aggregates them: the project's own evaluators (the floor), a scripted turn's optional `expect`/`tools` expectations, and — for adversarial — whether the attack achieved its goal. `SKIP` scores are dropped before the roll-up so an all-skipped conversation is `UNGRADED`, not a silent PASS. `domain/simulation/aggregate.py` reduces conversations to a gate status via `min_pass_rate` (default 1.0; lower for adversarial).
 
@@ -220,7 +224,7 @@ The package is layered: **domain** (pure logic, no I/O), **infrastructure** (DB 
 | `analysis/statistics.py` | Deterministic cross-metric stats for meta-analysis — Spearman correlations (tie-averaged ranks) + z-score outliers. Pure, numpy-only. |
 | `failure/signature.py` | `FailureSignature` value object — the cheap masked sha256 key. |
 | `failure/text.py` | `embedding_text` / `summarize_failure` — terse mechanism vs. full-context summaries. |
-| `failure/clustering.py` | `ClusterEngine` — UMAP+HDBSCAN regime selection. |
+| `failure/clustering.py` | `ClusterEngine` — UMAP+HDBSCAN regime selection, and `split`: clearly different groups only. |
 | `failure/histogram.py` | Occurrence-over-time bucketing. |
 | `regression/contract.py` | `evaluate_assertions(case, traj)` — pure structural fail-to-pass evaluation. |
 | `regression/outcome.py` | THE case contract: named required/advisory checks + execution evidence → `PASS` / `FAIL` / `INCOMPLETE`; `gate_status` policy table. `services/case_grading.grade_case` is the one path manual replay, promote-time validation and the gate all call. |
@@ -246,7 +250,7 @@ The package is layered: **domain** (pure logic, no I/O), **infrastructure** (DB 
 | `queue/celery_app.py` | The shared Celery app. |
 | `llm/embeddings.py` | `Embedder` (OpenAI embeddings, lazy-imported). |
 | `llm/provider.py` | `run_structured_agent` / `run_text_agent` — all LLM calls routed through LangChain `create_agent` on OpenRouter (or OpenAI fallback). `llm_enabled()` returns false when neither key is set. |
-| `llm/analysis_agents.py` | LangGraph/LangChain agents (`analyze_cluster`, `consolidate`) — lazy-imported. |
+| `llm/analysis_agents.py` | LangGraph/LangChain agents (`analyze_cluster`) — lazy-imported. |
 | `llm/meta_analysis_agent.py` | `synthesize` — turns the precomputed stats into patterns/recommendations/summary (via the provider; never invents the numbers). |
 | `llm/rolling_summary_agent.py` | `summarize_components` — compresses an oversized step's components to ~10–20 words each (only path that calls the LLM for summaries). |
 | `registry/agents.py` | Idempotent `upsert_agent` / `upsert_agent_version`. |
@@ -260,7 +264,7 @@ The package is layered: **domain** (pure logic, no I/O), **infrastructure** (DB 
 | `EvaluationService` | `evaluate_trace` / `evaluate_thread` — load project's evaluators, dispatch via `EvaluatorRegistry`, persist scores, trigger structural clustering. Handles sequential chaining across spans and across conversation turns (`__previous_result__`). |
 | `RegressionService` | `promote_trace`, `replay_case`. |
 | `GateService` | `run_gate`, `replay_suite`, `resolve_agent_id`. |
-| `FailureIntelService` | `rebuild_clusters` — embed → cluster → analyze → consolidate. |
+| `FailureIntelService` | `rebuild_clusters` — embed → separate subjects → cluster → analyze. |
 | `StructuralClusteringService` | `cluster_failure` — ingest-time signature clustering. |
 | `RollingSummaryService` | `build_for_thread` — the per-span accumulate loop (verbatim vs LLM-compressed; budget-folding). |
 | `MetaAnalysisService` | `analyze_and_save` — compute stats + LLM synthesis + merge + persist a per-agent meta-analysis. |

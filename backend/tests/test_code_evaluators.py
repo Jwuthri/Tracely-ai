@@ -8,6 +8,7 @@ daemon when there is one.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import subprocess
@@ -709,16 +710,22 @@ def test_the_gate_waits_for_checks_and_counts_an_error_as_not_graded(world, monk
     monkeypatch.setattr(settings, "sandbox_backend", backend)
     monkeypatch.setattr(settings, "gate_scenario_span_grace_s", 0)
     world.specs["p1"] = [_spec("c1", code), _spec("c2", code, level="CONVERSATION")]
-    Reader.data["p1"]["t2"] = [_span("t2")]
-    gate = gs.GateService.__new__(gs.GateService)
-    gate.trace_reader = Reader()
-    gate.eval_service = es.EvaluationService(trace_reader=Reader(), code_sink=lambda p, t: None)
-    specs, ran = gate._evaluate_turns("p1", ["t1", "t2"])
+    Reader.data["p1"] = {t: [_span(t, conversation_id=c)] for t, c in (("t1", "C"), ("t2", "C"), ("t3", "D"))}
+    monkeypatch.setattr(Reader, "span_count", lambda *a: 0, raising=False)
+    monkeypatch.setattr(Reader, "scores_by_trace", lambda *a: {}, raising=False)
+    monkeypatch.setattr(Reader, "conversation_scores_by_thread", lambda *a: {
+        c: [{"name": r.name, "verdict": r.verdict} for r in Writer.rows.values()] for c in "CD"
+    }, raising=False)
+    monkeypatch.setattr(gs, "TraceReader", Reader)
+    monkeypatch.setattr(gs, "ScoreWriter", Writer)
+    monkeypatch.setattr(gs, "record", lambda *a, **k: contextlib.nullcontext())
+    monkeypatch.setattr(gs.repositories, "advisory_score_names", lambda *a: [])
+    outcomes = [gs.ScenarioOutcome("s1", "", "C", ["t1", "t2"]), gs.ScenarioOutcome("s2", "", "D", ["t3"])]
+    gs.GateService(None)._grade_conversations("p1", outcomes)
     assert not world.tasks  # nothing queued: the gate holds the worker's slot
-    assert len(world.box.boxes) == (1 if backend else 0)  # one sandbox for the whole run
-    outcome = SimpleNamespace(conversation_id="C", trace_ids=["t1", "t2"])
-    pooled = [{"name": r.name, "verdict": r.verdict} for r in Writer.rows.values()]
-    assert gs._ungraded_evaluators(outcome, specs, ran, pooled, []) == ungraded
+    assert len(world.box.boxes) == (1 if backend else 0)  # one sandbox for the whole gate
+    assert [o.detail.get("unchecked_evaluators", []) for o in outcomes] == [ungraded] * 2
+    assert {o.verdict for o in outcomes} == {"UNGRADED" if ungraded else "PASS"}
 
 
 def test_the_gate_reports_checks_it_could_not_run_at_all(world, monkeypatch):

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { AgentEndpoint } from "@/app/lib/api";
+import type { AgentEndpoint, ApprovedHost } from "@/app/lib/api";
 import { Badge, FIELD, LABEL } from "./ui";
 
 
@@ -26,6 +26,7 @@ export function EndpointPanel({
   // and sending it back under the wrong key looks exactly like no session at all.
   const [sessionKey, setSessionKey] = useState("conversation_id");
   const [extraBody, setExtraBody] = useState("");
+  const [hosts, setHosts] = useState<ApprovedHost[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -51,6 +52,7 @@ export function EndpointPanel({
             ? JSON.stringify(d.extra_body, null, 2)
             : "",
         );
+        setHosts(d.approved_hosts ?? []);
         setToken("");
         setOpen(!d.configured); // nothing set up yet → open the form straight away
         onConfigured(Boolean(d.configured));
@@ -91,6 +93,7 @@ export function EndpointPanel({
           session_path: sessionPath,
           session_key: sessionKey,
           extra_body: parsedBody,
+          approved_hosts: hosts.filter((h) => h.host.trim()),
         }),
       });
       const d = await r.json().catch(() => null);
@@ -244,6 +247,56 @@ export function EndpointPanel({
               Merged into every request. Query params don&apos;t need this — put them in the URL.
             </p>
           </div>
+          <fieldset>
+            <legend className={LABEL}>
+              Preview hosts <span className="text-fg-faint">(optional)</span>
+            </legend>
+            <p className="mt-1 text-[12px] leading-relaxed text-fg-faint">
+              Hosts CI may test instead of the URL above, with{" "}
+              <code className="text-fg-muted">tracely simulate --endpoint-url</code>. Use * in the
+              first part, such as <code className="text-fg-muted">pr-*.preview.example.com</code>.
+              Send the token only to hosts you control: anyone with your CI key can choose which
+              matching host receives it.
+            </p>
+            {hosts.map((h, i) => {
+              const update = (patch: Partial<ApprovedHost>) =>
+                setHosts(hosts.map((other, j) => (j === i ? { ...other, ...patch } : other)));
+              return (
+                <div key={i} className="mt-2 flex flex-wrap items-center gap-3">
+                  <input
+                    aria-label={`Preview host ${i + 1}`}
+                    value={h.host}
+                    onChange={(e) => update({ host: e.target.value })}
+                    placeholder="pr-*.preview.example.com"
+                    className={`${FIELD} min-w-0 flex-1 basis-60`}
+                  />
+                  <label className="flex items-center gap-1.5 text-[12px] text-fg-muted">
+                    <input
+                      type="checkbox"
+                      checked={h.credentials}
+                      onChange={(e) => update({ credentials: e.target.checked })}
+                    />
+                    Send token and headers
+                  </label>
+                  <button
+                    type="button"
+                    aria-label={`Remove preview host ${i + 1}`}
+                    onClick={() => setHosts(hosts.filter((_, j) => j !== i))}
+                    className="btn-ghost text-[12px]"
+                  >
+                    Remove
+                  </button>
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setHosts([...hosts, { host: "", credentials: false }])}
+              className="btn-ghost mt-2 text-[12px]"
+            >
+              Add host
+            </button>
+          </fieldset>
           <p className="text-[12px] leading-relaxed text-fg-faint">
             Tracely POSTs <code className="text-fg-muted">{`{messages, conversation_id}`}</code> and
             sends a <code className="text-fg-muted">traceparent</code> header. If your service is

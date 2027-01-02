@@ -457,6 +457,12 @@ class GateRun(Base):
     latency_ms: Mapped[float] = mapped_column(Float, default=0.0)
     total_tokens: Mapped[int] = mapped_column(Integer, default=0)
     warnings: Mapped[list] = mapped_column(JSON, default=list)
+    # Simulated gates (0076). The URL this run drove instead of the saved endpoint ("" = the saved
+    # one), and whether the agent said it runs `git_ref`: VERIFIED | UNVERIFIED | MISMATCH, or ""
+    # when there was nothing to check. `served_revision` is the commit the agent named.
+    endpoint_url: Mapped[str] = mapped_column(String(1000), default="")
+    revision_check: Mapped[str] = mapped_column(String(16), default="")
+    served_revision: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -519,6 +525,10 @@ class AgentEndpoint(Base):
     # three disconnected greetings.
     session_path: Mapped[str] = mapped_column(String(200), default="")
     timeout_s: Mapped[int] = mapped_column(Integer, default=60)
+    # Hosts a run may target instead of `url` (`tracely simulate --endpoint-url`), as
+    # `{"host": "pr-*.acme.dev", "credentials": bool}`. Written by a signed-in user only: it is
+    # what stops an ingest key from choosing where the token goes (domain/simulation/target.py).
+    approved_hosts: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

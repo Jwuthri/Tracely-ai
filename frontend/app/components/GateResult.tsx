@@ -32,7 +32,7 @@ function explanation(g: Summary) {
       if (g.skipped) return `${g.skipped} cases were skipped and no checks produced a result. Review the skipped cases and rerun the gate.`;
       return "No checks produced a result. Check the selected cases, matching traces and scenario configuration, then rerun the gate.";
     case "INCONCLUSIVE": return "A required evaluation or score comparison couldn’t run. Check the missing evidence and rerun the gate.";
-    case "INCOMPLETE": return "A required evaluation or replay didn’t finish. Review the incomplete checks and rerun the gate.";
+    case "INCOMPLETE": return "A required evaluation, replay or conversation didn’t finish. Review the incomplete checks and rerun the gate.";
     case "FAIL": return "Review the failed checks before merging.";
     case "ERROR": return "The gate encountered an error. Check the run details and try again.";
     case "UNGRADED": return "No evaluator returned a grade. Check your evaluator settings and rerun the gate.";
@@ -79,4 +79,22 @@ export function GateWarnings({warnings = [], runId}: {warnings?: string[]; runId
       <ul className="list-disc space-y-1 pl-5 [overflow-wrap:anywhere]">{other.map((warning,i)=><li key={i}>{warning}</li>)}</ul>
     </div>}
   </aside>;
+}
+
+type Target = { git_ref: string; revision_check?: string; served_revision?: string };
+
+/** Whether the endpoint confirmed it runs the commit this gate is about. */
+export function GateRevision({ gate: g }: { gate: Target }) {
+  const served = (g.served_revision ?? "").slice(0, 12);
+  const ref = g.git_ref.slice(0, 12);
+  switch (g.revision_check) {
+    case "VERIFIED":
+      return <p className="mt-3 text-sm text-ok">Commit verified. The endpoint runs {served}.</p>;
+    case "MISMATCH":
+      return <p className="mt-3 text-sm text-fail">Wrong commit. The endpoint runs {served}, not {ref}. Wait for the deployment, then rerun the gate.</p>;
+    case "UNVERIFIED":
+      return <p className="mt-3 text-sm text-warn">Commit not verified. The endpoint did not confirm that it runs {ref}, so this result may be about other code. Send the commit in the <code>x-tracely-revision</code> response header to check it.</p>;
+    default:
+      return null;
+  }
 }

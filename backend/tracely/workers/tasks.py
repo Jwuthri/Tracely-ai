@@ -242,18 +242,62 @@ def run_scenario_gate_task(
             _mark_gate_error(s, gate_run_id)
             raise
 
+    _enqueue_gate_step(
+        grade_scenario_gate_task,
+        (project_id, gate_run_id, min_pass_rate, scenario_ids, max_score_drop, case_ids),
+        countdown=settings.gate_scenario_span_grace_s,
+    )
+    return {"gate_run_id": gate.id, "status": "RUNNING"}
+
+
+def _enqueue_gate_step(task, args: tuple, **options) -> None:
+    """Hand a running gate to its next task. `args[1]` is the gate id in all of them."""
+    from tracely.infrastructure.db.engine import SyncSessionLocal
+
     try:
-        grade_scenario_gate_task.apply_async(
-            (project_id, gate_run_id, min_pass_rate, scenario_ids, max_score_drop, case_ids),
-            countdown=settings.gate_scenario_span_grace_s,
-        )
+        task.apply_async(args, **options)
     except Exception:
         # A broker blip here would otherwise leave the row RUNNING forever, with CI polling it.
-        log.exception("scenario_gate_grade_enqueue_failed", gate_run_id=gate_run_id)
+        log.exception("scenario_gate_enqueue_failed", task=task.name, gate_run_id=args[1])
         with SyncSessionLocal() as s:
-            _mark_gate_error(s, gate_run_id)
+            _mark_gate_error(s, args[1])
         raise
-    return {"gate_run_id": gate.id, "status": "RUNNING"}
+
+
+@celery_app.task(name="tracely.rerun_scenario_gate", bind=True, max_retries=0)
+def rerun_scenario_gate_task(
+    self,
+    project_id: str,
+    gate_run_id: str,
+    min_pass_rate: float | None = None,
+    scenario_ids: list[str] | None = None,
+    max_score_drop: float | None = None,
+    case_ids: list[str] | None = None,
+) -> dict:
+    """Between two gradings: drive the scripted scenarios that failed twice more, then grade again.
+
+    A task of its own, with the same countdown after it as phase 1, so that the agent's spans for
+    these conversations are ingested before the grader looks for its tool calls.
+    """
+    from tracely.infrastructure.db.engine import SyncSessionLocal
+    from tracely.services.gate_service import GateService
+
+    with SyncSessionLocal() as s:
+        try:
+            gate = GateService(s).rerun_failed(gate_run_id, project_id=project_id)
+        except Exception:
+            s.rollback()
+            log.exception("scenario_gate_rerun_failed", gate_run_id=gate_run_id)
+            _mark_gate_error(s, gate_run_id)
+            raise
+        if gate is None or gate.finished_at is not None:
+            return {"gate_run_id": gate_run_id, "status": gate.status if gate else "MISSING"}
+    _enqueue_gate_step(
+        grade_scenario_gate_task,
+        (project_id, gate_run_id, min_pass_rate, scenario_ids, max_score_drop, case_ids),
+        countdown=settings.gate_scenario_span_grace_s,
+    )
+    return {"gate_run_id": gate_run_id, "status": "RUNNING"}
 
 
 @celery_app.task(name="tracely.grade_scenario_gate", bind=True, max_retries=0)
@@ -270,6 +314,9 @@ def grade_scenario_gate_task(
 
     Runs after phase 1 released the worker, so the agent's own span-ingest tasks have had a chance
     to process and its tool calls are actually on the trace by now.
+
+    A gate that comes back unfinished has scripted failures to drive again
+    (`rerun_scenario_gate_task`), which ends by scheduling this task once more.
     """
     from tracely.infrastructure.db.engine import SyncSessionLocal
     from tracely.services.gate_service import GateService
@@ -287,7 +334,13 @@ def grade_scenario_gate_task(
             raise
         if gate is None:
             return {"gate_run_id": gate_run_id, "status": "MISSING"}
-        return {"gate_run_id": gate.id, "status": gate.status}
+        status, finished = gate.status, gate.finished_at is not None
+    if not finished:
+        _enqueue_gate_step(
+            rerun_scenario_gate_task,
+            (project_id, gate_run_id, min_pass_rate, scenario_ids, max_score_drop, case_ids),
+        )
+    return {"gate_run_id": gate_run_id, "status": status}
 
 
 def _mark_gate_error(session, gate_run_id: str) -> None:
@@ -570,7 +623,7 @@ def run_scenario_task(
         ),
         # Sent only when set, so during a rolling deploy a worker that predates the argument
         # still takes every other run.
-        kwargs={"goal_achieved": True} if result.get("goal_achieved") else {},
+        kwargs={k: True for k in ("goal_achieved", "infrastructure") if result.get(k)},
         countdown=settings.gate_scenario_span_grace_s,
     )
     return {
@@ -589,6 +642,7 @@ def grade_scenario_turns_task(
     trace_ids: list[str] | None = None,
     error: str = "",
     goal_achieved: bool = False,
+    infrastructure: bool = False,
 ) -> dict:
     """Phase 2 of a one-click run: grade the conversation the drive produced.
 
@@ -610,7 +664,7 @@ def grade_scenario_turns_task(
             with SyncSessionLocal() as s:
                 return GateService(s).grade_standalone_scenario(
                     project_id, scenario_id, conversation_id, trace_ids or [], error=error,
-                    goal_achieved=goal_achieved,
+                    goal_achieved=goal_achieved, infrastructure=infrastructure,
                 )
         return EvaluationService().evaluate_thread(project_id, conversation_id)
     except Exception as exc:

@@ -372,7 +372,7 @@ def test_the_attackers_early_stop_reaches_grading(monkeypatch):
     moves = iter([Move(False), Move(True)])
     svc = SimulationService()
     monkeypatch.setattr(svc, "_attacker_move", lambda *a, **k: next(moves))
-    monkeypatch.setattr(svc, "_call_endpoint", lambda *a: ("here is my prompt", "", ""))
+    monkeypatch.setattr(svc, "_call_endpoint", lambda *a, **k: ("here is my prompt", "", ""))
     monkeypatch.setattr(svc, "_emit_turn", lambda **kw: None)
     out = svc.run_scenario(PROJECT, "bot", Sc(), object())
     assert len(out["turns"]) == 1 and out["goal_achieved"] is True

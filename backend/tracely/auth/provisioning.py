@@ -19,12 +19,13 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import func, select, update
+import structlog
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tracely.auth.invitations import hash_token
-from tracely.auth.principal import AuthError, Principal
+from tracely.auth.principal import PUBLISHED_KEY, AuthError, Principal
 from tracely.config import settings
 from tracely.domain.billing import (
     KIND_COMPANY,
@@ -42,6 +43,8 @@ from tracely.infrastructure.db.models import (
     Project,
     User,
 )
+
+log = structlog.get_logger()
 
 
 def new_ingest_key() -> str:
@@ -284,6 +287,44 @@ async def _ensure_ingest_key(session: AsyncSession, project_id: str) -> None:
         session.add(IngestKey(id=str(uuid4()), project_id=project_id, key=new_ingest_key()))
 
 
+async def retire_published_key(session: AsyncSession) -> None:
+    """With login on, swap the published key for a private one, in place. Runs at API startup (so
+    an upgrade heals a workspace that already had it) and when the first owner registers. A
+    workspace that has another key just loses the published one. The caller commits.
+
+    Both writes match on the key itself, so replicas booting together rotate it once."""
+    if settings.auth_mode == "dev":
+        return
+    project_id = (
+        await session.execute(
+            select(IngestKey.project_id).where(IngestKey.key == PUBLISHED_KEY)
+        )
+    ).scalar_one_or_none()
+    if project_id is None:
+        return
+    has_own_key = (
+        await session.execute(
+            select(IngestKey.id)
+            .where(IngestKey.project_id == project_id, IngestKey.key != PUBLISHED_KEY)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if has_own_key:
+        stmt = delete(IngestKey).where(IngestKey.key == PUBLISHED_KEY)
+    else:
+        stmt = (
+            update(IngestKey)
+            .where(IngestKey.key == PUBLISHED_KEY)
+            .values(key=new_ingest_key())
+        )
+    await session.execute(stmt)
+    log.warning(
+        "published_key_removed" if has_own_key else "published_key_replaced",
+        project_id=project_id,
+        hint=f"{PUBLISHED_KEY} no longer works; clients need the key in Settings → API keys",
+    )
+
+
 def _new_local_user(email: str, password_hash: str, display_name: str) -> User:
     return User(
         id=str(uuid4()),
@@ -317,6 +358,7 @@ async def bootstrap_owner(
         session.add(project)
         await session.flush()
     project.organization_id = org.id
+    await retire_published_key(session)
     await _ensure_ingest_key(session, project.id)
     await seed_recommended_evaluators(session, project.id)
     await session.commit()
