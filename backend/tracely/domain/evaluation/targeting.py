@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import hashlib
 
+from tracely.domain.environment import canonical_env
+
 
 def _sample_bucket(trace_id: str, score_name: str) -> float:
     """A stable value in [0, 1) for a (trace, evaluator) pair — keep iff bucket < sampling."""
@@ -39,8 +41,8 @@ def spec_applies(
     target_agent = (spec.get("target_agent") or "").strip()
     if target_agent and target_agent not in {agent_id or "", agent_slug or ""}:
         return False
-    target_env = (spec.get("target_env") or "").strip()
-    if target_env and target_env != (env or ""):
+    target_env = canonical_env(spec.get("target_env") or "")
+    if target_env and target_env != canonical_env(env or ""):
         return False
     sampling = spec.get("sampling")
     if sampling is not None and sampling < 1.0:
