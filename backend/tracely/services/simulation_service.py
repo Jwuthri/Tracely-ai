@@ -12,14 +12,20 @@ traffic and is graded by the project's own evaluators.
 
 A turn span is emitted **whether or not** the endpoint answers. A timeout or a 500 becomes an
 ERROR span, which is a real graded failure rather than a silently missing conversation.
+
+An error that proves the agent did not act on the turn (429, 502, 503, no connection) is retried
+first. One that outlasts the retries is an `InfraError`: it blocks, and is not read as behaviour.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import random
 import time
 import uuid
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -59,6 +65,42 @@ _REPLY_PATHS = (
 # OTLP ingest, and under prefork the hard time limit kills the task without a terminal record.
 _MAX_DRIVEN_TURNS = 30
 
+# One turn is sent at most 1 + this many times, waiting about 2, 4 and 8 seconds in between, or
+# what `Retry-After` asks for up to the cap. Long enough for a rate limit or a rolling restart,
+# short enough that a dead endpoint is reported in seconds.
+_TRANSIENT_RETRIES = 3
+_RETRY_AFTER_CAP_S = 30.0
+_TRANSIENT_STATUS = (429, 502, 503)
+
+
+class InfraError(str):
+    """A turn's error text when the cause is the way to the agent, not the agent's behaviour.
+
+    `retry` is set only when sending the turn again is safe. A cut connection is infrastructure
+    too, but the agent may have acted on a request it received, so it is never sent twice.
+    """
+
+    retry = False
+    retry_after = 0.0
+
+
+def _transient(text: str, retry_after: float = 0.0) -> InfraError:
+    error = InfraError(text)
+    error.retry, error.retry_after = True, retry_after
+    return error
+
+
+def _retry_after(resp: httpx.Response) -> float:
+    """Seconds asked for by `Retry-After` (a number or a date); 0 when absent or unreadable."""
+    value = resp.headers.get("retry-after", "").strip()
+    if value.isdecimal():
+        return float(value)
+    try:
+        return max(0.0, (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError):
+        return 0.0
+
+
 class ReplyPathMissError(ValueError):
     """The endpoint answered, but not where its configured `reply_path` says the reply lives."""
 
@@ -80,6 +122,7 @@ class SimulationService:
         env: str = "ci",
         weaknesses: list[str] | None = None,
         conversation_id: str = "",
+        deadline: float | None = None,
     ) -> dict[str, Any]:
         """Drive the whole conversation. Returns
         `{conversation_id, trace_ids, turns, error, goal_achieved}` — grading happens later, off
@@ -93,6 +136,9 @@ class SimulationService:
         `conversation_id` lets the CALLER name the thread before the driving starts. The one-click
         run needs that: the button returns a link the moment the work is queued, and the turns fill
         in underneath it — impossible if the id is only known once the last turn has landed.
+
+        `deadline` (`time.monotonic()`) is when the gate must stop driving: no turn starts after it.
+        `infrastructure` is set on the result when the error is not the agent's doing.
         """
         conversation_id = conversation_id or uuid.uuid4().hex
         history: list[dict[str, str]] = []
@@ -100,6 +146,7 @@ class SimulationService:
         turns: list[dict] = []
         tried: list[str] = []  # techniques already spent, so the attacker stops repeating them
         goal_achieved = False
+        cut_short = ""  # why it stopped between two turns
 
         planned = self._planned_turn_count(scenario)
         # The session the ENDPOINT named, when it is the kind that names one (`session_path`).
@@ -115,6 +162,9 @@ class SimulationService:
             conversation_id=f"sim:{conversation_id}",
         ) as rec:
             for index in range(planned):
+                if deadline is not None and time.monotonic() >= deadline:
+                    cut_short = InfraError(f"the gate's time budget ran out before turn {index + 1}")
+                    break
                 if rec:
                     rec.label = f"turn {index + 1}"
                 move = None
@@ -146,10 +196,15 @@ class SimulationService:
                     break  # attacker produced nothing (no LLM key / refusal) — stop cleanly
 
                 trace_id, span_id = os.urandom(16), os.urandom(8)
-                start_ns = time.time_ns()
-                reply, session, error = self._call_endpoint(
-                    endpoint, conversation_id, history, message, trace_id, span_id, session
-                )
+                for attempt in range(_TRANSIENT_RETRIES + 1):
+                    start_ns = time.time_ns()  # the turn's latency is the try that counted
+                    reply, session, error = self._call_endpoint(
+                        endpoint, conversation_id, history, message, trace_id, span_id, session
+                    )
+                    if not self._wait_to_retry(error, attempt, deadline):
+                        break
+                if attempt and isinstance(error, InfraError):
+                    error = InfraError(f"{error} (gave up after {attempt + 1} tries)")
                 end_ns = time.time_ns()
                 if rec:
                     # The exchange as it went over the wire, so a wrong `reply_path` or a 500 from
@@ -191,15 +246,17 @@ class SimulationService:
         # PR comment shows a bare UNGRADED row and nobody knows the attacker never ran (the usual
         # cause: no LLM key configured for this workspace).
         reason = ""
-        if not turns and scenario.kind == "ADVERSARIAL":
+        if not turns and not cut_short and scenario.kind == "ADVERSARIAL":
             reason = "the attacker produced no turns — is an LLM key configured for this workspace?"
 
+        error = next((t["error"] for t in turns if t["error"]), cut_short)
         return {
             "conversation_id": conversation_id,
             "trace_ids": trace_ids,
             "turns": turns,
-            "error": next((t["error"] for t in turns if t["error"]), ""),
+            "error": error,
             "goal_achieved": goal_achieved,
+            **({"infrastructure": True} if isinstance(error, InfraError) else {}),
             **({"reason": reason} if reason else {}),
         }
 
@@ -255,6 +312,20 @@ class SimulationService:
                 return None
 
     # ── the customer's endpoint ───────────────────────────────────────────────
+
+    @staticmethod
+    def _wait_to_retry(error: str, attempt: int, deadline: float | None) -> bool:
+        """Sleep before sending the same turn again. False = do not send it again."""
+        if not isinstance(error, InfraError) or not error.retry or attempt >= _TRANSIENT_RETRIES:
+            return False
+        # Jitter: conversations run side by side, and one rate limit turns them all away together.
+        wait = max(error.retry_after, 2.0 ** (attempt + 1)) * random.uniform(1, 1.25)
+        wait = min(wait, _RETRY_AFTER_CAP_S)
+        if deadline is not None and time.monotonic() + wait >= deadline:
+            return False
+        log.info("scenario_turn_retry", attempt=attempt + 1, wait_s=round(wait, 1), error=error)
+        time.sleep(wait)
+        return True
 
     def _call_endpoint(
         self,
@@ -327,6 +398,10 @@ class SimulationService:
                     f"HTTP {resp.status_code}: redirected to {where[:200] or '(no location)'}"
                     " — point the endpoint at the final URL"
                 )
+            if resp.status_code in _TRANSIENT_STATUS:
+                return "", session, _transient(
+                    f"HTTP {resp.status_code}: {resp.text[:200]}", _retry_after(resp)
+                )
             if not resp.is_success:
                 return "", session, f"HTTP {resp.status_code}: {resp.text[:200]}"
             return (
@@ -337,7 +412,13 @@ class SimulationService:
         except ReplyPathMissError as exc:
             return "", session, str(exc)
         except Exception as exc:
-            return "", session, f"{type(exc).__name__}: {str(exc)[:200]}"
+            error = f"{type(exc).__name__}: {str(exc)[:200]}"
+            if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+                return "", session, _transient(error)  # nothing was sent
+            if isinstance(exc, (httpx.NetworkError, httpx.RemoteProtocolError)):
+                return "", session, InfraError(error)
+            # A read timeout lands here: the agent had the request and was too slow to answer.
+            return "", session, error
         finally:
             if self._client is None:
                 client.close()

@@ -2,6 +2,7 @@ import { WatchLink } from "@/app/components/WatchLink";
 import { RunActions } from "@/app/components/ExperimentTools";
 import { getGate } from "@/app/lib/api";
 import { GateBadge, GateResult, GateWarnings } from "@/app/components/GateResult";
+import { GateAttempts } from "@/app/components/GateAttempts";
 import { ScoreCoverage } from "@/app/components/ScoreCoverage";
 import { CaseChecks } from "@/app/components/CaseChecks";
 import { CopyId } from "@/app/components/CopyId";
@@ -101,6 +102,7 @@ export default async function GatePage({ params }: { params: Promise<{ gateId: s
                         : ""}
                     </span>
                   )}
+                  {sim && <GateAttempts detail={c.detail} />}
                   {sim && <ScoreCoverage detail={c.detail} />}
                   {sim?.unchecked_expectations?.map((item, index) => (
                     <span key={index} className="mt-1 block text-[12px] text-warn">{item}</span>
@@ -124,6 +126,9 @@ export default async function GatePage({ params }: { params: Promise<{ gateId: s
                     <span className="ml-2 text-[13px] text-warn">
                       {reason || "No evaluator graded this conversation."}
                     </span>
+                  )}
+                  {sim && c.verdict === "INCOMPLETE" && reason && (
+                    <span className="mt-1 block text-[13px] text-warn">{reason}</span>
                   )}
                   {errs.length > 0 && <span className="ml-2 text-[13px] text-fail">errors: {errs.join(", ")}</span>}
                   {quality?.quality_pass === false && (

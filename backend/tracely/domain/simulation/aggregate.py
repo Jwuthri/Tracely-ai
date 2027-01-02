@@ -122,6 +122,21 @@ def conversation_verdict(scores: Sequence[dict], advisory: Sequence[str]) -> str
     return rollup_verdict(scores, advisory) or "UNGRADED"
 
 
+def best_of_three(verdicts: Sequence[str]) -> str:
+    """One verdict for a scripted scenario that failed and was driven again.
+
+    Two passes carry it and two failures sink it. Otherwise an attempt that was never graded, or
+    that the endpoint cut short, left the question open: that blocks as what it is, not as a FAIL.
+    """
+    if verdicts.count("PASS") >= 2:
+        return "PASS"
+    if verdicts.count("FAIL") < 2:
+        for undecided in ("INCOMPLETE", "UNGRADED"):
+            if undecided in verdicts:
+                return undecided
+    return "FAIL"
+
+
 def gate_verdict(
     outcomes: Sequence[ScenarioOutcome], min_pass_rate: float = 1.0
 ) -> tuple[str, dict]:
@@ -134,8 +149,12 @@ def gate_verdict(
     - `FAIL`        — pass rate missed.
     - `NO_COVERAGE` — scenarios exist but none produced a graded conversation. Blocking: a gate
       that tested nothing is not a green gate.
+    - `INCOMPLETE`  — the endpoint could not be reached for some conversation. Blocking whatever
+      the pass rate: that rate tolerates behaviour, and this is behaviour nobody saw. A missed
+      pass rate among the conversations that did run is still the worse news, FAIL.
     """
-    ran = [o for o in outcomes if o.verdict != "SKIP"]
+    incomplete = sum(o.verdict == "INCOMPLETE" for o in outcomes)
+    ran = [o for o in outcomes if o.verdict not in ("SKIP", "INCOMPLETE")]
     passed = sum(o.verdict == "PASS" for o in ran)
     failed = sum(o.verdict == "FAIL" for o in ran)
     ungraded = sum(o.verdict == "UNGRADED" for o in ran)
@@ -147,7 +166,8 @@ def gate_verdict(
         "passed": passed,
         "failed": failed,
         "ungraded": ungraded,
-        "skipped": len(outcomes) - len(ran),
+        "incomplete": incomplete,
+        "skipped": len(outcomes) - len(ran) - incomplete,
         "pass_rate": round(rate, 4),
         "min_pass_rate": min_pass_rate,
     }
@@ -155,5 +175,7 @@ def gate_verdict(
     if not outcomes:
         return "PASS", summary  # no scenarios for this agent yet — nothing to protect
     if not ran or ungraded == len(ran):
-        return "NO_COVERAGE", summary
-    return ("PASS" if rate >= min_pass_rate - _EPS else "FAIL"), summary
+        return ("INCOMPLETE" if incomplete else "NO_COVERAGE"), summary
+    if rate < min_pass_rate - _EPS:
+        return "FAIL", summary
+    return ("INCOMPLETE" if incomplete else "PASS"), summary

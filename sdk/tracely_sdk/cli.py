@@ -145,6 +145,10 @@ def case_reason(detail: dict) -> str:
     """
     d = detail or {}
     bits: list[str] = []
+    attempts = d.get("attempts") or []
+    if attempts:  # failed once and was run again: said on a pass too, or the flake stays hidden
+        passed = sum(a.get("verdict") == "PASS" for a in attempts)
+        bits.append(f"passed {passed} of {len(attempts)}")
     # ── the structured contract (W2): an execution problem or an unavailable required check ──
     if (d.get("execution") or {}).get("problem"):
         bits.append(str(d["execution"]["problem"]))
@@ -225,7 +229,8 @@ def render_console(data: dict, sha: str) -> None:
     if data["status"] == "INCOMPLETE":
         print(
             f"\n  ⚠ INCOMPLETE — {data.get('incomplete', 0)} case(s) could not be fully checked "
-            "(a required judge returned nothing, or the replay did not complete). Nothing "
+            "(a required judge returned nothing, the replay did not complete, or the agent's "
+            "endpoint could not be reached). Nothing "
             "failed, but nothing was shown to pass either; the merge blocks until the check "
             "can run."
         )

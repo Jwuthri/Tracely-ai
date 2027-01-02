@@ -85,9 +85,25 @@ tracely simulate --all --min-pass-rate 0.9    # every agent with an enabled scen
 
 Or use the [GitHub Action](/cli#github-actions). With `--all`, an agent joins the gate as soon as someone enables its first scenario. Each agent gets its own gate run, and one failing agent fails the job.
 
+Each gate holds up to 5 conversations at the same time, so your endpoint should accept parallel sessions. The turns of one conversation stay in order. When you self-host, `GATE_SCENARIO_CONCURRENCY` changes the limit, from 1 to 8.
+
+## When your endpoint is unavailable
+
+Tracely sends a turn again after a `429`, `502` or `503`, or when it can't connect. It tries up to 3 more times and waits about 2, 4 and 8 seconds, or as long as your `Retry-After` header asks, up to 30 seconds.
+
+A turn that times out waiting for a reply is not sent again, because your agent may already have acted on it. That conversation fails. So does one that gets any other HTTP error, such as a `500`.
+
+If the endpoint still can't be reached, or the connection drops before the reply arrives, the conversation is **INCOMPLETE**. The gate blocks and reports an infrastructure problem, not a fault in your agent. A lower `--min-pass-rate` doesn't change that.
+
+## Flaky scenarios
+
+When a scripted scenario fails its checks, Tracely runs it twice more and the best of three decides. The pull request comment and the gate page show the count, such as **passed 2 of 3**, even when the scenario passes. The gate page links all three conversations.
+
+Only failures cost extra runs. An adversarial scenario never gets another try, because one successful attack is a failure. A conversation that ended on an error isn't run again either.
+
 ## How it's graded
 
-1. **Turns.** A conversation fails if any turn fails a non-advisory evaluator, an expectation or a tool check.
+1. **Turns.** A conversation fails if any turn fails a non-advisory evaluator, an expectation or a tool check. A scripted one is then [run twice more](#flaky-scenarios).
 2. **Pass rate.** The gate passes when enough conversations pass. The default is all of them. Lower it for adversarial suites, where some attacks are expected to land.
 3. **Score drops.** Each evaluator's mean score is compared with the last green gate that ran the same scenario. A drop of 0.1 or more is a warning, and `--max-score-drop` turns it into a failure.
 
