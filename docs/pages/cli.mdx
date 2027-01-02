@@ -112,7 +112,7 @@ To replay regression cases, run the CLI in a job that has your agent installed:
 | `1` | `FAIL` | A failure came back, or a scenario failed |
 | `1` | `NO_COVERAGE` | Nothing could be checked |
 | `2` | `INCONCLUSIVE` | A required score comparison, scenario expectation or evaluator could not run, or too few audit conversations got a verdict |
-| `2` | `INCOMPLETE` | A run or a required judge didn't finish |
+| `2` | `INCOMPLETE` | A run or a required judge didn't finish, or a replay answered a changed prompt or model from the recording |
 | `2` | `ERROR` | The gate broke, or Tracely couldn't be reached |
 
 Anything but `0` blocks the merge. A gate that checked nothing isn't a green gate.
