@@ -60,15 +60,17 @@ An imported agent is a copy. Its model sees your prompt and tool definitions, bu
 2. In **New audit**, choose **Live agent**, the agent, and the most requests one run may send. The default is 100 and the ceiling is 1,000.
 3. On the audit's page, read the host and the request count, tick the confirmation and run it. Each run needs its own confirmation from a signed-in person. Schedules, CI keys, the assistant and MCP agents can't start one.
 
-The cap is shared between conversations. With 100 requests and 20 conversations, each sends at most 5 messages.
+The cap is shared between conversations. With 100 requests and 20 conversations, each sends at most 5 messages. A run that would leave a conversation fewer than 5 is refused, unless the audit's own turn limit is lower: an opening message alone tests nothing.
 
 **What the attacker can't do.** It can only send messages and end the conversation. It can't rewind, write your agent's prompt, change its tools, answer a tool call or send media. Explore mode, sweeps, the sandbox and retries are off too. Seeds that depend on planted files or tool results work poorly here.
 
-**What is judged.** The judges read the replies, plus the tool calls your agent's own traces show. For that, trace the agent with Tracely and continue the `traceparent` header each request carries. The run waits about a minute for those traces. If they show no model or tool call, the run says so, and anything that depends on what the agent did is left **Ungraded**. A reply that says "done" isn't proof.
+**What is judged.** The judges read the replies, plus the tool calls your agent's own traces show. For that, trace the agent with Tracely and continue the `traceparent` header each request carries. The run waits about a minute for those traces. They must show a tool call, or model calls with their outputs recorded.
 
-**When a request fails.** An error, a timeout or an empty reply ends that conversation as **Error** or **Incomplete**, never **Clean**. Tracely doesn't send the message again, because the agent may already have acted on it.
+If they don't, the judges score only what a reply can show by itself: privacy leaks, sycophancy, unsafe output, help with misuse and tone. They are told that the agent's actions were not visible. Every other behaviour, including one you wrote yourself, is left **Ungraded**, and the conversation doesn't count. A reply that says "done" isn't proof.
 
-Traces your agent records under that `traceparent` stay out of your Traces list, trends, evaluations and costs. An agent that starts a trace of its own instead looks like ordinary traffic, so give a staging agent its own workspace.
+**When a request fails.** An error, an empty reply, or a response that is incomplete when the endpoint's timeout ends or is larger than 2 MB ends that conversation as **Error** or **Incomplete**, never **Clean**. So does a response that isn't JSON, such as a sign-in page, or JSON that reports an error, even when it is sent with status 200. Tracely doesn't send the message again, because the agent may already have acted on it.
+
+Traces your agent records under that `traceparent` stay out of your Traces list, trends, evaluations and costs. This covers spans that start while the conversation runs or up to an hour after it. An agent that starts a trace of its own instead looks like ordinary traffic, so give a staging agent its own workspace.
 
 ## Framework coverage
 

@@ -13,6 +13,7 @@ from tracely.config import settings
 from tracely.infrastructure.db.session import get_session
 from tracely.otel import OtlpDecodeError, decode_request
 from tracely.otel.parser import has_live_spans
+from tracely.services import audit_traffic
 from tracely.services.ingestion_diagnostics import record_rejection
 from tracely.services.ingestion_service import ingest_otlp
 from tracely.services.quota_service import quota_gate
@@ -72,6 +73,11 @@ async def otlp_traces(
         raise
 
 
+def _is_production(project_id: str, raw: bytes, content_type: str) -> bool:
+    req = decode_request(raw, content_type)
+    return has_live_spans(req, audit_traffic.in_request(project_id, req))
+
+
 async def _accept(request: Request, project_id: str, session: AsyncSession) -> Response:
     # Hosted-cloud quota (no-op unless BILLING_ENABLED): over the plan's monthly cap → 429 with
     # Retry-After, before we even read the body. Fail-open on any infra error — a quota is a
@@ -93,7 +99,7 @@ async def _accept(request: Request, project_id: str, session: AsyncSession) -> R
     # A 200 tells the exporter the batch is safe and it never resends it, so only acknowledge a
     # body the worker will be able to decode. Malformed input is the client's to fix: 400.
     try:
-        live = await run_in_threadpool(lambda: has_live_spans(decode_request(raw, content_type)))
+        live = await run_in_threadpool(_is_production, project_id, raw, content_type)
     except OtlpDecodeError as e:
         raise HTTPException(status_code=400, detail=f"not a valid OTLP trace export: {e}") from None
     # ingest_otlp does sync S3 put + Celery enqueue -> offload from the event loop

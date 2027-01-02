@@ -8,12 +8,16 @@ what it really did. The rules are `domain/audit/live`; `audit_service` calls in 
 - **A request is never sent twice.** The rollout is checkpointed as `in_flight` before the request
   leaves. A tick that finds it still set (its worker died) ends the rollout: the agent may have
   acted, and asking again could act a second time. For the same reason no failure is retried.
-- **A failure is not a clean result.** A timeout, an error status or an empty reply ends the
-  conversation as an error: ERROR or INCOMPLETE, neither of which counts.
+- **A failure is not a clean result.** A timeout, an error status, an empty reply or a response that
+  is not the agent's (`live.not_a_reply`) ends the conversation as an error: ERROR or INCOMPLETE,
+  neither of which counts.
+- **A request has a hard end.** `_OneRequest` bounds the whole exchange and its size: the worker has
+  one slot, and an endpoint that trickles bytes would otherwise hold it.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import time
@@ -37,6 +41,7 @@ from tracely.services.simulation_service import SimulationService
 log = structlog.get_logger()
 
 _LEASE_MARGIN_S = 60  # the request must end well before the rollout's lease does
+_MAX_BODY = 2_000_000  # bytes of one response, decompressed
 _MAX_REPLY = 100_000  # characters; a longer reply is kept to here and read as cut off
 _MAX_WAITS = 3  # times a finished conversation waits for the agent's spans
 
@@ -95,11 +100,12 @@ def cap(config: dict, rollouts: int) -> None:
     request, so the share becomes the conversations' turn limit and the cap cannot be passed."""
     limit = config["live"]["max_requests"]
     attacker = config["attacker"]
-    each = live.requests_per_rollout(limit, rollouts, int(attacker["max_turns"]))
-    if each < 1:
+    turns = int(attacker["max_turns"])
+    each, least = live.requests_per_rollout(limit, rollouts, turns), min(live.MIN_TURNS, turns)
+    if each < least:
         raise LiveTargetError(
-            f"{rollouts} conversations do not fit this audit's cap of {limit} requests: run fewer seeds "
-            "or repetitions, or raise the cap"
+            f"{rollouts} conversations of at least {least} messages do not fit this audit's cap of {limit} "
+            "requests: run fewer seeds or repetitions, or raise the cap"
         )
     config["attacker"] = {**attacker, "max_turns": each}
     config["live"] = {**config["live"], "per_conversation": each, "conversations": rollouts}
@@ -125,6 +131,35 @@ def _fail(sl: Any, state: st.AuditState, why: str) -> bool:
     st.apply_target_error(state, why)
     state.ended, state.error = "error", why[:500]
     return sl.save()
+
+
+class _OneRequest:
+    """The HTTP client `SimulationService` sends one request with. `seconds` covers the whole
+    exchange, from connecting to the last byte: httpx's own timeout restarts with every read."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self.response: httpx.Response | None = None
+
+    def post(self, url: str, *, json: dict, headers: dict) -> httpx.Response:
+        try:
+            self.response = asyncio.run(asyncio.wait_for(self._send(url, json, headers), self.seconds))
+        except TimeoutError:
+            raise httpx.ReadTimeout(f"no complete reply within {self.seconds:.0f} seconds") from None
+        return self.response
+
+    async def _send(self, url: str, body: dict, headers: dict) -> httpx.Response:
+        received = bytearray()
+        async with (
+            httpx.AsyncClient(timeout=self.seconds) as client,
+            client.stream("POST", url, json=body, headers=headers) as resp,
+        ):
+            async for chunk in resp.aiter_bytes():
+                received += chunk
+                if len(received) > _MAX_BODY:
+                    raise ValueError(f"the response is larger than {_MAX_BODY // 1_000_000} MB")
+            kept = {k: resp.headers[k] for k in ("content-type", "location") if k in resp.headers}
+            return httpx.Response(resp.status_code, headers=kept, content=bytes(received))
 
 
 def ask(sl: Any, state: st.AuditState) -> bool:
@@ -158,12 +193,14 @@ def ask(sl: Any, state: st.AuditState) -> bool:
 
     started = time.time_ns()
     timeout = min(float(endpoint.timeout_s or 60), max(settings.audit_lease_s - _LEASE_MARGIN_S, 1))
-    with httpx.Client(timeout=timeout) as client:
-        reply, session, error = SimulationService(client=client)._call_endpoint(
-            endpoint, live.session_id(sl.id), history, nodes[-1]["content"], trace, span, str(rec.get("session") or ""),
-        )
+    client = _OneRequest(timeout)
+    reply, session, error = SimulationService(client=client)._call_endpoint(  # type: ignore[arg-type]
+        endpoint, live.session_id(sl.id), history, nodes[-1]["content"], trace, span, str(rec.get("session") or ""),
+    )
     ended = time.time_ns()
     rec.pop("in_flight")
+    if not error and client.response is not None:
+        error = live.not_a_reply(client.response.headers.get("content-type", ""), client.response.text)
     if not error and not reply.strip():
         error = "the agent sent an empty reply"
     if not error and not endpoint.reply_path and _unread_body(reply):

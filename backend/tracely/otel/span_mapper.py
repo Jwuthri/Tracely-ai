@@ -10,7 +10,6 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from tracely.domain.audit.live import is_live_trace
 from tracely.otel.attributes import _attrs, _first, _ns_to_dt, _to_str, _truthy
 from tracely.otel.convention import _convention
 from tracely.otel.io_field import (
@@ -103,12 +102,6 @@ def _map_span(
 
     level, status_message = _level_and_message(span, a)
 
-    # A live audit called the customer's agent and the agent exported its own spans under the
-    # trace id it was given. They are the audit's traffic, not production's, and belong to the
-    # audit's thread and root, both emitted by `domain/audit/emit`.
-    internal_kind = str(_first(a, ["tracely.internal.kind"]) or "")
-    audited = not internal_kind and is_live_trace(trace_id)
-
     otype = map_observation_type(a)
     agent_run_id = str(_first(a, ["tracely.agent.run_id", "tracely.run.id"]) or trace_id)
     # OpenInference/LangChain packs node info into a `metadata` JSON attr; promote LangGraph's
@@ -151,10 +144,8 @@ def _map_span(
         "version": str(_first(a, ["tracely.version", "service.version"]) or ""),
         "level": level,
         "status_message": status_message,
-        "is_app_root": not audited and (
-            parent_span_id == ""
-            or _truthy(_first(a, ["tracely.is_app_root", "langfuse.internal.as_root"]) or "")
-        ),
+        "is_app_root": parent_span_id == ""
+        or _truthy(_first(a, ["tracely.is_app_root", "langfuse.internal.as_root"]) or ""),
         "trace_name": str(_first(a, ["tracely.trace.name"]) or ""),
         "user_id": str(_first(a, ["tracely.user.id", "user.id", "langfuse.user.id"]) or ""),
         "session_id": str(
@@ -179,7 +170,7 @@ def _map_span(
         # `gen_ai.conversation.id` is the semconv key; LangGraph's `thread_id` rides in the same
         # `metadata` blob the step columns come from. Both are how a run becomes a *conversation*
         # rather than an orphan trace, which is the unit the whole product reads.
-        "conversation_id": "" if audited else str(
+        "conversation_id": str(
             _first(a, ["tracely.conversation.id", "gen_ai.conversation.id", "session.id"])
             or lc_meta.get("thread_id")
             or ""
@@ -201,7 +192,7 @@ def _map_span(
         # Tracely's own work recorded as a trace (see domain/introspection.py). Non-empty here is
         # what keeps the span out of every list AND out of the evaluator's reach — grading an eval
         # run would record another eval run, forever.
-        "internal_kind": "audit" if audited else internal_kind,
+        "internal_kind": str(_first(a, ["tracely.internal.kind"]) or ""),
         "subject_id": str(_first(a, ["tracely.internal.subject_id"]) or ""),
         # model / usage — only meaningful for spans that *are* an LLM call. Non-LLM spans
         # (AGENT, CHAIN, TOOL, ...) get a polluted `model_id` when a framework callback (LiteLLM,

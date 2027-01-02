@@ -35,6 +35,7 @@ def live_target(audit_id: str, project_id: str = Depends(get_project_id)):
         return {
             **audit_live.describe(s, project_id, audit.agent_slug),
             "max_requests": cfg["target"]["max_requests"], "max_turns": cfg["attacker"]["max_turns"],
+            "min_turns": min(live.MIN_TURNS, cfg["attacker"]["max_turns"]),
             "reps": cfg["limits"]["reps"],
             "disabled": ["rewind", "system prompt", "tools", "tool results", "sandbox", "media", "retry"],
         }

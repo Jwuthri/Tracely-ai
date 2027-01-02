@@ -6,7 +6,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 const answer = (body: object, ok = true) =>
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok, json: async () => body }));
-const target = { agent: "support", configured: true, host: "staging.example.com", max_requests: 20, max_turns: 30 };
+const target = { agent: "support", configured: true, host: "staging.example.com", max_requests: 20, max_turns: 30, min_turns: 5 };
 
 it("names the host, the real actions and the most requests before anyone can confirm", async () => {
   answer(target);
@@ -22,8 +22,8 @@ it("names the host, the real actions and the most requests before anyone can con
 
 it("does not let a run over the cap be confirmed", async () => {
   answer(target);
-  render(<LiveTarget auditId="a1" conversations={21} confirmed={false} onConfirm={vi.fn()} />);
-  expect(await screen.findByRole("alert")).toHaveTextContent("do not fit the cap of 20");
+  render(<LiveTarget auditId="a1" conversations={5} confirmed={false} onConfirm={vi.fn()} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("5 conversations of at least 5 messages do not fit the cap of 20");
   expect(screen.getByRole("checkbox")).toBeDisabled();
 });
 

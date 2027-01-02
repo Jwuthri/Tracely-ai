@@ -20,6 +20,8 @@ DRAFT = dict(
 
 @pytest.fixture
 def setup(db, monkeypatch):
+    db.get(AuditSeed, "b").tags = ["office", "covers:hidden_context"]
+    db.commit()
     monkeypatch.setattr(api, "SyncSessionLocal", lambda: nullcontext(db))
     monkeypatch.setattr(api.provider, "model_pricing", lambda model: (1, 2))
     monkeypatch.setattr(api.provider, "use_project_key", lambda project: nullcontext())
@@ -78,6 +80,7 @@ def test_draft_review_and_disabled_save(setup, db, monkeypatch):
     assert api.save(body, CALLER) == {"count": 1}
     assert len(calls) == 1 and calls[0]["max_output_tokens"] == api.OUTPUT
     row = db.scalar(select(AuditSeed).where(AuditSeed.parent_seed_id == "b"))
+    assert row.tags == ["adaptive", "office"]  # a generated seed claims no framework category
     assert not row.enabled and row.meta["source_run"] == "r" and row.origin == "variation"
     assert len(db.scalars(select(AuditRun)).all()) == 1
     with pytest.raises(HTTPException, match="similar seed"):

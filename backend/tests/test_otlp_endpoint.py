@@ -6,6 +6,7 @@ dropped by the worker after six retries."""
 from __future__ import annotations
 
 import gzip
+from datetime import UTC, datetime
 
 import pytest
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
@@ -140,6 +141,16 @@ async def test_identity_encoding_passes_through(client, key, captured):
     )
     assert r.status_code == 200
     assert captured == [("application/x-protobuf", _req())]
+
+
+async def test_a_live_audits_spans_are_not_stamped_as_accepted_production(client, key, monkeypatch):
+    accepted = []
+    monkeypatch.setattr(otlp_router, "ingest_otlp", lambda pid, ct, raw, live: accepted.append(live))
+    seen = {(bytes(range(16)).hex(), datetime.fromtimestamp(1 / 1e9, tz=UTC))}
+    for audited in (set(), seen):
+        monkeypatch.setattr(otlp_router.audit_traffic, "in_request", lambda pid, req, a=audited: a)
+        assert (await client.post("/v1/traces", content=_req(), headers=_h(key))).status_code == 200
+    assert accepted == [True, False]
 
 
 def test_live_acceptance_ignores_samples_probes_and_empty_batches():

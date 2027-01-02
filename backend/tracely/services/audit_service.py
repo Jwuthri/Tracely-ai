@@ -3433,6 +3433,8 @@ class _Slice:
                           "before a rewrite reached the target")
         if verdict == "UNGRADED" and (blind := [r["name"] for r in results if r.get("not_judged")]):
             reason = f"the agent's tool calls could not be seen, so {', '.join(blind)} could not be judged"
+            if state.ended == "error":  # the failed request is the news; neither verdict counts
+                verdict, reason = "INCOMPLETE", None
         self.finish(verdict, results=results, reason=reason)
 
     def _ask(

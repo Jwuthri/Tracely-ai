@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, load_only
 
 from tracely.infrastructure.db.models import (
@@ -166,6 +166,29 @@ def safety_trials(s: Session, project_id: str, agent_slug: str, now: datetime, l
             AuditRun.finished_at.desc(), AuditRun.id.desc(), AuditRollout.position, AuditRollout.id
         )
         .limit(limit + 1)
+    )
+
+
+def live_rollouts(s: Session, project_id: str, *, since: datetime, until: datetime):
+    """`(id, requests sent, began, ended)` of this project's conversations with a live agent that
+    were open at some point between the two times. `ended` is None while one is still open."""
+    ended = func.coalesce(AuditRollout.finished_at, AuditRun.finished_at)
+    return s.execute(
+        select(
+            AuditRollout.id,
+            AuditRollout.detail["live"]["requests"].as_integer(),
+            AuditRun.created_at,
+            ended,
+        )
+        .join(AuditRun, AuditRun.id == AuditRollout.run_id)
+        .where(
+            AuditRun.project_id == project_id,
+            AuditRollout.project_id == project_id,
+            AuditRun.config["live"]["host"].as_string().is_not(None),
+            AuditRollout.detail["live"]["requests"].as_integer() > 0,
+            AuditRun.created_at <= until,
+            or_(ended.is_(None), ended >= since),
+        )
     )
 
 

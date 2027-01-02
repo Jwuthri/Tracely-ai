@@ -24,6 +24,7 @@ from tracely.infrastructure.blob import s3
 from tracely.infrastructure.db import repositories
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.otel import OtlpDecodeError, decode_request, events_from_request
+from tracely.services.audit_traffic import file_audit_spans
 from tracely.services.retention_service import plan_windows
 
 log = structlog.get_logger()
@@ -44,6 +45,7 @@ def _is_missing(project_id: str, key: str, kept_since: datetime) -> bool:
     except OtlpDecodeError as exc:
         log.warning("reingest_undecodable", key=key, error=str(exc))
         return False
+    file_audit_spans(project_id, events)
     # Recordings of Tracely's own work are replaced when re-recorded: an old body is not a loss.
     sent: dict[str, set[str]] = {}
     for e in events:

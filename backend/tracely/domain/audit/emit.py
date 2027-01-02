@@ -10,7 +10,7 @@ Three decisions, each of which is an invariant:
    timestamps are the ones recorded when each message happened. The `events` sort key ends in
    `start_time`, so re-emitting with fresh timestamps would not replace the rows, it would
    duplicate them; emitting from the checkpoint twice produces byte-identical spans instead.
-   A live agent's trace ids carry `live.trace_id`'s mark, and its own spans land under them: only
+   A live agent's trace ids carry `live.MARK`, and its own spans land under them: only
    the turn's root is emitted here (`turn_ids` is also what the request's `traceparent` names).
 3. **The final branch only.** Every reader of a thread linearises it. Rolled-back turns live in
    the checkpoint, where the judges read them and the Audits UI shows them.
