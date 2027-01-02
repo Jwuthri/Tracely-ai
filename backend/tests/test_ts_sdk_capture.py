@@ -110,6 +110,17 @@ def test_ai_sdk_7(events):
     assert json.loads(tool["output"]) == {"city": "Oslo", "temp_c": 3}
 
 
+def test_ai_sdk_7_without_our_sdk_counts_tokens_once(bodies):
+    """Another exporter does not declare the agent span's type, which our SDK does."""
+    total = 0
+    for b in json.loads(json.dumps(bodies)):
+        for s in b["resourceSpans"][0]["scopeSpans"][0]["spans"]:
+            s["attributes"] = [a for a in s["attributes"] if a["key"] != "tracely.observation.type"]
+        events = parse_otlp_traces_json(json.dumps(b).encode(), "p1")
+        total += sum(sum(e["usage_details"].values()) for e in events if e["turn_index"] == 1)
+    assert total == 2 * (10 + 5)
+
+
 def test_ai_sdk_stream_read_outside_the_run(events):
     (gen,) = (e for e in events if e["turn_index"] == 2 and e["type"] == "GENERATION")
     assert "Take a coat" in gen["output"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 from opentelemetry.proto.common.v1.common_pb2 import AnyValue, InstrumentationScope, KeyValue
 from opentelemetry.proto.resource.v1.resource_pb2 import Resource
@@ -599,13 +600,13 @@ def test_vercel_ai_sdk_generation_maps():
     """The dominant TS/JS agent stack names the operation rather than the type and emits no
     gen_ai/OpenInference kind, so every span of a Next.js agent landed as an untyped SPAN."""
     e = _event({
-        "ai.operationId": "ai.generateText",
+        "ai.operationId": "ai.generateText.doGenerate",
         "ai.model.id": "gpt-4o",
         "ai.prompt": json.dumps({"prompt": "Summarize this ticket"}),
         "ai.response.text": "The customer wants a refund.",
         "ai.usage.promptTokens": 210,
         "ai.usage.completionTokens": 30,
-    }, name="ai.generateText")
+    }, name="ai.generateText.doGenerate")
     assert e["type"] == "GENERATION"
     assert e["model_id"] == "gpt-4o"
     assert e["usage_details"] == {"input": 210, "output": 30}
@@ -641,10 +642,30 @@ def test_semconv_tool_arguments_and_result_map():
 
 def test_vercel_v5_token_key_names():
     e = _event({
-        "ai.operationId": "ai.generateText", "ai.model.id": "gpt-4o",
+        "ai.operationId": "ai.generateText.doGenerate", "ai.model.id": "gpt-4o",
         "ai.usage.inputTokens": 11, "ai.usage.outputTokens": 22,
     })
     assert e["usage_details"] == {"input": 11, "output": 22}
+
+
+@pytest.mark.parametrize("attrs", [
+    {"gen_ai.operation.name": "invoke_agent", "gen_ai.request.model": "gpt-4o"},
+    {"ai.operationId": "ai.generateText", "ai.model.id": "gpt-4o"},
+    {"ai.operationId": "ai.streamText", "ai.model.id": "gpt-4o"},
+])
+def test_a_span_around_model_calls_does_not_count_their_tokens_again(attrs):
+    """It repeats its children's total, and usage is summed over every span of a trace."""
+    usage = {
+        "gen_ai.usage.input_tokens": 30, "gen_ai.usage.output_tokens": 5,
+        "gen_ai.usage.cache_read.input_tokens": 20,
+        "ai.usage.inputTokens": 30, "ai.usage.outputTokens": 5, "ai.usage.cachedInputTokens": 20,
+    }
+    e = _event({**attrs, **usage})
+    assert e["usage_details"] == {}
+    assert "tracely.usage.cache_read_tokens" not in e["metadata"]
+    # Declared a generation by the sender: then the counts are its own.
+    declared = _event({**attrs, **usage, "tracely.observation.type": "GENERATION"})
+    assert declared["usage_details"] == {"input": 30, "output": 5}
 
 
 def test_litellm_usage_survives_python_literals_in_the_repr():
