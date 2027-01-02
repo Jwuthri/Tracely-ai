@@ -32,7 +32,7 @@ function explanation(g: Summary) {
       if (g.skipped) return `${g.skipped} cases were skipped and no checks produced a result. Review the skipped cases and rerun the gate.`;
       return "No checks produced a result. Check the selected cases, matching traces and scenario configuration, then rerun the gate.";
     case "INCONCLUSIVE": return "A required evaluation or score comparison couldn’t run. Check the missing evidence and rerun the gate.";
-    case "INCOMPLETE": return "A required evaluation or replay didn’t finish. Review the incomplete checks and rerun the gate.";
+    case "INCOMPLETE": return "A required evaluation, replay or conversation didn’t finish. Review the incomplete checks and rerun the gate.";
     case "FAIL": return "Review the failed checks before merging.";
     case "ERROR": return "The gate encountered an error. Check the run details and try again.";
     case "UNGRADED": return "No evaluator returned a grade. Check your evaluator settings and rerun the gate.";

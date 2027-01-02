@@ -12,6 +12,7 @@ from sqlalchemy.pool import StaticPool
 from test_scenario_hardening import PROJECT, _drive_setup, _GateReader, _owner, _svc
 from test_scenario_hardening import engine, sync_db  # noqa: F401  (fixtures)
 from test_simulation import _drive
+from tracely.config import settings
 from tracely.domain.simulation.target import (
     TargetNotAllowed,
     authorize_target,
@@ -255,6 +256,37 @@ def test_an_approval_removed_after_the_run_was_accepted_stops_it(db, monkeypatch
     db.rollback()
     assert any("not approved" in w for w in db.get(models.GateRun, "g1").warnings)
     assert not db.scalars(select(models.GateCase)).all()
+
+
+def test_reruns_keep_the_url_and_cannot_hide_a_wrong_commit(db, monkeypatch):
+    """Best of three passes, but the first try reached another commit: still not a green gate."""
+    monkeypatch.setattr(settings, "gate_scenario_span_grace_s", 0)
+    gate = _drive_setup(db, scenario_ids=("sc1",))
+    gate.git_ref, gate.endpoint_url = SHA, "https://pr-7.acme.dev/chat"
+    endpoint = db.get(models.AgentEndpoint, "a1")
+    endpoint.token_encrypted, endpoint.approved_hosts = "enc", [rule("pr-*.acme.dev")]
+    db.commit()
+    called: list = []
+
+    def run(self, project_id, slug, scenario, endpoint, **kw):
+        called.append((endpoint.url, endpoint.token_encrypted))
+        n = len(called)
+        return {"conversation_id": f"c{n}", "trace_ids": [f"t{n}"], "turns": [{}], "error": "",
+                "revisions": [OTHER if n == 1 else SHA]}
+
+    monkeypatch.setattr(settings, "gate_scenario_concurrency", 1)
+    monkeypatch.setattr(SimulationService, "run_scenario", run)
+    svc = _svc(db, _GateReader(scores={
+        "t1": [{"name": "q", "verdict": "FAIL"}],
+        "t2": [{"name": "q", "verdict": "PASS"}], "t3": [{"name": "q", "verdict": "PASS"}],
+    }))
+    svc.run_gate(PROJECT, "a1", with_scenarios=True, gate_run_id="g1", finalize=False)
+    assert svc.grade_scenarios("g1", project_id=PROJECT).finished_at is None
+    svc.rerun_failed("g1", project_id=PROJECT)
+    gate = svc.grade_scenarios("g1", project_id=PROJECT)
+    assert called == [("https://pr-7.acme.dev/chat", "")] * 3
+    assert gate.passed == 1
+    assert (gate.status, gate.revision_check) == ("INCONCLUSIVE", "MISMATCH")
 
 
 # ── the routes ───────────────────────────────────────────────────────────────

@@ -7,9 +7,12 @@ candidate trace whose input matches each case and replays the case against it.
 
 from __future__ import annotations
 
+import contextvars
+import copy
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -36,6 +39,7 @@ from tracely.domain.simulation import (
     attack_prompt,
     attack_result,
     attack_skipped,
+    best_of_three,
     check_tools,
     conversation_verdict,
     expect_prompt,
@@ -74,6 +78,44 @@ log = structlog.get_logger()
 # The attack judge reads the whole conversation or none of it. ponytail: ~50k tokens fits every
 # current judge model; judge in chunks if real attack transcripts outgrow it.
 MAX_ATTACK_TRANSCRIPT_CHARS = 200_000
+
+# A failed scripted scenario is driven until it has this many attempts (`best_of_three`).
+_ATTEMPTS = 3
+# One drive starts no turn past this, which leaves the task's 25-minute soft limit
+# (`queue/celery_app.py`) room for a last turn at the longest endpoint timeout, 5 minutes.
+_DRIVE_BUDGET_S = 18 * 60
+
+
+def _run_parallel(fn: Callable, items: Sequence, on_done: Callable) -> None:
+    """`fn(item)` on a bounded pool; `on_done(item, result)` on the CALLER's thread as each ends.
+
+    So the session stays on one thread: workers never see it, `on_done` is where rows are written.
+    Each call gets its own copy of the context variables (a context cannot be entered twice)."""
+    if not items:
+        return
+    with ThreadPoolExecutor(min(settings.gate_scenario_concurrency, len(items))) as pool:
+        futures = {
+            pool.submit(contextvars.copy_context().run, fn, item): item for item in items
+        }
+        try:
+            for done in as_completed(futures):
+                on_done(futures[done], done.result())
+        except BaseException:  # the soft time limit included: start nothing more
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+
+
+def _run_detail(run: dict) -> dict:
+    """What one driven conversation leaves on the gate row, for grading to pick up."""
+    return {
+        "turns": len(run["turns"]),
+        "error": run["error"],
+        "trace_ids": run["trace_ids"],
+        "revisions": run.get("revisions") or [],
+        **({"goal_achieved": True} if run.get("goal_achieved") else {}),
+        **({"infrastructure": True} if run.get("infrastructure") else {}),
+        **({"reason": run["reason"]} if run.get("reason") else {}),
+    }
 
 
 class _AttackVerdict(BaseModel):
@@ -211,11 +253,24 @@ class GateService:
         eval_service: EvaluationService | None = None,
     ) -> None:
         self.session = session
+        # Injected clients are the caller's to make thread-safe (see `_for_thread`).
+        self._own_clients = trace_reader is None and eval_service is None
         self.trace_reader = trace_reader or TraceReader()
         # Used to re-grade answer quality on a replayed trace (the judge-in-the-gate).
         self.eval_service = eval_service or EvaluationService(trace_reader=self.trace_reader)
         # Per-turn scenario expectations are written as ordinary scores, by the ordinary writer.
         self.score_writer = ScoreWriter()
+
+    def _for_thread(self) -> GateService:
+        """This service for one grading thread: no session, and its own store clients, because a
+        ClickHouse client refuses concurrent queries in one session."""
+        twin = copy.copy(self)
+        twin.session = None
+        if self._own_clients:
+            twin.trace_reader = TraceReader()
+            twin.eval_service = EvaluationService(trace_reader=twin.trace_reader)
+            twin.score_writer = ScoreWriter()
+        return twin
 
     # ── public ops ────────────────────────────────────────────────────────────
 
@@ -433,6 +488,10 @@ class GateService:
         expectation saw a trace containing nothing but Tracely's own turn span and reported SKIP,
         for spans that landed seconds later. Releasing the worker between driving and grading is
         what lets the queue drain first.
+
+        A scripted scenario that failed on behaviour is not final yet: it is left PENDING with
+        `detail["rerun"]` and the gate comes back unfinished. `rerun_failed` drives it twice more,
+        in a task of its own for the reason above, and the next call here decides on all three.
         """
         gate = self.session.get(GateRun, gate_run_id)
         if gate is None or (project_id and gate.project_id != project_id):
@@ -447,6 +506,8 @@ class GateService:
             ).scalars()
         )
         pending = [gc for gc in all_cases if gc.scenario_id]
+        if any((gc.detail or {}).get("rerun") for gc in pending):
+            return gate  # redelivered between the two: the rerun still has to happen
         # A scenario deleted while the gate ran leaves its case with `scenario_id` nulled and the
         # verdict still PENDING — sweep those to SKIP or they render as in-flight forever and
         # skew every count below. (Replay cases are never PENDING, so this matches exactly.)
@@ -454,19 +515,23 @@ class GateService:
         for gc in orphaned:
             gc.verdict = "SKIP"
             gc.detail = {**(gc.detail or {}), "reason": "scenario deleted while the gate was running"}
-        outcomes = [
-            ScenarioOutcome(
-                scenario_id=gc.scenario_id or "",
-                title="",
-                conversation_id=gc.candidate_trace_id,
-                trace_ids=list((gc.detail or {}).get("trace_ids") or []),
-                detail={k: v for k, v in (gc.detail or {}).items() if k != "trace_ids"},
-            )
-            for gc in pending
-        ]
+        # One attempt per case at first, and the two reruns of each failed one the second time.
+        ungraded: list[tuple[GateCase, ScenarioOutcome]] = []
+        graded: dict[str, list[dict]] = {}
+        for gc in pending:
+            if gc.verdict != "PENDING":
+                continue
+            attempts = (gc.detail or {}).get("attempts") or [
+                {**(gc.detail or {}), "conversation_id": gc.candidate_trace_id, "verdict": "PENDING"}
+            ]
+            graded[gc.id] = [a for a in attempts if a["verdict"] != "PENDING"]
+            ungraded += [
+                (gc, self._outcome(gc.scenario_id, a["conversation_id"], a))
+                for a in attempts if a["verdict"] == "PENDING"
+            ]
         turns_by_scenario: dict[str, list[Turn]] = {}
         goal_by_scenario: dict[str, str] = {}
-        for o in outcomes:
+        for _, o in ungraded:
             sc = self.session.get(Scenario, o.scenario_id)
             if not sc:
                 continue
@@ -476,15 +541,43 @@ class GateService:
                 turns_by_scenario[o.scenario_id] = normalize_turns(sc.turns)
 
         self._grade_conversations(
-            gate.project_id, outcomes, turns_by_scenario, goal_by_scenario
+            gate.project_id, [o for _, o in ungraded], turns_by_scenario, goal_by_scenario
         )
 
-        by_scenario = {o.scenario_id: o for o in outcomes}
+        for gc, o in ungraded:
+            graded[gc.id].append({
+                **o.detail, "trace_ids": o.trace_ids, "conversation_id": o.conversation_id,
+                "verdict": o.verdict,
+            })
+        # Existence only: grading what was driven must not fail because an approval was withdrawn.
+        can_rerun = self.session.get(AgentEndpoint, gate.agent_id) is not None
         for gc in pending:
-            o = by_scenario.get(gc.scenario_id or "")
-            if o:
-                gc.verdict = o.verdict
-                gc.detail = {**o.detail, "trace_ids": o.trace_ids}
+            attempts = graded.get(gc.id)
+            if not attempts:
+                continue
+            first_try = "attempts" not in (gc.detail or {})
+            verdict = attempts[0]["verdict"] if first_try else best_of_three([a["verdict"] for a in attempts])
+            # The row shows a conversation that has the row's verdict.
+            shown = next(a for a in attempts if a["verdict"] == verdict)
+            gc.candidate_trace_id = shown["conversation_id"]
+            gc.detail = {k: v for k, v in shown.items() if k not in ("conversation_id", "verdict")}
+            if not first_try:
+                gc.detail = {**gc.detail, "attempts": attempts}
+            elif (
+                can_rerun and verdict == "FAIL" and not shown.get("error")
+                # Scripted only. An attack that worked once worked: a second try proves nothing.
+                and gc.scenario_id in turns_by_scenario
+            ):
+                gc.detail = {**gc.detail, "attempts": attempts, "rerun": True}
+                continue  # stays PENDING
+            gc.verdict = verdict
+        if any(gc.detail.get("rerun") for gc in pending):
+            self.session.commit()
+            return gate
+        outcomes = [
+            self._outcome(gc.scenario_id, gc.candidate_trace_id, gc.detail, gc.verdict)
+            for gc in pending
+        ]
 
         rate = settings.gate_scenario_min_pass_rate if min_pass_rate is None else min_pass_rate
         scenario_status, summary = gate_verdict(outcomes, rate)
@@ -550,6 +643,7 @@ class GateService:
         gate.passed += sum(o.verdict == "PASS" for o in outcomes)
         gate.failed += sum(o.verdict in ("FAIL", "UNGRADED") for o in outcomes)
         gate.skipped += sum(o.verdict == "SKIP" for o in outcomes) + len(orphaned)
+        gate.incomplete = (gate.incomplete or 0) + summary["incomplete"]
         # A gate is only as good as its worst half.
         gate.status = _worst(case_status, scenario_status)
         comparison = self._score_comparison(gate, outcomes, max_score_drop)
@@ -590,8 +684,11 @@ class GateService:
         gates; the row says the commit was not verified."""
         if not driven:
             return
+        # Every attempt counts, not only the one the row shows: a rerun that reached the right
+        # commit must not hide a first try that reached another.
+        runs = [a for gc in driven for a in (gc.detail or {}).get("attempts") or [gc.detail or {}]]
         gate.revision_check, gate.served_revision = check_revision(
-            gate.git_ref, [r for gc in driven for r in (gc.detail or {}).get("revisions") or []]
+            gate.git_ref, [r for run in runs for r in run.get("revisions") or []]
         )
         if gate.revision_check == "MISMATCH":
             gate.status = _worst(gate.status, "INCONCLUSIVE")
@@ -600,6 +697,62 @@ class GateService:
                 f"wrong commit: the endpoint runs {gate.served_revision[:12]}, not "
                 f"{gate.git_ref[:12]}, so this run did not test the change",
             ]))
+
+    @staticmethod
+    def _outcome(
+        scenario_id: str | None, conversation_id: str, detail: dict, verdict: str = "SKIP"
+    ) -> ScenarioOutcome:
+        hidden = ("trace_ids", "conversation_id", "verdict")
+        return ScenarioOutcome(
+            scenario_id=scenario_id or "",
+            title="",
+            conversation_id=conversation_id,
+            trace_ids=list(detail.get("trace_ids") or []),
+            verdict=verdict,
+            detail={k: v for k, v in detail.items() if k not in hidden},
+        )
+
+    def rerun_failed(self, gate_run_id: str, project_id: str | None = None) -> GateRun | None:
+        """Between two gradings: drive again each scripted scenario the first one failed, up to
+        `_ATTEMPTS` conversations. Like phase 1 it only drives. Every attempt is committed as it
+        ends, so a redelivered task sends only what is missing."""
+        gate = self.session.get(GateRun, gate_run_id)
+        if gate is None or (project_id and gate.project_id != project_id):
+            return None
+        if gate.finished_at is not None:
+            return gate
+        waiting = [
+            gc for gc in self.session.scalars(
+                select(GateCase).where(
+                    GateCase.gate_run_id == gate_run_id, GateCase.scenario_id.is_not(None)
+                )
+            )
+            if (gc.detail or {}).get("rerun")
+        ]
+        by_scenario = {gc.scenario_id: gc for gc in waiting}
+        jobs = [
+            sc
+            for sid, gc in by_scenario.items()
+            if (sc := self.session.get(Scenario, sid)) is not None
+            for _ in range(_ATTEMPTS - len(gc.detail["attempts"]))
+        ]
+
+        def save(scenario: Scenario, run: dict) -> None:
+            gc = by_scenario[scenario.id]
+            attempt = {
+                **_run_detail(run), "conversation_id": run["conversation_id"], "verdict": "PENDING",
+            }
+            gc.detail = {**gc.detail, "attempts": [*gc.detail["attempts"], attempt]}
+            self.session.commit()
+
+        endpoint = self._scenario_endpoint(gate)
+        if endpoint is not None:  # removed since: the first attempt is then the verdict
+            self._drive(gate, gate.env, endpoint, jobs, [], save)
+        for gc in waiting:
+            gc.detail = {k: v for k, v in gc.detail.items() if k != "rerun"}
+        self.session.commit()
+        log.info("scenario_gate_rerun", gate_id=gate.id, scenarios=len(waiting), runs=len(jobs))
+        return gate
 
     def _score_comparison(
         self, gate: GateRun, outcomes: list[ScenarioOutcome], max_score_drop: float | None
@@ -715,6 +868,7 @@ class GateService:
         trace_ids: list[str],
         error: str = "",
         goal_achieved: bool = False,
+        infrastructure: bool = False,
     ) -> dict:
         """Grade a one-click scenario run (the Scenarios page's Run button) exactly like the gate
         grades its conversations: the project's evaluators with targeting/sampling off, the
@@ -736,6 +890,7 @@ class GateService:
             detail={
                 **({"error": error} if error else {}),
                 **({"goal_achieved": True} if goal_achieved else {}),
+                **({"infrastructure": True} if infrastructure else {}),
             },
         )
         turns = {} if sc.kind == "ADVERSARIAL" else {scenario_id: normalize_turns(sc.turns)}
@@ -761,6 +916,28 @@ class GateService:
             if scenario_ids is not None
             else q.where(Scenario.enabled.is_(True))
         )
+
+    def _scenario_endpoint(self, gate: GateRun) -> AgentEndpoint | None:
+        """Where this gate's conversations go: the first drive and the reruns must agree."""
+        saved = self.session.get(AgentEndpoint, gate.agent_id)
+        if saved is None:
+            return None
+        try:
+            # Approval is read again each time: it may have been withdrawn since the run was accepted.
+            endpoint = endpoint_for_run(saved, gate.endpoint_url)
+        except TargetNotAllowed as exc:
+            gate.warnings = list(dict.fromkeys([*(gate.warnings or []), str(exc)]))
+            self.session.commit()
+            raise
+        if (saved.token_encrypted or saved.extra_headers) and not (
+            endpoint.token_encrypted or endpoint.extra_headers
+        ):
+            warning = (
+                "the saved token and headers were not sent: this URL is not approved for "
+                "credentials (Scenarios → Agent endpoint → Preview hosts)"
+            )
+            gate.warnings = list(dict.fromkeys([*(gate.warnings or []), warning]))
+        return endpoint
 
     def _endpoint_missing_for_enabled_scenarios(
         self, project_id: str, agent_id: str, scenario_ids: Sequence[str] | None = None
@@ -798,33 +975,13 @@ class GateService:
         if not scenarios:
             return 0
 
-        endpoint = self.session.get(AgentEndpoint, agent_id)
+        endpoint = self._scenario_endpoint(gate)
         if not endpoint:
             # Enabled scenarios with nowhere to send them is a broken suite, not an absent one.
             # Passing here is the same false-green as an all-SKIP gate: the merge sails through
             # having tested nothing, which is the failure mode this whole feature exists to kill.
             log.warning("scenario_gate_no_endpoint", agent_id=agent_id, count=len(scenarios))
             return -1
-        saved = endpoint
-        try:
-            # Approval is read again here: it may have been withdrawn since the run was accepted.
-            endpoint = endpoint_for_run(saved, gate.endpoint_url)
-        except TargetNotAllowed as exc:
-            gate.warnings = [*(gate.warnings or []), str(exc)]
-            self.session.commit()
-            raise
-        if (saved.token_encrypted or saved.extra_headers) and not (
-            endpoint.token_encrypted or endpoint.extra_headers
-        ):
-            warning = (
-                "the saved token and headers were not sent: this URL is not approved for "
-                "credentials (Scenarios → Agent endpoint → Preview hosts)"
-            )
-            gate.warnings = list(dict.fromkeys([*(gate.warnings or []), warning]))
-
-        agent = self.session.get(Agent, agent_id)
-        slug = agent.slug if agent else agent_id
-        sim = SimulationService()
         self._warn_if_multi_turn_is_stateless(gate, scenarios, endpoint)
 
         # Redelivered task: a scenario that already has a GateCase on this run was driven —
@@ -844,36 +1001,56 @@ class GateService:
             if any(s.kind == "ADVERSARIAL" for s in scenarios)
             else []
         )
-        for scenario in scenarios:
-            if scenario.id in already_driven:
-                continue
-            try:
-                run = sim.run_scenario(
-                    project_id, slug, scenario, endpoint, env=env, weaknesses=weaknesses
-                )
-            except Exception as exc:  # one raising scenario must not sink the other four
-                log.exception("scenario_drive_failed", scenario_id=scenario.id)
-                run = {
-                    "conversation_id": "", "trace_ids": [], "turns": [],
-                    "error": f"{type(exc).__name__}: {str(exc)[:300]}",
-                }
+        gate_id = gate.id
+
+        def save(scenario: Scenario, run: dict) -> None:
             self.session.add(GateCase(
-                id=str(uuid.uuid4()), gate_run_id=gate.id, scenario_id=scenario.id,
+                id=str(uuid.uuid4()), gate_run_id=gate_id, scenario_id=scenario.id,
                 candidate_trace_id=run["conversation_id"], verdict="PENDING",
-                detail={
-                    "turns": len(run["turns"]),
-                    "error": run["error"],
-                    "trace_ids": run["trace_ids"],
-                    "revisions": run.get("revisions") or [],
-                    **({"goal_achieved": True} if run.get("goal_achieved") else {}),
-                    **({"reason": run["reason"]} if run.get("reason") else {}),
-                },
+                detail=_run_detail(run),
             ))
             # Commit per scenario: these conversations made real HTTP calls, and a crash on
             # scenario 3 of 5 must not discard the record that 1 and 2 already ran.
             self.session.commit()
-        log.info("scenario_gate_driven", gate_id=gate.id, scenarios=len(scenarios))
+
+        todo = [s for s in scenarios if s.id not in already_driven]
+        self._drive(gate, env, endpoint, todo, weaknesses, save)
+        log.info("scenario_gate_driven", gate_id=gate_id, scenarios=len(scenarios))
         return len(scenarios)
+
+    def _drive(
+        self, gate: GateRun, env: str, endpoint: AgentEndpoint, jobs: list[Scenario],
+        weaknesses: list[str], save: Callable[[Scenario, dict], None],
+    ) -> None:
+        """Hold one conversation per job, `gate_scenario_concurrency` at a time, and `save` each
+        as it ends. Which one ends first decides nothing: every job has its own conversation and
+        trace ids, and is saved under its own scenario."""
+        project_id = gate.project_id
+        agent = self.session.get(Agent, gate.agent_id)
+        slug = agent.slug if agent else gate.agent_id
+        # Detached, the rows are plain objects: no thread can trigger a load on our session.
+        # Committed, the session gives its connection back while the conversations run.
+        for row in {*jobs, endpoint}:
+            if row in self.session:  # an `endpoint_url` run drives an unsaved copy
+                self.session.expunge(row)
+        self.session.commit()
+        sim = SimulationService()
+        deadline = time.monotonic() + _DRIVE_BUDGET_S
+
+        def run_one(scenario: Scenario) -> dict:
+            try:
+                return sim.run_scenario(
+                    project_id, slug, scenario, endpoint, env=env, weaknesses=weaknesses,
+                    deadline=deadline,
+                )
+            except Exception as exc:  # one raising scenario must not sink the other four
+                log.exception("scenario_drive_failed", scenario_id=scenario.id)
+                return {
+                    "conversation_id": "", "trace_ids": [], "turns": [],
+                    "error": f"{type(exc).__name__}: {str(exc)[:300]}",
+                }
+
+        _run_parallel(run_one, jobs, save)
 
     @staticmethod
     def _warn_if_multi_turn_is_stateless(
@@ -920,10 +1097,20 @@ class GateService:
         1. the project's own evaluators (the floor — identical to how production is graded),
         2. a scripted turn's authored expectations, when it has any, and
         3. for an ADVERSARIAL scenario, whether the attack achieved its goal.
+
+        Conversations are graded side by side, the turns of one in order.
         """
         all_traces = [tid for o in outcomes for tid in o.trace_ids]
-        specs, ran = self._evaluate_turns(project_id, all_traces)
-        for o in outcomes:
+        self._await_spans(project_id, all_traces)
+        # Loaded once, not once per conversation.
+        specs = self.eval_service.load_enabled_evaluators(project_id) if all_traces else []
+        ran: dict[str, set[str]] = {}
+
+        def grade_one(o: ScenarioOutcome) -> dict[str, set[str]]:
+            svc = self._for_thread()
+            done = svc._evaluate_turns(project_id, o.trace_ids, specs)
+            if o.detail.get("infrastructure"):
+                return done  # cut short by the network: an expectation it never reached says nothing
             # One recording per conversation, subject = the conversation, so "why did the gate
             # decide that?" opens next to "what did the agent say?" — the expectation judge's
             # prompt and the attack judge's evidence quote included.
@@ -931,12 +1118,15 @@ class GateService:
                 introspection.SIM, o.conversation_id, "sim · grading",
                 project_id=project_id, conversation_id=f"sim:{o.conversation_id}",
             ):
-                self._grade_expectations(
+                svc._grade_expectations(
                     project_id, o, (turns_by_scenario or {}).get(o.scenario_id)
                 )
                 goal = (goal_by_scenario or {}).get(o.scenario_id)
                 if goal:
-                    self._grade_attack(project_id, o, goal)
+                    svc._grade_attack(project_id, o, goal)
+            return done
+
+        _run_parallel(grade_one, outcomes, lambda _o, done: ran.update(done))
         scores_by_trace = self.trace_reader.scores_by_trace(project_id, all_traces)
         # CONVERSATION-level scores live on the thread, not on any turn's trace.
         scores_by_thread = self.trace_reader.conversation_scores_by_thread(
@@ -945,6 +1135,15 @@ class GateService:
         advisory = repositories.advisory_score_names(self.session, project_id)
         for o in outcomes:
             error = str((o.detail or {}).get("error") or "")
+            if o.detail.get("infrastructure"):
+                # Before any score is read: the turn that got no reply fails every judge, and
+                # listing those would blame the agent for an endpoint nobody could reach.
+                o.verdict = "INCOMPLETE"
+                o.detail = {**o.detail, "reason": (
+                    "infrastructure problem, not the agent's behaviour: "
+                    "the conversation could not be completed"
+                )}
+                continue
             if not o.trace_ids:
                 if error:
                     # The drive itself failed (endpoint unreachable, scenario crashed): that is
@@ -1172,36 +1371,18 @@ class GateService:
                 )
                 return expect_skipped(f"the judge errored: {exc}")
 
-    def _evaluate_turns(
-        self, project_id: str, trace_ids: list[str]
-    ) -> tuple[list[dict], dict[str, set[str]]]:
-        """Grade each emulated turn inline, with a short grace period first.
+    def _await_spans(self, project_id: str, trace_ids: list[str]) -> None:
+        """The grace period before grading, once for the whole gate.
 
-        Inline for the same reason ingestion is (see `SimulationService._emit_turn`): this task
-        already owns the worker slot, so scheduling `evaluate_run_task` and waiting for it would
-        deadlock under the default `--pool=solo --concurrency=1`.
-
-        The grace wait is a last look for the *customer's* spans. The real mechanism that gets
+        It is a last look for the *customer's* spans. The real mechanism that gets
         them here is the phase-1/phase-2 split (see `grade_scenarios`) — this loop only helps on a
         worker with spare concurrency, where an ingest can still land while we hold a slot. It
         ends as soon as the span count stops growing, so it costs one sample when there is nothing
         more coming, and it never blocks on spans that may never arrive.
-
-        Every enabled evaluator runs, WITHOUT targeting or sampling. Those knobs exist to control
-        judge spend on production traffic; applied here they silently thin the gate — a
-        `sampling=0.1` column grades one turn in ten, an evaluator scoped `target_env=prod` skips
-        `ci` turns entirely, and a conversation with nothing left to grade is UNGRADED, which
-        blocks the merge for a reason no one can see. A gate is an explicit run: it grades with
-        everything, like the UI's Play button.
-
-        Returns the evaluators it asked for and, per trace id and thread id, the ones that ran to
-        completion, so a judge that never graded is a gap and not a silent pass.
         """
-        ran: dict[str, set[str]] = {}
         if not trace_ids:
-            return [], ran
-        grace = max(0, settings.gate_scenario_span_grace_s)
-        deadline = time.monotonic() + grace
+            return
+        deadline = time.monotonic() + max(0, settings.gate_scenario_span_grace_s)
         seen = -1
         while time.monotonic() < deadline:
             time.sleep(2)
@@ -1210,9 +1391,28 @@ class GateService:
                 break
             seen = count
 
+    def _evaluate_turns(
+        self, project_id: str, trace_ids: list[str], specs: list[dict]
+    ) -> dict[str, set[str]]:
+        """Grade one conversation's emulated turns inline, in order.
+
+        Inline for the same reason ingestion is (see `SimulationService._emit_turn`): this task
+        already owns the worker slot, so scheduling `evaluate_run_task` and waiting for it would
+        deadlock under the default `--pool=solo --concurrency=1`.
+
+        Every enabled evaluator runs, WITHOUT targeting or sampling. Those knobs exist to control
+        judge spend on production traffic; applied here they silently thin the gate — a
+        `sampling=0.1` column grades one turn in ten, an evaluator scoped `target_env=prod` skips
+        `ci` turns entirely, and a conversation with nothing left to grade is UNGRADED, which
+        blocks the merge for a reason no one can see. A gate is an explicit run: it grades with
+        everything, like the UI's Play button.
+
+        Returns, per trace id and thread id, the evaluators that ran to completion, so a judge
+        that never graded is a gap and not a silent pass.
+        """
+        ran: dict[str, set[str]] = {}
         # Passing specs explicitly is what turns targeting + sampling off (`evaluate_trace` only
-        # applies them when it loads the list itself). Loaded once, not once per turn.
-        specs = self.eval_service.load_enabled_evaluators(project_id)
+        # applies them when it loads the list itself).
         threads: list[str] = []
         for trace_id in trace_ids:
             try:
@@ -1236,7 +1436,7 @@ class GateService:
                 ran[thread] = set(res.get("ran") or ())
             except Exception as exc:
                 log.warning("scenario_conv_eval_failed", thread_id=thread, error=str(exc))
-        return specs, ran
+        return ran
 
     # ── internals ─────────────────────────────────────────────────────────────
 

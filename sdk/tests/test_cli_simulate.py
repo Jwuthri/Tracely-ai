@@ -37,6 +37,23 @@ def test_failed_evaluators_are_listed():
     )
 
 
+def test_a_flaky_pass_says_so_in_the_comment():
+    detail = {"attempts": [{"verdict": "FAIL"}, {"verdict": "PASS"}, {"verdict": "PASS"}]}
+    assert cli.case_reason(detail) == "passed 2 of 3"
+    row = {"title": "Refund", "verdict": "PASS", "detail": detail}
+    data = {"status": "PASS", "agent": "a", "env": "ci", "passed": 1, "failed": 0, "skipped": 0,
+            "total": 1, "cases": [row]}
+    assert "passed 2 of 3" in cli.render_markdown(data, "", "abc")
+
+
+def test_an_unreachable_endpoint_reads_as_infrastructure():
+    reason = cli.case_reason({
+        "error": "HTTP 503: busy (gave up after 4 tries)", "infrastructure": True,
+        "reason": "infrastructure problem, not the agent's behaviour: the conversation could not be completed",
+    })
+    assert reason.startswith("HTTP 503") and "infrastructure problem" in reason and "✗" not in reason
+
+
 def test_regression_case_reasons_still_work():
     """The scenario branch must not have broken the replay path's diagnostics."""
     reason = cli.case_reason({"missing_tools": ["get_weather"], "tools_ok": False})
