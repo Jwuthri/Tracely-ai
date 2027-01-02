@@ -143,6 +143,17 @@ class AuditConflict(AuditError):
     """A run in the wrong state for the request — a retry of one still running (HTTP 409)."""
 
 
+class AuditRateLimited(AuditError):
+    """The workspace's ingest keys have started their runs for the day (HTTP 429)."""
+
+    def __init__(self, limit: int, until: datetime) -> None:
+        self.until = until
+        super().__init__(
+            f"this workspace's ingest keys can start {limit} audit run(s) in 24 hours, and have; the next "
+            f"can start at {until:%Y-%m-%d %H:%M} UTC. A signed-in user can start one now"
+        )
+
+
 def _live_rule(rule: Callable[..., Any], *args: Any, **kw: Any) -> Any:
     """Apply one of `audit_live`'s start rules; what it refuses is the caller's 400."""
     try:
@@ -307,6 +318,7 @@ class AuditService:
         system_prompt: str | None = None,
         git_ref: str = "",
         live_confirmed: bool = False,
+        key_runs_per_day: int | None = None,
     ) -> AuditRun:
         """Snapshot the audit and create one PENDING rollout per (seed, repetition). The caller
         enqueues the ticks. Raises `AuditError` for anything that would make the run meaningless
@@ -322,7 +334,9 @@ class AuditService:
         `measure`: it says nothing about the agent as deployed, so every reader of measure runs
         (the headline, trends, schedules, safety coverage) leaves it out. `git_ref` is the commit
         a CI run tested. `live_confirmed`: a signed-in user confirmed that this run messages a
-        live agent (`audit_live.check`); every other way of starting one is refused."""
+        live agent (`audit_live.check`); every other way of starting one is refused.
+        `key_runs_per_day`: an ingest key asks, and its workspace's keys may start this many runs
+        in any 24 hours (`AuditRateLimited`)."""
         if system_prompt is not None:
             if mode != "measure":
                 raise AuditError("a system prompt override measures that prompt, so it runs in measure mode only")
@@ -334,6 +348,12 @@ class AuditService:
         )
         if git_ref:
             config["git_ref"] = git_ref
+        if key_runs_per_day is not None:
+            # After the plan, which may ask the model catalog: this locks the project until the commit.
+            until = repo.audit_key_runs_full_until(
+                self.session, project_id, key_runs_per_day, now=datetime.now(UTC))
+            if until is not None:
+                raise AuditRateLimited(key_runs_per_day, until)
         run = self._create_run(project_id, audit_id, seeds, config, reps=reps, budget_usd=budget_usd,
                                mode=mode, created_by=created_by)
         self.session.commit()

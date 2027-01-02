@@ -1081,6 +1081,26 @@ def audit_runs_list(s: Session, audit_id: str, limit: int = 50) -> list[AuditRun
     )
 
 
+def audit_key_runs_full_until(s: Session, project_id: str, limit: int, *, now: datetime) -> datetime | None:
+    """When the project's ingest keys may start another audit run, or None if they may now: at most
+    `limit` (1 or more) in any 24 hours, whatever became of the runs.
+
+    Locks the project until the caller commits its new run, or two requests at once would each
+    count the runs without the other's. `key_share` leaves inserts that only reference the
+    project (every ingested row does) free to go on."""
+    s.execute(select(Project.id).where(Project.id == project_id).with_for_update(key_share=True))
+    day = timedelta(days=1)
+    oldest = s.execute(
+        select(AuditRun.created_at)
+        .where(AuditRun.project_id == project_id, AuditRun.created_by == "ingest-key",
+               AuditRun.created_at > now - day)
+        .order_by(AuditRun.created_at.desc()).offset(limit - 1).limit(1)
+    ).scalar()
+    if oldest is None:
+        return None
+    return (oldest if oldest.tzinfo else oldest.replace(tzinfo=UTC)) + day  # SQLite drops the zone
+
+
 def audit_latest_runs(s: Session, project_id: str) -> dict[str, AuditRun]:
     """`{audit_id: the run its headline comes from}` — the most recent MEASURE run, and only
     where an audit has none, its most recent explore run. An explore run's rollouts learn from

@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import math
 from contextlib import nullcontext
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from tracely.auth import tokens
+from tracely.config import settings
 from tracely.infrastructure.db import models
 from tracely.infrastructure.db.base import Base
 from tracely.services import audit_service
@@ -29,6 +31,7 @@ def audits(tmp_path, monkeypatch):
 
     sync = create_engine(f"sqlite:///{tmp_path}/audits.db")
     Base.metadata.create_all(sync, tables=[
+        models.Project.__table__,  # locked while a key's runs are counted
         models.Agent.__table__, models.Audit.__table__, models.AuditSeed.__table__,
         models.AuditRun.__table__, models.AuditRollout.__table__,
         models.AuditScan.__table__, models.AuditScanResult.__table__,  # a retry checks for a running scan
@@ -151,6 +154,62 @@ async def test_an_ingest_key_cannot_ask_for_more_than_a_person_configured(
     r = await client.post(f"/api/audits/{audit_id}/runs", json=body,
                           headers=_bearer(tokens.issue_session(user.id)))
     assert r.status_code == 200, r.text
+
+
+async def test_ingest_keys_start_so_many_runs_a_day_and_people_are_not_held_to_it(
+    client, make_workspace, audits, monkeypatch
+):
+    """Each run is bounded by its audit's budget; only this bounds how many a leaked key starts."""
+    monkeypatch.setattr(settings, "audit_key_runs_per_day", 2)
+    proj, user, _ = await make_workspace("ws", "tk_ci", "o@x.test")
+    path = f"/api/audits/{audits.audit(proj.id)}/runs"
+    key, person = _bearer("tk_ci"), _bearer(tokens.issue_session(user.id))
+
+    first = await client.post(path, json={}, headers=key)
+    assert (await client.post(path, json={}, headers=person)).status_code == 200  # takes no key's place
+    assert (await client.post(path, json={}, headers=key)).status_code == 200
+    # a cancelled run may have spent already, so it gives its place back to nobody
+    await client.post(f"/api/audit-runs/{first.json()['id']}/cancel", headers=key)
+
+    full = await client.post(path, json={}, headers=key)
+    assert full.status_code == 429 and "2 audit run(s) in 24 hours" in full.json()["detail"], full.text
+    assert 86_000 < int(full.headers["retry-after"]) <= 86_400
+    assert len(audits.ticks) == 3  # the refused one left nothing behind
+    with audits.session() as s:
+        assert s.query(models.AuditRun).count() == 3
+    assert (await client.post(path, json={}, headers=person)).status_code == 200
+
+    # a place opens 24 hours after the oldest run, not at midnight
+    with audits.session() as s:
+        s.get(models.AuditRun, first.json()["id"]).created_at = datetime.now(UTC) - timedelta(hours=23)
+        s.commit()
+    soon = await client.post(path, json={}, headers=key)
+    assert soon.status_code == 429 and 3_500 < int(soon.headers["retry-after"]) <= 3_600
+    with audits.session() as s:
+        s.get(models.AuditRun, first.json()["id"]).created_at = datetime.now(UTC) - timedelta(hours=25)
+        s.commit()
+    assert (await client.post(path, json={}, headers=key)).status_code == 200
+
+
+async def test_one_workspaces_runs_do_not_use_up_anothers_limit(client, make_workspace, audits, monkeypatch):
+    monkeypatch.setattr(settings, "audit_key_runs_per_day", 1)
+    other, _u, _k = await make_workspace("theirs", "tk_theirs", "them@x.test")
+    mine, _u, _k = await make_workspace("mine", "tk_mine", "me@x.test")
+    audit_id = audits.audit(mine.id)
+    with audits.session() as s:
+        s.add(models.AuditRun(id="theirs", audit_id="x", project_id=other.id, created_by="ingest-key"))
+        s.commit()
+    r = await client.post(f"/api/audits/{audit_id}/runs", json={}, headers=_bearer("tk_mine"))
+    assert r.status_code == 200, r.text
+
+
+async def test_a_limit_of_zero_keeps_ingest_keys_from_starting_runs(client, make_workspace, audits, monkeypatch):
+    monkeypatch.setattr(settings, "audit_key_runs_per_day", 0)
+    proj, user, _ = await make_workspace("ws", "tk_ci", "o@x.test")
+    path = f"/api/audits/{audits.audit(proj.id)}/runs"
+    r = await client.post(path, json={}, headers=_bearer("tk_ci"))
+    assert r.status_code == 403 and "AUDIT_KEY_RUNS_PER_DAY" in r.json()["detail"]
+    assert (await client.post(path, json={}, headers=_bearer(tokens.issue_session(user.id)))).status_code == 200
 
 
 async def test_an_ingest_key_cannot_start_a_run_in_another_workspace(client, make_workspace, audits):
