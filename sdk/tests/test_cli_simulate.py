@@ -458,3 +458,44 @@ def test_inconclusive_github_check_blocks_and_reports_coverage(monkeypatch, caps
         assert "errored: safety" in report and "Merge blocked" in report
         assert "non-blocking" not in report
     assert cli.worst_status([data, {"status": "FAIL"}]) == "FAIL"
+
+
+# ── --endpoint-url and the commit check ──────────────────────────────────────
+
+PREVIEW = "https://pr-7.acme.dev/chat"
+
+
+def _simulate(monkeypatch, reply=None, **over):
+    sent: list[dict] = []
+    finished = _data(status="PASS", finished_at="now", endpoint_url=PREVIEW)
+    monkeypatch.setattr(cli, "_post_json", lambda url, key, body: sent.append(body) or {"id": "g1", **(reply or {})})
+    monkeypatch.setattr(cli, "_get_json", lambda url, key: finished)
+    monkeypatch.setattr(cli, "gh_context", lambda: ("", "", None))
+    return cli.cmd_simulate(_args(**over)), sent
+
+
+def test_endpoint_url_is_sent_for_this_run(monkeypatch, capsys):
+    code, sent = _simulate(monkeypatch, {"endpoint_url": PREVIEW}, endpoint_url=PREVIEW)
+    assert code == 0 and sent[0]["endpoint_url"] == PREVIEW
+    assert PREVIEW in capsys.readouterr().out
+
+
+def test_a_server_that_ignores_endpoint_url_is_not_green(monkeypatch):
+    """An older server would test the saved endpoint and pass."""
+    assert _simulate(monkeypatch, {}, endpoint_url=PREVIEW)[0] == 2
+
+
+@pytest.mark.parametrize("over", [{"endpoint_url": " "}, {"endpoint_url": PREVIEW, "agent": "a,b"}])
+def test_endpoint_url_needs_a_value_and_one_agent(monkeypatch, over):
+    code, sent = _simulate(monkeypatch, **over)
+    assert code == 2 and not sent
+
+
+@pytest.mark.parametrize("check,said", [
+    ("VERIFIED", "Commit verified"), ("UNVERIFIED", "Commit not verified"),
+    ("MISMATCH", "Wrong commit"), ("", None),
+])
+def test_the_comment_says_whether_the_commit_was_verified(check, said):
+    data = _data(status="PASS", revision_check=check, served_revision="f" * 40)
+    md = cli.render_markdown(data, "", "abc1234")
+    assert (said in md) if said else ("ommit" not in md.split("|")[0])

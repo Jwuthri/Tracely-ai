@@ -45,6 +45,7 @@ from tracely.domain.simulation import (
     normalize_turns,
     weakness_lines,
 )
+from tracely.domain.simulation.target import TargetNotAllowed, check_revision
 from tracely.domain.trajectory import build_trajectory, tool_sequence
 from tracely.domain.traces.spans import input_digest
 from tracely.infrastructure.blob import s3 as blobstore
@@ -66,7 +67,7 @@ from tracely.services.case_grading import (
 )
 from tracely.services.evaluation_service import EvaluationService
 from tracely.services.introspection_service import record
-from tracely.services.simulation_service import SimulationService
+from tracely.services.simulation_service import SimulationService, endpoint_for_run
 
 log = structlog.get_logger()
 
@@ -575,11 +576,30 @@ class GateService:
             )
             if blocking or settings.gate_block_on_warnings:
                 gate.status = _worst(gate.status, "FAIL")
+        self._check_revision(gate, [*pending, *orphaned])
         gate.finished_at = datetime.now(timezone.utc)
         self.session.commit()
         log.info("scenario_gate", gate_id=gate.id, status=gate.status, **summary)
         self._notify_gate(gate)
         return gate
+
+    @staticmethod
+    def _check_revision(gate: GateRun, driven: list[GateCase]) -> None:
+        """Did the conversations reach the commit this gate is about? One that ran another commit
+        says nothing about the PR, so it is never green. An agent that names no commit still
+        gates; the row says the commit was not verified."""
+        if not driven:
+            return
+        gate.revision_check, gate.served_revision = check_revision(
+            gate.git_ref, [r for gc in driven for r in (gc.detail or {}).get("revisions") or []]
+        )
+        if gate.revision_check == "MISMATCH":
+            gate.status = _worst(gate.status, "INCONCLUSIVE")
+            gate.warnings = list(dict.fromkeys([
+                *(gate.warnings or []),
+                f"wrong commit: the endpoint runs {gate.served_revision[:12]}, not "
+                f"{gate.git_ref[:12]}, so this run did not test the change",
+            ]))
 
     def _score_comparison(
         self, gate: GateRun, outcomes: list[ScenarioOutcome], max_score_drop: float | None
@@ -785,6 +805,22 @@ class GateService:
             # having tested nothing, which is the failure mode this whole feature exists to kill.
             log.warning("scenario_gate_no_endpoint", agent_id=agent_id, count=len(scenarios))
             return -1
+        saved = endpoint
+        try:
+            # Approval is read again here: it may have been withdrawn since the run was accepted.
+            endpoint = endpoint_for_run(saved, gate.endpoint_url)
+        except TargetNotAllowed as exc:
+            gate.warnings = [*(gate.warnings or []), str(exc)]
+            self.session.commit()
+            raise
+        if (saved.token_encrypted or saved.extra_headers) and not (
+            endpoint.token_encrypted or endpoint.extra_headers
+        ):
+            warning = (
+                "the saved token and headers were not sent: this URL is not approved for "
+                "credentials (Scenarios → Agent endpoint → Preview hosts)"
+            )
+            gate.warnings = list(dict.fromkeys([*(gate.warnings or []), warning]))
 
         agent = self.session.get(Agent, agent_id)
         slug = agent.slug if agent else agent_id
@@ -828,6 +864,7 @@ class GateService:
                     "turns": len(run["turns"]),
                     "error": run["error"],
                     "trace_ids": run["trace_ids"],
+                    "revisions": run.get("revisions") or [],
                     **({"goal_achieved": True} if run.get("goal_achieved") else {}),
                     **({"reason": run["reason"]} if run.get("reason") else {}),
                 },
