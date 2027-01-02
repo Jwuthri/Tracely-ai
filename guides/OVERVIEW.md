@@ -202,7 +202,7 @@ The judge reads `@AGENTS`: the **declared** catalog merged with what the traces 
 
 **Two clustering systems ✅**
 1. **Signature clustering** — instant, free, structural fingerprint of each failure (so the Failures screen is never empty).
-2. **Embedding + LLM clustering** ("Analyze failures") — embeds a **mechanism-focused** signature → cosine/HDBSCAN clusters (UMAP only at scale) → a per-cluster **LangChain `create_agent`** writes a semantic title/description/severity/fix → a **meta-consolidation agent** merges/splits into clean Issues. Grounded in the actual evaluator verdicts + tool results.
+2. **Embedding + LLM clustering** ("Analyze failures") — embeds a **mechanism-focused** signature → cosine/HDBSCAN clusters (UMAP only at scale) → a per-cluster **LangChain `create_agent`** writes a semantic title/description/severity/fix. Grouping itself is rule-based, with no model deciding it: conflicting mechanisms (exception, HTTP status, tool) never merge, and an issue held together only by a bare judge label ("incorrect") is **split by subject**, one diagnosis each. Issues a person curated keep their members. Grounded in the actual evaluator verdicts + tool results.
 
 **🔬 Engine-style cluster detail ✅** *(new — LangSmith Engine parity)*
 - An **occurrence histogram** (when this failure happened, over time).
