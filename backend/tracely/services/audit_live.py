@@ -141,7 +141,8 @@ class _OneRequest:
         self.seconds = seconds
         self.response: httpx.Response | None = None
 
-    def post(self, url: str, *, json: dict, headers: dict) -> httpx.Response:
+    def post(self, url: str, *, json: dict, headers: dict, follow_redirects: bool = False) -> httpx.Response:
+        # A redirect is never followed, whatever is asked: its target was not checked.
         try:
             self.response = asyncio.run(asyncio.wait_for(self._send(url, json, headers), self.seconds))
         except TimeoutError:
