@@ -104,6 +104,8 @@ Four things are load-bearing, each fixed after a live run proved the naive versi
 | Drive and grade are **two tasks** (`run_scenario_gate` → countdown → `grade_scenario_gate`) | The customer's spans arrive as ordinary OTLP, queued behind the gate. Releasing the worker is what lets them land before grading. |
 | The attack judge is **inverted** | Goal achieved = attack succeeded = FAIL. Otherwise an `ADVERSARIAL` goal only generates turns and nothing judges the outcome. |
 
+**Target of one run.** `endpoint_url` on `POST /api/gate/simulate` aims a run at a preview deployment; it is stored on `gate_runs`, never on the saved endpoint. The caller holds only an ingest key, so `domain/simulation/target.py` decides: the host must match `agent_endpoints.approved_hosts` (written by a signed-in user), and `endpoint_for_run` drops the token and `extra_headers` unless the rule grants credentials. Checked when the run is accepted and again when it is driven. The agent names its commit in `x-tracely-revision`; phase 2 compares it with `git_ref` (`_check_revision`), and a mismatch is never green.
+
 Grading runs three checks, all writing ordinary scores so the one verdict policy aggregates them: the project's own evaluators (the floor), a scripted turn's optional `expect`/`tools` expectations, and — for adversarial — whether the attack achieved its goal. `SKIP` scores are dropped before the roll-up so an all-skipped conversation is `UNGRADED`, not a silent PASS. `domain/simulation/aggregate.py` reduces conversations to a gate status via `min_pass_rate` (default 1.0; lower for adversarial).
 
 ### 6. Auth — multi-mode authentication

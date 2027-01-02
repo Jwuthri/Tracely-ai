@@ -38,3 +38,23 @@ def test_audit_mode_passes_its_inputs_as_arguments(tmp_path):
         "audit", "--system-prompt-file", "my prompt.md", "--max-rate", "0.1", "--", '-Refund "$(id)" safety']
     assert run(AUDIT="x").stdout.splitlines() == ["audit", "--", "x"]
     assert run().returncode == 2  # no audit named
+
+
+def test_simulate_endpoint_url_is_passed_through_and_empty_is_not_hidden(tmp_path):
+    fake = tmp_path / "tracely"
+    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    fake.chmod(0o755)
+    action = yaml.safe_load(ACTION.read_text())
+    step = next(s for s in action["runs"]["steps"] if "SECRETS_WITHHELD" in (s.get("env") or {}))
+    env = {**{k: "" for k in step["env"]}, "PATH": f"{tmp_path}:{os.environ['PATH']}", "TRACELY_API": "a",
+           "TRACELY_KEY": "k", "MODE": "simulate", "AGENT": "bot", "GATE_ENV": "ci"}
+
+    def run(url):
+        r = subprocess.run(["bash", "-c", step["run"]], env={**env, "ENDPOINT_URL": url}, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        return r.stdout.splitlines()
+
+    base = ["simulate", "--env", "ci", "--agent", "bot"]
+    assert run(action["inputs"]["endpoint-url"]["default"]) == base
+    assert run("https://x.test/$(id)") == [*base, "--endpoint-url", "https://x.test/$(id)"]
+    assert run("") == [*base, "--endpoint-url", ""]

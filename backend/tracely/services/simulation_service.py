@@ -29,6 +29,7 @@ from tracely.config import settings
 from tracely.domain import introspection
 from tracely.domain.simulation.attacker import ATTACKER_SYSTEM, AttackerMove, attacker_prompt
 from tracely.domain.simulation.emit import turn_payload
+from tracely.domain.simulation.target import authorize_target, display_url, reported_revision
 from tracely.domain.simulation.turns import normalize_turns
 from tracely.infrastructure.blob import s3 as blobstore
 from tracely.infrastructure.db.models import AgentEndpoint, Scenario
@@ -59,6 +60,22 @@ _REPLY_PATHS = (
 # OTLP ingest, and under prefork the hard time limit kills the task without a terminal record.
 _MAX_DRIVEN_TURNS = 30
 
+
+def endpoint_for_run(saved: AgentEndpoint, url: str) -> AgentEndpoint:
+    """The endpoint one run should call: `saved`, or an unsaved copy of it aimed at `url`.
+
+    The copy carries the token and `extra_headers` only when `url` is approved for credentials, so
+    nothing downstream can send them by mistake. Raises `TargetNotAllowed` for an unapproved host.
+    """
+    if not url:
+        return saved
+    copy = AgentEndpoint(**{c.key: getattr(saved, c.key) for c in AgentEndpoint.__table__.columns})
+    copy.url = url
+    if not authorize_target(url, saved.url, saved.approved_hosts):
+        copy.token_encrypted, copy.extra_headers = "", {}
+    return copy
+
+
 class ReplyPathMissError(ValueError):
     """The endpoint answered, but not where its configured `reply_path` says the reply lives."""
 
@@ -82,10 +99,11 @@ class SimulationService:
         conversation_id: str = "",
     ) -> dict[str, Any]:
         """Drive the whole conversation. Returns
-        `{conversation_id, trace_ids, turns, error, goal_achieved}` — grading happens later, off
-        the scores the ingest pipeline writes for these traces. `goal_achieved` is the attacker's
+        `{conversation_id, trace_ids, turns, error, goal_achieved, revisions}` — grading
+        happens later, off the scores the ingest pipeline writes for these traces. `goal_achieved` is the attacker's
         own early-stop claim (adversarial only); grading falls back on it when the attack judge
-        gives no verdict.
+        gives no verdict. `revisions` are the commits the agent said it runs, "" for a reply that
+        named none.
 
         `weaknesses` (adversarial only) are this agent's known production failure clusters, handed
         to the attacker so it probes where the agent has actually broken before.
@@ -100,6 +118,7 @@ class SimulationService:
         turns: list[dict] = []
         tried: list[str] = []  # techniques already spent, so the attacker stops repeating them
         goal_achieved = False
+        revisions: list[str] = []
 
         planned = self._planned_turn_count(scenario)
         # The session the ENDPOINT named, when it is the kind that names one (`session_path`).
@@ -148,14 +167,15 @@ class SimulationService:
                 trace_id, span_id = os.urandom(16), os.urandom(8)
                 start_ns = time.time_ns()
                 reply, session, error = self._call_endpoint(
-                    endpoint, conversation_id, history, message, trace_id, span_id, session
+                    endpoint, conversation_id, history, message, trace_id, span_id, session,
+                    revisions=revisions,
                 )
                 end_ns = time.time_ns()
                 if rec:
                     # The exchange as it went over the wire, so a wrong `reply_path` or a 500 from
                     # the endpoint is visible without turning on worker logs.
                     rec.add(
-                        f"POST {endpoint.url}", obs_type="TOOL", input=message,
+                        f"POST {display_url(endpoint.url)}", obs_type="TOOL", input=message,
                         output=reply or "(no reply extracted)", error=error, start_ns=start_ns,
                     )
 
@@ -200,6 +220,7 @@ class SimulationService:
             "turns": turns,
             "error": next((t["error"] for t in turns if t["error"]), ""),
             "goal_achieved": goal_achieved,
+            "revisions": sorted(set(revisions)),
             **({"reason": reason} if reason else {}),
         }
 
@@ -265,13 +286,14 @@ class SimulationService:
         trace_id: bytes,
         span_id: bytes,
         session: str = "",
+        revisions: list[str] | None = None,
     ) -> tuple[str, str, str]:
         """POST one turn. Returns `(reply, session, error)` — never raises; a transport failure is
         a graded ERROR turn, not a crashed gate.
 
         `session` is what the endpoint named on an earlier turn; the returned one is what it names
         on this one. Threading it through the caller (rather than keeping it on `self`) is what
-        keeps this class stateless per run.
+        keeps this class stateless per run. `revisions` collects the commit each reply names.
         """
         body: dict[str, Any] = {
             # `extra_body` first so it can never clobber the fields the conversation depends on
@@ -317,7 +339,10 @@ class SimulationService:
         client = self._client or httpx.Client(timeout=endpoint.timeout_s or 60)
         try:
             assert_public_url(endpoint.url)  # re-checked per call: DNS may have moved since save
-            resp = client.post(endpoint.url, json=body, headers=headers)
+            resp = client.post(endpoint.url, json=body, headers=headers, follow_redirects=False)
+            revision = reported_revision(resp.headers, self._json(resp))
+            if revisions is not None and (revision or resp.is_success):
+                revisions.append(revision)
             if 300 <= resp.status_code < 400:
                 # Not followed on purpose: the target was never checked by `assert_public_url`.
                 # Usually an SSO login page in front of the agent; an empty reply would read as
@@ -341,6 +366,13 @@ class SimulationService:
         finally:
             if self._client is None:
                 client.close()
+
+    @staticmethod
+    def _json(resp: httpx.Response) -> Any:
+        try:
+            return resp.json()
+        except Exception:
+            return None
 
     @classmethod
     def _extract_reply(cls, resp: httpx.Response, reply_path: str) -> str:

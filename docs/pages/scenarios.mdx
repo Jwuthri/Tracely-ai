@@ -22,6 +22,7 @@ In the app, open **Scenarios**, pick the agent and fill in **Agent endpoint**. S
 | Reply path | Where the reply is in your response, such as `data.output.0.text`. Leave it empty for common shapes: OpenAI-compatible, `reply`, `response`, `output`, `message`, `answer`. |
 | Extra body | JSON added to every request, such as `tenant_id` or `locale`. |
 | Session key | The body field that carries the conversation ID. Default `conversation_id`. |
+| Preview hosts | Other hosts CI may test for one run. See [Test the pull request's own deployment](#test-the-pull-requests-own-deployment). |
 
 Your endpoint receives:
 
@@ -84,6 +85,72 @@ tracely simulate --all --min-pass-rate 0.9    # every agent with an enabled scen
 ```
 
 Or use the [GitHub Action](/cli#github-actions). With `--all`, an agent joins the gate as soon as someone enables its first scenario. Each agent gets its own gate run, and one failing agent fails the job.
+
+## Test the pull request's own deployment
+
+By default a run tests the saved endpoint, which is usually staging and does not contain the pull request's change. Pass the preview deployment's URL to test the change itself:
+
+```bash
+tracely simulate support-agent --endpoint-url https://pr-42.preview.example.com/agent/chat
+```
+
+With the [GitHub Action](/cli#github-actions), use the `endpoint-url` input. Run the gate after the deployment is ready:
+
+```yaml
+- uses: Jwuthri/Tracely-ai/.github/actions/tracely-gate@master
+  with:
+    api: ${{ secrets.TRACELY_API }}
+    key: ${{ secrets.TRACELY_KEY }}
+    agent: support-agent
+    endpoint-url: ${{ steps.deploy.outputs.url }}/agent/chat
+```
+
+The URL applies to that run only and never changes the saved endpoint. It names one agent's deployment, so the command accepts exactly one agent. The gate page and the PR comment show the URL without its query string.
+
+### Approve the host first
+
+CI holds only an ingest key, so it can't choose any host it likes. In **Agent endpoint**, a signed-in user adds the allowed **Preview hosts**:
+
+| Host | Allows |
+|---|---|
+| `preview.example.com` | That host |
+| `pr-*.preview.example.com` | `pr-42.preview.example.com`. A `*` stays within the first part of the name. |
+| `my-agent-*-my-team.vercel.app` | Your previews on a shared platform, without the token |
+| `localhost:9000` | That port. Without a port, only the standard one is allowed. |
+
+The saved endpoint's own host and port are always allowed. Patterns that cover other people's deployments, such as `*.vercel.app`, are refused. Redirects are not followed.
+
+### Who receives the token
+
+The saved token and extra headers go to a preview host only if you tick **Send token and headers** for it. Extra body fields are always sent.
+
+- On a shared platform, a pattern can't receive the token, because anyone can register a name that matches it. Use an exact host, a wildcard on your own domain, or a preview that needs no token.
+- On the saved endpoint's own host, another path doesn't receive the token unless you approve that host for it.
+- The token is never sent over plain `http` when the saved endpoint uses `https`.
+
+When they are held back, the gate shows a warning.
+
+### Prove which commit answered
+
+Have your agent name the commit it runs, in a response header:
+
+```python
+response.headers["x-tracely-revision"] = os.environ["GIT_SHA"]
+```
+
+Or in a top-level `tracely_revision` field of the JSON response. If both are present, the header wins. Short SHAs of 7 characters or more work.
+
+| The agent reports | The gate |
+|---|---|
+| The pull request's commit, in every reply | Commit verified |
+| A different commit, in any reply | Can't pass. It ends `INCONCLUSIVE`, or `FAIL` if a conversation failed. |
+| Nothing, or a value that isn't a commit SHA | Runs as usual, and says **Commit not verified** |
+
+This also applies to runs against the saved endpoint.
+
+<Callout type="warning">
+  Report the pull request's **head** commit. In GitHub Actions, `github.sha` on a `pull_request` event is a temporary merge commit, which never matches. Use `github.event.pull_request.head.sha`.
+</Callout>
 
 ## How it's graded
 

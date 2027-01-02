@@ -78,6 +78,7 @@ This runs every enabled scenario, posts a commit status and keeps one pull reque
 | `mode` | `simulate` | Or `gate`, or [`audit`](#tracely-audit) |
 | `agent` | every agent with scenarios | One, or several separated by commas. Required for `gate`. |
 | `min-pass-rate` | `1.0` | Share of conversations that must pass |
+| `endpoint-url` | the saved endpoint | `simulate` only, one agent. Test this [preview deployment](/scenarios#test-the-pull-requests-own-deployment) instead. An empty value fails the job. |
 | `max-score-drop` | off | Fail when an evaluator's mean drops this much |
 | `timeout` | `900`, or `3600` for an audit | Seconds. Timing out fails the job. |
 | `web-url` | none | Your app's URL, for links in the comment |
@@ -125,7 +126,10 @@ A case passes when its failure no longer happens: no error, and every required t
 tracely simulate support-agent
 tracely simulate --agent support-agent,planner
 tracely simulate --all --min-pass-rate 0.9 --max-score-drop 0.1
+tracely simulate support-agent --endpoint-url https://pr-42.preview.example.com/agent/chat
 ```
+
+`--endpoint-url` tests the pull request's own deployment for this run only. [Approve its host and report the commit](/scenarios#test-the-pull-requests-own-deployment) first.
 
 `--all` covers every agent with at least one enabled scenario. The agents share one status and one comment, and the worst result wins. `--timeout` covers the whole command.
 

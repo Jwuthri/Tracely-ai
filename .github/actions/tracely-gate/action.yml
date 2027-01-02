@@ -40,6 +40,14 @@ inputs:
       a drop is only a warning.
     required: false
     default: ""
+  endpoint-url:
+    description: >
+      simulate only, with exactly one agent. Test this URL instead of the agent's saved endpoint,
+      for this run only: the pull request's preview deployment. Approve its host first, in Tracely
+      under Scenarios → Agent endpoint → Preview hosts. Leave it out to test the saved endpoint; an
+      EMPTY value fails the job, because it means the deploy step produced no URL.
+    required: false
+    default: "saved"
   audit:
     description: "audit only, and required there. The audit's name or id."
     required: false
@@ -118,6 +126,7 @@ runs:
         GATE_ENV: ${{ inputs.env }}
         MIN_PASS_RATE: ${{ inputs.min-pass-rate }}
         MAX_SCORE_DROP: ${{ inputs.max-score-drop }}
+        ENDPOINT_URL: ${{ inputs.endpoint-url }}
         TIMEOUT: ${{ inputs.timeout }}
         AUDIT: ${{ inputs.audit }}
         SYSTEM_PROMPT_FILE: ${{ inputs.system-prompt-file }}
@@ -167,6 +176,9 @@ runs:
           fi
           if [ -n "$MAX_SCORE_DROP" ]; then
             args+=(--max-score-drop "$MAX_SCORE_DROP")
+          fi
+          if [ "$ENDPOINT_URL" != "saved" ]; then
+            args+=(--endpoint-url "$ENDPOINT_URL")   # empty is an error, reported by the CLI
           fi
           tracely simulate "${args[@]}" ${context_args[@]+"${context_args[@]}"}
         elif [ "$MODE" = "gate" ]; then

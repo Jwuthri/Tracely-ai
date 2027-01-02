@@ -1,7 +1,7 @@
 import { WatchLink } from "@/app/components/WatchLink";
 import { RunActions } from "@/app/components/ExperimentTools";
 import { getGate } from "@/app/lib/api";
-import { GateBadge, GateResult, GateWarnings } from "@/app/components/GateResult";
+import { GateBadge, GateResult, GateRevision, GateWarnings } from "@/app/components/GateResult";
 import { ScoreCoverage } from "@/app/components/ScoreCoverage";
 import { CaseChecks } from "@/app/components/CaseChecks";
 import { CopyId } from "@/app/components/CopyId";
@@ -41,6 +41,7 @@ export default async function GatePage({ params }: { params: Promise<{ gateId: s
 
       <section className="reveal card p-5 sm:p-6">
         <GateResult gate={g} />
+        <GateRevision gate={g} />
         {running && <div className="mt-3"><GateAutoRefresh label="Waiting for results…" /></div>}
         <GateWarnings warnings={g.warnings} runId={g.run_id} />
       </section>
@@ -52,6 +53,7 @@ export default async function GatePage({ params }: { params: Promise<{ gateId: s
         <Meta k="Pull request" v={g.pr_number ? `#${g.pr_number}` : "—"} />
         <Meta k="Tokens" v={g.total_tokens ? g.total_tokens.toLocaleString() : "—"} />
         <Meta k="Latency" v={g.latency_ms ? `${Math.round(g.latency_ms)} ms` : "—"} />
+        {g.endpoint_url && <Meta k="Endpoint for this run" v={g.endpoint_url} />}
         {g.run_id && <Meta k="Run ID" v={g.run_id} />}
         {g.execution_mode && <Meta k="Execution mode" v={g.execution_mode.replaceAll("_", " ")} />}
       </dl>

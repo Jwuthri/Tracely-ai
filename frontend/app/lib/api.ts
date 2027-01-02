@@ -379,7 +379,12 @@ export type AgentEndpoint = {
   // Merged into every request body — tenant_id, locale, channel. Query params need no
   // equivalent: they ride along in `url`, which is posted verbatim.
   extra_body?: Record<string, unknown>;
+  // Hosts `tracely simulate --endpoint-url` may target for one run. `credentials` = the saved
+  // token and headers are sent there too.
+  approved_hosts?: ApprovedHost[];
 };
+
+export type ApprovedHost = { host: string; credentials: boolean };
 
 export async function getScenarios(agent?: string): Promise<Scenario[]> {
   return getJson<Scenario[]>(`/api/scenarios${agent ? `?agent=${encodeURIComponent(agent)}` : ""}`);
@@ -585,6 +590,11 @@ export type GateRun = {
   /** Which CI execution produced the candidates (empty = paired by input digest, unverified). */
   run_id?: string;
   execution_mode?: string;
+  /** The URL a simulated run tested instead of the saved endpoint ("" = the saved one). */
+  endpoint_url?: string;
+  /** Did the agent say it runs `git_ref`? "" = there was nothing to check. */
+  revision_check?: "" | "VERIFIED" | "UNVERIFIED" | "MISMATCH";
+  served_revision?: string;
   total: number;
   passed: number;
   failed: number;

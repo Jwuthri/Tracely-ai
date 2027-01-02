@@ -80,3 +80,21 @@ export function GateWarnings({warnings = [], runId}: {warnings?: string[]; runId
     </div>}
   </aside>;
 }
+
+type Target = { git_ref: string; revision_check?: string; served_revision?: string };
+
+/** Whether the endpoint confirmed it runs the commit this gate is about. */
+export function GateRevision({ gate: g }: { gate: Target }) {
+  const served = (g.served_revision ?? "").slice(0, 12);
+  const ref = g.git_ref.slice(0, 12);
+  switch (g.revision_check) {
+    case "VERIFIED":
+      return <p className="mt-3 text-sm text-ok">Commit verified. The endpoint runs {served}.</p>;
+    case "MISMATCH":
+      return <p className="mt-3 text-sm text-fail">Wrong commit. The endpoint runs {served}, not {ref}. Wait for the deployment, then rerun the gate.</p>;
+    case "UNVERIFIED":
+      return <p className="mt-3 text-sm text-warn">Commit not verified. The endpoint did not confirm that it runs {ref}, so this result may be about other code. Send the commit in the <code>x-tracely-revision</code> response header to check it.</p>;
+    default:
+      return null;
+  }
+}
