@@ -48,15 +48,19 @@ Cases are checked against the agent's latest traces with `env="ci"`. Scenarios c
 | Status | Meaning | What to do |
 |---|---|---|
 | **PASS** | Everything passed | |
-| **FAIL** | A production failure came back, or a scenario failed | Open the failing row and compare the runs |
+| **FAIL** | A production failure came back, or a scenario failed. A scripted scenario must fail two of three runs | Open the failing row and compare the runs |
 | **NO_COVERAGE** | No run matched a case, or the agent has no enabled scenario and no promoted case | Check that CI sends traces, or that the endpoint is registered |
-| **INCOMPLETE** | A run or a required judge didn't finish | Look at the reason on the row, often a missing model key |
+| **INCOMPLETE** | A run or a required judge didn't finish, a replay answered a changed prompt or model [from the recording](/replay#what-happens-on-a-mismatch), or a scenario couldn't reach your endpoint | Look at the reason on the row, often a missing model key or an endpoint that was down |
 | **INCONCLUSIVE** | A required comparison, scenario expectation or non-advisory evaluator lacked evidence | Fix the evaluator named in the warning (often a missing model key), restore the missing one or establish a baseline, then rerun |
 | **UNGRADED** | A conversation got no scores | Add an evaluator that covers this agent |
 
 Only **PASS** lets a merge through.
 
 Each row names the checks that ran and links to the trace. Checks are required or advisory, and only required ones decide. The result is the same here, in the CLI and on the case page.
+
+### Scenarios that ran more than once
+
+A scripted scenario that fails is run twice more, and the best of three decides. Its row then shows **Passed 2 of 3**, for example, and links each run. A passing row with that note is flaky: open the failed run to see what went wrong. [How reruns work](/scenarios#flaky-scenarios).
 
 ### Score comparison coverage
 

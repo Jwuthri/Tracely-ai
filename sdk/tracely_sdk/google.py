@@ -24,6 +24,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import set_io, set_usage
+from ._replay_match import google_input
 from ._wrap import wrap_method
 
 try:  # the real google-genai SDK is an optional dependency of this drop-in
@@ -108,22 +109,18 @@ def _to_plain(v: Any) -> Any:
         return v
 
 
-def _extract_contents(kwargs: dict) -> Any:
-    return kwargs.get("contents")
-
-
 def wrap_google(client: Any) -> Any:
     """Trace a google-genai `Client` *instance* by wrapping its `models.generate_content` (and the
     async `aio.models.generate_content`) on the instance only. Returns the same client. Idempotent."""
     models = getattr(client, "models", None)
     if models is not None:
-        wrap_method(models, "generate_content", _capture, input_extractor=_extract_contents)
+        wrap_method(models, "generate_content", _capture, input_extractor=google_input)
     aio = getattr(client, "aio", None)
     if aio is not None:
         aio_models = getattr(aio, "models", None)
         if aio_models is not None:
             wrap_method(
-                aio_models, "generate_content", _capture, input_extractor=_extract_contents
+                aio_models, "generate_content", _capture, input_extractor=google_input
             )
     return client
 

@@ -57,6 +57,26 @@ class StructuralClusteringService:
         times = [issues.utc(t) for span in spans if isinstance(t := span.get("start_time"), datetime)]
         now = min(times, default=datetime.now(timezone.utc))
         env = next((s["env"] for s in spans if s.get("env")), "prod")
+        return self.assign(project_id, agent_id, trace_id, sig, now, summary, env)
+
+    def assign(
+        self,
+        project_id: str,
+        agent_id: str,
+        trace_id: str,
+        sig: FailureSignature,
+        now: datetime,
+        summary: str = "",
+        env: str = "",
+        notify: bool = True,
+    ) -> str | None:
+        """File one failure under the issue its signature matches.
+
+        A bare judge label ("incorrect") gives every wrong answer the same signature. Once analysis
+        has separated such an issue by subject, nothing here can tell the subjects apart: that takes
+        an embedding, and ingest must work without a model key. So the failure joins the original
+        issue, which keeps the signature's key, and the next analysis moves it to the right one
+        (`FailureIntelService._separate_subjects`)."""
         evidence = {"signature": sig.signature[:2000], "match": "exact", "score": 1.0, "env": env}
 
         cl = self._find_existing(project_id, agent_id, sig.key) or self._find_similar(
@@ -67,7 +87,8 @@ class StructuralClusteringService:
                 cl = self._create(project_id, agent_id, sig, now)
                 self._record_member(cl, trace_id, now, summary, evidence)
                 self.session.commit()
-                self._notify_new_cluster(cl)
+                if notify:
+                    self._notify_new_cluster(cl)
                 return cl.id
             except IntegrityError:
                 # Two workers raced on the same brand-new signature; the other insert won the
@@ -187,15 +208,7 @@ class StructuralClusteringService:
             cl.count = (cl.count or 0) + 1
             cl.first_seen_at = min(issues.utc(cl.first_seen_at), now)
             cl.last_seen_at = max(issues.utc(cl.last_seen_at), now)
-            resolved = (cl.triage or {}).get("resolved")
-            if (
-                cl.status == "RESOLVED"
-                and resolved
-                and now > datetime.fromisoformat(resolved)
-                and evidence["env"] in ("prod", "production")
-            ):
-                cl.status = "OPEN"
-                issues.update(cl, "Recurred in production", regressed=now.isoformat())
+            issues.recurred(cl, now, evidence["env"])
             # Bound write amplification on hot issues. Re-elect every trace at small
             # sizes, then at powers of two, and on every curation or analysis.
             if cl.count > 1 and (cl.count <= 64 or not cl.count & (cl.count - 1)):

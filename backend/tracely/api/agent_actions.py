@@ -268,7 +268,7 @@ _HINTS = {
     "GET /api/readiness": "Require query.agent (slug). Optional ref. Compares production and staging.",
     "POST /api/monitors": 'Supply name and condition, e.g. {"type":"trace_failed"}. To draft without sending set enabled=false and omit steps and channels.',
     "POST /api/gate": "Require agent. Optional env (ci), git_ref, pr_number, case_ids, run_id, candidates (case id to trace id), failed (case id to reason).",
-    "POST /api/gate/simulate": "Require agent. Optional scenario_ids, case_ids, min_pass_rate, env, git_ref, pr_number. Calls a live endpoint for a CI release check. Follow up via GET /api/gates/{gate_id}.",
+    "POST /api/gate/simulate": "Require agent. Optional scenario_ids, case_ids, min_pass_rate, env, git_ref, pr_number, endpoint_url (a preview deployment on a host approved for the agent). Calls a live endpoint for a CI release check. Follow up via GET /api/gates/{gate_id}.",
     "POST /api/scenarios": "Require agent and either SCRIPTED turns (message, expect, tools) or ADVERSARIAL goal. Also accepts title, kind, max_turns, attacker_model, enabled.",
     "PATCH /api/scenarios/{scenario_id}": "Partial edit of enabled, title, kind, turns, goal, attacker_model or max_turns.",
     "POST /api/scenarios/import": "Require thread_id and agent. Optional title and enabled (false for a draft).",

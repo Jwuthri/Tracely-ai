@@ -6,7 +6,7 @@ import hashlib
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -341,6 +341,10 @@ class Settings(BaseSettings):
     # covers spans their service exports after honouring our `traceparent`; the wait ends as soon
     # as the span count stops growing, and this is just the cap.
     gate_scenario_span_grace_s: int = 20
+    # Conversations one gate drives, and then grades, at the same time. Turns inside one stay in
+    # order. Raise it only if the agent's endpoint takes the load. Capped at 8 because each one
+    # needs registry connections from a pool of 10 (`infrastructure/db/engine.py`).
+    gate_scenario_concurrency: int = Field(default=5, ge=1, le=8)
     # Adversarial scenarios. Blank = the server's default judge model (`llm_judge_model`). The
     # attacker wants a model that will actually play the role — a heavily safety-tuned one refuses
     # to red-team and the suite quietly finds nothing — so it is worth pinning separately from the

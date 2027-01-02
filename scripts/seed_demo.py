@@ -93,6 +93,11 @@ def _wait_reachable(attempts: int = 60) -> bool:
         status, _body = _req("GET", "/api/traces?limit=1", timeout=5.0)
         if status == 200:
             return True
+        detail = str((_body or {}).get("detail", ""))
+        if status == 401 and "AUTH_MODE=dev" in detail:
+            # Login is on. Not a failure: `compose --profile demo up --wait` must still come up.
+            print(f"{WARN}no demo data added{OFF}: {detail}\nThen run this again with TRACELY_KEY set to it.")
+            sys.exit(0)
         time.sleep(1.0)
     return False
 

@@ -209,6 +209,18 @@ def wrap_method(
     # @required_args) already set, which would make us think it's already traced.
     if getattr(original, "_tracely_wrapped", False):
         return
+    # Wrapped after the first `fixtures()` block: call what the replay patch covers, because
+    # `_serve` below already asked the recording and asking twice would consume two entries.
+    unpatched = getattr(original, "_tracely_unpatched", None)
+    if unpatched is not None:
+        original = unpatched.__get__(resource, type(resource))
+
+    def _serve(kwargs: dict) -> tuple[bool, Any]:
+        """Hermetic replay, looked up per call: a module-level client is wrapped before the first
+        `fixtures()` block patches its class, and `original` is the real method from before that.
+        A served call records its own span."""
+        serve = getattr(getattr(type(resource), name, None), "_tracely_serve", None)
+        return serve(kwargs) if serve else (False, None)
 
     def _open(kwargs: dict) -> Any:
         cm = llm(kwargs.get(model_key, "") or "")
@@ -224,6 +236,9 @@ def wrap_method(
 
         @functools.wraps(original)
         async def traced(*args: Any, **kwargs: Any) -> Any:
+            handled, recorded = _serve(kwargs)
+            if handled:
+                return recorded
             cm, span = _open(kwargs)
             try:
                 resp = await original(*args, **kwargs)
@@ -239,6 +254,9 @@ def wrap_method(
 
         @functools.wraps(original)
         def traced(*args: Any, **kwargs: Any) -> Any:
+            handled, recorded = _serve(kwargs)
+            if handled:
+                return recorded
             cm, span = _open(kwargs)
             try:
                 resp = original(*args, **kwargs)

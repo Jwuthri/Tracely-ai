@@ -37,6 +37,8 @@ APP_BASE_URL=https://tracely.example.com
 
 The first person to register owns the deployment, and everyone else joins by invitation.
 
+With login on, `tracely_dev_key` is refused and the workspace gets its own private key. Copy it from **Settings → API keys** into every agent, CI secret and MCP client that used the published one: until you do, their traces are rejected with a `401`. A deployment that already had login on makes the same switch the first time it starts on a version with this change.
+
 ## Deploy for real
 
 | Platform | Guide |

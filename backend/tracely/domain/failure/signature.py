@@ -170,6 +170,24 @@ class FailureSignature:
         return cls(sig, hashlib.sha256(sig.encode()).hexdigest()[:16], label[:200], taxonomy)
 
 
+# The comments a labelling judge writes once `mask` has run (`domain/evaluation/decision.py`).
+_LABEL_ONLY = re.compile(
+    r".+ \(confidence <n>\)|P\(yes\)=<n> · pass when (?:yes|no) \(threshold <n>\)"
+    r"|applies: .+ \(threshold <n>\)"
+)
+
+
+def is_bare_verdict(signature: str) -> bool:
+    """True when the signature says only THAT a judge failed the run, never why: no exception,
+    status or tool, and no written reason. Every wrong answer then shares one signature, whatever
+    it was wrong about."""
+    if features(signature)[0]:
+        return False
+    text = text_part(signature)
+    reasons = text.partition(" :: ")[2] if text.startswith("[[") else text
+    return all(_LABEL_ONLY.fullmatch(r) for r in reasons.split(" || "))
+
+
 def features(signature: str):
     text = text_part(signature)
     prefix, sep, reason = text.partition(" :: ")

@@ -5,6 +5,7 @@ nothing is queued unless the blob is durable). The worker reads it back.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
 from datetime import datetime
 
@@ -16,24 +17,31 @@ from tracely.config import settings
 
 log = structlog.get_logger()
 _client = None
+_client_lock = threading.Lock()
 
 
 def _s3():
+    """One client for every thread: using it is thread-safe, creating it is not."""
     global _client
-    if _client is None:
-        _client = boto3.client(
-            "s3",
-            endpoint_url=settings.s3_endpoint_url,
-            region_name=settings.s3_region,
-            aws_access_key_id=settings.s3_access_key_id,
-            aws_secret_access_key=settings.s3_secret_access_key,
-            # botocore waits 60 s per connect attempt by default. An unreachable store would hold
-            # every ingest thread long after the exporter had given up on its request.
-            config=Config(
-                signature_version="s3v4", s3={"addressing_style": "path"}, connect_timeout=5
-            ),
-        )
-    return _client
+    with _client_lock:
+        if _client is None:
+            _client = _new_client()
+        return _client
+
+
+def _new_client():
+    return boto3.client(
+        "s3",
+        endpoint_url=settings.s3_endpoint_url,
+        region_name=settings.s3_region,
+        aws_access_key_id=settings.s3_access_key_id,
+        aws_secret_access_key=settings.s3_secret_access_key,
+        # botocore waits 60 s per connect attempt by default. An unreachable store would hold
+        # every ingest thread long after the exporter had given up on its request.
+        config=Config(
+            signature_version="s3v4", s3={"addressing_style": "path"}, connect_timeout=5
+        ),
+    )
 
 
 def put_blob(key: str, body: bytes, content_type: str = "application/octet-stream") -> None:

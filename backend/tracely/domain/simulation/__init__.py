@@ -6,6 +6,7 @@ Pure logic only (no I/O) — `services/simulation_service.py` owns the HTTP + in
 
 from tracely.domain.simulation.aggregate import (
     ScenarioOutcome,
+    best_of_three,
     conversation_verdict,
     gate_verdict,
     user_text,
@@ -53,6 +54,7 @@ __all__ = [
     "attack_result",
     "attack_skipped",
     "attacker_prompt",
+    "best_of_three",
     "check_tools",
     "conversation_verdict",
     "expect_prompt",

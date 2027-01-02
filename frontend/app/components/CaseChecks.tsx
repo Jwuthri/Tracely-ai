@@ -5,7 +5,7 @@
  * their old one-line reason.
  */
 export type CaseCheck = { name: string; required: boolean; status: string; reason?: string };
-export type CaseExecution = { mode?: string; complete?: boolean; problem?: string; diverged?: string[]; calls?: { served?: number; live?: number; blocked?: number } };
+export type CaseExecution = { mode?: string; complete?: boolean; problem?: string; diverged?: string[]; untested?: string[]; calls?: { served?: number; live?: number; blocked?: number } };
 
 export function checksOf(detail: unknown): { checks: CaseCheck[]; execution: CaseExecution | null } {
   const d = (detail ?? {}) as { checks?: CaseCheck[]; execution?: CaseExecution };
@@ -36,7 +36,12 @@ export function CaseChecks({ detail, compact = false }: { detail: unknown; compa
       {!compact && execution && !execution.problem && execution.mode && execution.mode !== "unknown" && (
         <div className="text-fg-faint">
           Execution mode · {execution.mode.replaceAll("_", " ")}
-          {(execution.diverged?.length ?? 0) > 0 && ` · input diverged on ${execution.diverged!.join(", ")}`}
+        </div>
+      )}
+      {/* a changed prompt or model is its own `recording` check below; this is the non-blocking rest */}
+      {(execution?.diverged?.length ?? 0) > 0 && !execution?.untested?.length && (
+        <div className="text-warn">
+          Answered from the recording despite a changed input: {[...new Set(execution!.diverged)].join(", ")}
         </div>
       )}
       {execution?.calls && (
