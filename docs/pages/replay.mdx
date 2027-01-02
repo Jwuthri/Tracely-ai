@@ -96,7 +96,7 @@ From then on, replay protects the fix.
 | Anthropic | `messages.create` | Real client |
 | Google GenAI | `models.generate_content` | Real client when installed |
 | Mistral | `chat.complete`, `chat.complete_async` | Stand-in |
-| LiteLLM | `completion`, `acompletion` | Stand-in |
+| LiteLLM | `completion`, `acompletion`, also when imported by name before replay starts. Not covered: a name imported before another library wrapped LiteLLM, or `litellm.main.completion` in recent versions | Real functions |
 
 Sync and async calls both work. With SDK 0.7.2, strict replay blocks `stream=True` on intercepted calls, plus Chat Completions and Anthropic `.stream()`, Google `generate_content_stream` and Mistral `stream` and `stream_async` when available. These calls produce `INCOMPLETE`. Use a non-streaming entrypoint to replay a recording. Explicit `--lenient` and `--live` runs can contact real providers.
 

@@ -35,6 +35,7 @@ import logging
 import os
 import re
 import threading
+import types
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -1982,6 +1983,37 @@ def _patch_mistral_replay() -> None:
         )
 
 
+def _redirect_in_place(fn: types.FunctionType, make: Callable[[Callable], Callable]) -> None:
+    """Point `fn` itself at `make(live)`, where `live` is a copy that still runs the real code.
+
+    Swapping the code of the object, not the attribute that names it, is what reaches
+    `from litellm import completion`, `partial(completion, …)` and every other early reference."""
+    live = types.FunctionType(
+        fn.__code__, fn.__globals__, fn.__name__, fn.__defaults__, fn.__closure__
+    )
+    live.__kwdefaults__ = fn.__kwdefaults__
+    live.__dict__.update(fn.__dict__)
+    signature = inspect.signature(fn)  # read off the code, which is about to say (*a, **k)
+    target = make(live)
+
+    if inspect.iscoroutinefunction(target):
+
+        async def jump(*a: Any, _tracely_target: Any, **k: Any) -> Any:
+            return await _tracely_target(*a, **k)
+    else:
+
+        def jump(*a: Any, _tracely_target: Any, **k: Any) -> Any:
+            return _tracely_target(*a, **k)
+
+    # The code runs with `fn`'s globals and closure, so the target travels as a keyword default, and
+    # Python only accepts code declaring as many free variables as `fn` has cells. Defaults go first:
+    # a call on another thread must never see the new code without its target.
+    fn.__kwdefaults__ = {**(fn.__kwdefaults__ or {}), "_tracely_target": target}
+    fn.__code__ = jump.__code__.replace(co_freevars=fn.__code__.co_freevars)
+    fn.__signature__ = signature  # type: ignore[attr-defined]
+    fn._tracely_replay = True  # type: ignore[attr-defined]
+
+
 def _patch_module_function(
     module: Any,
     name: str,
@@ -1991,29 +2023,39 @@ def _patch_module_function(
     reconstruct: Callable[[Any], Any],
 ) -> None:
     """Same contract as `_patch_class_method`, for a provider whose entry point is a module-level
-    function (litellm) rather than a bound method — so there is no `self` to pass through."""
+    function (litellm) rather than a bound method — so there is no `self` to pass through, and callers
+    hold the function by name, so the function itself is redirected, not just `module.name`."""
     original = getattr(module, name)
     if getattr(original, "_tracely_replay", False):
         return
 
     def _serve(model: str, kwargs: dict) -> tuple[bool, Any]:
+        if kwargs.get("acompletion") is True:
+            # litellm's own marker: `acompletion`, already asked, is running the sync function.
+            return False, None
         return _serve_fixture(model, kwargs, input_extractor, reconstruct)
 
-    if inspect.iscoroutinefunction(inspect.unwrap(original)):
+    def _wrap(live: Callable) -> Callable:
+        if inspect.iscoroutinefunction(inspect.unwrap(live)):
 
-        @functools.wraps(original)
-        async def traced(*a: Any, **k: Any) -> Any:
-            handled, result = _serve(k.get(model_key, "") or (a[0] if a else ""), k)
-            return result if handled else await original(*a, **k)
-    else:
+            @functools.wraps(live)
+            async def traced(*a: Any, **k: Any) -> Any:
+                handled, result = _serve(k.get(model_key, "") or (a[0] if a else ""), k)
+                return result if handled else await live(*a, **k)
+        else:
 
-        @functools.wraps(original)
-        def traced(*a: Any, **k: Any) -> Any:
-            handled, result = _serve(k.get(model_key, "") or (a[0] if a else ""), k)
-            return result if handled else original(*a, **k)
+            @functools.wraps(live)
+            def traced(*a: Any, **k: Any) -> Any:
+                handled, result = _serve(k.get(model_key, "") or (a[0] if a else ""), k)
+                return result if handled else live(*a, **k)
 
-    traced._tracely_replay = True  # type: ignore[attr-defined]
-    setattr(module, name, traced)
+        traced._tracely_replay = True  # type: ignore[attr-defined]
+        return traced
+
+    if isinstance(original, types.FunctionType):
+        _redirect_in_place(original, _wrap)
+    else:  # another library's wrapper object: only the attribute can be replaced
+        setattr(module, name, _wrap(original))
 
 
 def _patch_litellm_replay() -> None:

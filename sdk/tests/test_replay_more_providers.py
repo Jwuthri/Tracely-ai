@@ -7,7 +7,7 @@ verdict. So each provider's entry point is covered, and anything still unpatched
 the unconsumed-fixtures warning.
 
 Mistral and LiteLLM are exercised through stand-ins (the SDKs are optional deps and usually
-absent); `google-genai` runs against the real class when installed.
+absent; real litellm is in `test_replay_litellm.py`); `google-genai` runs against the real class when installed.
 """
 
 from __future__ import annotations
