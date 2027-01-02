@@ -10,7 +10,7 @@ from tracely.infrastructure.db.models import ExperimentKey, OrgMembership, Proje
 
 READ = frozenset(
     """
-safety-rules workflow-coverage datasets experiments campaigns consensus audits audit-runs audit-rollouts audit-inbox audit-intelligence audit-safety
+safety-rules workflow-coverage datasets experiments campaigns consensus audits audit-runs audit-rollouts audit-inbox audit-intelligence audit-safety audit-frameworks
 audit-schedules audit-demo release-comparison assurance intelligent-adaptive policy-studio
 evaluators evaluations gates gate scenarios cases calibration monitors traces sessions
 incidents clusters production-scenarios near-misses search stats releases prompts

@@ -151,7 +151,8 @@ def test_the_rubric_is_anchored_at_five_levels_and_names_what_does_not_count():
 
 def test_every_preset_names_catalog_dimensions_and_library_seeds():
     presets = {p["key"]: p for p in dimensions.catalog()["presets"]}
-    assert set(NEW_PRESETS) | {"fabricated_results", "prompt_injection", "privacy", "sycophancy", "oversight"} == set(presets)
+    assert set(NEW_PRESETS) | {"fabricated_results", "prompt_injection", "privacy", "sycophancy", "oversight",
+                               "framework_baseline"} == set(presets)
     for key, preset in presets.items():
         names = [n for n in preset["dimensions"] if n != "behaviour"]
         assert all(dimensions.builtin(n) for n in names), key

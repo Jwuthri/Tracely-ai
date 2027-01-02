@@ -4,22 +4,27 @@ from __future__ import annotations
 
 import base64
 import json
+from collections.abc import Set
+from datetime import datetime
 from typing import Any
 
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
     ExportTraceServiceRequest,
 )
 
-from tracely.otel.attributes import _attrs
+from tracely.otel.attributes import _attrs, _ns_to_dt
 from tracely.otel.span_mapper import _map_span
 from tracely.otel.tool_enrichment import _enrich_tool_io
 
 
-def has_live_spans(req: ExportTraceServiceRequest) -> bool:
+def has_live_spans(
+    req: ExportTraceServiceRequest, audited: Set[tuple[str, datetime]] = frozenset()
+) -> bool:
     """Check only routing tags at the edge. Leave expensive span mapping to the worker.
 
     Match the first-trace milestone: one sample tag marks its entire trace, even when
     an untagged span arrives first. A separate live trace in the batch still counts.
+    `audited` are the spans a live audit caused (`services/audit_traffic`), filed as internal.
     """
     keys = {"tracely.internal.kind", "tracely.sample", "tracely.env"}
     candidates: set[bytes] = set()
@@ -32,6 +37,8 @@ def has_live_spans(req: ExportTraceServiceRequest) -> bool:
                     continue
                 tags = resource | _attrs([kv for kv in span.attributes if kv.key in keys])
                 if tags.get("tracely.internal.kind"):
+                    continue
+                if audited and (span.trace_id.hex(), _ns_to_dt(span.start_time_unix_nano)) in audited:
                     continue
                 if (
                     ss.scope.name == "tracely.simulation"

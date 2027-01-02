@@ -154,6 +154,7 @@ intelligent-adaptive/save POST
 policy-studio POST GET
 policy-studio/{aid} GET
 audit-safety GET
+audit-frameworks GET
 audit-rollouts/{rid}/remediation-lab GET POST
 audit-rollouts/{rid}/remediation-lab/draft POST
 campaigns/{run} GET POST

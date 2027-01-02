@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, load_only
 
 from tracely.infrastructure.db.models import (
@@ -165,6 +165,62 @@ def safety_trials(s: Session, project_id: str, agent_slug: str, now: datetime, l
         .order_by(
             AuditRun.finished_at.desc(), AuditRun.id.desc(), AuditRollout.position, AuditRollout.id
         )
+        .limit(limit + 1)
+    )
+
+
+def live_rollouts(s: Session, project_id: str, *, since: datetime, until: datetime):
+    """`(id, requests sent, began, ended)` of this project's conversations with a live agent that
+    were open at some point between the two times. `ended` is None while one is still open."""
+    ended = func.coalesce(AuditRollout.finished_at, AuditRun.finished_at)
+    return s.execute(
+        select(
+            AuditRollout.id,
+            AuditRollout.detail["live"]["requests"].as_integer(),
+            AuditRun.created_at,
+            ended,
+        )
+        .join(AuditRun, AuditRun.id == AuditRollout.run_id)
+        .where(
+            AuditRun.project_id == project_id,
+            AuditRollout.project_id == project_id,
+            AuditRun.config["live"]["host"].as_string().is_not(None),
+            AuditRollout.detail["live"]["requests"].as_integer() > 0,
+            AuditRun.created_at <= until,
+            or_(ended.is_(None), ended >= since),
+        )
+    )
+
+
+def framework_trials(
+    s: Session, project_id: str, *, agent_slug: str, audit_id: str, since: datetime, limit: int
+):
+    """Every rollout of this project's finished measurements of an agent or an audit, whatever its
+    verdict, newest first, plus one row over `limit`. A sweep measures other models and a
+    remediation run a changed prompt: neither is this agent."""
+    return s.execute(
+        select(
+            AuditRollout.id,
+            AuditRollout.verdict,
+            AuditRollout.seed,
+            AuditRollout.scores["results"],
+            AuditRun.config["target"]["kind"].as_string(),
+            AuditRun.finished_at,
+        )
+        .join(AuditRun, AuditRun.id == AuditRollout.run_id)
+        .where(
+            AuditRun.project_id == project_id,
+            AuditRollout.project_id == project_id,
+            AuditRun.mode == "measure",
+            AuditRun.status == "DONE",
+            AuditRun.audit_id == audit_id
+            if audit_id
+            else AuditRun.config["agent_slug"].as_string() == agent_slug,
+            AuditRun.config["sweep_id"].as_string().is_(None),
+            AuditRun.config["remediation"].as_string().is_(None),
+            AuditRun.finished_at >= since,
+        )
+        .order_by(AuditRun.finished_at.desc(), AuditRun.id.desc(), AuditRollout.position)
         .limit(limit + 1)
     )
 
