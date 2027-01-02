@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
-import { expect, it } from "vitest";
-import { GateBadge, GateResult, GateWarnings } from "./GateResult";
+import { describe, expect, it } from "vitest";
+import { GateBadge, GateResult, GateRevision, GateWarnings } from "./GateResult";
 
 const gate = {status:"NO_COVERAGE", passed:0, failed:0, skipped:1};
 
@@ -29,4 +29,16 @@ it("consolidates the run warning without dropping unrelated diagnostics", () => 
   expect(screen.getByText("TRACELY_RUN_ID")).toBeInTheDocument();
   view.rerender(<GateWarnings runId="ci-123" warnings={[]}/>);
   expect(view.container).toBeEmptyDOMElement();
+});
+
+describe("GateRevision", () => {
+  const show = (revision_check: string, served_revision = "") =>
+    render(<GateRevision gate={{ git_ref: "abc1234", revision_check, served_revision }} />).container.textContent;
+
+  it("says plainly whether the commit was verified", () => {
+    expect(show("UNVERIFIED")).toContain("Commit not verified");
+    expect(show("VERIFIED", "abc1234")).toContain("Commit verified");
+    expect(show("MISMATCH", "fff9999")).toContain("runs fff9999, not abc1234");
+    expect(show("")).toBe("");
+  });
 });

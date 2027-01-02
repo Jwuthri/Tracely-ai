@@ -43,7 +43,7 @@ class _Embedder:
 def _embed(session, project_id, vec):
     svc = FailureIntelService(trace_reader=object(), embedder=_Embedder(vec), cluster_engine=object())
     out = svc._embed_with_cache(
-        session, project_id, "agent", [("t1", "", "")], {"t1": "summary"}, {"t1": "text"}
+        session, project_id, "agent", [("t1", "", "")], {"t1": "text"}
     )
     return out, svc.embedder.calls
 

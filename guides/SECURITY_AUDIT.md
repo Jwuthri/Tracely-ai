@@ -42,9 +42,8 @@ whitelisted · MCP + assistant tools re-enter the routers with the caller's own 
    a password change or reset bumps it, ending every other session. The caller is handed a fresh
    token so they aren't logged out by their own action, and tokens minted before the claim existed
    read as 0 and keep working, so deploying signs nobody out (`test_session_revocation.py`).
-2. **`tracely_dev_key` is live on any non-prod deployment in local mode.** A reachable staging
-   box has a well-known root-ish key (now: read + ingest only, after this pass). Seed it only when
-   `AUTH_MODE=dev`.
+2. ~~**`tracely_dev_key` is live on any non-prod deployment in local mode.**~~ **Fixed 2027-01-01** —
+   refused, never seeded, and replaced at startup unless `AUTH_MODE=dev` (`test_published_key.py`).
 3. **`/health/queue` is unauthenticated** — queue depth and ingest freshness are visible to
    anyone. Information only.
 4. **No ingest-key rotation endpoint.** Keys are created with the workspace and listed on

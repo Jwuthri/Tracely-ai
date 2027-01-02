@@ -7,7 +7,8 @@ verdict is derived from those, never from a bare "did any check say FAIL":
 
     FAIL        a required check failed (a behavioural failure)
     INCOMPLETE  no required check failed, but one could not run (judge unavailable, fixtures
-                missing, execution error) — the candidate has NOT been shown to pass
+                missing, execution error, a changed prompt answered from the recording) — the
+                candidate has NOT been shown to pass
     PASS        every required check ran and passed, under a completed execution
     SKIP        the case was not exercised at all (the gate's coverage problem, see `gate_status`)
 
@@ -25,7 +26,7 @@ from tracely.domain.trajectory import Trajectory
 
 PASS, FAIL, INCOMPLETE, SKIP, UNAVAILABLE = "PASS", "FAIL", "INCOMPLETE", "SKIP", "UNAVAILABLE"
 # Bumped when the aggregation rules below change, so a stored result says which policy made it.
-POLICY = "required-checks/v1"
+POLICY = "required-checks/v2"
 
 # The gate statuses, worst last. NO_COVERAGE (suite exercised nothing) and INCOMPLETE (a case
 # could not be fully checked) both block; FAIL names an actual regression.
@@ -50,7 +51,8 @@ class Execution:
 
     mode: str = "unknown"  # recorded | lenient | live | unknown
     problem: str = ""  # non-empty = the run did not complete under its declared mode
-    diverged: list[str] = field(default_factory=list)  # spans served despite a different input
+    diverged: list[str] = field(default_factory=list)  # spans served despite a different call
+    untested: list[str] = field(default_factory=list)  # of those, prompt/model changes: "gpt-5: …"
     calls: dict[str, int] = field(default_factory=dict)
 
     @property
@@ -63,6 +65,7 @@ class Execution:
             "complete": self.complete,
             "problem": self.problem,
             "diverged": list(self.diverged),
+            **({"untested": list(self.untested)} if self.untested else {}),
             **({"calls": self.calls} if self.calls else {}),
         }
 
@@ -78,7 +81,9 @@ class CaseOutcome:
 def execution_evidence(spans: list[dict]) -> Execution:
     """Execution facts the SDK stamps on a replayed trace: the root's `tracely.replay.mode`, a
     root error the CLI prefixed `replay error:` (fixtures unavailable, a strict miss), and any
-    span served despite an input divergence."""
+    span served despite a divergence. Only a changed prompt or model makes the run `untested`; a
+    changed `input` (history, tool results) is evidence, and is also all an SDK before 0.7.3 ever
+    stamps, framing differences included."""
     if not spans:
         return Execution()
     root = root_span(spans)
@@ -86,11 +91,14 @@ def execution_evidence(spans: list[dict]) -> Execution:
     mode = str(meta.get("tracely.replay.mode") or "unknown")
     msg = str(root.get("status_message") or "")
     problem = msg if root.get("level") == "ERROR" and msg.startswith("replay error:") else ""
-    diverged = [
-        str(s.get("name") or "")
-        for s in spans
-        if (s.get("metadata") or {}).get("tracely.replay.divergence")
-    ]
+    diverged, untested = [], []
+    for s in spans:
+        m, name = s.get("metadata") or {}, str(s.get("name") or "")
+        kinds = str(m.get("tracely.replay.divergence") or "")
+        if kinds:
+            diverged.append(name)
+        if {"prompt", "model"} & set(kinds.split(",")):
+            untested.append(f"{name}: {m.get('tracely.replay.divergence.detail') or kinds + ' changed'}")
     calls = {}
     for key in ("served", "live", "blocked"):
         value = str(meta.get("tracely.replay." + key, ""))
@@ -98,7 +106,7 @@ def execution_evidence(spans: list[dict]) -> Execution:
             calls[key] = int(value)
     if mode == "recorded" and (calls.get("live") or calls.get("blocked")) and not problem:
         problem = "Recorded replay included live or blocked calls."
-    return Execution(mode=mode, problem=problem, diverged=diverged, calls=calls)
+    return Execution(mode=mode, problem=problem, diverged=diverged, untested=list(dict.fromkeys(untested)), calls=calls)
 
 
 def aggregate(checks: list[Check], execution: Execution) -> str:
@@ -132,7 +140,9 @@ def evaluate_contract(
     advisory (visible, never deciding). `judges` is the judge identity/config captured at grading
     time, stored beside the result so a historical verdict stays explainable after the evaluator
     changes. `execution` is the candidate trace's execution evidence; a run that did not complete
-    makes the structural checks UNAVAILABLE (there is no trajectory worth asserting on)."""
+    makes the structural checks UNAVAILABLE (there is no trajectory worth asserting on). A recorded
+    answer to another prompt or model adds an UNAVAILABLE `recording` check: the other checks still
+    run, so a behavioural FAIL outranks it, but the change was not tested and cannot PASS."""
     execution = execution or Execution()
     structural, detail = evaluate_assertions(assertions, match_mode, traj)
     checks: list[Check] = []
@@ -164,6 +174,13 @@ def evaluate_contract(
         if assertions.get("tool_args"):
             bad = detail.get("arg_violations") or []
             checks.append(Check("tool_args", True, FAIL if bad else PASS, "; ".join(bad)))
+
+    if execution.untested:
+        checks.append(Check(
+            "recording", True, UNAVAILABLE,
+            "answered from the recording: this prompt/model was not tested; run with --live or "
+            f"re-record the case ({'; '.join(execution.untested)})",
+        ))
 
     if "near_miss" in detail:
         checks.append(Check(

@@ -8,7 +8,7 @@ Work top-down: most "Tracely is broken" reports are one of the first four rows.
 |---|---|---|
 | No trace at all after a script run | Process exited before the exporter flushed | `tracely.flush()` before exit — always in scripts, tests, Lambdas, CLI runs |
 | No trace, no error | Wrong `endpoint` — it must be the **API** host, not the UI | `http://localhost:8000` (API), not `:3001` (UI). Hosted: `https://api.tracely-ai.com` |
-| `401` / traces vanish | Wrong or missing ingest key | The key **is** the workspace: Settings → API keys. Self-host dev seed is `tracely_dev_key` |
+| `401` / traces vanish | Wrong or missing ingest key | The key **is** the workspace: Settings → API keys. Self-host dev seed is `tracely_dev_key`, refused once login is on |
 | Traces appear seconds late | Normal — evaluation is debounced ~4s to absorb late spans | Wait, then refresh |
 | Spans arrive, nothing renders | Hand-written OTLP with **hex** span ids | OTLP span ids are **base64**. Hex doesn't error, it yields a 24-byte id nothing can look up. Use a real OTLP exporter |
 
@@ -66,7 +66,7 @@ Work top-down: most "Tracely is broken" reports are one of the first four rows.
 | Worker code changes have no effect | The Celery worker **does not hot-reload** — `docker compose restart worker`. Backend and frontend are volume-mounted and do reload |
 | Worker restarts on first deploy | Expected while the backend creates the schema — it self-heals |
 | Forms refuse to save an OpenRouter key or endpoint token | `SECRETS_ENCRYPTION_KEY` unset — it refuses rather than storing plaintext |
-| Prod refuses to boot | `AUTH_MODE=dev` or a seeded `tracely_dev_key` in prod is a hard guard |
+| Prod refuses to boot | `AUTH_MODE=dev` in prod is a hard guard |
 | Frontend login loops | `NEXT_PUBLIC_AUTH_MODE` must match the backend's `AUTH_MODE` |
 
 ## Debug procedure when nothing above fits

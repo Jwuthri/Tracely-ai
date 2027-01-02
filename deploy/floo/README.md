@@ -93,7 +93,7 @@ refuse-to-boot guards (§1) and the post-deploy verification (§7):
   tracely.init(endpoint="https://<backend-public-domain>", api_key="<ingest-key>")
   ```
 
-- **Rotate the dev key.** Seeding can create the well-known `tracely_dev_key`; on a public
-  deployment, mint a fresh ingest key and retire it.
+- **Update your clients' key.** The published `tracely_dev_key` is refused once login is on. Use the
+  workspace's own key from **Settings → API keys**.
 - **Backups:** enable scheduled backups for the Floo Postgres database, and snapshot ClickHouse
   and version the S3 bucket on their own hosts (see `guides/DEPLOY.md` §4).
