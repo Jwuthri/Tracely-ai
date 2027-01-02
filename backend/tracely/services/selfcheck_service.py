@@ -19,6 +19,7 @@ import structlog
 from tracely.config import settings
 from tracely.domain.ops.selfcheck import INGEST_STALE_S, Snapshot, Verdict, evaluate, summarize
 from tracely.infrastructure.notifications.dispatch import dispatch_alert
+from tracely.infrastructure.queue.celery_app import BACKGROUND_PRIORITY
 
 log = structlog.get_logger()
 
@@ -82,7 +83,11 @@ async def snapshot() -> Snapshot:
     measurable = False
     try:
         client = _redis()
-        queue_depth = int(client.llen(settings.celery_queue or "ingestion") or 0)
+        queue = settings.celery_queue or "ingestion"
+        # Redis holds the low-priority messages (audit slices) in a list of their own.
+        queue_depth = sum(
+            int(client.llen(key) or 0) for key in (queue, f"{queue}\x06\x16{BACKGROUND_PRIORITY}")
+        )
         # Prefetched tasks leave the list, so LLEN alone reads 0 while the worker is buried —
         # Celery parks those in the `unacked` hash (verified: a backlog is invisible without it).
         unacked = int(client.hlen("unacked") or 0)

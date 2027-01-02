@@ -387,11 +387,12 @@ def test_the_tick_countdown_reaches_apply_async(db, monkeypatch):
     monkeypatch.setattr(engine, "SyncSessionLocal", lambda: Session(db.get_bind()))
     replies = iter([{"more": True, "rollouts": 1, "countdown": 42.0}, {"more": True, "rollouts": 1}])
     monkeypatch.setattr(AuditService, "tick", lambda self, run_id: next(replies))
+    monkeypatch.setattr(tasks.audit_chain, "take", lambda run_id, chain, step: 7)
     sent: list = []
     monkeypatch.setattr(tasks.audit_tick_task, "apply_async", lambda args, **kw: sent.append((args, kw)))
     tasks.audit_tick_task.run("r1")
     tasks.audit_tick_task.run("r1")
-    assert sent == [(("r1",), {"countdown": 42.0}), (("r1",), {"countdown": None})]
+    assert sent == [(("r1", 0, 7), {"countdown": 42.0}), (("r1", 0, 7), {"countdown": None})]
 
 
 @pytest.mark.parametrize(("attacker", "mode"), [

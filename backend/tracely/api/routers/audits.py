@@ -722,9 +722,8 @@ async def delete_seed(audit_id: str, seed_id: str, project_id: str = Depends(get
 def _enqueue(run_id: str, rollouts: int) -> None:
     from tracely.workers.tasks import audit_start_task
 
-    # One tick chain per rollout that can run at once (`audit_chains`): on the shared queue, a
-    # chain beyond the worker's concurrency would wait in front of ingestion for the whole run.
-    # The worker counts them: this process's pool settings need not be the worker's.
+    # One tick chain per rollout that can run at once (`audit_chains`). The worker
+    # counts them: this process's pool settings need not be the worker's.
     audit_start_task.apply_async((run_id, rollouts))
 
 
@@ -1090,7 +1089,7 @@ async def rejudge_run(
 @router.post("/audit-runs/{run_id}/resume")
 async def resume_run(run_id: str, project_id: str = Depends(get_project_id)):
     """Nudge a RUNNING run whose worker went away. The beat watchdog does this on its own; this
-    is for deployments with no beat process."""
+    is for deployments with no beat process. On a run that is still moving it does nothing."""
     def work():
         with SyncSessionLocal() as s:
             run = repo.audit_run_get(s, project_id, run_id)

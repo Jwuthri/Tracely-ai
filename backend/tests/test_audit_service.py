@@ -510,6 +510,7 @@ def test_the_watchdog_restarts_every_chain_a_stale_run_may_have(db, world, monke
     import tracely.infrastructure.db.engine as engine
     from tracely.workers import tasks
 
+    monkeypatch.setattr(tasks.audit_chain, "current", lambda run_id, chain: 0)
     svc = AuditService(db, score_writer=world.writer)
     run = svc.start_run(PROJECT, _audit(db))
     db.get(models.AuditRun, run.id).heartbeat_at = 0.0
@@ -520,7 +521,7 @@ def test_the_watchdog_restarts_every_chain_a_stale_run_may_have(db, world, monke
     sent: list = []
     monkeypatch.setattr(tasks.audit_tick_task, "apply_async", lambda args: sent.append(args))
     assert tasks.audit_watchdog_task.run() == {"restarted": [run.id]}
-    assert sent == [(run.id,)] * 3
+    assert sent == [(run.id, chain, 0) for chain in range(3)]
 
 
 def test_a_provider_reporting_zero_cost_does_not_disarm_the_budget(monkeypatch):

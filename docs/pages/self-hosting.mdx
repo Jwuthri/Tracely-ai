@@ -100,7 +100,7 @@ docker compose -f docker-compose.yml -f docker-compose.sandbox.yml up -d
 
 ## Audit workers
 
-Audits share the worker with trace processing and take turns with it. To run many conversations at once, give them their own queue and worker.
+Audits share the worker with trace processing. Traces go first: a new trace waits at most for the audit step in progress, usually under a minute, however many audits are running. In return, audits slow down while traces keep the worker busy. To run many conversations at once, give them their own queue and worker.
 
 ```bash
 # On the API, every worker and beat

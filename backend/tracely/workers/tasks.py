@@ -10,8 +10,8 @@ from celery import signals as celery_signals
 
 from tracely.config import settings
 from tracely.infrastructure.db import repositories
-from tracely.infrastructure.queue import eval_debounce
-from tracely.infrastructure.queue.celery_app import celery_app
+from tracely.infrastructure.queue import audit_chain, eval_debounce
+from tracely.infrastructure.queue.celery_app import BACKGROUND_PRIORITY, celery_app
 from tracely.otel import OtlpDecodeError
 from tracely.services import quota_service
 from tracely.services.evaluation_service import EvaluationService
@@ -695,16 +695,19 @@ def grade_scenario_turns_task(
         return {"scores": 0, "error": str(exc)}
 
 
-@celery_app.task(name="tracely.audit_tick", bind=True, max_retries=0)
-def audit_tick_task(self, run_id: str) -> dict:
+@celery_app.task(name="tracely.audit_tick", bind=True, max_retries=0, priority=BACKGROUND_PRIORITY)
+def audit_tick_task(self, run_id: str, chain: int = 0, step: int = audit_chain.UNGATED) -> dict:
     """Advance one audit run by ONE slice, then re-enqueue itself while work remains.
 
     Never a whole rollout: thirty attacker generations and as many target replies are ten minutes
     of model calls, and the solo pool (every deployment's default) has one slot and enforces no
     time limit — a task that held it for a rollout would stop all ingestion behind it. A slice is
-    `AUDIT_SLICE_S`; the re-enqueue carries no countdown, so whatever ingest queued in the meantime
-    runs first — unless the provider was busy, when the tick asks for one and the wait happens in
-    the queue, holding no worker, lease or transaction.
+    `AUDIT_SLICE_S`, and ticks queue at `BACKGROUND_PRIORITY`, so whatever ingest queued in the
+    meantime runs first, however many runs are waiting. The re-enqueue carries no countdown unless
+    the provider was busy, when the tick asks for one and the wait happens in the queue, holding no
+    worker, lease or transaction.
+
+    `chain` and `step` keep a chain to one live tick (`audit_chain`): a second copy ends here.
 
     `max_retries=0`, and none are needed: every model call is checkpointed, so a redelivered or
     restarted tick resumes where the last one stopped (see `AuditService.tick`). A chain that dies
@@ -713,10 +716,15 @@ def audit_tick_task(self, run_id: str) -> dict:
     from tracely.infrastructure.db.engine import SyncSessionLocal
     from tracely.services.audit_service import AuditService
 
+    if (self.request.delivery_info or {}).get("redelivered"):
+        step = audit_chain.UNGATED  # its first delivery moved the step on, then died: take over
+    following = audit_chain.take(run_id, chain, step)
+    if following is None:
+        return {"run_id": run_id, "more": False, "duplicate": True}
     with SyncSessionLocal() as s:
         result = AuditService(s).tick(run_id)
     if result.get("more"):
-        audit_tick_task.apply_async((run_id,), countdown=result.get("countdown"))
+        audit_tick_task.apply_async((run_id, chain, following), countdown=result.get("countdown"))
     return {"run_id": run_id, **result}
 
 
@@ -727,13 +735,16 @@ def audit_start_task(self, run_id: str, rollouts: int) -> dict:
     A task, not the API's own loop, because `audit_chains` reads the pool settings of the process
     that calls it, and those are the worker's: a deployment may set `CELERY_POOL` and
     `CELERY_CONCURRENCY` on the worker alone (Railway's template does), and the API would then
-    start one chain per run. A redelivered start adds chains that find nothing to claim, as a
-    watchdog restart of a live run does.
+    start one chain per run. Starting a live run again (a redelivery, `/resume`) adds no chain.
     """
     chains = max(1, min(audit_chains(), rollouts))
-    for _ in range(chains):
-        audit_tick_task.apply_async((run_id,))
+    _start_chains(run_id, chains)
     return {"run_id": run_id, "chains": chains}
+
+
+def _start_chains(run_id: str, chains: int) -> None:
+    for chain in range(chains):
+        audit_tick_task.apply_async((run_id, chain, audit_chain.current(run_id, chain)))
 
 
 def audit_chains() -> int:
@@ -741,8 +752,8 @@ def audit_chains() -> int:
 
     On the shared queue that is the worker's own concurrency (one on the solo pool), because a
     chain that cannot run still finds a rollout to claim each turn (every slice releases its lease)
-    and so waits in the queue in front of ingestion for the whole run. On an audit queue of its
-    own the extra chains only wait behind other audit ticks, so the run gets its full ceiling."""
+    and so gives its run a larger share of that worker than the other runs waiting for it. An audit
+    queue has a worker of its own, which the run may fill: it gets its full ceiling."""
     if settings.audit_queue:
         return max(1, settings.audit_max_parallel)
     slots = 1 if settings.celery_pool == "solo" else settings.celery_concurrency
@@ -756,9 +767,8 @@ def audit_watchdog_task(self) -> dict:
     A tick only re-enqueues itself when it returns; a worker killed mid-slice (every deploy) takes
     the chain with it, and the broker would not redeliver for hours. A RUNNING run that has not
     checkpointed for `AUDIT_STALE_S` gets as many fresh ticks as it may have chains — one would
-    leave the run on a single chain for the rest of its life. Harmless if a chain is in fact alive,
-    because the parallel cap is enforced where a rollout is claimed, not here: a tick that finds
-    nothing to claim ends.
+    leave the run on a single chain for the rest of its life. Harmless if a chain is in fact alive
+    and its tick only waiting in a long queue: one of the two copies is discarded (`audit_chain`).
     """
     import time
 
@@ -767,14 +777,13 @@ def audit_watchdog_task(self) -> dict:
     with SyncSessionLocal() as s:
         stale = repositories.audit_runs_stale(s, now=time.time(), stale_s=settings.audit_stale_s)
     for run_id in stale:
-        for _ in range(audit_chains()):
-            audit_tick_task.apply_async((run_id,))
+        _start_chains(run_id, audit_chains())
     if stale:
         log.info("audit_runs_restarted", runs=stale)
     return {"restarted": stale}
 
 
-@celery_app.task(name="tracely.audit_scan", bind=True, max_retries=0)
+@celery_app.task(name="tracely.audit_scan", bind=True, max_retries=0, priority=BACKGROUND_PRIORITY)
 def audit_scan_task(self, scan_id: str) -> dict:
     """Ask a scan's question of the rollouts not yet answered for ONE slice, then re-enqueue
     itself while rollouts remain — the reason `audit_tick` slices: one judge call per rollout over

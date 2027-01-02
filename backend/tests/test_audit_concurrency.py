@@ -702,19 +702,20 @@ def test_a_run_gets_as_many_chains_as_can_run_at_once(
     monkeypatch.setattr(settings, "celery_concurrency", concurrency)
     monkeypatch.setattr(settings, "audit_queue", audit_queue)
     sent: list[tuple] = []
+    monkeypatch.setattr(tasks.audit_chain, "current", lambda run_id, chain: 0)
     monkeypatch.setattr(tasks.audit_tick_task, "apply_async", lambda args: sent.append(args))
     # The start task runs on the worker, which counts the chains with its own settings.
     monkeypatch.setattr(tasks.audit_start_task, "apply_async", lambda args: tasks.audit_start_task.run(*args))
     audits_router._enqueue("r1", 20)
-    assert sent == [("r1",)] * chains
+    assert sent == [("r1", chain, 0) for chain in range(chains)]
     sent.clear()
     audits_router._enqueue("r1", 1)  # never more chains than rollouts
-    assert sent == [("r1",)]
+    assert sent == [("r1", 0, 0)]
     sent.clear()
     monkeypatch.setattr(repo, "audit_runs_stale", lambda s, now, stale_s: ["r2"])
     monkeypatch.setattr(engine, "SyncSessionLocal", lambda: ExitStack())
     assert tasks.audit_watchdog_task.run() == {"restarted": ["r2"]}
-    assert sent == [("r2",)] * chains
+    assert sent == [("r2", chain, 0) for chain in range(chains)]
 
 
 def test_the_worker_not_the_api_counts_a_new_runs_chains(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -727,6 +728,7 @@ def test_the_worker_not_the_api_counts_a_new_runs_chains(monkeypatch: pytest.Mon
     monkeypatch.setattr(settings, "audit_queue", "")
     started: list[tuple] = []
     ticks: list[tuple] = []
+    monkeypatch.setattr(tasks.audit_chain, "current", lambda run_id, chain: 0)
     monkeypatch.setattr(tasks.audit_start_task, "apply_async", lambda args: started.append(args))
     monkeypatch.setattr(tasks.audit_tick_task, "apply_async", lambda args: ticks.append(args))
     monkeypatch.setattr(settings, "celery_pool", "solo")  # the API service's settings
@@ -736,7 +738,114 @@ def test_the_worker_not_the_api_counts_a_new_runs_chains(monkeypatch: pytest.Mon
     monkeypatch.setattr(settings, "celery_pool", "prefork")  # the worker's, where the start runs
     monkeypatch.setattr(settings, "celery_concurrency", 4)
     assert tasks.audit_start_task.run(*started[0]) == {"run_id": "r1", "chains": 4}
-    assert ticks == [("r1",)] * 4
+    assert ticks == [("r1", chain, 0) for chain in range(4)]
+
+
+# ── one live tick per chain ──────────────────────────────────────────────────
+class _ChainRedis:
+    """What `audit_chain._TAKE` does, in Python: CI runs no Redis."""
+
+    def __init__(self) -> None:
+        self.steps: dict[str, int] = {}
+
+    def get(self, key: str) -> int | None:
+        return self.steps.get(key)
+
+    def eval(self, script: str, n: int, key: str, step: int, ttl: int) -> int:
+        current = self.steps.get(key, max(step, 0))
+        if step >= 0 and step != current:
+            return -1
+        self.steps[key] = current + 1
+        return current + 1
+
+
+@pytest.fixture
+def one_queue(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
+    """The shared queue as a list; every run always has another slice to do."""
+    import tracely.infrastructure.db.engine as engine
+    from tracely.workers import tasks
+
+    queue: list[tuple] = []
+    monkeypatch.setattr(tasks.audit_chain, "_client", _ChainRedis())
+    monkeypatch.setattr(engine, "SyncSessionLocal", lambda: ExitStack())
+    monkeypatch.setattr(AuditService, "tick", lambda self, run_id: {"more": True, "rollouts": 1})
+    monkeypatch.setattr(tasks.audit_tick_task, "apply_async", lambda args, **kw: queue.append(args))
+    monkeypatch.setattr(settings, "audit_queue", "")
+    monkeypatch.setattr(settings, "celery_pool", "solo")
+    return queue
+
+
+def _drain(queue: list[tuple], n: int) -> int:
+    """Run the `n` messages at the front; how many did a slice of work."""
+    from tracely.workers import tasks
+
+    return sum(not tasks.audit_tick_task.run(*queue.pop(0)).get("duplicate") for _ in range(n))
+
+
+def test_restarting_live_runs_adds_no_work(one_queue: list[tuple], monkeypatch: pytest.MonkeyPatch) -> None:
+    """16 runs wait longer than `AUDIT_STALE_S` for their turn, so the watchdog takes them for dead
+    and `/resume` is pressed too. Each restart used to add a tick for the rest of the run."""
+    from tracely.workers import tasks
+
+    runs = [f"r{i}" for i in range(16)]
+    for run_id in runs:
+        tasks.audit_start_task.run(run_id, 20)
+    monkeypatch.setattr(repo, "audit_runs_stale", lambda s, now, stale_s: runs)
+    for _ in range(10):
+        tasks.audit_watchdog_task.run()
+        tasks.audit_start_task.run("r0", 1)
+        assert _drain(one_queue, len(one_queue)) == 16  # one slice per run, no run left out
+        assert len(one_queue) == 16
+
+
+def test_a_chain_that_died_mid_slice_is_restarted(one_queue: list[tuple], monkeypatch: pytest.MonkeyPatch) -> None:
+    from tracely.workers import tasks
+
+    tasks.audit_start_task.run("r1", 1)
+    lost = one_queue.pop(0)
+    with monkeypatch.context() as m:
+        m.setattr(AuditService, "tick", lambda self, run_id: (_ for _ in ()).throw(SystemExit))
+        with pytest.raises(SystemExit):
+            tasks.audit_tick_task.run(*lost)
+    assert one_queue == []
+    tasks.audit_start_task.run("r1", 1)
+    assert _drain(one_queue, 1) == 1 and len(one_queue) == 1
+
+    # No beat: the broker hands the lost message back after `visibility_timeout`. It takes the
+    # chain over, and the tick that was waiting is the one discarded.
+    tasks.audit_tick_task.push_request(delivery_info={"redelivered": True})
+    try:
+        assert "duplicate" not in tasks.audit_tick_task.run(*lost)
+    finally:
+        tasks.audit_tick_task.pop_request()
+    assert _drain(one_queue, 2) == 1 and len(one_queue) == 1
+
+
+def test_a_tick_from_before_the_upgrade_joins_its_chain(one_queue: list[tuple]) -> None:
+    one_queue.extend([("r1",)] * 5)  # five duplicates, as the old release queued them
+    _drain(one_queue, 5)
+    assert _drain(one_queue, 5) == 1 and len(one_queue) == 1
+
+
+def test_without_redis_a_tick_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tracely.infrastructure.queue import audit_chain
+
+    class Down:
+        def eval(self, *a: Any) -> int:
+            raise redis.ConnectionError
+
+        get = eval
+
+    monkeypatch.setattr(audit_chain, "_client", Down())
+    assert audit_chain.take("r1", 0, 3) == audit_chain.current("r1", 0) == audit_chain.UNGATED
+
+
+def test_audit_slices_queue_behind_everything_else() -> None:
+    from tracely.workers import tasks
+
+    assert tasks.audit_tick_task.priority == tasks.audit_scan_task.priority == 9
+    assert tasks.ingest_otlp_blob.priority is None  # the default, which Redis reads first
+    assert celery_app.conf.worker_prefetch_multiplier == 1
 
 
 # ── the audit queue ──────────────────────────────────────────────────────────
