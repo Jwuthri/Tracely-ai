@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from tracely.api.auth import require_user
+from tracely.api.user_actions import note
 from tracely.auth import Principal
 from tracely.services import fix_service
 from tracely.services.fix_service import FixError
@@ -54,6 +55,7 @@ def list_repositories(user: Principal = Depends(person)):
 @router.post("/github-repositories")
 def connect_repository(body: Repository, user: Principal = Depends(manager)):
     """Connect, or replace, the repository that holds an agent's code. The token is write-only."""
+    note(body.agent_id, repository=body.repo)
     return _run(
         fix_service.connect, user.project_id, body.agent_id, body.host, body.repo, body.path, body.token
     )

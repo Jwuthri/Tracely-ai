@@ -17,6 +17,7 @@ from tracely.api.routers import evaluators
 from tracely.auth.tokens import issue_session
 from tracely.config import settings
 from tracely.infrastructure.db import models, repositories
+from tracely.infrastructure.db import dashboards
 from tracely.infrastructure.db import user_actions as store
 
 PATH = "/api/user-actions"
@@ -279,6 +280,28 @@ async def test_an_evaluator_edit_records_its_author_and_fields_not_its_prompt(
     assert first.detail == {"revision": 2, "changed": ["description"]}
     assert second.actor_kind == "ingest" and second.actor and second.detail["revision"] == 3
     assert "private" not in str([first.detail, second.detail])
+
+
+async def test_saving_a_prompt_or_dashboard_names_it(
+    client, make_workspace, session
+):
+    _, owner, _ = await make_workspace("ws", "tk_a", "o@x.test")
+    conn = await session.connection()
+    for table in (models.PromptVersion.__table__, dashboards.Dashboard.__table__):
+        await conn.run_sync(table.create, checkfirst=True)
+    await session.commit()
+    headers = bearer(issue_session(owner.id))
+    prompt = {"name": "support", "messages": [{"role": "system", "content": "private words"}]}
+    board = {"name": "Costs", "config": {"days": 7, "filters": [], "charts": []}}
+    for path, body in (("/api/prompts", prompt), ("/api/dashboards", board)):
+        r = await client.post(path, json=body, headers=headers)
+        assert r.status_code < 300, r.text
+    logged = await entries(session)
+    assert [(e.area, e.action, e.target) for e in logged] == [
+        ("prompts", "save_version", "support"),
+        ("dashboards", "create_dashboard", "Costs"),
+    ]
+    assert "private" not in str([e.detail for e in logged])
 
 
 def test_every_listed_name_is_a_real_route():

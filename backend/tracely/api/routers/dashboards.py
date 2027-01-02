@@ -14,6 +14,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tracely.api.auth import get_principal, get_project_id, require_user
+from tracely.api.user_actions import note
 from tracely.api.trend_window import bounds
 from tracely.auth import Principal
 from tracely.domain.metrics import MAX_DAYS, STARTER, STARTER_ID, DashboardConfig, MetricQuery
@@ -111,6 +112,7 @@ async def create_dashboard(
                        config=_stored(body.config), revision=1, author=caller.user_id)
     session.add(row)
     await session.commit()
+    note(body.name)
     return _view(row, caller)
 
 
@@ -127,6 +129,7 @@ async def save_dashboard(
         raise HTTPException(409, "Someone else changed this dashboard. Reload it before saving.")
     row.name, row.config, row.revision = body.name, _stored(body.config), row.revision + 1
     await session.commit()
+    note(body.name)
     return _view(row, caller)
 
 
@@ -141,6 +144,7 @@ async def delete_dashboard(
         raise HTTPException(404, "Dashboard no longer available")
     if not _may_delete(row, caller):
         raise HTTPException(403, "Only the author or an admin can delete this dashboard.")
+    note(row.name)
     await session.delete(row)
     await session.commit()
     return {"deleted": dashboard_id}

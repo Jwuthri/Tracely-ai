@@ -41,7 +41,7 @@ with tr.trace(agent="support", **prompt.metadata):
 
 Use `label="staging"` for another label, or `version=3` for an exact version. `compile` raises `ValueError` when a variable is missing.
 
-`get_prompt` reads `TRACELY_API` and `TRACELY_KEY`. The playground saves OpenRouter model names, such as `openai/gpt-6-luna`. If you call a provider directly, pass its own model name instead of `prompt.model`.
+`get_prompt` needs `tracely-ai` 0.7.3 or later. It reads `TRACELY_API` and `TRACELY_KEY`. The playground saves OpenRouter model names, such as `openai/gpt-6-luna`. If you call a provider directly, pass its own model name instead of `prompt.model`.
 
 ### When Tracely is unreachable
 

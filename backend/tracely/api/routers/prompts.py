@@ -19,6 +19,7 @@ from tracely_sdk.comparison import fingerprint
 from tracely_sdk.prompts import variables
 
 from tracely.api.auth import get_project_id, require_user
+from tracely.api.user_actions import note
 from tracely.auth import Principal
 from tracely.domain import prompts
 from tracely.infrastructure.db import experiment_queries, prompt_queries
@@ -92,6 +93,7 @@ async def save_version(
     if body.base_version is not None and body.base_version != newest:
         raise HTTPException(409, f"{body.name!r} is now at version {newest}. Reload it, or save under a new name.")
     if latest and latest.digest == digest:
+        note(body.name, version=newest)
         return {"name": body.name, "version": newest, "created": False}
     db.add(PromptVersion(
         project_id=caller.project_id, name=body.name, version=newest + 1, content=content, digest=digest,
@@ -102,6 +104,7 @@ async def save_version(
     except IntegrityError:
         await db.rollback()
         raise HTTPException(409, "Another version was saved at the same time. Reload and retry.") from None
+    note(body.name, version=newest + 1)
     return {"name": body.name, "version": newest + 1, "created": True}
 
 
