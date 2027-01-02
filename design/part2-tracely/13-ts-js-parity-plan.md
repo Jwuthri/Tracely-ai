@@ -1,8 +1,11 @@
 # TS/JS parity plan — automatic tracing for the JavaScript/TypeScript SDK
 
 > The intended JS/TS surface that mirrors the Python automatic-tracing SDK (PRD
-> [12-prd-automatic-tracing.md](12-prd-automatic-tracing.md), R16). **Not built** — this documents the
-> design so the JS SDK lands consistent with Python. The backend ingestion path is unchanged: a JS
+> [12-prd-automatic-tracing.md](12-prd-automatic-tracing.md), R16). **First version built in
+> [`sdk-js/`](../../sdk-js/README.md)** (January 2027); its README wins where the two differ. Library
+> names and versions below date from June 2026 and several are outdated: notably AI SDK 7 emits
+> nothing until `@ai-sdk/otel` is registered. Still not built: replay, the CI CLI, global
+> auto-instrumentation, redaction, the manual span helpers. The backend ingestion path is unchanged: a JS
 > SDK exports the same OTLP to `POST /v1/traces`, so most of this is client-side.
 >
 > _Status: plan · 2026-06-06_
