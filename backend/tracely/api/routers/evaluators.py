@@ -3,7 +3,9 @@
 An evaluator row IS a column in the trace table: `score_name` is the stable key results are
 stored under, `level` picks the row granularity (CONVERSATION / AGENT_RUN / SPAN…), and
 `config` carries the kind-specific knobs (judge prompt, threshold, output_type, model;
-structural check + params). Deleting an evaluator keeps its historical scores (they're keyed
+structural check + params; a code evaluator's Python). Code is only ever stored here: it runs in a
+sandbox the worker starts (`services/code_eval_service.py`), only a signed-in user may write it,
+and an enabled one is refused (409) on a deployment without a sandbox. Deleting an evaluator keeps its historical scores (they're keyed
 by name in ClickHouse) — the column simply disappears from the grid.
 
 Pure HTTP shaping — all Postgres access lives in `infrastructure.db.repositories`.
@@ -23,6 +25,7 @@ from tracely.api.trend_window import bounds
 from tracely.auth import Principal
 from tracely.domain.evaluation import conditions, decision
 from tracely.domain.evaluation.evaluators import TEMPLATES
+from tracely.domain.evaluation.evaluators import code as code_checks
 from tracely.domain.evaluation.evaluators.llm_judge import OUTPUT_TYPES
 from tracely.domain.evaluation.generation import generate_evaluator_config
 from tracely.domain.evaluation.output_schema import model_from_json_schema
@@ -44,10 +47,12 @@ from tracely.infrastructure.llm.provider import (
     llm_enabled,
 )
 
+from tracely.services import code_eval_service
+
 router = APIRouter(prefix="/api")
 
 VALID_LEVELS = {"CONVERSATION", "AGENT_RUN", "SPAN", "TOOL", "GENERATION", "CHAIN"}
-VALID_KINDS = {"structural", "llm_judge"}
+VALID_KINDS = {"structural", "llm_judge", "code"}
 # Structural checks have a real target shape, rather than a generic prompt that can adapt to a
 # level. Letting users pair them arbitrarily created scores whose stated level disagreed with
 # their address (for example a TOOL score with no observation_id), so the table had nowhere to
@@ -75,6 +80,12 @@ def _validate_evaluator(kind: str, level: str, config: dict[str, Any]) -> None:
                 status_code=400,
                 detail=f"structural check {check!r} must use level {required_level}",
             )
+        return
+    if kind == code_checks.KIND:
+        try:
+            code_checks.check_config(level, config)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
         return
 
     output_type = str(config.get("output_type") or "score").lower()
@@ -123,6 +134,22 @@ def _validate_evaluator(kind: str, level: str, config: dict[str, Any]) -> None:
                 status_code=400,
                 detail="output_schema is not a usable JSON Schema (object with typed properties)",
             )
+
+
+def _require_code_author(principal: Principal) -> None:
+    """Writing code that runs on this deployment takes a person. An ingest key has no role, and a
+    notebook's delegated key carries its owner's, so it is refused by kind. MCP and assistant tools
+    re-enter these routes with the caller's own credentials, so this covers them too."""
+    if principal.role not in USER_ROLES or principal.kind == "experiment":
+        raise HTTPException(
+            status_code=403,
+            detail="creating or changing a code evaluator needs a signed-in user, not an API key",
+        )
+
+
+def _require_sandbox() -> None:
+    if not code_eval_service.available():
+        raise HTTPException(status_code=409, detail=code_eval_service.UNAVAILABLE)
 
 
 def _validate_models(output_type: str, config: dict[str, Any]) -> None:
@@ -178,7 +205,10 @@ def _with_condition_deps(config: dict[str, Any]) -> dict[str, Any]:
 def _pass_of(level: str, config: dict[str, Any]) -> str:
     """Which evaluation pass a column runs in. Columns only see each other's results inside one
     pass (`evaluation_service._dispatch_specs`): conversation columns run in the thread pass,
-    sequential message/step columns in the ordered turn pass, batch ones on ingest."""
+    sequential message/step columns in the ordered turn pass, batch ones on ingest, and code
+    columns later still, in a sandbox batch of their own."""
+    if "code" in config:  # a code evaluator's config, and no other kind's, carries `code`
+        return "code"
     if level == "CONVERSATION":
         return "conversation"
     return "sequential" if str(config.get("execution_mode") or "batch") == "sequential" else "batch"
@@ -478,8 +508,9 @@ async def generate_evaluator(
 
 @router.post("/evaluators")
 async def create_evaluator(
-    body: EvaluatorCreate, project_id: str = Depends(get_project_id)
+    body: EvaluatorCreate, principal: Principal = Depends(get_principal)
 ) -> dict:
+    project_id = principal.project_id
     if body.kind not in VALID_KINDS:
         raise HTTPException(status_code=400, detail=f"kind must be one of {sorted(VALID_KINDS)}")
     if body.level not in VALID_LEVELS:
@@ -493,8 +524,12 @@ async def create_evaluator(
             detail=f"score names starting with {SCENARIO_SCORE_PREFIX!r} are reserved for scenario checks",
         )
 
+    if body.kind == code_checks.KIND:
+        _require_code_author(principal)
     config = _with_condition_deps(_stamp_advanced(body.config or {}))
     _validate_evaluator(body.kind, body.level, config)
+    if body.kind == code_checks.KIND and body.enabled:
+        _require_sandbox()
 
     def work():
         with SyncSessionLocal() as s:
@@ -539,6 +574,8 @@ async def update_evaluator(
             existing = repo.evaluator_for_update(s, project_id, evaluator_id)
             if existing is None:
                 return None
+            if existing.kind == code_checks.KIND:
+                _require_code_author(principal)
             if body.expected_revision is not None and existing.revision != body.expected_revision:
                 raise HTTPException(409, "The evaluator changed. Reload before editing it again.")
             if body.restore_revision is not None:
@@ -564,6 +601,9 @@ async def update_evaluator(
                 s, project_id, existing.kind, patch.get("level", existing.level),
                 patch.get("config", existing.config or {}), existing.score_name,
             )
+            # Switching one OFF, or editing one that is off, stays possible without a sandbox.
+            if existing.kind == code_checks.KIND and patch.get("enabled", existing.enabled):
+                _require_sandbox()
             level_changed = "level" in patch and patch["level"] != existing.level
             # Edits that delete a column's history or stop its FAILs from failing traces and
             # gates need a signed-in user: a key leaked from CI must cost traces, not quietly
@@ -638,6 +678,57 @@ def _retract_scores(project_id: str, score_name: str) -> None:
         structlog.get_logger().warning("evaluator_score_retract_failed", name=score_name, error=str(exc))
 
 
+class CodeTestRequest(BaseModel):
+    level: str = "AGENT_RUN"
+    config: dict[str, Any]
+
+
+# A batch of test items can take its full budget, and the worker may be mid-task when it arrives.
+CODE_TEST_TIMEOUT_S = 90
+
+
+@router.get("/evaluators/code")
+async def code_evaluators_available(project_id: str = Depends(get_project_id)) -> dict:
+    """Whether code evaluators can run here, and why not when they can't."""
+    ok = code_eval_service.available()
+    return {"available": ok, "detail": "" if ok else code_eval_service.UNAVAILABLE}
+
+
+@router.post("/evaluators/code/test")
+async def test_code_evaluator(
+    body: CodeTestRequest, principal: Principal = Depends(require_user)
+) -> dict:
+    """Run a draft on the latest real items, in the sandbox. Nothing is saved: no score, no alert.
+    One row per item: what came back, the error if there was one, and the time it took."""
+    _require_code_author(principal)
+    _validate_evaluator(code_checks.KIND, body.level, body.config)
+    _require_sandbox()
+    pid = principal.project_id
+    conversation = body.level == "CONVERSATION"
+    targets: dict[str, dict] = {}
+    for c in await async_reader.agent_trace_ids(pid, "", limit=50):
+        targets.setdefault(c["thread"] if conversation else c["trace_id"], {
+            "trace_id": "" if conversation else c["trace_id"], "thread_id": c["thread"], "ids": ["draft"],
+        })
+    if not targets:
+        return {"rows": []}
+    draft = {"id": "draft", "kind": code_checks.KIND, "score_name": "draft", "level": body.level, "config": body.config}
+    job = code_eval_service.new_job()
+    try:
+        await run_in_threadpool(code_eval_service.enqueue, pid, list(targets.values()), job, draft)
+    except code_eval_service.TooManyRuns as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    rows = []
+    async for frame in code_eval_service.stream(pid, job, CODE_TEST_TIMEOUT_S):
+        if frame["type"] == "row":
+            rows.append(frame["row"])
+        elif frame["type"] == "error":
+            raise HTTPException(status_code=502, detail="The sandbox failed to run the test. Try again.")
+        elif frame["type"] == "timeout":
+            raise HTTPException(status_code=504, detail="The worker is busy. Try again in a moment.")
+    return {"rows": rows}
+
+
 class PlaygroundRequest(BaseModel):
     evaluator_id: str = Field(default="", max_length=80)
     kind: str = "llm_judge"
@@ -660,6 +751,8 @@ async def evaluator_playground(
     pid = principal.project_id
     if body.kind not in VALID_KINDS or body.level not in VALID_LEVELS:
         raise HTTPException(400, "Unknown evaluator kind or level.")
+    if body.kind == code_checks.KIND:
+        raise HTTPException(400, "Test a code evaluator with POST /api/evaluators/code/test.")
     if body.versions and (not body.evaluator_id or len(set(body.versions)) != 2 or min(body.versions) < 1):
         raise HTTPException(400, "Choose two distinct saved versions of one evaluator.")
     conversation = body.level == "CONVERSATION"

@@ -118,7 +118,7 @@ export function EvaluatorVersions({ evaluator, onRestored }: {
           <Diff left={left} right={right} />
           {left.level !== right.level || [left, right].some(v => v.config.execution_mode === "sequential")
             ? <p className="text-fg-muted">To test both versions, choose batch checks at the same level.</p>
-            : <EvaluatorPlayground key={left.revision + "-" + right.revision}
+            : evaluator.kind !== "code" && <EvaluatorPlayground key={left.revision + "-" + right.revision}
               evaluatorId={evaluator.id} kind={evaluator.kind} level={left.level}
               versions={[left.revision, right.revision]} draft={() => ({})} />}
         </>}

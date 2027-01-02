@@ -6,6 +6,10 @@ import type { EvalScore } from "./api";
 // Browser-side helpers over the Next proxy routes (/api/evaluators*, /api/evaluations/run).
 // Server components use lib/api.ts; client components (the table, the Add Column modal) use these.
 
+// "code" = the customer's own Python, run in a sandbox (backend services/code_eval_service.py).
+export type EvaluatorKind = "structural" | "llm_judge" | "code";
+export const KIND_LABEL: Record<EvaluatorKind, string> = { structural: "Check", llm_judge: "LLM judge", code: "Python" };
+
 export type EvaluatorLevel = "CONVERSATION" | "AGENT_RUN" | "SPAN" | "TOOL" | "GENERATION" | "CHAIN";
 
 // `decision_*` pair with a decision model (TypeSafe Jev): one typed question, calibrated
@@ -38,6 +42,7 @@ export type EvaluatorConfig = {
   pass_when?: "yes" | "no"; // decision_binary
   span_types?: string[];
   check?: string; // structural evaluators
+  code?: string; // code evaluators: Python defining evaluate(item)
   params?: Record<string, unknown>;
 };
 
@@ -80,7 +85,7 @@ export type EvaluatorDef = {
   id: string;
   name: string;
   description: string;
-  kind: "structural" | "llm_judge";
+  kind: EvaluatorKind;
   score_name: string;
   level: EvaluatorLevel;
   enabled: boolean;
@@ -94,7 +99,7 @@ export type EvaluatorDef = {
 export type EvaluatorTemplate = {
   name: string;
   description: string;
-  kind: "structural" | "llm_judge";
+  kind: EvaluatorKind;
   score_name: string;
   level: EvaluatorLevel;
   config: EvaluatorConfig;
@@ -106,7 +111,7 @@ export type EvaluatorTemplate = {
 export type EvaluatorDraft = {
   name: string;
   description: string;
-  kind: "structural" | "llm_judge";
+  kind: EvaluatorKind;
   level: EvaluatorLevel;
   config: EvaluatorConfig;
   score_name?: string;
@@ -247,6 +252,29 @@ export async function generateEvaluator(description: string): Promise<EvaluatorD
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ description }),
   }));
+}
+
+/** One item of a test run of a Python check. */
+export type CodeTestRow = {
+  trace_id: string;
+  thread_id: string;
+  span_id: string;
+  label: string;
+  item: string; // the JSON the function received, cut for display
+  verdict: string; // PASS | FAIL | ERROR | INFO (a number with no threshold)
+  value: number | null;
+  comment: string;
+  error: boolean;
+  ms: number | null;
+};
+
+export async function testCodeEvaluator(level: EvaluatorLevel, config: EvaluatorConfig): Promise<CodeTestRow[]> {
+  const { rows } = await jsonOrThrow<{ rows: CodeTestRow[] }>(await fetch("/api/evaluators/code/test", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ level, config }),
+  }));
+  return rows;
 }
 
 // ── Advanced-mode live preview ──────────────────────────────────────────────────

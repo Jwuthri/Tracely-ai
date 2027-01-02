@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { EVALUATOR_RECIPE } from "../lib/alerts";
-import { LEVEL_LABEL, deleteColumnError, deleteEvaluator, listEvaluators, updateEvaluator, type EvaluatorDef } from "../lib/evaluators";
+import { KIND_LABEL, LEVEL_LABEL, deleteColumnError, deleteEvaluator, listEvaluators, updateEvaluator, type EvaluatorDef } from "../lib/evaluators";
 import { AddColumnModal } from "./AddColumnModal";
 import { Toggle } from "./Toggle";
 import { Badge } from "./ui";
@@ -43,8 +43,10 @@ export function EvaluatorsManager() {
     try {
       const d = await updateEvaluator(ev.id, { enabled, expected_revision: ev.revision });
       setRows((prev) => prev?.map((x) => (x.id === d.id ? d : x)) ?? null);
-    } catch {
-      setErr(`Could not ${enabled ? "enable" : "disable"} “${ev.name}”.`);
+    } catch (e) {
+      // The API says why: a Python check needs a sandbox, an edit raced another one.
+      const why = e instanceof Error && e.message ? ` ${e.message}` : "";
+      setErr(`Could not ${enabled ? "enable" : "disable"} “${ev.name}”.${why}`);
     }
   }
 
@@ -106,7 +108,7 @@ export function EvaluatorsManager() {
                     {ev.name}
                   </button>
                   <Badge variant={ev.kind === "llm_judge" ? "signal" : "info"}>
-                    {ev.kind === "llm_judge" ? "LLM judge" : "Check"}
+                    {KIND_LABEL[ev.kind] ?? ev.kind}
                   </Badge>
                   <span className="font-mono text-[10.5px] text-fg-faint">{LEVEL_LABEL[ev.level] ?? ev.level}</span>
                 </div>

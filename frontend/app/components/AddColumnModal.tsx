@@ -13,6 +13,7 @@ import {
   type EvaluatorConfig,
   type EvaluatorDef,
   type EvaluatorDraft,
+  type EvaluatorKind,
   type EvaluatorLevel,
   type EvaluatorTemplate,
   type JudgeModelOption,
@@ -23,6 +24,7 @@ import {
   unlistedModelLabel,
 } from "../lib/evaluators";
 import { extractVariablesFromPrompt, hasTemplateVariables } from "../lib/templateVariables";
+import { CODE_STARTERS, CodeCheckEditor, useCodeUnavailable } from "./CodeCheckEditor";
 import { ColumnWalkthrough } from "./ColumnWalkthrough";
 import { AdvancedPromptEditor } from "./AdvancedPromptEditor";
 import {
@@ -131,7 +133,7 @@ const DEFAULT_SPAN_TYPES = ["TOOL", "GENERATION"];
 type FormState = {
   name: string;
   description: string;
-  kind: "llm_judge" | "structural";
+  kind: EvaluatorKind;
   level: EvaluatorLevel;
   prompt: string;
   model: string; // "" = project default
@@ -145,6 +147,7 @@ type FormState = {
   fallbackModel: string; // "" = skip items too long for `model`'s context
   decision: DecisionFields; // decision-model columns (question + criteria)
   paramsJson: string; // structural evaluators only
+  code: string; // code evaluators only
   enabled: boolean;
   scoreName?: string; // set when installing a template (stable identity)
   // The config this form was hydrated from (template / AI draft / edited row). Save spreads it
@@ -157,7 +160,7 @@ const EMPTY_FORM: FormState = {
   name: "", description: "", kind: "llm_judge", level: "AGENT_RUN", prompt: "", model: "",
   outputType: "score", executionMode: "batch", dependsOn: [], runIf: [], threshold: "0.6",
   spanTypes: DEFAULT_SPAN_TYPES, outputSchema: undefined, fallbackModel: "", decision: EMPTY_DECISION,
-  paramsJson: "", enabled: true,
+  paramsJson: "", code: "", enabled: true,
 };
 
 function formFromConfig(
@@ -183,6 +186,7 @@ function formFromConfig(
     fallbackModel: config.fallback_model ?? "",
     decision: isDecisionOutput(config.output_type) ? decisionFromConfig(config) : EMPTY_DECISION,
     paramsJson: config.check ? JSON.stringify(config.params ?? {}, null, 2) : "",
+    code: config.code ?? "",
     scoreName,
     sourceConfig: config,
   };
@@ -192,6 +196,15 @@ function configFromForm(f: FormState, previous?: EvaluatorConfig): EvaluatorConf
   if (f.kind === "structural") {
     const config: EvaluatorConfig = { ...(previous ?? {}) };
     if (f.paramsJson.trim()) config.params = JSON.parse(f.paramsJson) as Record<string, unknown>;
+    return config;
+  }
+  if (f.kind === "code") {
+    const config: EvaluatorConfig = { ...(previous ?? {}), code: f.code };
+    const t = Number(f.threshold);
+    if (f.threshold.trim() !== "" && Number.isFinite(t)) config.threshold = t;
+    else delete config.threshold;
+    if (f.level === "SPAN") config.span_types = f.spanTypes;
+    else delete config.span_types;
     return config;
   }
   // preserve advanced keys we don't surface (span_types, max_spans, …) when editing
@@ -294,6 +307,7 @@ export function AddColumnModal({
   // The form exactly as it was seeded on open. Anything else means unsaved work, and closing
   // has to ask first — a half-written rubric is 5 minutes of typing, not a stray click.
   const seededForm = useRef("");
+  const codeUnavailable = useCodeUnavailable(open);
 
   // (Re)seed on open: editing jumps straight to the form. Templates refetch every open so
   // `installed` flags stay truthful after a save; models refetch until a non-empty list lands.
@@ -353,7 +367,7 @@ export function AddColumnModal({
     if (!open || editing || prefill || !judgeModels) return;
     if (!isDecisionModelId(judgeModels.models, judgeModels.default)) return;
     setForm((f) => {
-      if (f.model || isDecisionOutput(f.outputType) || JSON.stringify(f) !== seededForm.current) return f;
+      if (f.kind !== "llm_judge" || f.model || isDecisionOutput(f.outputType) || JSON.stringify(f) !== seededForm.current) return f;
       return seed({ ...f, outputType: "decision_binary", threshold: "0.5" });
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -457,11 +471,15 @@ export function AddColumnModal({
     } else if (form.kind === "llm_judge" && !form.prompt.trim()) {
       return "Evaluation prompt is required.";
     }
+    if (form.kind === "code") {
+      if (!/^def\s+evaluate\s*\(/m.test(form.code)) return "Define a function named evaluate(item).";
+      if (form.threshold.trim() !== "" && !Number.isFinite(Number(form.threshold))) return "The threshold must be a number.";
+    }
     const condProblem = runIfProblem(form.runIf);
     if (form.kind === "llm_judge" && condProblem) {
       return condProblem;
     }
-    if (form.kind === "llm_judge" && S_LEVELS.has(form.level) && form.spanTypes.length === 0) {
+    if (form.kind !== "structural" && S_LEVELS.has(form.level) && form.spanTypes.length === 0) {
       return "Select at least one step type to grade.";
     }
     return "";
@@ -499,13 +517,14 @@ export function AddColumnModal({
     setError("");
     try {
       const config = draftConfig();
+      const enabled = form.enabled && !codeOff; // the API refuses a Python check it can't run
       const saved = editing
         ? await updateEvaluator(editing.id, {
             expected_revision: editing.revision,
             name: form.name.trim(),
             description: form.description.trim(),
             level: form.level,
-            enabled: form.enabled,
+            enabled,
             config,
           })
         : await createEvaluator({
@@ -514,7 +533,7 @@ export function AddColumnModal({
             kind: form.kind,
             level: form.level,
             config,
-            enabled: form.enabled,
+            enabled,
             ...(form.scoreName ? { score_name: form.scoreName } : {}),
           });
       onSaved(saved);
@@ -527,6 +546,8 @@ export function AddColumnModal({
   }
 
   const isStructural = form.kind === "structural";
+  const isCode = form.kind === "code";
+  const codeOff = isCode && codeUnavailable !== "";
   const levelSegment: EvaluatorLevel = S_LEVELS.has(form.level) ? "SPAN" : form.level;
   const levelColors = LEVEL_COLORS[levelSegment] ?? LEVEL_COLORS.AGENT_RUN;
   const saveLabel = editing ? "Save Changes" : "Create Column";
@@ -639,7 +660,7 @@ export function AddColumnModal({
             step={step}
             aiOpen={aiOpen}
             hasName={!!form.name.trim()}
-            kind={isStructural ? "structural" : isDecisionCol ? "decision" : "prompt"}
+            kind={isStructural ? "structural" : isCode ? "code" : isDecisionCol ? "decision" : "prompt"}
             problem={step === "config" ? draftProblem() : ""}
             needsSchema={!isStructural && form.outputType === "json"}
             onExit={() => setGuided(false)}
@@ -671,8 +692,8 @@ export function AddColumnModal({
                 <span className="h-px flex-1 bg-line" />
               </div>
 
-              {/* Manual + AI cards */}
-              <div className="grid grid-cols-2 gap-3">
+              {/* Manual + Python + AI cards */}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                 <button
                   data-column-guide="manual"
                   onClick={() => {
@@ -689,6 +710,21 @@ export function AddColumnModal({
                   <span>
                     <span className="block text-[12.5px] font-medium text-fg">Manual</span>
                     <span className="mt-0.5 block text-[11px] leading-snug text-fg-muted">Define prompt and output format</span>
+                  </span>
+                </button>
+                <button
+                  onClick={() => {
+                    setForm(seed({ ...EMPTY_FORM, kind: "code", threshold: "", code: CODE_STARTERS.AGENT_RUN }));
+                    setStep("config");
+                  }}
+                  className="group flex flex-col items-center gap-2.5 rounded-lg border border-line bg-ink-700/40 p-5 text-center transition-colors hover:border-line-bright hover:bg-ink-600/50"
+                >
+                  <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-ok/15 font-mono text-[12px] font-semibold text-ok" aria-hidden>
+                    def
+                  </span>
+                  <span>
+                    <span className="block text-[12.5px] font-medium text-fg">Python</span>
+                    <span className="mt-0.5 block text-[11px] leading-snug text-fg-muted">Write the check as a function</span>
                   </span>
                 </button>
                 <button
@@ -841,7 +877,10 @@ export function AddColumnModal({
                               const dep = byName.get(n);
                               return dep ? (dep.level === "CONVERSATION") === nextIsConv : false;
                             });
-                            return { ...f, level: o.value, dependsOn };
+                            // an untouched example follows the level, which decides what the function receives
+                            const was = S_LEVELS.has(f.level) ? "SPAN" : (f.level as keyof typeof CODE_STARTERS);
+                            const code = f.code === CODE_STARTERS[was] ? CODE_STARTERS[o.value as keyof typeof CODE_STARTERS] : f.code;
+                            return { ...f, level: o.value, dependsOn, code };
                           })
                         }
                         title={o.hint}
@@ -863,7 +902,7 @@ export function AddColumnModal({
                     Scoped to <span className="font-mono text-fg-faint">{form.level}</span> steps only.
                   </p>
                 )}
-                {form.kind === "llm_judge" && levelSegment === "SPAN" && (
+                {!isStructural && levelSegment === "SPAN" && (
                   <div className="mt-3">
                     <label className="mb-2 block text-[10.5px] font-medium uppercase tracking-wider text-fg-faint">
                       Step types to grade
@@ -898,7 +937,7 @@ export function AddColumnModal({
                       })}
                     </div>
                     <p className="mt-1.5 text-[10.5px] text-fg-faint">
-                      The judge runs once per matching step. Pick only <span className="font-mono">Tool</span> to grade tool calls exclusively.
+                      {isCode ? "The function" : "The judge"} runs once per matching step. Pick only <span className="font-mono">Tool</span> to grade tool calls exclusively.
                     </p>
                   </div>
                 )}
@@ -948,6 +987,20 @@ export function AddColumnModal({
                     className="w-full resize-y rounded-lg border border-line bg-ink-900/60 px-3 py-2 font-mono text-[12px] text-fg focus:border-signal/40 focus:outline-none"
                   />
                 </div>
+              ) : isCode ? (
+                <CodeCheckEditor
+                  code={form.code}
+                  threshold={form.threshold}
+                  level={form.level}
+                  unavailable={codeUnavailable}
+                  onCode={(code) => setForm((f) => ({ ...f, code }))}
+                  onThreshold={(threshold) => setForm((f) => ({ ...f, threshold }))}
+                  draft={() => {
+                    const problem = draftProblem();
+                    if (problem) throw new Error(problem);
+                    return draftConfig();
+                  }}
+                />
               ) : (
                 <>
                   <div data-column-guide="prompt">
@@ -1247,7 +1300,8 @@ export function AddColumnModal({
               <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-line bg-ink-700/40 px-3 py-2.5 text-[12px] text-fg-muted transition-colors hover:border-line-bright hover:text-fg-muted">
                 <input
                   type="checkbox"
-                  checked={form.enabled}
+                  checked={form.enabled && !codeOff}
+                  disabled={codeOff}
                   onChange={(e) => setForm((f) => ({ ...f, enabled: e.target.checked }))}
                   className="accent-signal"
                 />
@@ -1256,7 +1310,7 @@ export function AddColumnModal({
 
               {editing?.revision && <EvaluatorVersions key={editing.id} evaluator={editing}
                 onRestored={saved => { onSaved(saved); onClose(); }} />}
-              {(isStructural || form.outputType !== "json") && playground}
+              {!isCode && (isStructural || form.outputType !== "json") && playground}
 
               {error && <p className="text-[12px] text-fail">{error}</p>}
 

@@ -1,7 +1,8 @@
 """The evaluation framework — start here.
 
 An evaluator row in Postgres IS a column in the trace table: `kind` picks the implementation
-("structural" = deterministic span checks, "llm_judge" = one class covering every rubric),
+("structural" = deterministic span checks, "llm_judge" = one class covering every rubric,
+"code" = the customer's own Python, run in a sandbox and only read back here),
 `level` picks what one result is about, `config` is ONE flat dict of knobs (validated at the
 API; reserved runtime keys documented in `base.py`), and `score_name` is the stable key results
 persist under.
@@ -54,6 +55,7 @@ from tracely.domain.evaluation.evaluators.catalog import (
     DEFAULT_JUDGE_PROMPT,
     TEMPLATES,
 )
+from tracely.domain.evaluation.evaluators.code import CodeEvaluator
 from tracely.domain.evaluation.evaluators.llm_judge import LLMJudgeEvaluator
 from tracely.domain.evaluation.evaluators.structural import (
     LatencyEvaluator,
@@ -79,6 +81,7 @@ __all__ = [
     "LatencyEvaluator",
     "RequiredToolsEvaluator",
     "LLMJudgeEvaluator",
+    "CodeEvaluator",
     "CHAIN",
     "CONVERSATION",
     "GENERATION",
