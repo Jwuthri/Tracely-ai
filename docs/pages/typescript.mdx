@@ -1,0 +1,140 @@
+---
+title: TypeScript
+description: "Trace Node.js agents: OpenAI and Anthropic clients, the Vercel AI SDK, and your own functions and tools."
+---
+
+import { Callout } from "nextra/components";
+
+# TypeScript
+
+The TypeScript SDK traces agents that run on Node.js 22.15 or later. It works from ES modules and CommonJS, and uses the same names as the [Python SDK](/automatic).
+
+<Callout type="warning">
+  **Not on npm yet.** Build the package from the repository and install the file it produces.
+</Callout>
+
+```bash
+git clone https://github.com/Jwuthri/Tracely-ai && cd Tracely-ai/sdk-js
+pnpm install && pnpm pack
+cd /path/to/your/app && npm install /path/to/Tracely-ai/sdk-js/tracely-sdk-0.1.0.tgz
+```
+
+```ts
+import { init } from "@tracely/sdk";
+
+init({
+  endpoint: "http://localhost:8000",
+  apiKey: process.env.TRACELY_API_KEY,
+  agent: "weather-agent",
+  env: "prod",
+});
+```
+
+Call `init` once at startup. If your app sets up OpenTelemetry itself, call `init` after that. Until `init` runs, wrapped clients and functions work as usual and nothing is traced.
+
+## OpenAI and Anthropic
+
+Wrap the client you already have. Only that instance is traced.
+
+```ts
+import OpenAI from "openai";
+import Anthropic from "@anthropic-ai/sdk";
+import { wrapAnthropic, wrapOpenAI } from "@tracely/sdk";
+
+const openai = wrapOpenAI(new OpenAI());
+const claude = wrapAnthropic(new Anthropic());
+```
+
+This covers `chat.completions` and `responses` on OpenAI, and `messages` on Anthropic, streamed or not. Messages, tokens, tool calls and errors are recorded. `client.withOptions()` returns a new client, so wrap that one too.
+
+OpenAI only reports token usage on a chat stream if you ask for it, and without usage there is no cost:
+
+```ts
+await openai.chat.completions.create({
+  model: "gpt-5.4-mini",
+  messages,
+  stream: true,
+  stream_options: { include_usage: true },
+});
+```
+
+## Vercel AI SDK
+
+Version 7 sends no telemetry until you register an integration. Install `@ai-sdk/otel` and give it the tracer `init` returns:
+
+```bash
+npm install @ai-sdk/otel
+```
+
+```ts
+import { OpenTelemetry } from "@ai-sdk/otel";
+import { registerTelemetry } from "ai";
+import { init } from "@tracely/sdk";
+
+const tracer = init({ agent: "weather-agent" });
+registerTelemetry(new OpenTelemetry({ tracer }));
+```
+
+Every `generateText` and `streamText` call is then traced, with its steps, model calls and tools.
+
+On versions 5 and 6, pass the tracer with each call instead:
+
+```ts
+await generateText({ model, prompt, experimental_telemetry: { isEnabled: true, tracer } });
+```
+
+## Trace your own functions
+
+`observe` turns a function into a span. The arguments become the input, the result becomes the output, and an exception marks it failed.
+
+```ts
+import { observe } from "@tracely/sdk";
+
+const getWeather = observe(async (city: string) => ({ city, temp_c: 3 }), {
+  name: "get_weather",
+  asType: "tool",
+});
+
+const weatherAgent = observe(
+  async function weatherAgent(question: string) {
+    // model calls and getWeather() nest under this span
+  },
+  { asType: "agent" },
+);
+```
+
+`asType` accepts any [span type](/concepts#span-types). Async generators stay open until they are read to the end. Pass `captureInput: false` or `captureOutput: false` to leave data out.
+
+## Add context to a run
+
+`trace` stamps the conversation, user and metadata on every span inside it. It opens no span itself, and returns what your function returns.
+
+```ts
+import { trace } from "@tracely/sdk";
+
+const answer = await trace(
+  { conversation: "conv-1", turn: 0, user: "u_7", metadata: { plan: "pro" } },
+  () => weatherAgent("Weather in Oslo?"),
+);
+```
+
+To join a trace started by another service, pass its header as `traceparent`.
+
+## Inside a span
+
+These act on the current span:
+
+| Function | Records |
+|---|---|
+| `setIO({ input, output })` | Input and output |
+| `setUsage({ inputTokens, outputTokens })` | Tokens, for a model you call yourself |
+| `setMetadata({ tier: "gold" })` | Searchable metadata |
+| `error("billing timeout")` | A failure you handled without throwing |
+
+## Before your process stops
+
+Spans are sent in the background. In a serverless function, call `await flush()` before you return. In a server, call `await shutdown()` when it stops. Both give up after 10 seconds and never throw, so an unreachable Tracely can't break your app.
+
+## What is not available yet
+
+Redaction, [hermetic replay](/replay), helpers for [custom spans](/instrumentation) and edge runtimes are only in the Python SDK or not supported. The [CI gate](/cli) works for any language, because it calls your agent over HTTP.
