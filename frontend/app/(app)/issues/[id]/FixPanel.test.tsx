@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { Fix } from "../types";
 import { FixPanel } from "./FixPanel";
 
-const base: Fix = { repository: { repo: "acme/shop", path: "agents" }, has_key: true, cases: 1, proposal: null };
+const base: Fix = { repository: { repo: "acme/shop", path: "agents" }, has_key: true, cases: 2, proposal: null };
 const ready: Fix = {
   ...base,
   proposal: {
@@ -53,9 +53,10 @@ it("opens a pull request only from the reviewed diff", async () => {
 });
 
 it.each([
-  [{ id: "g", status: "PASS", cases: 0, verified: false }, /^Not verified: this run did not test/, false],
-  [{ id: "g", status: "FAIL", cases: 1, verified: false }, /^Not verified on 1234567/, false],
-  [{ id: "g", status: "PASS", cases: 1, verified: true }, /^Verified: this issue’s regression cases passed/, true],
+  [{ id: "g", status: "PASS", cases: 0, passed: 0, verified: false }, /^Not verified: this run has not tested/, false],
+  [{ id: "g", status: "FAIL", cases: 1, passed: 0, verified: false }, /^Not verified on 1234567: 0 of 2/, false],
+  [{ id: "g", status: "PASS", cases: 1, passed: 1, verified: false }, /^Not verified on 1234567: 1 of 2 regression cases passed/, false],
+  [{ id: "g", status: "PASS", cases: 2, passed: 2, verified: true }, /^Verified: this issue’s regression cases passed/, true],
 ])("claims a fix is verified only on the gate's word", async (gate, text, verified) => {
   const request = serve(opened(gate));
   render(<FixPanel issue="i" initial={opened(gate)} />);
@@ -63,4 +64,19 @@ it.each([
   const says = (t: RegExp) => screen.queryAllByText((_, el) => el?.tagName === "P" && t.test((el.textContent ?? "").replace(/^CI gate.*?↗ /, "")));
   expect(says(text)).toHaveLength(1);
   expect(says(/^Verified/).length > 0).toBe(verified);
+});
+
+it("offers a way out when the pull request can't be reached", async () => {
+  const request = serve({ detail: "GitHub can't find this." }, false);
+  vi.stubGlobal("confirm", () => true);
+  render(<FixPanel issue="i" initial={opened(null)} />);
+  const stop = await screen.findByRole("button", { name: "Stop following this pull request" });
+  expect(screen.queryByRole("button", { name: /Propose/ })).toBeNull();
+  const gone = opened(null);
+  gone.proposal!.pull_request!.state = "untracked";
+  request.mockResolvedValue({ ok: true, json: async () => gone });
+  await userEvent.click(stop);
+  expect(request).toHaveBeenCalledWith("/api/issues/i/fix/p1/untrack", expect.objectContaining({ method: "POST" }));
+  expect(await screen.findByRole("button", { name: "Propose another fix" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: /Stop following/ })).toBeNull();
 });

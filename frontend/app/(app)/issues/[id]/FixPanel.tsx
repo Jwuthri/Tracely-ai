@@ -6,6 +6,7 @@ import { TimeAgo } from "@/app/components/TimeAgo";
 import type { Fix } from "../types";
 
 type Proposal = NonNullable<Fix["proposal"]>;
+const LIVE = ["draft", "open"];
 const WORKING = ["PENDING", "RUNNING", "OPENING"];
 
 const color = (line: string) =>
@@ -74,15 +75,15 @@ function PullRequest({ pr, cases }: { pr: NonNullable<Proposal["pull_request"]>;
           {pr.gate.verified
             ? `Verified: this issue’s regression cases passed on ${commit}.`
             : pr.gate.cases
-            ? `Not verified on ${commit}.`
-            : `Not verified: this run did not test the issue’s regression cases.`}
+            ? `Not verified on ${commit}: ${pr.gate.passed} of ${cases} regression cases passed.`
+            : `Not verified: this run has not tested the issue’s regression cases on ${commit}.`}
         </p>
       ) : (
         <p>Not verified yet. No CI gate has run on {commit}.</p>
       )}
       {!cases && (
         <p className="text-warn">
-          This issue has no regression case, so the gate can’t test the fix.{" "}
+          This issue has no regression case the gate can run, so it can’t test the fix.{" "}
           <a className="ilink" href="#examples">
             Choose examples ↓
           </a>
@@ -132,13 +133,13 @@ export function FixPanel({ issue, initial }: { issue: string; initial: Fix }) {
   }, [working, url, call]);
 
   const live = initial.proposal?.pull_request;
-  const follow = !!live && live.state !== "merged";
+  const follow = !!live && !["merged", "untracked"].includes(live.state);
   useEffect(() => {
     if (follow) call(`${url}/refresh`, "POST");
   }, [follow, url, call]);
 
   const again = p && ["READY", "NO_FIX", "FAILED"].includes(p.status);
-  const closed = p?.pull_request && ["merged", "closed"].includes(p.pull_request.state);
+  const closed = p?.pull_request && !LIVE.includes(p.pull_request.state);
   const ask = (
     <button className={again ? "btn-ghost" : "btn-primary"} disabled={busy} onClick={() => act(url)}>
       {again || closed ? "Propose another fix" : "Propose a fix"}
@@ -184,6 +185,18 @@ export function FixPanel({ issue, initial }: { issue: string; initial: Fix }) {
           {p.error && p.error !== error && <p className={p.status === "FAILED" ? "text-fail" : "text-warn"}>{p.error}</p>}
           {p.status === "NO_FIX" && <p className="text-warn">No change to these files would fix this issue.</p>}
           {p.pull_request && <PullRequest pr={p.pull_request} cases={fix.cases} />}
+          {error && p.pull_request && LIVE.includes(p.pull_request.state) && (
+            <button
+              className="btn-ghost"
+              disabled={busy}
+              onClick={() =>
+                confirm(`Stop following pull request #${p.pull_request!.number}? Nothing changes on GitHub.`) &&
+                act(`${url}/${encodeURIComponent(p.id)}/untrack`)
+              }
+            >
+              Stop following this pull request
+            </button>
+          )}
           {p.diagnosis && <Review p={p} />}
           {p.status === "READY" && (
             <>

@@ -7,7 +7,7 @@ from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, delete
 from sqlalchemy.orm import Mapped, mapped_column
 
 from tracely.infrastructure.db.base import Base
-from tracely.infrastructure.db.models import Agent, GateCase, GateRun
+from tracely.infrastructure.db.models import Agent, EvaluationCase, GateCase, GateRun
 
 # A worker or request that died mid-way leaves its row in an active state. After this long the
 # row is free to be taken again.
@@ -60,7 +60,7 @@ class FixProposal(Base):
     # Saved before the branch is made, so a retry can tell its own branch from somebody else's.
     commit_sha: Mapped[str] = mapped_column(String(64), default="")
     pr_number: Mapped[int | None] = mapped_column(Integer)
-    pr_state: Mapped[str] = mapped_column(String(16), default="")  # draft | open | merged | closed
+    pr_state: Mapped[str] = mapped_column(String(16), default="")  # draft | open | merged | closed | untracked
     head_sha: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
@@ -162,8 +162,21 @@ def move(s, project, source, target):
     )
 
 
+def gateable(s, project, agent, ids):
+    """The cases a gate would replay, each with the version and recording it has now."""
+    rows = s.scalars(
+        select(EvaluationCase).where(
+            EvaluationCase.project_id == project,
+            EvaluationCase.agent_id == agent,
+            EvaluationCase.status == "PROMOTED",
+            EvaluationCase.id.in_(ids),
+        )
+    )
+    return {c.id: (c.version or 1, c.artifact_digest or "") for c in rows}
+
+
 def gates(s, project, agent, commit):
-    """Gate runs on exactly this commit, newest first, each with its verdict per regression case."""
+    """Gate runs on exactly this commit, newest first, each with its (verdict, detail) per case."""
     runs = list(
         s.scalars(
             select(GateRun)
@@ -175,10 +188,12 @@ def gates(s, project, agent, commit):
         )
     )
     verdicts = {r.id: {} for r in runs}
-    for gate, case, verdict in s.execute(
-        select(GateCase.gate_run_id, GateCase.evaluation_case_id, GateCase.verdict).where(
+    for gate, case, verdict, detail in s.execute(
+        select(
+            GateCase.gate_run_id, GateCase.evaluation_case_id, GateCase.verdict, GateCase.detail
+        ).where(
             GateCase.gate_run_id.in_(verdicts), GateCase.evaluation_case_id.is_not(None)
         )
     ):
-        verdicts[gate][case] = verdict
+        verdicts[gate][case] = (verdict, detail or {})
     return [(r, verdicts[r.id]) for r in runs]

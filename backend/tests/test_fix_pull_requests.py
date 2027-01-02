@@ -146,10 +146,11 @@ class FakeGitHub:
 
 class _Handler(BaseHTTPRequestHandler):
     gh: FakeGitHub
+    repo = "shop"
 
     def _serve(self):
         url = urlsplit(self.path)
-        path = url.path.removeprefix("/api/v3/repos/acme/shop").strip("/")
+        path = url.path.removeprefix(f"/api/v3/repos/acme/{self.repo}").strip("/")
         length = int(self.headers.get("content-length") or 0)
         body = json.loads(self.rfile.read(length)) if length else None
         self.gh.log.append((self.command, path, body))
@@ -215,7 +216,7 @@ def app(gh, monkeypatch):
         s.add(
             models.EvaluationCase(
                 id="case-1", project_id="p", agent_id="a", title="c", source_trace_id="t1",
-                input_digest="d", created_by="x", status="ACTIVE",
+                input_digest="d", created_by="x", status="PROMOTED", version=1, artifact_digest="",
             )
         )  # fmt: skip
         s.commit()
@@ -296,26 +297,71 @@ def test_the_pull_request_carries_no_customer_text(app):
     assert "Not verified yet" in body
 
 
-def test_verified_only_when_this_issues_case_passed_on_this_commit(app):
-    pull = ship(propose(app)["id"])["pull_request"]
-    assert pull["gate"] is None
+@pytest.fixture
+def gate(app):
+    """Record a gate run on a commit and return what the issue then says about it."""
+    day = iter(range(1, 28))
 
-    def gate(gid, ref, status, case=None, verdict="PASS", day=1):
+    def record(ref, status, results=(), pairing="run", version=1, digest=""):
+        n = next(day)
+        detail = {
+            "provenance": {"pairing": pairing}, "case_version": version, "artifact_digest": digest
+        }  # fmt: skip
         with app.Session() as s:
             s.add(models.GateRun(
-                id=gid, project_id="p", agent_id="a", git_ref=ref, status=status,
-                created_at=db.now().replace(year=2020, month=1, day=day),
+                id=f"g{n}", project_id="p", agent_id="a", git_ref=ref, status=status,
+                created_at=db.now().replace(year=2020, month=1, day=n),
             ))  # fmt: skip
-            if case:
-                s.add(models.GateCase(id=gid, gate_run_id=gid, evaluation_case_id=case, verdict=verdict))
+            for case, verdict in dict(results).items():
+                s.add(models.GateCase(
+                    id=f"g{n}-{case}", gate_run_id=f"g{n}", evaluation_case_id=case,
+                    verdict=verdict, detail=detail,
+                ))  # fmt: skip
             s.commit()
         return svc.view("p", "issue-1")["proposal"]["pull_request"]["gate"]
 
-    assert gate("g1", "another-commit", "PASS", "case-1") is None
-    assert gate("g2", pull["commit"], "PASS", day=2)["verified"] is False  # did not run our case
-    assert gate("g3", pull["commit"], "FAIL", "case-1", "FAIL", day=3)["verified"] is False
-    assert gate("g4", pull["commit"], "PASS", "case-1", day=4)["verified"] is True
-    assert gate("g5", pull["commit"], "FAIL", day=5)["verified"] is False  # something newer failed
+    return record
+
+
+def test_verified_only_when_this_issues_case_passed_on_this_commit(app, gate):
+    pull = ship(propose(app)["id"])["pull_request"]
+    here = pull["commit"]
+    assert pull["gate"] is None
+    assert gate("another-commit", "PASS", {"case-1": "PASS"}) is None
+    assert gate(here, "PASS")["verified"] is False  # did not run our case
+    assert gate(here, "FAIL", {"case-1": "FAIL"})["verified"] is False
+    assert gate(here, "PASS", {"case-1": "PASS"})["verified"] is True
+    assert gate(here, "FAIL")["verified"] is False  # something newer failed
+
+
+@pytest.mark.parametrize("other", [
+    {"pairing": "digest-fallback"}, {"pairing": "explicit-unscoped"}, {"version": 2}, {"digest": "old"},
+])  # fmt: skip
+def test_a_result_that_did_not_come_from_this_run_verifies_nothing(app, gate, other):
+    here = ship(propose(app)["id"])["pull_request"]["commit"]
+    said = gate(here, "PASS", {"case-1": "PASS"}, **other)
+    assert (said["verified"], said["cases"]) == (False, 0)
+
+
+def test_every_case_of_the_issue_must_pass_in_one_run(app, gate):
+    with app.Session() as s:
+        for cid, status in (("case-2", "PROMOTED"), ("case-3", "DRAFT")):  # a gate never runs a draft
+            s.add(models.EvaluationCase(
+                id=cid, project_id="p", agent_id="a", title="c", source_trace_id=cid,
+                input_digest=cid, created_by="x", status=status, version=1, artifact_digest="",
+            ))  # fmt: skip
+        s.flush()
+        issue_db.update(
+            s.get(models.FailureCluster, "issue-1"), "x",
+            cases={"t1": "case-1", "t2": "case-2", "t3": "case-3"},
+        )  # fmt: skip
+        s.commit()
+    here = ship(propose(app)["id"])["pull_request"]["commit"]
+    assert svc.view("p", "issue-1")["cases"] == 2
+    for results in ({"case-1": "PASS"}, {"case-1": "PASS", "case-2": "SKIP"}, {"case-2": "PASS"}):
+        said = gate(here, "PASS", results)
+        assert (said["verified"], said["passed"]) == (False, 1), results
+    assert gate(here, "PASS", {"case-1": "PASS", "case-2": "PASS"})["verified"] is True
 
 
 def test_refresh_follows_the_pull_request(app):
@@ -326,6 +372,59 @@ def test_refresh_follows_the_pull_request(app):
     assert (now["state"], now["commit"]) == ("open", "f" * 40)
     app.gh.pulls[0].update(state="closed", merged_at="2027-01-01")
     assert svc.refresh("p", "issue-1")["proposal"]["pull_request"]["state"] == "merged"
+
+
+def relink(app, **values):
+    with app.Session() as s:
+        db.connect(s, "p", "a", **values)
+        s.commit()
+
+
+def test_a_renamed_repository_is_found_again_by_our_branch(app, monkeypatch):
+    p = propose(app)
+    ship(p["id"])
+    relink(app, repo="acme/renamed")
+    monkeypatch.setattr(_Handler, "repo", "renamed")
+    now = svc.refresh("p", "issue-1")["proposal"]
+    assert now["repo"] == "acme/renamed" and now["pull_request"]["url"].endswith("acme/renamed/pull/7")
+    with pytest.raises(svc.FixError, match="still open"):
+        svc.untrack("p", "issue-1", p["id"])
+
+
+@pytest.mark.parametrize("how", ["deleted", "moved", "recreated", "replaced", "disconnected"])
+def test_an_unreachable_pull_request_does_not_block_the_issue_for_ever(app, how):
+    p = propose(app)
+    ship(p["id"])
+    gone = {"deleted": refuse(404), "moved": refuse(301)}.get(how)
+    if how == "replaced":
+        relink(app, repo="acme/shop2")
+        app.gh.pulls.clear()
+    elif how == "recreated":  # a new repository of the same name, where #7 is somebody else's
+        app.gh.pulls[0]["head"] = {"ref": "theirs", "sha": "e" * 40}
+    elif how == "disconnected":
+        svc.disconnect("p", "a")
+    app.gh.fail["GET", "pulls/7"] = gone
+    with pytest.raises(svc.FixError, match="stop following it"):
+        svc.refresh("p", "issue-1")
+    app.gh.fail["GET", "pulls/7"] = gone
+    assert svc.untrack("p", "issue-1", p["id"])["proposal"]["pull_request"]["state"] == "untracked"
+    if how == "disconnected":
+        svc.connect("p", "a", app.gh.host, "acme/shop", "agents/support", TOKEN)
+    assert svc.refresh("p", "issue-1")["proposal"]["pull_request"]["state"] == "untracked"
+    assert svc.request("p", "issue-1", "u1")["proposal"]["status"] == "PENDING"
+
+
+@pytest.mark.parametrize("answer", [None, refuse(401), refuse(502), refuse(429)])
+def test_a_pull_request_that_may_still_be_open_keeps_blocking(app, answer):
+    p = propose(app)
+    ship(p["id"])
+    if answer:
+        app.gh.fail["GET", "pulls/7"] = answer
+    with pytest.raises(svc.FixError):
+        svc.untrack("p", "issue-1", p["id"])
+    assert svc.view("p", "issue-1")["proposal"]["pull_request"]["state"] == "draft"
+    with pytest.raises(svc.FixError):
+        svc.untrack("p", "issue-1", "someone-elses")
 
 
 def test_no_edit_and_no_key_and_no_repository_are_explained(app):
@@ -395,12 +494,37 @@ def test_customer_text_in_the_diff_is_refused(app):
         assert p["status"] == "FAILED" and "may be public" in p["error"], text
 
 
-def test_an_issues_own_title_and_analysis_are_customer_text_too(app):
+@pytest.mark.parametrize("source", ["label", "description", "proposed_fix", "confirmed"])
+def test_every_part_of_the_evidence_is_checked_for_customer_details(app, source):
     with app.Session() as s:
-        s.get(models.FailureCluster, "issue-1").description = "Fails for account ACME-99417"
+        c = s.get(models.FailureCluster, "issue-1")
+        if source == "confirmed":
+            issue_db.update(c, "x", confirmed="Fails for account ACME-99417")
+        else:
+            setattr(c, source, "Fails for account ACME-99417")
         s.commit()
-    app.draft.edits[0].replace = "RETRIES = 0  # ACME-99417"
+    app.draft.edits[0].replace = "RETRIES = 0  # acme_99417"
     assert "an identifier" in propose(app)["error"]
+
+
+def leak(evidence, added, file="x = 1\n"):
+    try:
+        rules.build({"a.md": file}, [("a.md", "x = 1", added)], "", evidence)
+    except rules.Refused as exc:
+        return str(exc)
+
+
+@pytest.mark.parametrize("evidence,added", [
+    ("Jane.Roe@Example.com", "jane.roe@example.com"),
+    ("jane.roe@example.com", "JANE_ROE@example.com"),
+    ("+1 (415) 555-0199", "4155550199"),
+    ("4155550199", "+1 415.555.0199"),
+    ("call 415 – 555 – 0199 now", "415-555-0199"),
+    ("order ab-88123-ZX", "AB88123ZX"),
+])  # fmt: skip
+def test_changing_case_or_punctuation_does_not_hide_a_detail(evidence, added):
+    assert "from a trace" in leak(evidence, added)
+    assert leak(evidence, added, f"x = 1\n{added}\n") is None  # the repository had it already
 
 
 FILE = "a\nb\nc\n"
@@ -416,13 +540,17 @@ FILE = "a\nb\nc\n"
         "app/service-account.json", "app/server.pem", "pyproject.toml", "app/conftest.py",
         "app/vite.config.ts", "Dockerfile", "app/run.sh", "CLAUDE.md", "config.yaml",
         "../x.py", "app/../x.py", "/app/x.py", "app//x.py", "./x.py", "app\\x.py", "app/x\n.py",
-        "APP/PACKAGE.JSON", "app/\u202ex.py", "app/ｐackage.json",
+        "APP/PACKAGE.JSON", "app/\u202ex.py", "app/ｐackage.json", "app/x\U000e0041.py",
+        "k8s/web.yaml", "app/helm/web.json", "app/values.yaml", "app/values-prod.yaml", "app/Chart.yml",
+        "app/kustomization.yaml", "serverless.ts", "app/serverless.yml", "app/main.tf.json",
+        "infra/stack.yaml", "ansible/web.yml", "app/site-playbook.yml", "app/install.py",
+        "app/postinstall.js", "app/CLAUDE.local.md", "app/AGENTS.override.md", "app/requirements/base.txt",
     ],
 )  # fmt: skip
 def test_forbidden_paths(path):
     assert rules.refusal(path, "")
     with pytest.raises(rules.Refused):
-        rules.build({path: FILE}, [(path, "b", "B")], "", [])
+        rules.build({path: FILE}, [(path, "b", "B")], "")
 
 
 def test_the_linked_path_is_a_boundary():
@@ -453,11 +581,68 @@ def test_the_linked_path_is_a_boundary():
 def test_limits_on_the_models_edits(edits, why):
     files = {"a.py": FILE, **{f"f{i}.py": FILE for i in range(6)}}
     with pytest.raises(rules.Refused, match=why):
-        rules.build(files, edits, "", [])
+        rules.build(files, edits, "")
+
+
+@pytest.mark.parametrize("ch", [
+    "\U000e0041", "\xad", "\u061c", "\u115f", "\u180e", "\u3164", "\x85", "\ufff9", "\ufe0f",
+    "\U000e0100", "\u200b", "\u202e", "\u2800", "\uffa0", "\u2028", "\x1b", "\ue000", "\r",
+], ids=ascii)  # fmt: skip
+def test_invisible_characters_are_refused_unless_the_file_had_them(ch):
+    with pytest.raises(rules.Refused, match="hidden characters"):
+        rules.build({"a.md": "a\nb\n"}, [("a.md", "b", f"b{ch}c")], "")
+    line = f"b{ch}c\n"
+    (out,), _ = rules.build({"a.md": line}, [("a.md", line, f"b{ch}c!\n")], "")
+    assert out["content"] == f"b{ch}c!\n"
+    with pytest.raises(rules.Refused, match="hidden characters"):
+        rules.build({"a.md": line}, [("a.md", line, f"b{ch}{ch}c\n")], "")
+
+
+def test_ordinary_text_in_any_language_is_not_hidden():
+    for text in ("Ça marche à Zürich", "日本語のテキスト", "한국어 문장", "नमस्ते दुनिया", "مرحبا", "✅ done"):
+        rules.build({"a.md": "b\n"}, [("a.md", "b", text)], "")
+
+
+@pytest.mark.parametrize("text", [
+    "sk_live_" + "a1" * 12, "ASIA" + "ABCD1234" * 2, "glpat-" + "a1" * 10,
+    "eyJhbGciOiJI.eyJzdWIiOiIx.c2lnbmF0dXJl", "https://hooks.slack.com/services/T0/B0/x",
+    "postgres://app:hunter2@db.internal/x", "redis://:hunter2@cache", "password = 'hunter2'",
+    '{"api_key": "abcd1234"}', "DB_PASSWORD: \"letmein\"",
+])  # fmt: skip
+def test_secrets(text):
+    assert rules.has_secret(text)
+
+
+@pytest.mark.parametrize("text", [
+    "password = os.environ['DB_PASSWORD']", "api_key = 'OPENROUTER_API_KEY'", "password: 'password'",
+    "password = ''", "password = '${DB_PASSWORD}'", "postgres://{user}:{password}@{host}/x",
+    "http://localhost:8000/a@b", "secret: 'Enter your secret'", "See https://x.example/a:b",
+])  # fmt: skip
+def test_what_is_not_a_secret(text):
+    assert not rules.has_secret(text)
+
+
+@pytest.mark.parametrize("text", [
+    "apiVersion: v1\nkind: Service\n", '{"apiVersion": "v1"}', "---\napiVersion: apps/v1\n",
+    "AWSTemplateFormatVersion: '2010-09-09'\n", "Resources:\n  Q:\n    Type: AWS::SQS::Queue\n",
+    "- hosts: all\n  tasks: []\n", "- name: web\n  hosts: all\n",
+])  # fmt: skip
+def test_a_deployment_file_under_an_ordinary_name(app, text):
+    with pytest.raises(rules.Refused, match="deployment file"):
+        rules.build({"app/web.yaml": text}, [("app/web.yaml", text[:12], "x")], "")
+    app.gh.push({**REPO, "agents/support/web.yaml": text})
+    app.choose = ["agents/support/web.yaml"]
+    assert propose(app)["status"] == "FAILED" and text not in app.prompts[-1][1]
+
+
+def test_agent_code_beside_deployment_files_stays_editable():
+    for path in ("app/charts/Pie.tsx", "app/infrastructure/llm.py", "app/prompts.yaml", "app/installer/ui.ts"):
+        assert rules.refusal(path, "") is None, path
+    assert not rules.is_infrastructure("app/prompts.yaml", "system: |\n  Our API version: 2\n")
 
 
 def test_windows_line_endings_and_a_missing_final_newline_survive():
-    (out,), diff = rules.build({"a.md": "a\r\nb\r\nc"}, [("a.md", "b\nc", "B\nC")], "", [])
+    (out,), diff = rules.build({"a.md": "a\r\nb\r\nc"}, [("a.md", "b\nc", "B\nC")], "")
     assert out["content"] == "a\r\nB\r\nC" and "\\ No newline at end of file" in diff
 
 
@@ -639,6 +824,7 @@ ROUTES = [
     ("POST", "/api/issues/i/fix"),
     ("POST", "/api/issues/i/fix/refresh"),
     ("POST", "/api/issues/i/fix/p/pull-request"),
+    ("POST", "/api/issues/i/fix/p/untrack"),
 ]
 BODY = {"agent_id": "a", "repo": "acme/shop", "token": TOKEN}
 
@@ -651,7 +837,7 @@ async def _status(client, method, path, token):
 @pytest.fixture
 def untouched(monkeypatch):
     calls = []
-    for name in ("connect", "connections", "disconnect", "view", "request", "refresh", "open_pull_request"):
+    for name in ("connect", "connections", "disconnect", "view", "request", "refresh", "open_pull_request", "untrack"):
         monkeypatch.setattr(svc, name, lambda *a, n=name: calls.append(n) or {"ok": True})
     return calls
 
@@ -671,7 +857,26 @@ async def test_a_member_may_ask_but_not_connect(client, make_workspace, untouche
         token = tokens.issue_session(user.id, token_version=user.token_version or 0)
         got = [await _status(client, m, p, token) for m, p in ROUTES]
         connect = 200 if role == "ADMIN" else 403
-        assert got == [200, connect, connect, 200, 200, 200, 200], role
+        assert got == [200, connect, connect, 200, 200, 200, 200, 200], role
+
+
+async def test_a_bad_request_never_echoes_the_token(client, make_workspace, untouched):
+    from tracely.auth import tokens
+
+    _, user, _ = await make_workspace("ws", "tk", "o@x.test")
+    headers = {"Authorization": f"Bearer {tokens.issue_session(user.id, token_version=user.token_version or 0)}"}
+    for body in (
+        {"token": TOKEN},  # missing fields: `input` is the whole body
+        {**BODY, "token": TOKEN * 20},
+        {**BODY, "tokn": TOKEN},
+        {**BODY, "token": [TOKEN]},
+        [TOKEN],
+    ):
+        r = await client.post("/api/github-repositories", json=body, headers=headers)
+        assert r.status_code == 422 and r.json()["detail"][0]["msg"] and TOKEN not in r.text, body
+    r = await client.post("/api/github-repositories", content=f'{{"token": "{TOKEN}"', headers=headers)
+    assert r.status_code == 422 and TOKEN not in r.text
+    assert untouched == []
 
 
 async def test_an_experiment_key_is_not_a_person():

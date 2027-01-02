@@ -77,10 +77,10 @@ export type Fix = {
     created_at: string;
     pull_request: null | {
       number: number;
-      state: "draft" | "open" | "merged" | "closed";
+      state: "draft" | "open" | "merged" | "closed" | "untracked";
       url: string;
       commit: string;
-      gate: null | { id: string; status: string; cases: number; verified: boolean };
+      gate: null | { id: string; status: string; cases: number; passed: number; verified: boolean };
     };
   };
 };

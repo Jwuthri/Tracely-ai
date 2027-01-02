@@ -6,6 +6,8 @@ and a CI key has no business with it. None of them is in the agent action catalo
 """
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
 from tracely.api.auth import require_user
@@ -27,7 +29,24 @@ def manager(principal: Principal = Depends(person)) -> Principal:
     return principal
 
 
-router = APIRouter(prefix="/api")
+class NoEcho(APIRoute):
+    """FastAPI answers a bad request with the input it was given, and here that holds a token."""
+
+    def get_route_handler(self):
+        handle = super().get_route_handler()
+
+        async def quiet(request):
+            try:
+                return await handle(request)
+            except RequestValidationError as exc:
+                raise RequestValidationError(
+                    [{k: e[k] for k in ("type", "loc", "msg")} for e in exc.errors()]
+                ) from None
+
+        return quiet
+
+
+router = APIRouter(prefix="/api", route_class=NoEcho)
 
 
 class Repository(BaseModel):
@@ -88,3 +107,9 @@ def open_pull_request(issue_id: str, proposal_id: str, user: Principal = Depends
     return _run(
         fix_service.open_pull_request, user.project_id, issue_id, proposal_id, user.user_id
     )
+
+
+@router.post("/issues/{issue_id}/fix/{proposal_id}/untrack")
+def untrack_pull_request(issue_id: str, proposal_id: str, user: Principal = Depends(person)):
+    """Stop following a pull request Tracely can no longer reach."""
+    return _run(fix_service.untrack, user.project_id, issue_id, proposal_id)

@@ -76,6 +76,7 @@ SYSTEM = (
     "- Never touch CI, dependencies, deployment, credentials or access control.\n"
     "- Never copy customer text, names, ids or contact details into the code. Invent neutral "
     "examples.\n"
+    "- Add no emoji and no invisible characters.\n"
     "- State only what the evidence and code support. If the cause is outside these files, such as "
     "an expired credential or a provider outage, return no edits and say so."
 )
@@ -206,15 +207,17 @@ def _adopt_lost_pull(project: str, cluster: str) -> None:
         row, link = db.current(s, project, cluster), db.repository(s, project, issue.agent_id)
         if not row or row.pr_number or not row.commit_sha or row.status not in ("READY", "OPENING"):
             return
-        if not link or (link.host, link.repo) != (row.host, row.repo):
+        if not link:
             return
+        # Looked up in the repository linked now: after a rename it is the same one.
         gh, pid, status = _client(link), row.id, row.status
+        at = {"host": link.host, "repo": link.repo}
     try:
         pull = gh.pull_from(BRANCH_PREFIX + pid)
     except GitHubError as exc:
         raise FixError(str(exc), exc.status) from None
     if pull:
-        _finish(pid, status, "OPENED", error="", **_pull_state(pull))
+        _finish(pid, status, "OPENED", error="", **at, **_pull_state(pull))
 
 
 def _finish(pid: str, status: str, to: str, **values) -> None:
@@ -308,7 +311,7 @@ def _write(project: str, pid: str) -> dict:
     if not draft.edits:
         return {**values, "status": "NO_FIX"}
     changed, diff = rules.build(
-        files, [(e.path, e.find, e.replace) for e in draft.edits], root, quotes
+        files, [(e.path, e.find, e.replace) for e in draft.edits], root, facts, quotes
     )
     return {
         **values,
@@ -327,7 +330,7 @@ def _read(gh: GitHub, tree: dict, allowed: list[str], wanted: list[str]) -> dict
             continue
         text = gh.text(tree[path]["sha"])
         # A file with a hard-coded key in it must not travel to a model provider.
-        if text is None or rules.has_secret(text):
+        if text is None or rules.has_secret(text) or rules.is_infrastructure(path, text):
             continue
         files[path] = text
         size += tree[path].get("size", 0)
@@ -335,7 +338,7 @@ def _read(gh: GitHub, tree: dict, allowed: list[str], wanted: list[str]) -> dict
 
 
 def _evidence(s, project: str, issue) -> tuple[str, list[str], list[str]]:
-    """(what the model reads, the raw customer text in it, the trace ids it came from)."""
+    """(what the model reads, the customer's wording in it, the trace ids it came from)."""
     reader = TraceReader()
     members = repo.cluster_members(s, issue.id, limit=TRACES * 5)
     ids = [m.trace_id for m in members]
@@ -378,7 +381,9 @@ def _evidence(s, project: str, issue) -> tuple[str, list[str], list[str]]:
         "Earlier automatic analysis": issue.description,
         "Earlier suggestion": issue.proposed_fix,
     }
-    # Written from traces, so they can carry a customer's details as well.
+    # Written from traces, so they can hold a customer's sentence too. The suggestion and the
+    # team's cause are left out: repeating their wording is what a good fix does. Any email,
+    # number or identifier in them is still refused, because that check reads all of `facts`.
     quotes += [v for v in (issue.label, issue.description) if v]
     head = "\n".join(f"{k}: {v}" for k, v in about.items() if v)
     return "\n\n".join([head, *blocks]), quotes, traces
@@ -481,23 +486,57 @@ def _pull_state(pull: dict) -> dict:
 # ── what the issue shows ─────────────────────────────────────────────────────
 
 
+class _Gone(FixError):
+    """Tracely can no longer see the pull request, and trying again won't change that."""
+
+
 def refresh(project: str, cluster: str) -> dict:
     """Ask GitHub how the pull request stands."""
     with SyncSessionLocal() as s:
         issue = _issue(s, project, cluster)
         row = db.current(s, project, cluster)
         link = db.repository(s, project, issue.agent_id)
-        if not row or row.status != "OPENED":
+        if not row or row.status != "OPENED" or row.pr_state == "untracked":
             return view(project, cluster)
-        if not link or (link.host, link.repo) != (row.host, row.repo):
-            raise FixError("The repository is no longer connected, so its state can't be checked.")
+        lost = (
+            f"Tracely can't find pull request #{row.pr_number} in the connected repository. "
+            "Connect its repository again, or stop following it."
+        )
+        if not link:
+            raise _Gone(lost)
         gh, pid, number = _client(link), row.id, row.pr_number
+        at = {"host": link.host, "repo": link.repo}
+        same = (link.host, link.repo) == (row.host, row.repo)
     try:
-        state = _pull_state(gh.pull(number))
+        # After a rename or a transfer the link has a new name. Our branch's name is unique, so
+        # finding it there proves it is the same pull request.
+        pull = gh.pull(number) if same else gh.pull_from(BRANCH_PREFIX + pid)
     except GitHubError as exc:
+        if 300 <= exc.code < 400 or exc.code in (404, 410, 451):
+            raise _Gone(f"{exc} If the pull request no longer exists, stop following it.") from None
         raise FixError(str(exc), exc.status) from None
-    _finish(pid, "OPENED", "OPENED", **state)
+    if not pull or pull["head"]["ref"] != BRANCH_PREFIX + pid:  # a new repository reuses numbers
+        raise _Gone(lost)
+    _finish(pid, "OPENED", "OPENED", **at, **_pull_state(pull))
     return view(project, cluster)
+
+
+def untrack(project: str, cluster: str, pid: str) -> dict:
+    """Let go of a pull request Tracely can't reach any more, so the issue can get another fix.
+    Refused while GitHub still answers for it: one issue has one open pull request."""
+    with SyncSessionLocal() as s:
+        row = db.current(s, project, cluster)
+        if not row or row.id != pid or row.status != "OPENED":
+            raise FixError("Proposal not found.", 404)
+        number = row.pr_number
+    try:
+        out = refresh(project, cluster)
+    except _Gone:
+        _finish(pid, "OPENED", "OPENED", pr_state="untracked")
+        return view(project, cluster)
+    if out["proposal"]["pull_request"]["state"] in ("draft", "open"):
+        raise FixError(f"Pull request #{number} is still open. Merge or close it on GitHub first.")
+    return out
 
 
 def view(project: str, cluster: str) -> dict:
@@ -505,7 +544,7 @@ def view(project: str, cluster: str) -> dict:
         issue = _issue(s, project, cluster)
         link = db.repository(s, project, issue.agent_id)
         row = db.current(s, project, cluster)
-        cases = {c["id"] for c in issue_db.cases(s, project, issue_db.case_ids(issue))}
+        cases = db.gateable(s, project, issue.agent_id, issue_db.case_ids(issue))
         out = {
             "repository": {"repo": link.repo, "path": link.path} if link else None,
             "has_key": _has_key(project),
@@ -535,20 +574,32 @@ def view(project: str, cluster: str) -> dict:
         return out
 
 
-def _gate(runs: list, cases: set[str]) -> dict | None:
+def _gate(runs: list, cases: dict[str, tuple]) -> dict | None:
     """The gate's word on the pull request's current commit. `verified` is the only thing that
-    lets the product say so: the run that graded this issue's own regression cases passed, every
-    one it graded passed, and nothing newer on that commit says otherwise."""
+    lets the product say so: one passing run tested every regression case of this issue on this
+    commit's own traces, and nothing newer on the commit says otherwise."""
     if not runs:
         return None
-    run, graded = next(((r, v) for r, v in runs if cases & v.keys()), (runs[0][0], {}))
-    mine = [graded[c] for c in cases & graded.keys()]
+
+    def tested(graded: dict) -> dict[str, str]:
+        # Any other pairing borrows an older trace with the same input, which never ran the fix.
+        # A result for an earlier version of the case is not about the case as it is now.
+        return {
+            c: verdict
+            for c, (verdict, d) in graded.items()
+            if (d.get("provenance") or {}).get("pairing") == "run"
+            and verdict in ("PASS", "FAIL")
+            and cases.get(c) == (d.get("case_version"), d.get("artifact_digest"))
+        }
+
+    run, mine = next(
+        ((r, t) for r, graded in runs if (t := tested(graded)) or r.status != "PASS"), (runs[0][0], {})
+    )
+    passed = sum(v == "PASS" for v in mine.values())
     return {
         "id": run.id,
         "status": run.status,
         "cases": len(mine),
-        "verified": bool(mine)
-        and set(mine) == {"PASS"}
-        and run.status == "PASS"
-        and runs[0][0].status == "PASS",
+        "passed": passed,
+        "verified": run.status == "PASS" and 0 < passed == len(cases),
     }

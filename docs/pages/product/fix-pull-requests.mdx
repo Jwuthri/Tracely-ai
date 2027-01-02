@@ -53,7 +53,7 @@ The token is encrypted with [`SECRETS_ENCRYPTION_KEY`](/self-hosting), so a repo
 Open an issue and choose **Propose a fix**. It takes a few minutes, and you can leave the page.
 
 <Callout type="warning">
-  Tracely sends evidence from up to five of the issue's traces, and the source files it reads, to your model provider through your own [OpenRouter key](/product/settings#openrouter-key). Files that contain something that looks like a secret are not sent.
+  Tracely sends evidence from up to five of the issue's traces, and the source files it reads, to your model provider through your own [OpenRouter key](/product/settings#openrouter-key). Files that contain something that looks like a secret or a deployment manifest are not sent.
 </Callout>
 
 Then review:
@@ -68,21 +68,48 @@ If the cause isn't in the code, such as an expired credential, Tracely says so a
 
 **Open draft pull request** creates a new branch named `tracely/fix-…` and a draft pull request. The description links to the issue and its regression cases, which need a Tracely login. It never includes trace text, customer details or the diagnosis.
 
-Your repository's visibility decides who sees the diff. Tracely refuses a diff that repeats an email address, phone number, identifier or sentence from the traces, but it can't recognize every name. **Check the diff for customer details before you open it.**
+Your repository's visibility decides who sees the diff. Tracely refuses a diff that repeats an email address, phone number, identifier or sentence from the evidence, even with different capitals or punctuation. It can't recognize names or short references. **Check the diff for customer details before you open it.**
 
-An issue can have one open pull request at a time. Close or merge it to ask for another fix.
+An issue can have one open pull request at a time. Close or merge it to ask for another fix. If you rename the repository, connect it again under its new name and Tracely finds the pull request. If the repository is gone, choose **Stop following this pull request** on the issue. Tracely allows that only when it can no longer find the pull request.
 
 ## Verify the fix
 
-A new pull request is **Not verified**. Run the [CI gate](/product/gates) on pull requests, and the issue shows its result for the latest commit. It says **Verified** only when the gate passed and that run included this issue's [regression cases](/product/cases). If the issue has none yet, choose examples and add them to the regression suite first.
+A new pull request is **Not verified**. Run the [CI gate](/product/gates) on pull requests, and the issue shows its result for the latest commit. It says **Verified** only when one passing run tested every promoted [regression case](/product/cases) of this issue on traces from that run. `tracely replay` does this for you. With `tracely gate`, set [`TRACELY_RUN_ID`](/cli#tracely-gate) for both your run and the gate. Without it, the gate falls back to recent traces with the same input, and that never verifies a fix. If only some cases passed, the issue shows how many, such as 1 of 2. If the issue has none yet, choose examples and add them to the regression suite first.
 
 ## What Tracely will never do
 
 - Merge, push to an existing branch or force-push. The token's Contents permission would allow some of this, so protect your default branch too.
-- Change CI or deployment files, dependency and lock files, secrets, hidden files, or instructions for coding agents such as `CLAUDE.md`.
+- Change any file in [the list below](#files-it-wont-change).
+- Add invisible characters, or text that looks like a secret.
 - Create, delete or rename files. It edits Python, TypeScript, JavaScript, prompt, Markdown, and nested JSON or YAML files.
 - Change more than 5 files or 200 lines.
 - Act for an [ingest key](/product/settings#api-keys), the [MCP server](/mcp) or the assistant. Only a signed-in person can connect a repository, ask for a fix or open a pull request.
+
+### Files it won't change
+
+Tracely doesn't read these files either.
+
+| Kind | What is refused |
+| --- | --- |
+| File types | Anything that isn't Python, TypeScript, JavaScript, Markdown, text, a prompt template (`.prompt`, `.jinja`, `.jinja2`, `.j2`), JSON or YAML. JSON and YAML at the top of the repository. |
+| Folders | Any folder whose name starts with a dot, and `ci`, `secrets`, `credentials`, `node_modules`, `vendor` and `requirements` |
+| Hidden files | Any file whose name starts with a dot |
+| CI and build | `action.yml`, `circle.yml`, `codecov.yml`, `taskfile.yml`, `conftest.py`, `noxfile.py`, `fabfile.py`, `hatch_build.py`, `sitecustomize.py`, `usercustomize.py`, `turbo.json`, `nx.json`, `lerna.json`, `tsconfig*.json`, `*.config.js` and its TypeScript forms, `gulpfile.*`, `gruntfile.*`, `dangerfile.*` |
+| Dependencies | `package.json`, `composer.json`, `deno.json`, `npm-shrinkwrap.json`, `pnpm-workspace.yaml`, `environment.yml`, `setup.py`, `requirements*.txt`, `constraints*.txt`, and names with `lock` or `lockfile` as a word |
+| Install scripts | Python, TypeScript and JavaScript files named `install`, `preinstall`, `postinstall` or `uninstall`, with or without a suffix |
+| Secrets | Names with `secret`, `credential`, `service-account` or `private-key` as a word, and any file containing something that looks like a secret |
+| Kubernetes, Helm, Kustomize | YAML or JSON with an `apiVersion` key, `values*.yaml`, `Chart.yaml`, `kustomization.yaml` |
+| CloudFormation, SAM | YAML or JSON with an `AWSTemplateFormatVersion` key or an `AWS::` resource type, and `samconfig.yaml` |
+| Ansible | YAML with a playbook `hosts` key |
+| Terraform, Pulumi, CDK | `*.tf.json`, `*.tfvars.json`, `pulumi*.yaml`, `cdk.json` |
+| Hosting | `serverless.*`, `vercel.json`, `railway.json`, `render.yaml`, `app.json`, `app.yaml`, `heroku.yml`, `firebase.json`, `wrangler.json` |
+| Names containing these words | YAML and JSON files with `pipeline`, `workflow`, `compose`, `cloudbuild`, `buildspec`, `appveyor`, `deploy` or `playbook` in their name |
+| Infrastructure folders | YAML and JSON files inside `k8s`, `kubernetes`, `helm`, `charts`, `kustomize`, `ansible`, `playbooks`, `group_vars`, `host_vars`, `terraform`, `cloudformation`, `deploy`, `deployment`, `deployments`, `infra` or `infrastructure` |
+| Instructions for coding agents | `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SKILL.md`, `copilot-instructions.md`, and forms such as `CLAUDE.local.md` and `AGENTS.override.md` |
+
+Names match in any case, and `.yml` and `.yaml` count as the same. A deployment or install script with an ordinary name, such as `scripts/release.py`, isn't recognized. Set a path to keep Tracely away from it.
+
+### Hidden instructions
 
 Traces and source files can contain instructions written by someone else. The model gets no tools, and these limits are checked in code after it answers, so an instruction hidden in a conversation can't widen them. It could still influence the proposed edit, which is why a person reviews every diff.
 
@@ -92,6 +119,7 @@ Traces and source files can contain instructions written by someone else. The mo
 | --- | --- |
 | GitHub rejected the token | It expired or was revoked. Create a new one and connect the repository again. |
 | The token isn't allowed to do this | Check both permissions, and any organization approval. |
+| Tracely can't find the pull request | The repository was renamed, replaced or deleted. Connect it under its new name, or stop following the pull request. |
 | A file changed after this fix was written | Someone edited the same file. Ask for a new proposal. |
 | GitHub's rate limit was reached | Wait for the time shown and try again. |
 | Draft pull requests are not supported | Your GitHub plan doesn't offer drafts for private repositories. Tracely won't open a regular one. |
