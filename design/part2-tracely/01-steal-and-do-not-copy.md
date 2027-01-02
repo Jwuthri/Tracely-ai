@@ -133,6 +133,8 @@ For each: what it is + why it is a distraction or wrong-altitude for an agent-fi
 
 ### B1. Prompt management (`PromptService`, `prompt_id/name/version` enrichment)
 
+> Superseded in part (January 2027): Tracely now has [prompt versions and a playground](../../docs/pages/prompts.mdx). They stay a side tool: nothing in ingest, evaluation or gates depends on them.
+
 **What.** A full prompt registry: `prompt_id`, `prompt_name`, `prompt_version Nullable(UInt16)` columns on `events_full` (`dev-tables.sh`) and legacy observations; `PromptService` lookups in the merge path (`IngestionService/index.ts:1021-1054, 226-238`); experiments *require* a `promptId` from this registry (`experiments/server/router.ts:235-246`). **Why not.** Tracely is **explicitly not a prompt manager** (product vision). The "version under test" is an **AgentVersion**, decoupled from any prompt registry — you must be able to diff "agent v12 vs v13," which a prompt-id cannot express. **Action:** drop the prompt columns and `PromptService` lookups entirely; the three `prompt_*` columns are dead weight on the Tracely span row.
 
 ### B2. Dataset-first experiments (`dataset_run_items_rmt`, `ExperimentCreate`, the Dataset pillar)

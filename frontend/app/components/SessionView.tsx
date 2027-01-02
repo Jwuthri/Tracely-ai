@@ -138,7 +138,9 @@ export function SessionView({
       {detailed && (
         <div style={wide ? WIDE_STYLE : undefined} className="transition-[width,margin] duration-200">
           {tab === "table" && <TraceTable conversations={[conv]} embedded shared={shared} />}
-          {tab === "timeline" && <Waterfall spans={allSpans} />}
+          {tab === "timeline" && (
+            <Waterfall spans={allSpans} traceOf={shared ? undefined : (s) => turns.find((t) => t.spans.includes(s))?.trace_id} />
+          )}
         </div>
       )}
     </div>

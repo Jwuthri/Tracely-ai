@@ -1,0 +1,106 @@
+---
+title: Prompts and playground
+description: "Save prompt versions, label the live one, and test prompts and models side by side."
+---
+
+# Prompts
+
+Save every version of a prompt in Tracely, label the one that is live, and test changes side by side before you move the label. Open **Petri → Offline tests → Prompts**. The page is listed in advanced mode.
+
+## Save a version
+
+A prompt has a name, messages, a model, settings and optional tools. Write `{{variable}}` in a message for each value your application fills in.
+
+Each save creates the next numbered version with its author and an optional note. A version never changes after it is saved. Saving the same content again returns the existing version.
+
+To see what changed, open a version and choose another one under **Compare with**.
+
+## Labels
+
+A label is a name that points at one version, such as `production` or `staging`. Your application fetches by label, so moving the label changes the prompt without a deploy. To roll back, move it to the earlier version.
+
+`latest` always means the newest version and can't be moved.
+
+Saving a version and moving a label need a signed-in user. An ingest key can only read prompts.
+
+## Fetch a prompt in Python
+
+```python
+import os
+import tracely_sdk as tr
+from openai import OpenAI
+
+tr.init()
+client = OpenAI(base_url="https://openrouter.ai/api/v1", api_key=os.environ["OPENROUTER_API_KEY"])
+prompt = tr.get_prompt("support")  # the version labelled production
+messages = prompt.compile(question="Where is my order?")
+
+with tr.trace(agent="support", **prompt.metadata):
+    client.chat.completions.create(model=prompt.model, messages=messages, **prompt.settings)
+```
+
+Use `label="staging"` for another label, or `version=3` for an exact version. `compile` raises `ValueError` when a variable is missing.
+
+`get_prompt` reads `TRACELY_API` and `TRACELY_KEY`. The playground saves OpenRouter model names, such as `openai/gpt-6-luna`. If you call a provider directly, pass its own model name instead of `prompt.model`.
+
+### When Tracely is unreachable
+
+| Situation | What `get_prompt` does |
+| --- | --- |
+| Fetched less than 60 seconds ago | Returns the copy in memory. Change the time with `ttl` |
+| Tracely is down, slow or returns a server error | Returns the last good copy with `prompt.stale` set to `True`, and tries again after 30 seconds |
+| The process restarted and Tracely is down | Returns the last good copy from disk |
+| No copy was ever fetched | Raises an error |
+| The prompt, label or version does not exist | Raises `LookupError` |
+
+Copies are stored in `~/.cache/tracely/prompts`. Set `TRACELY_PROMPT_CACHE` to another folder, or to an empty value to keep them in memory only. In a container whose disk is replaced on each deploy, point it at a folder that persists.
+
+### Link traces to a version
+
+`prompt.metadata` holds `prompt_name` and `prompt_version`. Passed to `tr.trace`, they are stored on the trace. **Traces** on a prompt's page lists the traces that used it, and a span on the **Timeline** tab links back to the version.
+
+## Fetch a prompt over HTTP
+
+```bash
+curl -H "Authorization: Bearer $TRACELY_KEY" "$TRACELY_API/api/prompts/support?label=production"
+```
+
+Use `?version=3` for an exact version. The reply has `messages`, `model`, `settings`, `tools`, `variables` and `version`.
+
+## Playground
+
+The playground runs up to 6 columns on the same inputs. A column is a prompt version, or a draft, with its own model and settings. Each result shows the output, latency, tokens and cost.
+
+Ways to open it:
+
+- **Edit and test** on a prompt. While comparing two versions, the button opens both.
+- **Open in playground** on a model call, in a trace's detailed table or on its **Timeline** tab. The messages, model, settings and tools are filled in when the trace recorded them. Images and files are left out, and the page says so.
+- **New prompt** to start from an empty one.
+
+The model sees a column's tools and its tool calls are shown. Tracely never runs them.
+
+Playground calls do not appear in Traces and are not evaluated.
+
+### Limits and cost
+
+Calls use your workspace's own model key. Without one you can still save versions, and the playground tells you to add a key in **Settings → API keys**.
+
+The highest possible cost is shown before you run. A run is refused when that is over its budget, or when a model has no known price. A run also stops when its actual spend reaches the budget.
+
+| Limit | Value |
+| --- | --- |
+| Columns | 6 |
+| Inputs | 100 |
+| Calls in one run | 200 |
+| Budget | $1 by default, $10 at most |
+| Output tokens per call | 1,024 unless the column sets a limit |
+
+**Stop** ends a run after the calls already sent, at most four.
+
+### Run on a dataset
+
+Choose **Dataset** to use saved rows as inputs. `{{input}}` is the row's input. If the input has fields, each field is a variable too. Rows that are pending review or rejected are skipped.
+
+A check can compare each output with the row's expected answer: equal to it, or containing it. Case and spacing are ignored. The expected answer is never available to the prompt.
+
+When every call has finished, **Save as experiment** saves one [experiment](/experiments) per column. The first column is the baseline, and the comparison shows which rows improved and which got worse.

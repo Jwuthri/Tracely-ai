@@ -5,6 +5,8 @@
 > `Production Trace → Failure Detection → Regression Test → CI/CD Gate`
 >
 > Not another Langfuse. Not prompt management. Not dataset-first eval. Not Datadog-for-LLMs.
+>
+> Superseded in part (January 2027): Tracely now has [prompt versions and a playground](../docs/pages/prompts.mdx). They stay a side tool: nothing in ingest, evaluation or gates depends on them.
 > The trace is the source of truth; **everything else — evals, regression tests, failure clusters, suggested fixes, deployment gates, quality metrics — is derived from it.**
 
 This dossier reverse-engineers Langfuse at the implementation level (by reading the actual source, not docs) and uses it as the foundation to design Tracely. It is written for a founding engineer about to build V1.

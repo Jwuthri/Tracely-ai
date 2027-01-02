@@ -345,6 +345,7 @@ export function TraceTable({
     busyCols,
     busyRows,
     hasEvaluators: evaluators.length > 0,
+    playground: !shared,
     runThread: (thread) => void runScope({ thread_ids: [thread] }, { rows: threadBusyKeys(thread) }),
     runTrace: (trace) => void runScope({ trace_ids: [trace] }, { rows: [`tr:${trace}`] }),
     runColumn: (ev) =>
@@ -362,7 +363,7 @@ export function TraceTable({
         .catch((e) => setRunError(deleteColumnError(e, ev.name)));
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [busyCols, busyRows, evaluators, conversations, turns]);
+  }), [busyCols, busyRows, evaluators, conversations, turns, shared]);
 
   function runAllEvals() {
     void runScope(

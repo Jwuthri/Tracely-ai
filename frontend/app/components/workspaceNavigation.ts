@@ -34,6 +34,7 @@ const offline: Destination[] = [
   { href: "/audits/verify", label: "Verify a fix", Icon: IconCheck, keywords: "candidate verification baseline" },
   { href: "/findings", label: "Audit findings", Icon: IconLayers, keywords: "defences blue team evidence" },
   { advanced: true, href: "/scenarios", label: "Scenarios", Icon: IconBolt, keywords: "testing simulations" },
+  { advanced: true, href: "/prompts", label: "Prompts", Icon: IconBook, keywords: "prompt versions labels playground models compare" },
   { advanced: true, href: "/datasets", label: "Datasets", Icon: IconDatabase, keywords: "examples versions python" },
   { advanced: true, href: "/experiments", label: "Experiments", Icon: IconPlay, keywords: "runs python evaluation experiments" },
   { advanced: true, href: "/assurance", label: "Assurance", Icon: IconShield, keywords: "reliability command center" },

@@ -188,6 +188,24 @@ Clients that are traced without patching the SDK globally.
 
 They capture complete, non-streaming calls. The OpenRouter and xAI clients come with the right base URL.
 
+## Prompts
+
+### `get_prompt`
+
+```python
+get_prompt(name, *, label=None, version=None, ttl=60, api=None, key=None)
+```
+
+Fetches a [saved prompt](/prompts) by label (`production` by default) or by exact version. It is cached for `ttl` seconds, and the last good copy is returned when Tracely is unreachable.
+
+| On the returned `Prompt` | Holds |
+|---|---|
+| `compile(**values)` | The messages with each `{{variable}}` filled in. Raises `ValueError` when one is missing. |
+| `messages`, `model`, `settings`, `tools` | The saved content |
+| `name`, `version`, `labels`, `variables` | Which version this is, and what it needs |
+| `metadata` | Pass to `trace(**prompt.metadata)` to link the trace to this version |
+| `stale` | `True` when Tracely was unreachable and this is the last good copy |
+
 ## Replay
 
 [Hermetic replay](/replay) explains when to use these.

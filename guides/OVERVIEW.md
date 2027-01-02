@@ -39,7 +39,7 @@ Everything else — quality scores, failure clusters, suggested fixes, CI verdic
 | ✅ Tracely IS | ❌ Tracely is NOT |
 |---|---|
 | **Trace-native** — the production trace is the primary key | ❌ another Langfuse (it doesn't stop at "pretty traces") |
-| **Agent-first** — agent / run / conversation / turn / tool are first-class | ❌ prompt management (the versioned thing is the *agent*) |
+| **Agent-first** — agent / run / conversation / turn / tool are first-class | ❌ a prompt IDE (prompt versions and a playground exist, but the thing a gate tests is the *agent*) |
 | **Regression-first** — tests are born from real failures | ❌ dataset-first eval (you never author `{input, expected}` up front) |
 | **A CI gate** — produces a PASS/FAIL that blocks a PR | ❌ Datadog-for-LLMs (it's CI, not metric dashboards) |
 

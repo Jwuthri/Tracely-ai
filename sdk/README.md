@@ -140,6 +140,17 @@ review["experiment"].open()
 
 By default two templates use failing check names. Supply `generate=lambda prompt, failures: [...]` to use your own prompt generator. That callback receives full failed examples. The recommendation requires fixes, zero regressions, complete grades and a paired p-value below 0.05 divided by the number of candidates. No changes deploy automatically.
 
+## Fetch a saved prompt
+
+```python
+prompt = tr.get_prompt("support")  # the version labelled production
+messages = prompt.compile(question="Where is my order?")
+with tr.trace(agent="support", **prompt.metadata):  # links the trace to this version
+    client.chat.completions.create(model=prompt.model, messages=messages, **prompt.settings)
+```
+
+Versions are saved and labelled in the app, under **Prompts**. An ingest key can read them. A prompt is cached for 60 seconds, and when Tracely is unreachable the last good copy is served from memory or from `~/.cache/tracely/prompts` (`TRACELY_PROMPT_CACHE` names another folder, and an empty value turns the disk copy off).
+
 ## Keep production failures as tests
 
 In Monitoring, review a production signal, open the trace, then confirm **Save as regression**. In Python use `client.production_failures()` to inspect groups and `client.approve_regression(trace_id)` after review. Approval requires Manage access and may run configured judges. Check the returned status for draft cases. To create a local dataset from reviewed trace inputs use `tr.from_traces("returns", {trace_id: corrected_answer})`. Provide your own expected answer for each trace.

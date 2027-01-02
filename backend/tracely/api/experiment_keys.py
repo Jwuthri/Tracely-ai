@@ -13,7 +13,7 @@ READ = frozenset(
 safety-rules workflow-coverage datasets experiments campaigns consensus audits audit-runs audit-rollouts audit-inbox audit-intelligence audit-safety
 audit-schedules audit-demo release-comparison assurance intelligent-adaptive policy-studio
 evaluators evaluations gates gate scenarios cases calibration monitors traces sessions
-incidents clusters production-scenarios near-misses search stats releases
+incidents clusters production-scenarios near-misses search stats releases prompts
 """.split()
 )
 RUN = {

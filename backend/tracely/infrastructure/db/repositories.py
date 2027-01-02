@@ -52,6 +52,10 @@ from tracely.infrastructure.db.models import (
     DatasetVersion,
     PythonRun,
     PythonResult,
+    PlaygroundCell,
+    PlaygroundRun,
+    PromptLabel,
+    PromptVersion,
     FailureCluster,
     FailureEmbedding,
     GateCase,
@@ -201,6 +205,9 @@ def project_delete(
     from tracely.infrastructure.db.scenario_library import LibraryVersion
     wipe("scenario_library_versions",
          delete(LibraryVersion).where(LibraryVersion.project_id == project_id))
+    # Applications fetch these at run time, so a data wipe keeps them. Labels first: they FK versions.
+    wipe("prompt_labels", delete(PromptLabel).where(PromptLabel.project_id == project_id))
+    wipe("prompt_versions", delete(PromptVersion).where(PromptVersion.project_id == project_id))
     wipe("usage_counters", delete(UsageCounter).where(UsageCounter.project_id == project_id))
     # AgentEndpoint carries project_id as well as agent_id; the derived wipe only clears the ones
     # reachable through an agent, so any orphan would block the project delete on its FK.
@@ -2050,6 +2057,9 @@ def project_data_delete(s: Session, project_id: str) -> dict[str, int]:
     python_ids = select(PythonRun.id).where(PythonRun.project_id == project_id)
     wipe("python_results", delete(PythonResult).where(PythonResult.run_id.in_(python_ids)))
     wipe("python_runs", delete(PythonRun).where(PythonRun.project_id == project_id))
+    playground_ids = select(PlaygroundRun.id).where(PlaygroundRun.project_id == project_id)
+    wipe("playground_cells", delete(PlaygroundCell).where(PlaygroundCell.run_id.in_(playground_ids)))
+    wipe("playground_runs", delete(PlaygroundRun).where(PlaygroundRun.project_id == project_id))
     wipe("incidents", delete(Incident).where(Incident.project_id == project_id))
     wipe("cost_recoveries", delete(CostRecovery).where(CostRecovery.project_id == project_id))
     # children first — plain FKs, no ON DELETE CASCADE in the schema
