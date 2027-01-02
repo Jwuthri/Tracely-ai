@@ -49,6 +49,7 @@ from tracely.auth import Principal
 from tracely.infrastructure.blob import s3
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
+from tracely.infrastructure.llm.interactive import Selection
 from tracely.services import assistant_service
 
 log = structlog.get_logger(__name__)
@@ -68,6 +69,7 @@ class Attachment(BaseModel):
 
 
 class ChatBody(BaseModel):
+    connection: Selection | None = None
     message: str = Field(min_length=1, max_length=8000)
     chat_id: str | None = Field(default=None, max_length=36)
     attachments: list[Attachment] = Field(default_factory=list, max_length=MAX_ATTACHMENTS)
@@ -127,6 +129,7 @@ async def chat(
         context=body.context,
         headers=auth_headers_from(request.headers),
         spoken=body.voice,
+        **({"connection": body.connection} if body.connection else {}),
     )
 
     async def gen():

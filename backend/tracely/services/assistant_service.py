@@ -39,7 +39,7 @@ from tracely.domain import introspection
 from tracely.infrastructure.blob import s3
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
-from tracely.infrastructure.llm import provider
+from tracely.infrastructure.llm import interactive, provider
 from tracely.services import assistant_tools, reliability_copilot
 from tracely.services.introspection_service import record_async
 
@@ -392,6 +392,7 @@ async def answer_stream(
     context: dict | None = None,
     headers: dict[str, str] | None = None,
     spoken: bool = False,
+    connection: interactive.Selection | None = None,
 ) -> AsyncIterator[dict]:
     """One turn: load the conversation, let the agent work, store both halves.
 
@@ -426,7 +427,10 @@ async def answer_stream(
     # one go — the two failure modes are different and both are real.
     budget = float(settings.assistant_budget_usd or 0.0)
     already = spent_usd(history)
-    if budget > 0 and already >= budget:
+    if connection and (spoken or attachments or path == reliability_copilot.PATH):
+        yield {"type": "error", "detail": "This provider supports typed Assistant questions without attachments."}
+        return
+    if not connection and budget > 0 and already >= budget:
         log.info("assistant_over_budget", project_id=project_id, spent=already, budget=budget)
         yield {"type": "over_budget", "spent_usd": round(already, 4), "budget_usd": budget}
         return
@@ -452,7 +456,6 @@ async def answer_stream(
     # chat, so a leaked key could spend our credit without limit. It runs on the workspace's own
     # key or not at all.
     machine = user_id is None and settings.auth_mode != "dev"
-    key_scope = provider.use_project_key(project_id) if machine else provider.use_assistant_key(project_id)
     # The guarded tools (`assistant_tools` docstring lists them) run only once the person has
     # confirmed them in a later typed message: what the previous turn proposed is what this turn
     # may do, once each, and what this turn proposes is stored with its answer for the next. A
@@ -480,66 +483,77 @@ async def answer_stream(
             return
         failures = context["recent_failures_across_environments"]
         yield {"type": "evidence", "failures": failures}
-    with key_scope as on_our_credit:
-        enabled = provider.llm_enabled()
-        if enabled and on_our_credit:
-            # Checked every turn, not only when the model is saved: the workspace may have removed
-            # its own key since, or the catalog that priced the model may be unreachable now.
-            refused = await run_in_threadpool(unpriced_on_our_credit, model)
-        if enabled and not refused:
-            text = await run_in_threadpool(_transcript, project_id, history, path, context)
-            if confirmed:
-                previous.pop("pending", None)  # stored without it below, as it already is
-            images = await run_in_threadpool(_image_blocks, project_id, attachments)
-            prompt = [{"type": "text", "text": text}, *images] if images else text
-            tools = (
-                reliability_copilot.tools(headers or {}, agent, failures or [])
-                if copilot else assistant_tools.build_tools(
-                    headers or {}, path=path, confirmed=confirmed, proposed=proposed,
-                    spoken=spoken)
-            )
-            pinned = always_tools(path)
-            if not copilot:
-                # Approval turns often contain only “yes”. Keep the exact proposed tool
-                # available even if the small model that selects tools would omit it.
-                tools = [assistant_tools.for_model(t) for t in tools]
-                names = {t.name for t in tools}
-                for proposal in pending if approved else []:
-                    name = proposal.get("tool")
-                    if name in names and name not in pinned:
-                        pinned.append(name)
-            stream = provider.stream_agent(
-                prompt,
-                tools=tools,
-                system_prompt=reliability_copilot.SYSTEM if copilot else SYSTEM,
-                model=model,
-                temperature=0.3,
-                reasoning_effort=settings.assistant_reasoning_effort,
-                # Built inside the key scope on purpose: the tool-picker constructs its own
-                # (cheap) model, and `get_chat_model` reads the scope as it does so.
-                middleware=provider.agent_middleware(
-                    selector_model=settings.assistant_tool_selector_model,
-                    max_tools=settings.assistant_max_tools,
-                    max_model_calls=settings.assistant_max_model_calls,
-                    always_include=pinned,
-                    answering_model=model,
-                ),
-                budget_usd=(budget - already) if budget > 0 else None,
-                posthog_session_id=posthog_session_id,
-                posthog_distinct_id=user_id,
-                # This turn spends OUR credit, so log what it cost and for whom — otherwise the
-                # only place the assistant's bill shows up is the OpenRouter invoice,
-                # undifferentiated. A tool loop is several model calls; the usage covers them all.
-                on_usage=lambda usage: log.info(
-                    "assistant_usage",
-                    project_id=project_id,
-                    images=len(images),
-                    attachments=len(attachments),
-                    cost_usd=round(_turn_cost_usd(usage, model), 6),
-                    chat_spent_usd=round(already + _turn_cost_usd(usage, model), 6),
-                    **usage,
-                ),
-            )
+    if connection:
+        # Keep the workspace tool-selector, pricing catalog and model entirely out of this path.
+        enabled = True
+        previous.pop("pending", None)
+        prompt = await run_in_threadpool(_transcript, project_id, history, path, context)
+        stream = interactive.answer(
+            connection, project_id, user_id, prompt,
+            assistant_tools.build_tools(headers or {}, path=path, confirmed=set(), proposed=[], spoken=False),
+        )
+    else:
+        key_scope = provider.use_project_key(project_id) if machine else provider.use_assistant_key(project_id)
+        with key_scope as on_our_credit:
+            enabled = provider.llm_enabled()
+            if enabled and on_our_credit:
+                # Checked every turn, not only when the model is saved: the workspace may have removed
+                # its own key since, or the catalog that priced the model may be unreachable now.
+                refused = await run_in_threadpool(unpriced_on_our_credit, model)
+            if enabled and not refused:
+                text = await run_in_threadpool(_transcript, project_id, history, path, context)
+                if confirmed:
+                    previous.pop("pending", None)  # stored without it below, as it already is
+                images = await run_in_threadpool(_image_blocks, project_id, attachments)
+                prompt = [{"type": "text", "text": text}, *images] if images else text
+                tools = (
+                    reliability_copilot.tools(headers or {}, agent, failures or [])
+                    if copilot else assistant_tools.build_tools(
+                        headers or {}, path=path, confirmed=confirmed, proposed=proposed,
+                        spoken=spoken)
+                )
+                pinned = always_tools(path)
+                if not copilot:
+                    # Approval turns often contain only “yes”. Keep the exact proposed tool
+                    # available even if the small model that selects tools would omit it.
+                    tools = [assistant_tools.for_model(t) for t in tools]
+                    names = {t.name for t in tools}
+                    for proposal in pending if approved else []:
+                        name = proposal.get("tool")
+                        if name in names and name not in pinned:
+                            pinned.append(name)
+                stream = provider.stream_agent(
+                    prompt,
+                    tools=tools,
+                    system_prompt=reliability_copilot.SYSTEM if copilot else SYSTEM,
+                    model=model,
+                    temperature=0.3,
+                    reasoning_effort=settings.assistant_reasoning_effort,
+                    # Built inside the key scope on purpose: the tool-picker constructs its own
+                    # (cheap) model, and `get_chat_model` reads the scope as it does so.
+                    middleware=provider.agent_middleware(
+                        selector_model=settings.assistant_tool_selector_model,
+                        max_tools=settings.assistant_max_tools,
+                        max_model_calls=settings.assistant_max_model_calls,
+                        always_include=pinned,
+                        answering_model=model,
+                    ),
+                    budget_usd=(budget - already) if budget > 0 else None,
+                    posthog_session_id=posthog_session_id,
+                    posthog_distinct_id=user_id,
+                    # This turn spends OUR credit, so log what it cost and for whom — otherwise the
+                    # only place the assistant's bill shows up is the OpenRouter invoice,
+                    # undifferentiated. A tool loop is several model calls; the usage covers them all.
+                    on_usage=lambda usage: log.info(
+                        "assistant_usage",
+                        project_id=project_id,
+                        images=len(images),
+                        attachments=len(attachments),
+                        cost_usd=round(_turn_cost_usd(usage, model), 6),
+                        chat_spent_usd=round(already + _turn_cost_usd(usage, model), 6),
+                        **usage,
+                    ),
+                )
     if not enabled:
         yield {"type": "disabled"}
         return
@@ -608,7 +622,8 @@ async def answer_stream(
                 "role": "assistant",
                 "content": reply,
                 "ts": _now(),
-                "cost_usd": round(_turn_cost_usd(usage, model), 6),
+                **({"provider": connection.provider, "model": connection.model} if connection
+                   else {"cost_usd": round(_turn_cost_usd(usage, model), 6)}),
                 **({"pending": proposed} if proposed else {}),
             }
         )

@@ -12,7 +12,10 @@ export type AssistantEvent =
   | { type: "over_budget"; spent_usd: number; budget_usd: number }
   | { type: "error"; detail: string };
 
+export type Connection = { provider: "local" | "chatgpt"; model: string };
+
 export type TurnRequest = {
+  connection?: Connection;
   message: string;
   chat_id: string | null;
   attachments: { id: string; name: string; mime: string; size: number }[];

@@ -2,6 +2,7 @@ import { WatchLink } from "@/app/components/WatchLink";
 import { ExperimentKeys } from "@/app/components/ExperimentKeys";
 import { DocLink } from "@/app/components/DocLink";
 import { IngestKeys } from "@/app/components/IngestKeys";
+import { ModelProviders } from "@/app/components/ModelProviders";
 import { LlmKeyPanel } from "@/app/components/LlmKeyPanel";
 import { AssistantModelPanel } from "@/app/components/AssistantModelPanel";
 import { ProjectModelsPanel } from "@/app/components/ProjectModelsPanel";
@@ -24,6 +25,7 @@ export default async function ApiKeysPage() {
 
       <a href="/settings/agents" className="btn-ghost min-h-11">Connect MCP &amp; skills →</a>
       <ExperimentKeys key={me?.project_id} dev={getAuthMode() === "dev"} />
+      <ModelProviders key={"providers-"+me?.project_id} />
       <LlmKeyPanel />
       <ProjectModelsPanel />
       <AssistantModelPanel />

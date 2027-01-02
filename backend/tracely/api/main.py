@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 
 from tracely.api.routers import (
     dashboards,
+    model_providers,
     desktop,
     admin,
     analytics,
@@ -269,6 +270,7 @@ app.include_router(analytics.router)
 app.include_router(dashboards.router)
 app.include_router(releases.router)
 app.include_router(investigations.router)
+app.include_router(model_providers.router)
 app.include_router(assistant.router)
 app.include_router(evaluators.router)
 app.include_router(evaluations.router)
