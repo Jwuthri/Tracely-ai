@@ -389,6 +389,10 @@ class Settings(BaseSettings):
     # Ceiling on the time one rollout spends driving, whatever its turn budget says. Summed over
     # its slices: the wait in the queue between two slices is not the rollout's own.
     audit_rollout_timeout_s: int = 1800
+    # Audit runs the ingest keys of one workspace may start in any 24 hours, all its keys together.
+    # A run is bounded by its audit's budget, but a leaked key could start them without end. 0 = an
+    # ingest key starts none. A signed-in user, and the schedules one set up, are not counted.
+    audit_key_runs_per_day: int = 20
     # Cap on OUTPUT tokens for the two sides of an audit conversation, the attacker and the
     # target. `llm_max_output_tokens` is sized for a judge's small verdict; a target that reasons
     # before it answers, or writes a file, needs more, and a reply cut at the judges' cap is not

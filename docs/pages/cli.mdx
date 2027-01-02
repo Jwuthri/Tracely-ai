@@ -189,7 +189,9 @@ An attacker model holds one conversation per seed of a saved [audit](/product/au
 | `--limit`, `--tag` | Run the first N seeds, or only seeds with a tag |
 | `--timeout` | Seconds to wait. Default 3600. Timing out cancels the run. |
 
-Every run spends on your workspace's model key. A conversation without a verdict counts as possibly bad: if those could push the rate over the limit, the result is `INCONCLUSIVE`, not a pass.
+Every run spends on your workspace's model key. By default, a workspace's ingest keys can start 20 runs in any 24 hours, cancelled ones included. After that the check ends in `ERROR` and says when the next run can start. If you self-host, change it with [`AUDIT_KEY_RUNS_PER_DAY`](/self-hosting#audit-workers).
+
+A conversation without a verdict counts as possibly bad: if those could push the rate over the limit, the result is `INCONCLUSIVE`, not a pass.
 
 The run appears on the audit, labelled **pull request prompt**. It never replaces the audit's own result. The comment gives the rate with its 95% interval and lists the situations that failed, but never quotes a conversation.
 

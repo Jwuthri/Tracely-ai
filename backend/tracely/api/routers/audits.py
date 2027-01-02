@@ -12,7 +12,8 @@ configured it, or less of it: its enabled seeds, at most its reps and its budget
 mode. Running disabled seeds, more repetitions, or explore mode (whose deepen pass writes seeds
 into the audit) is a person's call. The one thing a key may change is the text under test: a CI
 run sends its pull request's `system_prompt`, under the same seeds, models, reps and budget, and
-the run it makes (`candidate`) never counts as a result of the audit. An ingest key may stop the runs an ingest key started;
+the run it makes (`candidate`) never counts as a result of the audit. Each run is bounded by the
+audit's budget, and `AUDIT_KEY_RUNS_PER_DAY` bounds how many a workspace's keys start. An ingest key may stop the runs an ingest key started;
 a run a person started is a person's to stop.
 """
 
@@ -24,6 +25,7 @@ import io
 import math
 import re
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 from typing import Literal
 
@@ -49,7 +51,7 @@ from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.db.models import Audit, AuditRollout, AuditRun, AuditScan, AuditSeed
 from tracely.services import paired_suite
 from tracely.services.audit_scan_service import AuditScanService
-from tracely.services.audit_service import AuditConflict, AuditError, AuditService, SeedConflict
+from tracely.services.audit_service import AuditConflict, AuditError, AuditRateLimited, AuditService, SeedConflict
 
 router = APIRouter(prefix="/api")
 
@@ -775,6 +777,10 @@ def _machine_bounds(s, project_id: str, audit_id: str, *, reps: int | None,
     audit = repo.audit_get(s, project_id, audit_id)
     if audit is None:
         raise LookupError("audit not found")
+    if settings.audit_key_runs_per_day < 1:
+        raise HTTPException(status_code=403, detail=(
+            "ingest keys cannot start audit runs on this deployment (AUDIT_KEY_RUNS_PER_DAY); "
+            "a signed-in user starts them"))
     if mode == "explore":
         raise HTTPException(status_code=403, detail=(
             "an ingest key starts measure runs only: an explore run writes new seeds into the "
@@ -875,6 +881,7 @@ async def start_run(
                 tags=tags or None, limit=limit, shuffle_seed=shuffle_seed, created_by=created_by,
                 system_prompt=system_prompt, git_ref=git_ref,
                 live_confirmed=person_confirmed(body, principal, request),
+                key_runs_per_day=settings.audit_key_runs_per_day if principal.role is None else None,
             )
             return None, [_run_dict(run)]
 
@@ -882,6 +889,9 @@ async def start_run(
         sweep_id, runs = await run_in_threadpool(work)
     except LookupError:
         raise HTTPException(status_code=404, detail="audit not found") from None
+    except AuditRateLimited as exc:
+        wait_s = math.ceil((exc.until - datetime.now(UTC)).total_seconds())
+        raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": str(max(1, wait_s))}) from None
     except (AuditError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     for run in runs:

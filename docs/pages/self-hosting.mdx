@@ -165,6 +165,7 @@ celery -A tracely_workers.worker worker -Q audits --pool=threads --concurrency=8
 | Setting | Default | What it does |
 |---|---|---|
 | `AUDIT_MAX_PARALLEL` | `8` | Most conversations of one run in progress at once. Give the audit worker at least this concurrency. Without `AUDIT_QUEUE`, a run is held to what the shared worker can do. |
+| `AUDIT_KEY_RUNS_PER_DAY` | `20` | Most audit runs the ingest keys of one workspace can start in any 24 hours. `0` stops keys from starting any. Signed-in users and schedules aren't limited. |
 | `LLM_CONCURRENCY_ENABLED` | `true` | Limits simultaneous calls per key and model across all workers. The limit adapts: down when the provider answers 429, up while calls succeed. |
 | `LLM_CONCURRENCY_INITIAL`, `_MIN`, `_MAX` | `20`, `10`, `100` | Where that limit starts, and its bounds |
 
