@@ -624,7 +624,7 @@ def post_pr_check(
 
 
 # The seeded local key. Handy as a default against localhost; never valid anywhere else — a
-# deployment refuses to boot with it (`TRACELY_ENV=prod`), so reaching a real API with it always
+# deployment with login on refuses it, so reaching a real API with it always
 # means "TRACELY_KEY was never set".
 DEV_KEY = "tracely_dev_key"
 

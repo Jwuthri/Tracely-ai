@@ -1,8 +1,8 @@
 """Seed the default project + a dev ingest key + the recommended online evaluators.
 
-In prod (`TRACELY_ENV=prod`) the dev ingest key is NEVER seeded — `tracely_dev_key` is published
-in the docs and would be a world-pwnable credential if it survived into prod. The default project
-still gets created (operators add their own real keys via the UI / `IngestKey` API)."""
+The dev ingest key is seeded ONLY with `AUTH_MODE=dev` — `tracely_dev_key` is published in the docs
+and is refused once login is on. The default project still gets created; the first person to
+register is given it along with a private key."""
 
 from __future__ import annotations
 
@@ -10,13 +10,13 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
+from tracely.auth.principal import PUBLISHED_KEY as DEFAULT_KEY
 from tracely.config import settings
 from tracely.domain.evaluation.evaluators import TEMPLATES
 from tracely.infrastructure.db.engine import SyncSessionLocal
 from tracely.infrastructure.db.models import Evaluator, IngestKey, Project
 
 DEFAULT_PROJECT_SLUG = "default"
-DEFAULT_KEY = "tracely_dev_key"
 
 
 def _seed_evaluators(s, project_id: str) -> int:
@@ -55,8 +55,8 @@ def main() -> None:
             s.commit()
 
         seeded_key: str
-        if settings.is_prod:
-            seeded_key = "(skipped: TRACELY_ENV=prod)"
+        if settings.auth_mode != "dev":
+            seeded_key = f"(none: AUTH_MODE={settings.auth_mode}, see Settings → API keys after signing in)"
         else:
             key = s.execute(select(IngestKey).where(IngestKey.key == DEFAULT_KEY)).scalar_one_or_none()
             if not key:
