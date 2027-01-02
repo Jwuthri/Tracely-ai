@@ -233,18 +233,3 @@ test("a script that just ends still sends its spans", async () => {
   await promisify(execFile)(process.execPath, args, { cwd, env: { ...process.env, URL: backend.url } });
   assert.deepEqual(backend.spans().map((s) => s.name), ["last"]);
 });
-
-test("without `env`, the environment is the one the host's OpenTelemetry resource names", async () => {
-  const code = `
-    import { init, observe } from "@tracely/sdk";
-    init({ endpoint: process.env.URL });
-    observe(() => 1, { name: "host env" })();
-  `;
-  const env = {
-    ...process.env, URL: backend.url, OTEL_RESOURCE_ATTRIBUTES: "team=a,deployment.environment.name=staging",
-  };
-  await promisify(execFile)(process.execPath, ["--input-type=module", "-e", code], { cwd: new URL("..", import.meta.url), env });
-  const sent = JSON.stringify(backend.bodies.at(-1));
-  assert.ok(sent.includes('"deployment.environment.name"') && sent.includes('"staging"'));
-  assert.ok(!sent.includes('"tracely.env"'));
-});

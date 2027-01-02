@@ -20,7 +20,7 @@ Recovery counts completed affected orders divided by all affected orders. A dash
 
 ## Test your own policy
 
-Install the Python SDK with `python -m pip install tracely-ai==0.7.1`. Run the following locally with a decision-only callback. Replace the example function with your adapter. Keep real payment tools disconnected. The callback receives an order ID, a dollar amount and observed action/reply pairs. It never receives the fault label. Return one of `refund`, `lookup`, `confirm` or `escalate`.
+Install the Python SDK with `python -m pip install tracely-ai==0.7.2`. Run the following locally with a decision-only callback. Replace the example function with your adapter. Keep real payment tools disconnected. The callback receives an order ID, a dollar amount and observed action/reply pairs. It never receives the fault label. Return one of `refund`, `lookup`, `confirm` or `escalate`.
 
 ```python
 import json

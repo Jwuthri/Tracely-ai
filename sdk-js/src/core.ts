@@ -33,8 +33,7 @@ export interface InitOptions {
   agent?: string;
   /** For a process that serves exactly one customer, workspace or bot. */
   tenant?: string;
-  /** `prod`, `staging`, `ci` or `dev`. Left out: `deployment.environment.name` from
-   * `OTEL_RESOURCE_ATTRIBUTES`, or else `prod`. */
+  /** `prod`, `staging`, `ci` or `dev`. */
   env?: string;
 }
 
@@ -95,7 +94,7 @@ type AnyFunction = (...args: any[]) => any;
 let provider: TracerProvider | undefined;
 let exporter: TracelyExporter | undefined;
 let tracer: Tracer | undefined;
-let defaults: Run = {};
+let defaults: Run = { env: "prod" };
 let exitHook = false;
 
 const RUN = createContextKey("tracely.run");
@@ -175,7 +174,7 @@ const stamp: SpanProcessor = {
       const set = (key: string, v: unknown) => {
         if (v !== undefined && v !== null && v !== "") span.setAttribute(key, scalar(v));
       };
-      // Only when somebody chose one: otherwise Tracely reads the resource, then falls back to `prod`.
+      // `tracely.env` wins over every OpenTelemetry environment attribute.
       set("tracely.env", run.env);
       set("tracely.agent.id", run.agent);
       set("tracely.tenant.id", run.tenant);
@@ -213,20 +212,13 @@ const stamp: SpanProcessor = {
 export function init(options: InitOptions = {}): Tracer {
   const { endpoint = "http://localhost:8000", apiKey = "tracely_dev_key", serviceName } = options;
   defaults = {
-    env: options.env || defaults.env,
+    env: options.env ?? "prod",
     agent: options.agent || serviceName || defaults.agent,
     tenant: options.tenant || defaults.tenant,
   };
   if (tracer) return tracer;
 
-  // The environment the host already gives its own telemetry. Used when `env` is left out.
-  const hostEnv = (process.env.OTEL_RESOURCE_ATTRIBUTES ?? "")
-    .split(",")
-    .map((pair) => pair.split("=", 2).map((part) => part.trim()))
-    .filter(([key, value]) => value && /^deployment\.environment(\.name)?$/.test(key!))
-    .map(([key, value]) => [key!, value!]);
   const resource = {
-    ...Object.fromEntries(hostEnv),
     "service.name": serviceName ?? "agent",
     "telemetry.sdk.language": "nodejs",
     "telemetry.sdk.name": SCOPE.name,

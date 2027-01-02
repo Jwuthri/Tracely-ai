@@ -17,7 +17,7 @@ print(json.dumps(run["evidence"]))
 
 ## Run a Python experiment
 
-Install `python -m pip install tracely-ai==0.7.1` with Python 3.10 or later. From a checkout, run `python -m pip install -e ./sdk` at the repository root. The [script](https://github.com/Jwuthri/Tracely-ai/blob/master/sdk/examples/playground.py) and [notebook](https://github.com/Jwuthri/Tracely-ai/blob/master/sdk/examples/playground.ipynb) work without a model account.
+Install `python -m pip install tracely-ai==0.7.2` with Python 3.10 or later. From a checkout, run `python -m pip install -e ./sdk` at the repository root. The [script](https://github.com/Jwuthri/Tracely-ai/blob/master/sdk/examples/playground.py) and [notebook](https://github.com/Jwuthri/Tracely-ai/blob/master/sdk/examples/playground.ipynb) work without a model account.
 
 ```python
 import tracely_sdk as tr

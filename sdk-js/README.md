@@ -32,7 +32,7 @@ The guide, with the Vercel AI SDK setup, is [docs/pages/typescript.mdx](../docs/
 
 ## Behavior to know
 
-- **`env` is sent as `tracely.env`.** Left out, Tracely uses `deployment.environment.name` from `OTEL_RESOURCE_ATTRIBUTES`, or else `prod`.
+- **`env` defaults to `prod`** and is always sent as `tracely.env`, which wins over OpenTelemetry's `deployment.environment`. The SDK does not read `OTEL_RESOURCE_ATTRIBUTES`, so pass `env` outside production.
 - **Your own OpenTelemetry is left alone.** The SDK has its own provider, so your spans don't reach Tracely and prompts don't reach your vendor. Call `init` after your own setup, because both share one context manager.
 - **Failures stay here.** Exports have a 10-second limit including two retries, then the batch is dropped. The first failure logs a warning, later ones are silent. A full queue drops spans and doesn't block.
 - **Chat streams on OpenAI** need `stream_options: { include_usage: true }` to report tokens.
