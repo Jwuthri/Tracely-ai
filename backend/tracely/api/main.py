@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from tracely.api.routers import (
+    dashboards,
     desktop,
     admin,
     analytics,
@@ -255,6 +256,7 @@ app.include_router(audit_schedules.router)
 app.include_router(intelligence.router)
 app.include_router(clusters.router)
 app.include_router(analytics.router)
+app.include_router(dashboards.router)
 app.include_router(releases.router)
 app.include_router(investigations.router)
 app.include_router(assistant.router)

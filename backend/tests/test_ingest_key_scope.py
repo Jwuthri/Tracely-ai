@@ -29,6 +29,9 @@ DESTRUCTIVE = [
     # Mints a session on the SERVER's own OpenAI/xAI key.
     ("POST", "/api/assistant/voice/session", {"provider": "openai"}),
     ("DELETE", "/api/meta-analyses/m1", None),
+    ("POST", "/api/dashboards", {"name": "d", "config": {}}),
+    ("PUT", "/api/dashboards/d1", {"name": "d", "config": {}, "revision": 1}),
+    ("DELETE", "/api/dashboards/d1", None),
     ("POST", "/api/monitors", {"name": "m", "condition": {"type": "trace_failure_rate", "threshold": 0.5}}),
     ("PATCH", "/api/monitors/m1", {"enabled": False}),
     ("DELETE", "/api/monitors/m1", None),

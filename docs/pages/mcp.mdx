@@ -83,6 +83,7 @@ For REST execution call the returned method and path directly. Where required, s
 | `list_evaluators`, `list_evaluator_templates` | Your evaluators, and the library |
 | `create_evaluator`, `update_evaluator` | Add an evaluator, edit it or switch it off |
 | `get_trends`, `get_ops_metrics` | Failures, latency, tokens and cost over time |
+| `query_metrics` | Any [dashboard measure](/product/trends#dashboards), filtered and grouped by agent, model, user, metadata and more |
 
 To retire an evaluator while keeping past scores, use `update_evaluator` with `enabled=false`.
 

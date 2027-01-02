@@ -16,14 +16,16 @@ import { DateRange } from "./DateRange";
 import { range, ranges } from "./range";
 import type { Selection } from "./selection";
 import { SavedViews } from "./SavedViews";
+import { Dashboards } from "./Dashboards";
+import { getDashboards, pickDashboard } from "@/app/lib/dashboards";
 import { ReleaseHealth } from "./ReleaseHealth";
 import { getReleases } from "@/app/lib/releases";
 
 export const metadata = { title: "Trends" };
-const views = ["Overview", "Performance", "Costs", "Compare", "Analysis"];
+const views = ["Overview", "Performance", "Costs", "Compare", "Dashboards", "Analysis"];
 
 
-type Query = Selection & { view?: string; days?: string; mode?: string; agent?: string; a?: string; b?: string };
+type Query = Selection & { view?: string; days?: string; mode?: string; agent?: string; a?: string; b?: string; board?: string };
 
 export default async function TrendsPage({ searchParams }: {
   searchParams: Promise<Query>;
@@ -33,15 +35,21 @@ export default async function TrendsPage({ searchParams }: {
   const view = views.find(v => v.toLowerCase() === query.view) ?? views[0];
   const chart = view !== "Compare" && view !== "Analysis";
   const clock = Date.now();
-  const selected = range(chart ? query : { days: query.days }, clock);
+  const library = view === "Dashboards" ? await getDashboards() : null;
+  const board = library && pickDashboard(library, query.board);
+  // A dashboard opens with the range it was saved with, until the reader picks another.
+  const selected = range(!chart ? { days: query.days }
+    : board ? { ...query, days: query.days ?? String(board.config.days) } : query, clock);
   if (!selected) return <section role="alert" className="card p-6 text-sm">
     Choose a valid UTC range of up to 90 days. <Link href={`/trends?view=${view.toLowerCase()}`} className="text-signal">Reset dates</Link>
   </section>;
   const { days, dates, fixed, now } = selected;
   const RangeLink = view === "Compare" ? CompareRangeLink : Link;
-  const link = (v: string, d: number) => `/trends?view=${v.toLowerCase()}&days=${d}`;
+  const link = (v: string, d: number) => `/trends?view=${v.toLowerCase()}${
+    board && v === "Dashboards" ? "&board=" + encodeURIComponent(board.id) : ""}&days=${d}`;
 
-  const tab = (v: string) => v === "Compare" || v === "Analysis" ? link(v, ranges.includes(days) ? days : 14)
+  const tab = (v: string) => v === "Dashboards" && !query.days && !fixed ? "/trends?view=dashboards"
+    : v === "Compare" || v === "Analysis" ? link(v, ranges.includes(days) ? days : 14)
     : `/trends?view=${v.toLowerCase()}&${selected.params}`;
   return (
     <div className="space-y-5">
@@ -57,7 +65,7 @@ export default async function TrendsPage({ searchParams }: {
                 {d}d
               </RangeLink>
             ))}
-            {chart && <DateRange key={selected.params} view={view} today={new Date(clock).toISOString().slice(0,10)}
+            {chart && <DateRange key={selected.params} view={view} board={board?.id} today={new Date(clock).toISOString().slice(0,10)}
               start={selected.custom ? dates[0] : dates[1]} end={dates[dates.length - 1]} fixed={fixed} />}
           </nav>
         )}
@@ -69,7 +77,11 @@ export default async function TrendsPage({ searchParams }: {
           </Link>
         ))}
       </nav>
-      {view === "Analysis" ? <MetaAnalysisPanel /> : (
+      {library && board ? (
+        <Dashboards key={library.project_id + board.id + board.revision} library={library} board={board}
+          missing={!!query.board && query.board !== board.id} days={fixed ? null : days}
+          range={Object.fromEntries(new URLSearchParams(selected.bounds)) as { start: string; end: string }} />
+      ) : view === "Analysis" ? <MetaAnalysisPanel /> : (
         <Dashboard query={query} key={view === "Compare" ? view : view + days} view={view} selected={selected} wider={link(view, 90)} />
       )}
     </div>
