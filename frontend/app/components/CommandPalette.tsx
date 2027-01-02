@@ -33,6 +33,7 @@ const shortcuts = [
   { type: "page", sub: "Assurance", label: "Adaptive testing", href: "/assurance?tab=adaptive", Icon: IconTrend, keywords: "red teaming" },
   { type: "page", sub: "Assurance", label: "Policy studio", href: "/assurance?tab=policy", Icon: IconSearch, keywords: "clauses compliance" },
   { type: "page", sub: "Assurance", label: "World simulator", href: "/assurance?tab=world", Icon: IconPlay, keywords: "tool effects" },
+  { type: "page", sub: "Trends", label: "Dashboards", href: "/trends?view=dashboards", Icon: IconTrend, keywords: "custom charts metrics reports" },
   { type: "page", sub: "Trends", label: "Compare versions", href: "/trends?view=compare&mode=versions", Icon: IconTrend, keywords: "releases version comparison" },
   { type: "page", sub: "Setup", label: "Explore demo", href: "/demo", Icon: IconPlay, keywords: "sample workspace" },
   { type: "page", sub: "Home", label: "Refund demo · "+incidentDemo.id, href: incidentDemo.home, Icon: IconPlay, keywords: incidentDemo.agent+" duplicate refund" },

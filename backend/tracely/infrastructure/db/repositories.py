@@ -202,7 +202,9 @@ def project_delete(
             counts[key] = counts.get(key, 0) + n
 
     # Saved workflows are workspace configuration. Incident drafts only use fictional templates.
+    from tracely.infrastructure.db.dashboards import Dashboard
     from tracely.infrastructure.db.scenario_library import LibraryVersion
+    wipe("dashboards", delete(Dashboard).where(Dashboard.project_id == project_id))
     wipe("scenario_library_versions",
          delete(LibraryVersion).where(LibraryVersion.project_id == project_id))
     # Applications fetch these at run time, so a data wipe keeps them. Labels first: they FK versions.

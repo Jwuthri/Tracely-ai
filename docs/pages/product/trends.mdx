@@ -145,6 +145,47 @@ Expand **Cost per successful conversation** to see the five agents with the high
 
 Each judge’s estimate uses the price of each model it ran, including fallback models. Runs with missing prices are flagged. If one is expensive, lower its sampling rate or [limit it to one agent](/evaluations#control-what-gets-graded).
 
+## Dashboards
+
+Open **Dashboards** in Trends to build a page with the numbers your team checks. Every workspace has a **Starter** dashboard with traces, failure rate, latency, cost, and breakdowns by agent, model, evaluator and tool. Select **Customize** to save your own copy of it, or **New dashboard** to start empty.
+
+- **Edit** adds, changes, moves and removes charts. **Save for everyone** updates the dashboard for the whole workspace. If a teammate saved first, Tracely keeps your edits and offers to save them as a copy.
+- The range and the filters at the top apply to every chart. Changing them affects only your view until you save. A dashboard opens with the 7, 14, 30 or 90 day range it was saved with.
+- The author, workspace owners and admins can delete a dashboard. The starter can't be changed or deleted.
+
+### Choose what a chart shows
+
+| Choice | Options |
+|---|---|
+| Measure | Traces, failure rate, error rate, trace latency, cost, tokens, evaluator score, evaluator fail rate, spans, span latency |
+| Show | Count, rate, total, average, minimum, maximum, median, p95 or p99, depending on the measure |
+| Group by | Up to two of agent, model, environment, version, tool, span name, user, evaluator or one metadata key |
+| Chart | Line, bars, single number or table |
+| Over time | Hourly (up to 14 days), daily or weekly, in UTC |
+
+A chart draws the top groups and combines the rest into **Other**, with the number of groups it holds. Groups rank by total for cost and tokens, and by number of samples for everything else. Select **Table** on a chart to read its exact values.
+
+### How numbers are counted
+
+- Failure rate, latency and cost follow the same rules as the other Trends views, so the same range gives the same number. Advisory grades don't fail a trace.
+- A trace belongs to the time it started. Its spans, cost and grades go with it.
+- Calls without a price are left out of cost and counted beside it. **Unpriced** means no call in that group had a price. **$0** means the calls were free.
+- A trace that used two models counts in both groups when you group traces or grades by model, tool or span name. The chart says so, and those groups can add up to more than the total.
+
+### Query metrics from a script
+
+`POST /api/metrics/query` answers the question a chart asks. It accepts an ingest key.
+
+```bash
+curl $TRACELY_API/api/metrics/query \
+  -H "Authorization: Bearer $TRACELY_KEY" -H "content-type: application/json" \
+  -d '{"measure": "latency", "aggregation": "p95", "bucket": "day", "days": 7,
+       "group_by": [{"dimension": "agent"}],
+       "filters": [{"dimension": "environment", "op": "is", "values": ["prod"]}]}'
+```
+
+Filters use `is`, `is_not` or `contains`. An empty string matches traces where the field was not recorded. Rates are fractions from 0 to 1, latency is in milliseconds and cost is in US dollars. Send `start` and `end` instead of `days` for fixed times, up to 90 days apart. A query that runs longer than 15 seconds stops with an error. In MCP, use `query_metrics`.
+
 ## Cross-metric analysis
 
 **Analysis** looks at your metrics together. Do slow conversations score worse? Which conversations are far from normal? It uses the latest conversations of the agent you pick, whatever range is selected.

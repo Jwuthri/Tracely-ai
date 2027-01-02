@@ -301,6 +301,25 @@ async def get_ops_metrics(ctx: Context, days: int = 14) -> dict:
     return await _call(ctx, "GET", "/api/ops", params={"days": days})
 
 
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+async def query_metrics(
+    ctx: Context, measure: str, aggregation: str | None = None, days: int = 14, bucket: str = "none",
+    group_by: list[dict[str, str]] | None = None, filters: list[dict[str, Any]] | None = None, limit: int = 10,
+) -> dict:
+    """Measure production traffic by time and by up to two dimensions (the query behind dashboards).
+
+    measure: traces, failure_rate, error_rate, latency, spans, span_latency, tokens, input_tokens,
+    output_tokens, cost, score, evaluator_fail_rate. aggregation: count, rate, sum, avg, min, max, p50,
+    p95, p99 (a default fits each measure). bucket: none, auto, hour, day, week.
+    group_by: [{"dimension": "agent"}]. filters: [{"dimension": "model", "op": "is", "values": ["..."]}]
+    with op is, is_not or contains. Dimensions: agent, environment, version, user, model, tool, span_name,
+    evaluator (score measures only), metadata (also pass "key"). Rates are fractions, latency is in ms.
+    Groups past `limit` come back together as `other`. `unpriced` counts calls with no known cost."""
+    return await _call(ctx, "POST", "/api/metrics/query", json={
+        "measure": measure, "aggregation": aggregation, "days": days, "bucket": bucket,
+        "group_by": group_by or [], "filters": filters or [], "limit": limit})
+
+
 # ── audits ───────────────────────────────────────────────────────────────────
 #
 # The same reads and writes the in-app assistant has (`services/assistant_tools.py`), shaped by

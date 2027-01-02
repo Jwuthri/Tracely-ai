@@ -13,9 +13,12 @@ const API = process.env.TRACELY_API ?? "http://localhost:8000";
 export async function forward(req: NextRequest, path: string): Promise<NextResponse> {
   const hasBody = req.method !== "GET" && req.method !== "DELETE";
   const body = hasBody ? (await req.text()) || "{}" : undefined;
+  // The workspace the page was showing. The backend refuses a write if the caller has since switched.
+  const expected = req.headers.get("x-expected-project");
   const r = await fetch(`${API}${path}`, {
     method: req.method,
-    headers: { ...(await authHeaders()), ...(hasBody ? { "content-type": "application/json" } : {}) },
+    headers: { ...(await authHeaders()), ...(hasBody ? { "content-type": "application/json" } : {}),
+      ...(expected ? { "x-expected-project": expected } : {}) },
     body,
     cache: "no-store",
   });

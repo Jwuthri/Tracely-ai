@@ -14,7 +14,9 @@ import { axis, count, dateLabel, metrics, tracesLink, traceWindow, weeklyChange,
 
 type Props = { query?: Selection; history?: VersionHistory | null; dates: string[]; now: string; days: number; trends: Trends | null; ops: Ops | null; costs: boolean };
 
-function paths(m: Metric, max: number) {
+type Line = Pick<Metric, "values" | "format" | "color">;
+
+function paths(m: Line, max: number) {
   const segments: string[][] = [];
   let segment: string[] = [];
   m.values.forEach((v, i) => {
@@ -28,9 +30,10 @@ function paths(m: Metric, max: number) {
   return segments;
 }
 
-function Plot({ metric, small }: { metric: Metric; small?: boolean }) {
+/** `max` shares one axis between several lines. They are drawn without the area fill. */
+export function Plot({ metric, small, max: shared }: { metric: Line; small?: boolean; max?: number }) {
   const id = useId();
-  const max = axis(metric.values, metric.format);
+  const max = shared ?? axis(metric.values, metric.format);
   const segments = paths(metric, max);
   const color = `rgb(var(--c-${metric.color}))`;
   return (
@@ -47,9 +50,9 @@ function Plot({ metric, small }: { metric: Metric; small?: boolean }) {
         const line = "M" + points.join(" L");
         return (
           <g key={i}>
-            <path d={`${line} L${last} 200 H${first} Z`} fill={`url(#${id})`} />
+            {!shared && <path d={`${line} L${last} 200 H${first} Z`} fill={`url(#${id})`} />}
             <path d={points.length === 1 ? line + " h0.01" : line} stroke={color} fill="none" vectorEffect="non-scaling-stroke"
-              strokeWidth={small ? 1.5 : points.length === 1 ? 6 : 2.5} strokeLinejoin="round" strokeLinecap="round" />
+              strokeWidth={small ? 1.5 : points.length === 1 ? 6 : shared ? 2 : 2.5} strokeLinejoin="round" strokeLinecap="round" />
           </g>
         );
       })}
@@ -57,7 +60,7 @@ function Plot({ metric, small }: { metric: Metric; small?: boolean }) {
   );
 }
 
-function axisText(metric: Metric, n: number) {
+export function axisText(metric: Pick<Metric, "format" | "label">, n: number) {
   if (n === 0 && metric.format === dur) return "0ms";
   if (metric.format === usd && n < .04) return "$" + Number(n.toPrecision(3));
   if (metric.label.includes("rate") && n > 0 && n < .1) return Number(n.toPrecision(3)) + "%";

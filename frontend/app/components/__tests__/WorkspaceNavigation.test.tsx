@@ -211,7 +211,7 @@ describe("Workspace search", () => {
   });
 
   it.each([
-    ["dashboard", "/trends"],
+    ["dashboard", "/trends?view=dashboards"],
     ["trends", "/trends"],
     ["red team", "/audits"],
     ["offline", "/audits/playground"],
