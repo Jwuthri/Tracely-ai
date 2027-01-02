@@ -7,6 +7,7 @@ export default {
   "-- trace": { type: "separator", title: "Send traces" },
   automatic: "Automatic instrumentation",
   instrumentation: "Custom spans",
+  typescript: "TypeScript",
   "claude-code": "Trace Claude Code",
 
   "-- test": { type: "separator", title: "Evaluate and test" },

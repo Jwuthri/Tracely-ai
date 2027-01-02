@@ -626,6 +626,19 @@ def test_vercel_ai_sdk_tool_call_maps():
     assert json.loads(e["output"]) == {"status": "open"}
 
 
+def test_semconv_tool_arguments_and_result_map():
+    """AI SDK 7 (`@ai-sdk/otel`) moved tool payloads to the GenAI semconv names."""
+    e = _event({
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": "lookup_ticket",
+        "gen_ai.tool.call.arguments": '{"id":"T-1"}',
+        "gen_ai.tool.call.result": '{"status":"open"}',
+    }, name="execute_tool lookup_ticket")
+    assert json.loads(e["input"]) == {"id": "T-1"}
+    assert json.loads(e["output"]) == {"status": "open"}
+    assert "gen_ai.tool.call.result" not in e["metadata"]  # not stored twice
+
+
 def test_vercel_v5_token_key_names():
     e = _event({
         "ai.operationId": "ai.generateText", "ai.model.id": "gpt-4o",
