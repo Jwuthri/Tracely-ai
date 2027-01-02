@@ -164,7 +164,9 @@ class ReplayReport:
 
 _tracer: otel_trace.Tracer | None = None
 _provider: TracerProvider | None = None
-_env: str = "prod"
+# init(env=…). Empty means nobody chose one: nothing is stamped, and the backend reads the OTel
+# `deployment.environment.name` resource attribute, then falls back to `prod`.
+_env: str = ""
 # init(agent=…) / init(service_name=…): the agent name every span falls back to when the run
 # context doesn't name one.
 _agent: str = ""
@@ -188,7 +190,7 @@ class TracelyContextSpanProcessor(SpanProcessor):
     context (a contextvar) and stamp `tracely.*` hints onto the span. That's how zero-touch
     provider spans inherit the run's agent/conversation/turn/user/env without the instrumentor
     knowing Tracely exists. Manual spans set the same attributes after start, so they win on
-    conflict; `tracely.env` is owned here (run-ctx value, else the init() default)."""
+    conflict; `tracely.env` is owned here (run-ctx value, else init(env=…), else not stamped)."""
 
     def on_start(self, span: Span, parent_context: Any = None) -> None:  # noqa: ARG002
         ctx = _run_ctx.get() or {}
@@ -418,7 +420,7 @@ def init(
     service_name: str = _DEFAULT_SERVICE_NAME,
     agent: str = "",
     tenant: str = "",
-    env: str = "prod",
+    env: str = "",
     instrument: str | list[str] | bool = "auto",
     redact: bool | list[str] | Callable[[str, str], str] | None = None,
     tracer_provider: TracerProvider | None = None,
@@ -437,6 +439,9 @@ def init(
 
     `tenant` — for a process that serves exactly one customer / workspace / bot: the same as passing
     `tracely.trace(tenant=…)` on every run. See `trace()` for what a tenant is.
+
+    `env` — `prod`, `staging`, `ci` or `dev`. Left out, the environment comes from the OpenTelemetry
+    resource (`OTEL_RESOURCE_ATTRIBUTES="deployment.environment.name=staging"`), or is `prod`.
 
     `instrument`:
       - "auto" (default) — activate instrumentors for whatever provider SDKs are importable.
@@ -466,7 +471,7 @@ def init(
     Call once at startup; idempotent (provider built once; instrumentor activation de-duped, R7).
     Streaming token usage requires `stream_options={"include_usage": True}` on OpenAI calls (R3)."""
     global _tracer, _provider, _env, _agent, _tenant, _initialized
-    _env = env
+    _env = env or _env
     _agent = agent or (service_name if service_name != _DEFAULT_SERVICE_NAME else "") or _agent
     _tenant = tenant or _tenant
     # The read path (`export_conversations`) reuses this, so a process that traces can also export
