@@ -48,7 +48,8 @@ ingestion.check_connection admin.check_llm_key
 audits.preview_pairs experiments.preview_import experiments.append
 evaluators.evaluator_playground intelligent_adaptive.generate policy_studio.extract
 twins.compare causes.compare memory_lab.compare memory_tests.simulate near_misses.scan
-shadow.preview agent_team.run remediation_lab.draft
+shadow.preview dashboards.query_metrics evaluators.test_code_evaluator
+prompts.estimate_grid fixes.refresh_fix agent_team.run remediation_lab.draft
 desktop.desktop assistant.voice_session assistant.delete_chat
 """.split()
 )
