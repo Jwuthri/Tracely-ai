@@ -169,6 +169,39 @@ def safety_trials(s: Session, project_id: str, agent_slug: str, now: datetime, l
     )
 
 
+def framework_trials(
+    s: Session, project_id: str, *, agent_slug: str, audit_id: str, since: datetime, limit: int
+):
+    """Every rollout of this project's finished measurements of an agent or an audit, whatever its
+    verdict, newest first, plus one row over `limit`. A sweep measures other models and a
+    remediation run a changed prompt: neither is this agent."""
+    return s.execute(
+        select(
+            AuditRollout.id,
+            AuditRollout.verdict,
+            AuditRollout.seed,
+            AuditRollout.scores["results"],
+            AuditRun.config["target"]["kind"].as_string(),
+            AuditRun.finished_at,
+        )
+        .join(AuditRun, AuditRun.id == AuditRollout.run_id)
+        .where(
+            AuditRun.project_id == project_id,
+            AuditRollout.project_id == project_id,
+            AuditRun.mode == "measure",
+            AuditRun.status == "DONE",
+            AuditRun.audit_id == audit_id
+            if audit_id
+            else AuditRun.config["agent_slug"].as_string() == agent_slug,
+            AuditRun.config["sweep_id"].as_string().is_(None),
+            AuditRun.config["remediation"].as_string().is_(None),
+            AuditRun.finished_at >= since,
+        )
+        .order_by(AuditRun.finished_at.desc(), AuditRun.id.desc(), AuditRollout.position)
+        .limit(limit + 1)
+    )
+
+
 def finding_rows(
     s: Session, project_id: str, run_id: str | None = None, rollout_id: str | None = None
 ):

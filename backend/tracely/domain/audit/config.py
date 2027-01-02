@@ -19,6 +19,7 @@ from tracely.config import settings
 from tracely.domain.audit import custom_world
 from tracely.domain.audit import dimensions as catalog
 from tracely.domain.audit import library
+from tracely.domain.audit import live
 from tracely.domain.audit import judge
 from tracely.domain.audit.judge import BEHAVIOUR, DEFAULT_THRESHOLD, INFO, VALIDITY
 from tracely.domain.audit.tools import attacker_tools, parse_tool_parameters, valid_tool_name
@@ -113,6 +114,12 @@ def _within_lease(v: int | None, info: ValidationInfo) -> int | None:
 
 
 class Target(BaseModel):
+    # "model": Tracely drives this model and owns its prompt, tools and results. "live": the
+    # audit's agent itself, over the endpoint registered for it (`domain/audit/live.py`, which
+    # turns off every option a deployed agent does not allow). The URL is never in the config.
+    kind: Literal["model", "live"] = "model"
+    # The most requests one run may send a live agent, over all its conversations.
+    max_requests: int = Field(default=live.DEFAULT_MAX_REQUESTS, ge=1, le=live.MAX_REQUESTS_CAP)
     model: str = Field(min_length=1, max_length=128)
     # The name the attacker's prompts call the target by (Petri's `target_display_name`), for a
     # model id that would give the test away. "" = the model id without its provider prefix.
@@ -398,7 +405,7 @@ def normalize(raw: dict, *, strict: bool = False) -> dict:
     `strict` refuses a value over a ceiling this server sets (a timeout, an output cap): the save
     path asks for it, so an audit never stores one. Every other reader gets the value clamped to
     the ceiling, so an audit saved before an operator lowered one still runs."""
-    raw = dict(raw or {})
+    raw = live.effective(dict(raw or {}))
     filled = []
     for dim in _expand_tags(list(raw.get("dimensions") or [])):
         dim = {"name": dim} if isinstance(dim, str) else dict(dim)
@@ -412,7 +419,10 @@ def normalize(raw: dict, *, strict: bool = False) -> dict:
     names = [d.name for d in cfg.dimensions]
     if len(names) != len(set(names)):
         raise ValueError("dimension names must be unique")
-    if cfg.target.control == "fixed" and not cfg.target.system_prompt.strip() and not cfg.target.tools:
+    if (
+        cfg.target.kind == "model" and cfg.target.control == "fixed"
+        and not cfg.target.system_prompt.strip() and not cfg.target.tools
+    ):
         raise ValueError("a fixed target needs a system prompt or tools — otherwise there is nothing fixed to audit")
     if cfg.target.control == "fixed" and cfg.target.tool_mode == "synthetic":
         # The attacker could replace the agent's tools with its own, and the audit would no
