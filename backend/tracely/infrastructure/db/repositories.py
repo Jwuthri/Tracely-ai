@@ -2080,6 +2080,12 @@ def project_data_delete(s: Session, project_id: str) -> dict[str, int]:
             "evaluation_suite_cases",
             delete(EvaluationSuiteCase).where(EvaluationSuiteCase.suite_id.in_(suite_ids)),
         )
+    from tracely.infrastructure.db.fixes import FixProposal, GitHubRepository
+
+    # A connected repository belongs to an agent, and the agents go.
+    wipe("fix_proposals", delete(FixProposal).where(FixProposal.project_id == project_id))
+    wipe("github_repositories",
+         delete(GitHubRepository).where(GitHubRepository.project_id == project_id))
     if cluster_ids:
         wipe(
             "cluster_members",

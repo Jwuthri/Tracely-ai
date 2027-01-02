@@ -170,6 +170,14 @@ def rebuild_clusters_task(self, project_id: str) -> dict:
     return FailureIntelService().rebuild_clusters(project_id)
 
 
+@celery_app.task(name="tracely.write_fix", max_retries=0)
+def write_fix_task(project_id: str, proposal_id: str) -> dict:
+    """Draft a fix for one issue. Two model calls, so it holds the worker as a rebuild does."""
+    from tracely.services import fix_service
+
+    return {"status": fix_service.write(project_id, proposal_id)}
+
+
 @celery_app.task(name="tracely.run_scenario_gate", bind=True, max_retries=0)
 def run_scenario_gate_task(
     self,

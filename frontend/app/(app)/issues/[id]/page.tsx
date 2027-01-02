@@ -3,7 +3,7 @@ import { ApiError, getJson } from "@/app/lib/api";
 import { SuggestedEvaluatorCard } from "@/app/components/SuggestedEvaluatorCard";
 import LegacyDetail from "../../clusters/[clusterId]/page";
 import { DetailView } from "./DetailView";
-import type { Detail } from "../types";
+import type { Detail, Fix } from "../types";
 import "../issues.css";
 
 export default async function Issue({
@@ -24,12 +24,14 @@ export default async function Issue({
   });
   if (!d) return <LegacyDetail params={Promise.resolve({ clusterId: id })} />;
   if (d.redirect) redirect("/issues/" + encodeURIComponent(d.redirect));
+  // Its own request: the diff is source code, which only a signed-in person may read.
+  const fix = await getJson<Fix>(`/api/issues/${encodeURIComponent(d.id)}/fix`).catch(() => null);
   return (
     <div className="issues space-y-5">
       <a href="/issues" className="ilink">
         ← Issues
       </a>
-      <DetailView key={d.id + position + JSON.stringify(d.triage)} issue={d} offset={position} />
+      <DetailView key={d.id + position + JSON.stringify(d.triage)} issue={d} offset={position} fix={fix} />
       {d.suggested_evaluator && <SuggestedEvaluatorCard ev={d.suggested_evaluator} />}
     </div>
   );

@@ -92,6 +92,7 @@ All are **Server Components** unless noted; each lists the `lib/api.ts` calls it
 | `/settings/alerts` | `getMonitors` | Alert rules — a use-case gallery that opens a pre-drawn flow, plus each rule's trigger, its flow as a strip, arm toggle and last-fired line (`AlertsList`). |
 | `/settings/alerts/new` | `getAgents`, `getEvaluators` | A new rule, optionally seeded from `?recipe=<i>` (ids are minted here, so a recipe is data, not a half-saved rule). |
 | `/settings/alerts/[monitorId]` | `getMonitor`, `getAgents`, `getEvaluators` | The flow builder: React Flow canvas + docked inspector, the assistant panel, a real test run and the last ten runs (`RuleEditor`). |
+| `/settings/github` | `/api/github-repositories` | Which repository holds each agent's code (`Repositories`): connect, replace, disconnect. The token is write-only. |
 | `/settings/team` | — | Team members list + `InviteManager` (send/revoke invitations). |
 | `/settings/data` | `getStats` | What the project holds (traces/spans/agents/cases) + the `WipeDataPanel` danger zone (delete all project data, typed confirmation). |
 | `/settings/account` | — | Account settings + `ChangePasswordForm` (local auth mode). |

@@ -10,6 +10,7 @@ from tracely.domain.failure.clustering import ClusterEngine
 from tracely.domain.failure.signature import FailureSignature, medoid
 from tracely.domain.failure.triage import divergence, metrics, steps
 from tracely.infrastructure.db import issues as db
+from tracely.infrastructure.db.fixes import FixProposal
 from tracely.infrastructure.db.models import (
     Agent,
     AgentVersion,
@@ -27,7 +28,7 @@ from tracely.services.structural_clustering_service import StructuralClusteringS
 @pytest.fixture
 def session(monkeypatch):
     engine = create_engine("sqlite://")
-    for table in (Agent, AgentVersion, FailureCluster, ClusterMember, EvaluationCase, GateRun, GateCase):
+    for table in (Agent, AgentVersion, FailureCluster, ClusterMember, EvaluationCase, GateRun, GateCase, FixProposal):
         table.__table__.create(engine)
     monkeypatch.setattr(StructuralClusteringService, "_notify_new_cluster", lambda *_: None)
     with Session(engine) as s:

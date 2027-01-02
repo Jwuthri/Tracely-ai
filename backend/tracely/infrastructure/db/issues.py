@@ -232,6 +232,9 @@ def edit(s: Session, project, cid, action, value="", tids=(), *, automatic=False
                 new_links.setdefault(legacy.source_trace_id, legacy.id)
                 src.candidate_case_id = None
         if action == "merge":
+            from tracely.infrastructure.db import fixes
+
+            fixes.move(s, project, src.id, dst.id)
             src.status = "MERGED"
             update(src, "Merged", redirect=dst.id, cases={}, automatic=automatic)
             new_links.update(old_links)

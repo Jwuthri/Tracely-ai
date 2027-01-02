@@ -11,6 +11,7 @@ export default {
   traces: "Traces and conversations",
   "near-misses": "Near misses",
   clusters: "Issues",
+  "fix-pull-requests": "Fix pull requests",
   evaluators: "Evaluators",
   cases: "Regression cases",
   gates: "CI gates",
