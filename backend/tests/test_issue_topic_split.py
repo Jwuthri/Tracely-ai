@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from tracely.domain.failure.clustering import ClusterEngine
 from tracely.domain.failure.signature import FailureSignature, is_bare_verdict
 from tracely.infrastructure.db import issues as db
+from tracely.infrastructure.db.fixes import FixProposal
 from tracely.infrastructure.db.models import Agent, AgentVersion, ClusterMember, FailureCluster
 from tracely.services import failure_intel_service as fi
 from tracely.services.structural_clustering_service import StructuralClusteringService
@@ -97,7 +98,7 @@ class Project:
 @pytest.fixture
 def project(monkeypatch):
     engine = create_engine("sqlite://")
-    for table in (Agent, AgentVersion, FailureCluster, ClusterMember):
+    for table in (Agent, AgentVersion, FailureCluster, ClusterMember, FixProposal):
         table.__table__.create(engine)
     with Session(engine) as s:
         yield Project(s, monkeypatch)
