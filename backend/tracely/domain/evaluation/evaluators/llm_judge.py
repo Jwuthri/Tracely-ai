@@ -135,6 +135,18 @@ def _unit_score(raw: float) -> float:
     return score
 
 
+def _json_score(raw: Any) -> float | None:
+    """A JSON column's `score` as a number, or None when it isn't one. It can arrive as a string:
+    an enum field's values are strings, and a free-form reply may quote the number. Left as text it
+    carried no verdict, so the roll-up read a failing score as PASS."""
+    if isinstance(raw, str):
+        try:
+            return float(raw)
+        except ValueError:
+            return None
+    return raw if isinstance(raw, (int, float)) and not isinstance(raw, bool) else None
+
+
 def _parse_json_object(text: str) -> dict:
     """Best-effort strict-JSON parse of a model reply (tolerates ```json fences)."""
     t = re.sub(r"^```(?:json)?\s*|\s*```$", "", (text or "").strip())
@@ -843,8 +855,7 @@ class LLMJudgeEvaluator(Evaluator):
         With neither, the column is informational (no value, no verdict). All fields stay in
         string_value so the user sees exactly what they defined."""
         parsed = dict(parsed)
-        candidate = parsed.get("score", parsed.get("overall_score"))
-        raw_score = candidate if isinstance(candidate, (int, float)) and not isinstance(candidate, bool) else None
+        raw_score = _json_score(parsed.get("score", parsed.get("overall_score")))
         reason = parsed.get("reason") or parsed.get("reasoning") or parsed.get("summary")
         if raw_score is not None and config.get("threshold") is None and not 0.0 <= float(raw_score) <= 1.0:
             # A score on the user's own scale with nothing gated on it: shown as they defined it

@@ -14,6 +14,7 @@ from tracely.config import settings
 from tracely.domain.evaluation.evaluators.base import RUN
 from tracely.domain.evaluation.evaluators.llm_judge import LLMJudgeEvaluator
 from tracely.domain.evaluation.results import RunContext
+from tracely.domain.evaluation.verdict import rollup_verdict
 from tracely.domain.traces.spans import root_span
 from tracely.infrastructure.llm import provider
 
@@ -63,6 +64,33 @@ def test_a_json_score_on_another_scale_with_no_threshold_stays_informational(mon
     r = _run(monkeypatch, {"output_type": "json"}, score=4, reason="1-5 scale")
     assert r.verdict == "" and r.value is None and not r.error
     assert json.loads(r.string_value)["score"] == 4  # the user's own field, as they defined it
+
+
+_ENUM_SCORE = {  # what the schema builder saves for an Enum field named `score`
+    "type": "object", "required": ["score"],
+    "properties": {"score": {"type": "string", "enum": ["0", "0.5", "1"]}, "reason": {"type": "string"}},
+}
+
+
+@pytest.mark.parametrize("schema", [None, _ENUM_SCORE], ids=["free-form", "enum"])
+@pytest.mark.parametrize("score,verdict", [("0", "FAIL"), ("0.5", "FAIL"), ("1", "PASS")])
+def test_a_json_score_that_arrives_as_a_string_is_gated(monkeypatch, schema, score, verdict):
+    config = {"output_type": "json", "threshold": 0.6, "output_schema": schema}
+    r = _run(monkeypatch, config, score=score, reason="r")
+    assert (r.verdict, r.value) == (verdict, float(score))
+    assert json.loads(r.string_value)["score"] == score  # shown as the judge returned it
+    assert rollup_verdict([{"name": "probe", "verdict": r.verdict}], advisory=[]) == verdict
+
+
+def test_a_json_score_string_on_another_scale_is_not_graded(monkeypatch):
+    r = _run(monkeypatch, {"output_type": "json", "threshold": 0.6}, score="4", reason="1-5 scale")
+    assert r.verdict == "ERROR" and r.error
+
+
+@pytest.mark.parametrize("score", ["good", "", "4/5", True, None])
+def test_a_json_score_that_is_not_a_number_stays_informational(monkeypatch, score):
+    r = _run(monkeypatch, {"output_type": "json", "threshold": 0.6}, score=score, reason="r")
+    assert (r.verdict, r.value, r.error) == ("", None, False)
 
 
 @pytest.mark.parametrize("config", [
