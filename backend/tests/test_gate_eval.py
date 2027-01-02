@@ -174,7 +174,8 @@ def test_the_gate_grades_without_targeting_or_sampling(monkeypatch):
     UNGRADED, which blocks the merge for a reason nobody can see."""
     monkeypatch.setattr(settings, "gate_scenario_span_grace_s", 0)
     ev = _RecordingEvalService()
-    _gate_service(ev)._evaluate_turns("p1", ["tr-1", "tr-2"])
+    specs = ev.load_enabled_evaluators("p1")
+    _gate_service(ev)._evaluate_turns("p1", ["tr-1", "tr-2"], specs)
 
     # Specs passed explicitly is what turns targeting + sampling off in `evaluate_trace`.
     assert [c["specs"][0]["score_name"] for c in ev.trace_calls] == ["q", "q"]

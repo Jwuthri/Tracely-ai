@@ -1,7 +1,7 @@
 # CI gate — turn agent behaviour into a PR check
 
 ```bash
-tracely simulate [<agent> | --agent a,b | --all] [--min-pass-rate 0.9] [--timeout 900] [--github]
+tracely simulate [<agent> | --agent a,b | --all] [--min-pass-rate 0.9] [--endpoint-url URL] [--timeout 900] [--github]
 tracely gate     <agent> [--env ci] [--api …] [--key …] [--pr N] [--sha …] [--github]
 tracely replay   <agent> (--entrypoint module:func | --cmd "…") [--live] [--github]
 tracely audit    "<audit name or id>" [--system-prompt-file prompts/agent.md] [--max-rate 0] [--budget-usd 2] [--github]
@@ -39,6 +39,11 @@ Scenarios → Agent endpoint → Set up, or `PUT /api/agents/{agent}/endpoint`:
 | `reply_path` | Dotted path to the reply, e.g. `data.output.0.text`. Blank = auto-detect common shapes. |
 | `extra_body` | JSON merged into every request (`tenant_id`, `locale`). Cannot overwrite `messages` or the session key. |
 | `session_key` | Body key carrying the conversation id. Default `conversation_id`. |
+| `approved_hosts` | `[{"host": "pr-*.preview.acme.com", "credentials": false}]`: hosts `--endpoint-url` may target. `credentials: true` also sends the token there. |
+
+To gate the PR's own code, pass its preview URL with `--endpoint-url` (action input `endpoint-url`)
+and have the agent return the PR head SHA in the `x-tracely-revision` response header. Another
+commit never passes; no header is reported as "commit not verified".
 
 Tracely POSTs `{"messages": [{"role": "user", "content": "…"}], "conversation_id": "…"}`.
 

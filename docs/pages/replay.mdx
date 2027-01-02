@@ -50,13 +50,29 @@ Replay is strict. A call the recording can't answer raises `ReplayError` instead
 | `load` | The recording itself couldn't be loaded |
 | `unsupported` | Strict replay blocked a streaming request through an intercepted interface |
 
-A model call whose **input** changed is still answered from the recording, and is reported as a divergence. That tells you the prompt changed. It doesn't tell you the new prompt is better.
+A model call is never refused because its prompt or model changed. It is answered from the recording, and the difference is reported:
+
+| What changed | Result |
+|---|---|
+| The system prompt, the user message or the model | `INCOMPLETE`, which blocks the merge. The recorded answer says nothing about the new prompt or model |
+| Only the history sent back to the model, such as a reformatted tool result | The case can still pass. The difference is shown on the case |
+
+A check that fails still makes the case `FAIL`. The reason appears in the console, the pull request comment and the case page. It names what changed and doesn't quote your prompt.
+
+To test the new prompt or model, run `tracely replay` with `--live`, which calls the real model and tools, or [record the case again](#after-you-fix-the-bug).
+
+Replay compares what was recorded, with these limits:
+
+- **Dates, times and IDs are ignored**, so a prompt that contains today's date doesn't block every pull request. An edit that changes only a date, a time or an ID is not reported. Other values that change on every run, such as live search results in the prompt, are reported each time.
+- **Anything not recorded is unknown, not changed.** If `call_llm` receives only the user's text as `input`, a changed system prompt can't be seen. Pass the full messages list.
+- **The model is unknown in some older recordings**, when the span was named after the instrumentation (`ChatCompletion`) instead of the model. Record the case again to compare models.
+- **Google recordings made with `tracely_sdk.google` before SDK 0.7.3** don't contain the system instruction. Record the case again to compare it.
 
 A call that failed in production fails again, as `tracely.ToolError`, so your error handling is tested too.
 
 ## After you fix the bug
 
-The recording is of the bug. If your fix calls a tool the broken run never called, replay has no answer for it and reports `INCOMPLETE`.
+The recording is of the bug. If your fix calls a tool the broken run never called, replay has no answer for it and reports `INCOMPLETE`. The same happens if your fix changes the prompt or the model.
 
 Run the fixed agent once with the same input in a safe environment. Live calls can spend money or change data. On the case page, **Verify** that run. After it passes, select **Preview recording changes** and review the tool and model calls. **Verify and save recording** runs the checks again, including any configured judges that may incur charges. Only a completed pass updates the recording. A changed trace or case requires another preview.
 
@@ -103,7 +119,7 @@ assert report.clean     # everything came from the recording, nothing was left o
 |---|---|
 | `served` | Calls answered from the recording |
 | `unused` | Recorded calls the run never made |
-| `diverged` | Calls answered despite a different input |
+| `diverged` | Calls answered despite a different prompt, input or model. `changed` on each entry says which |
 | `live` | Calls that ran for real |
 | `errors` | Calls the recording couldn't answer |
 

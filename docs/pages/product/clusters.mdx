@@ -53,6 +53,10 @@ Mark the issue **Resolved** after verification. A new matching production trace 
 
 Tracely masks variable IDs and values while preserving error classes, HTTP status codes, failed or missing tools and call order. Within an agent it looks for an exact signature first, then ranks compatible matches. This works without a model key.
 
-With an [OpenRouter key](/product/settings#openrouter-key), **Analyze failures** compares embeddings and samples central and varied examples for a diagnosis, severity and proposed fix. Conflicting mechanisms stay separate. Small samples and outliers retain structural grouping. Analysis preserves manual corrections and the history of existing issues.
+With an [OpenRouter key](/product/settings#openrouter-key), **Analyze failures** compares embeddings and samples central and varied examples for a diagnosis, severity and proposed fix. Conflicting mechanisms stay separate. Small samples and outliers retain structural grouping.
+
+Some evaluators record only a label, such as `incorrect`. Until you run an analysis, all those failures share one issue per agent and tool path. **Analyze failures** then compares the answers and gives each clearly different subject its own issue, title, diagnosis and fix. The largest group keeps the original issue and its link. Later failures with the same label join the original issue first, and the next analysis moves them to the right one. Issues defined by an error class, an HTTP status or a tool are never split this way.
+
+Analysis keeps the titles people gave. It never moves traces out of an issue that someone split, merged, moved traces into, assigned or confirmed a cause for.
 
 To hear about newly detected issues, create a **New failure mode** [alert](/product/alerts).

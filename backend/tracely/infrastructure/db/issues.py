@@ -145,6 +145,19 @@ def update(cl, action, **values):
     cl.triage = {**old, **values, "history": [*old.get("history", [])[-49:], event]}
 
 
+def recurred(cl, when, env):
+    """Reopen a resolved issue when a production failure from after the resolution joins it."""
+    resolved = (cl.triage or {}).get("resolved")
+    if (
+        cl.status == "RESOLVED"
+        and resolved
+        and when > datetime.fromisoformat(resolved)
+        and env in ("prod", "production")
+    ):
+        cl.status = "OPEN"
+        update(cl, "Recurred in production", regressed=when.isoformat())
+
+
 def edit(s: Session, project, cid, action, value="", tids=(), *, automatic=False):
     pair = action in ("merge", "move")
     locked = lock(s, project, [cid, value] if pair else [cid])
@@ -195,6 +208,8 @@ def edit(s: Session, project, cid, action, value="", tids=(), *, automatic=False
             s.flush()
         else:
             raise ValueError("Give the new issue a name.")
+        # Only a person draws a manual boundary, and analysis never lifts one.
+        curated = {} if automatic else {"curated": True}
         source_first, source_last = utc(src.first_seen_at), utc(src.last_seen_at)
         dest_first, dest_last = utc(dst.first_seen_at), utc(dst.last_seen_at)
         old_links = links(src)
@@ -227,16 +242,16 @@ def edit(s: Session, project, cid, action, value="", tids=(), *, automatic=False
             update(
                 src,
                 "Reclassified" if automatic else "Moved traces",
-                curated=not automatic,
                 cases=old_links,
+                **curated,
             )
         update(
             dst,
             "Grouped by analysis"
             if automatic
             else ("Merged issue" if action == "merge" else "Added traces"),
-            curated=not automatic,
             cases=new_links,
+            **curated,
         )
         s.flush()
         for issue in (src, dst):

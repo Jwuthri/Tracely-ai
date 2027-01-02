@@ -62,11 +62,26 @@ def test_trace_stamps_context_onto_every_span(exporter: InMemorySpanExporter) ->
     assert a["tracely.metadata.plan"] == "pro"
 
 
-def test_env_default_outside_trace(exporter: InMemorySpanExporter) -> None:
+def test_no_env_is_stamped_unless_one_was_chosen(exporter: InMemorySpanExporter, monkeypatch) -> None:
+    """A default `prod` here would hide the `deployment.environment.name` the app set for OTel."""
+    monkeypatch.setattr(tracely, "_env", "")
+    tracely.init(instrument=False)
+    with tracely._t().start_as_current_span("unset"):
+        pass
+    assert "tracely.env" not in _attrs(exporter, "unset")
+
+    tracely.init(env="staging", instrument=False)
+    tracely.init(instrument=False)  # a later init() that names none keeps the choice
+    with tracely._t().start_as_current_span("chosen"):
+        pass
+    assert _attrs(exporter, "chosen")["tracely.env"] == "staging"
+
+
+def test_env_from_init_outside_trace(exporter: InMemorySpanExporter) -> None:
     with tracely._t().start_as_current_span("bare"):
         pass
     a = _attrs(exporter, "bare")
-    assert a["tracely.env"] == "prod"  # init() default, stamped by the processor
+    assert a["tracely.env"] == "prod"  # init(env=…), stamped by the processor
     assert "tracely.agent.id" not in a
 
 
