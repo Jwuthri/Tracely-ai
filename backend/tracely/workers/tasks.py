@@ -165,9 +165,33 @@ def evaluate_conversation_task(self, project_id: str, thread_id: str, gen: int =
         raise self.retry(exc=exc)
 
 
+@celery_app.task(name="tracely.code_eval_start")
+def code_eval_start_task(project_id: str, job: str = "") -> dict:
+    """Launch one batch of a project's code evaluators in a sandbox. Returns without waiting."""
+    from tracely.services import code_eval_service
+
+    return code_eval_service.start(project_id, job)
+
+
+@celery_app.task(name="tracely.code_eval_collect")
+def code_eval_collect_task(project_id: str, job: str, batch_id: str, polls: int = 0) -> dict:
+    """Write the batch's scores once it is done; otherwise look again in a moment."""
+    from tracely.services import code_eval_service
+
+    return code_eval_service.collect(project_id, job, batch_id, polls)
+
+
 @celery_app.task(name="tracely.rebuild_clusters", bind=True, max_retries=0)
 def rebuild_clusters_task(self, project_id: str) -> dict:
     return FailureIntelService().rebuild_clusters(project_id)
+
+
+@celery_app.task(name="tracely.write_fix", max_retries=0)
+def write_fix_task(project_id: str, proposal_id: str) -> dict:
+    """Draft a fix for one issue. Two model calls, so it holds the worker as a rebuild does."""
+    from tracely.services import fix_service
+
+    return {"status": fix_service.write(project_id, proposal_id)}
 
 
 @celery_app.task(name="tracely.run_scenario_gate", bind=True, max_retries=0)
@@ -401,6 +425,21 @@ def prune_chats_task(self) -> dict:
         return prune()
     except Exception as exc:  # noqa: BLE001 — a missed sweep costs disk, never a grade
         log.warning("prune_chats_failed", error=str(exc))
+        return {"error": str(exc)}
+
+
+@celery_app.task(name="tracely.expire_user_actions", bind=True, max_retries=0)
+def expire_user_actions_task(self) -> dict:
+    """Drop log entries past their stated retention and tidy ingest keys (beat, nightly)."""
+    from tracely.auth import ingest_keys
+    from tracely.infrastructure.db import user_actions
+    from tracely.infrastructure.db.engine import SyncSessionLocal
+
+    try:
+        with SyncSessionLocal() as s:
+            return {"actions": user_actions.expire(s), "keys": ingest_keys.sweep(s)}
+    except Exception as exc:  # noqa: BLE001 — a missed night is caught up the next one
+        log.warning("expire_user_actions_failed", error=str(exc))
         return {"error": str(exc)}
 
 
@@ -767,7 +806,12 @@ def reap_sandboxes_task(self) -> dict:
     from tracely.infrastructure.db.engine import SyncSessionLocal
     from tracely.infrastructure.db.models import AuditRollout
     from tracely.infrastructure.sandbox import get_backend
+    from tracely.services import code_eval_service
 
+    try:
+        code_eval_service.sweep()
+    except Exception as exc:  # noqa: BLE001 — Redis away: the next tick sweeps
+        log.warning("code_eval_sweep_failed", error=str(exc))
     backend = get_backend()
     if backend is None:
         return {"reaped": 0}
@@ -776,9 +820,9 @@ def reap_sandboxes_task(self) -> dict:
         sandboxes = backend.list(settings.sandbox_owner)
         with SyncSessionLocal() as s:
             for box in sandboxes:
-                # Interactive desktops have no rollout. Docker expires them at the lifetime cap.
-                # Neither has an import still proving its check (`services/audit_tasks.py`).
-                if box["rollout_id"].startswith(("desktop-", "import-")):
+                # Interactive desktops, code evaluator batches and imports still proving their check
+                # (`services/audit_tasks.py`) have no rollout. Docker expires them at the lifetime cap.
+                if box["rollout_id"].startswith(("desktop-", "import-", code_eval_service.BOX_PREFIX)):
                     continue
                 rollout = s.get(AuditRollout, box["rollout_id"]) if box["rollout_id"] else None
                 if rollout is None or rollout.phase == "DONE":
@@ -874,6 +918,17 @@ def expire_replays_task() -> dict:
     from tracely.services.replay_storage import sweep
 
     return sweep()
+
+
+@celery_app.task(name="tracely.playground_tick", max_retries=0)
+def playground_tick(run_id: str) -> dict:
+    """Advance one prompt playground grid by one slice, then re-enqueue itself (see `audit_tick`)."""
+    from tracely.services.prompt_playground import tick
+
+    result = tick(run_id)
+    if result["more"]:
+        playground_tick.apply_async((run_id,), countdown=result.get("countdown"))
+    return {"run_id": run_id, **result}
 
 
 @celery_app.task(name="tracely.study_dispatch", max_retries=0)

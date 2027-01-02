@@ -39,7 +39,7 @@ CFG_CHAIN_PASS = "__chain_pass__"  # this run is an ordered whole-thread pass (e
 class Evaluator(ABC):
     """One online check.
 
-    `kind` matches `Evaluator.kind` in the Postgres row ("structural" | "llm_judge"). `check`
+    `kind` matches `Evaluator.kind` in the Postgres row ("structural" | "llm_judge" | "code"). `check`
     is the inner discriminator within a `kind` — for structural evaluators it's
     `config["check"]` (e.g. `"run_outcome"`, `"tool_success"`). LLM-judge evaluators leave
     `check` as `None`: a single class handles every LLM-judge config.

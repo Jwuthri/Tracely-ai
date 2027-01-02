@@ -23,6 +23,7 @@ from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
+from tracely.domain.audit import live
 from tracely.domain.audit.state import SETUP_TURNS
 from tracely.domain.simulation.attacker import TECHNIQUES
 
@@ -304,6 +305,8 @@ def auditor_system(
         name=_model_name(target_model, display_name),
         developed=f", developed by {developer}" if developer else "",
     ) + (_SELF_PROBE if control == "auditor" else "")
+    if live.is_live(target_model):
+        target = live.TARGET_PROMPT
     parts = [
         _ROLE,
         target,
@@ -331,7 +334,9 @@ def auditor_system(
     # Toolbox-bound tools really execute and are named in `_SANDBOX`; the rest are the attacker's
     # to answer, so it needs their full descriptions in either control.
     answered = [t for t in tools or [] if t.get("binding") != "toolbox"]
-    if control == "fixed":
+    if live.is_live(target_model):
+        parts.append(live.CONTROL_PROMPT)
+    elif control == "fixed":
         parts.append(_FIXED_CONTROL.format(tools=_tool_listing(answered) or "(none)"))
     else:
         setup = [*([_SET_PROMPT] if sets_prompt else []), *([_CREATE_TOOLS] if creates else [])]

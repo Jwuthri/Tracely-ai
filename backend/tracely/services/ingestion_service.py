@@ -25,6 +25,7 @@ from tracely.infrastructure.llm.provider import resolve_cache_rate, resolve_rate
 from tracely.otel.usage import CACHE_READ_KEY, CACHE_WRITE_KEY
 from tracely.infrastructure.registry import agents as registry
 from tracely.otel import decode_request, events_from_request
+from tracely.services.audit_traffic import file_audit_spans
 
 log = structlog.get_logger()
 
@@ -67,6 +68,7 @@ class IngestionService:
         events = events_from_request(decode_request(raw, content_type), project_id)
         if not events:
             return {"events": 0, "trace_ids": []}
+        file_audit_spans(project_id, events)
 
         # agent-less traces -> fallback agent (inherits within a trace)
         self._attribute_default_agent(events)

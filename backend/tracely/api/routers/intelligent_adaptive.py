@@ -15,6 +15,7 @@ from tracely.api.auth import require_user
 from tracely.api.routers.adaptive import _lineage
 from tracely.auth import Principal
 from tracely.config import settings
+from tracely.domain.audit.frameworks import drop_claims
 from tracely.domain.audit.seedfile import MAX_TAGS
 from tracely.domain.digests import json_digest
 from tracely.infrastructure.db import repositories as repo
@@ -264,7 +265,7 @@ def save(body: Save, caller: Principal = Depends(require_user)):
                     instruction=item.instruction,
                     parent_seed_id=parent.id,
                     enabled=False,
-                    tags=list(dict.fromkeys(["adaptive", *(parent.tags or [])]))[:MAX_TAGS],
+                    tags=list(dict.fromkeys(["adaptive", *drop_claims(parent.tags or [])]))[:MAX_TAGS],
                     origin="variation",
                     tools=parent.tools,
                     meta={"source_run": body.run, "reason": item.reason},

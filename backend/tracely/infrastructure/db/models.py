@@ -17,6 +17,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     LargeBinary,
@@ -188,10 +189,44 @@ class IngestKey(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
-    key: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    # Plaintext of a key made before 0082, until the nightly sweep clears it 14 days later. Never read back to
+    # anyone, never written for a new key (`auth/ingest_keys.py`).
+    key: Mapped[str | None] = mapped_column(String(128), unique=True, index=True, nullable=True)
+    digest: Mapped[str | None] = mapped_column(String(64), unique=True, index=True, nullable=True)
+    name: Mapped[str] = mapped_column(String(100), default="", server_default="")
+    prefix: Mapped[str] = mapped_column(String(16), default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # When 0082 hashed this key: starts the clock on clearing its plaintext. Null on newer keys.
+    migrated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Set only on the short-lived keys Tracely mints for itself (connection check, demo seeder).
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     project: Mapped[Project] = relationship(back_populates="ingest_keys")
+
+
+class UserAction(Base):
+    """Who did what, when. Append-only: the product has no route that edits or deletes a row, and
+    only the retention sweep removes one. No foreign keys, so an entry outlives whatever it names."""
+
+    __tablename__ = "user_actions"
+    __table_args__ = (Index("ix_user_actions_org_id", "organization_id", "id"),)
+
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
+    )
+    at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    organization_id: Mapped[str] = mapped_column(String(36))
+    project_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    actor_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    actor: Mapped[str] = mapped_column(String(320))  # email or key name, as it was at the time
+    actor_kind: Mapped[str] = mapped_column(String(16))  # local | clerk | experiment | ingest
+    area: Mapped[str] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(128))
+    target: Mapped[str] = mapped_column(String(300), default="")
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
 class User(Base):
@@ -1334,3 +1369,64 @@ class StudyResult(Base):
     agent: Mapped[str] = mapped_column(String(128))
     source: Mapped[str] = mapped_column(String(16))
     data: Mapped[dict] = mapped_column(JSON)
+
+
+class PromptVersion(Base):
+    """One immutable version of a named prompt. No code path updates a row."""
+
+    __tablename__ = "prompt_versions"
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    content: Mapped[dict] = mapped_column(JSON)  # {messages, model, settings, tools}
+    digest: Mapped[str] = mapped_column(String(64))
+    note: Mapped[str] = mapped_column(String(500), default="")
+    author: Mapped[str] = mapped_column(String(320), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PromptLabel(Base):
+    """A movable pointer to one version, such as `production`. What applications fetch."""
+
+    __tablename__ = "prompt_labels"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "name", "version"],
+            ["prompt_versions.project_id", "prompt_versions.name", "prompt_versions.version"],
+            ondelete="CASCADE",
+        ),
+    )
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), primary_key=True)
+    label: Mapped[str] = mapped_column(String(40), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer)
+    moved_by: Mapped[str] = mapped_column(String(320), default="")
+    moved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PlaygroundRun(Base):
+    """A grid of prompt variants by inputs. Its model calls never become traces."""
+
+    __tablename__ = "playground_runs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="RUNNING")  # DONE | CANCELLED | BUDGET | ERROR
+    error: Mapped[str] = mapped_column(String(500), default="")
+    config: Mapped[dict] = mapped_column(JSON)  # {variants, rows, dataset, check}
+    total: Mapped[int] = mapped_column(Integer)
+    budget_usd: Mapped[float] = mapped_column(Float)
+    spend_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    lease: Mapped[str] = mapped_column(String(36), default="")
+    lease_until: Mapped[float] = mapped_column(Float, default=0.0)
+    touched_at: Mapped[float] = mapped_column(Float, default=0.0)
+    experiments: Mapped[list] = mapped_column(JSON, default=list)  # one PythonRun id per variant, once saved
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PlaygroundCell(Base):
+    """Position = row * len(variants) + variant."""
+
+    __tablename__ = "playground_cells"
+    run_id: Mapped[str] = mapped_column(ForeignKey("playground_runs.id", ondelete="CASCADE"), primary_key=True)
+    position: Mapped[int] = mapped_column(Integer, primary_key=True)
+    result: Mapped[dict] = mapped_column(JSON)

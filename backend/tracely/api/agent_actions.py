@@ -154,6 +154,7 @@ intelligent-adaptive/save POST
 policy-studio POST GET
 policy-studio/{aid} GET
 audit-safety GET
+audit-frameworks GET
 audit-rollouts/{rid}/remediation-lab GET POST
 audit-rollouts/{rid}/remediation-lab/draft POST
 campaigns/{run} GET POST
@@ -181,6 +182,9 @@ trends/costs/recovery POST GET
 trends/library POST
 onboarding/milestones GET
 ops GET
+metrics/query POST
+dashboards GET POST
+dashboards/{dashboard_id} PUT DELETE
 trends GET
 trends/agents GET
 trends/versions GET
@@ -253,6 +257,8 @@ _HINTS = {
     "PATCH /api/incidents/{incident_id}": "Acknowledge, resolve, assign, snooze or change incident severity.",
     "GET /api/agents/{agent_ref}/endpoint": "Check whether an agent slug or id has an endpoint. No live request or credentials.",
     "GET /api/project/llm-key": "Only whether a workspace model key is configured.",
+    "POST /api/metrics/query": "Read only. Example: {\"measure\":\"failure_rate\",\"days\":14,\"bucket\":\"day\",\"group_by\":[{\"dimension\":\"agent\"}]}.",
+    "PUT /api/dashboards/{dashboard_id}": "Supply the full name and config, and the revision returned by GET /api/dashboards.",
     "GET /api/trends/investigation": "Use a single UTC chart day with timezone-aware start and end.",
     "GET /api/trends/releases": "Use timezone-aware timestamps in the past, no more than 90 days apart.",
     "POST /api/trends/costs/recovery": "Preview first. Supply the returned confirmation only to apply the same time window.",

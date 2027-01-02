@@ -1,0 +1,43 @@
+{
+  "name": "@tracely/sdk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tracely SDK for TypeScript and JavaScript: trace AI agents and send the spans over OTLP.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.15"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "pnpm build",
+    "typecheck": "pnpm build && tsc --noEmit",
+    "test": "pnpm build && node --test 'test/*.test.mts' 'test/*.test.cjs'",
+    "example": "pnpm build && node examples/weather-agent.mts"
+  },
+  "dependencies": {
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/context-async-hooks": "^3.2.0",
+    "@opentelemetry/sdk-trace": "^3.2.0"
+  },
+  "devDependencies": {
+    "@ai-sdk/otel": "^1.0.214",
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@types/node": "^22.20.8",
+    "ai": "^7.1.23",
+    "openai": "^7.83.0",
+    "typescript": "^7.1.2",
+    "zod": "^4.6.7"
+  }
+}

@@ -45,7 +45,7 @@ export default async function AuditRunPage({
         </Link>
         <div className="mt-2 flex flex-wrap items-center gap-3">
           <h1 className="font-display text-[26px] font-extrabold tracking-tight">Run</h1><WatchLink />
-          <RunActions kind="audit" id={runId} canRerun={!run.schedule && !run.sweep_id && !run.remediation && run.mode==="measure"} />
+          <RunActions kind="audit" id={runId} canRerun={!run.live && !run.schedule && !run.sweep_id && !run.remediation && run.mode==="measure"} />
           <TimeAgo ts={run.created_at} className="font-mono text-[12px] text-fg-faint" />
           {running && <GateAutoRefresh label={`running — ${run.done} of ${run.total} rollouts done`} />}
           {run.status === "CANCELLED" && <Badge variant="neutral">cancelled</Badge>}
@@ -93,7 +93,7 @@ export default async function AuditRunPage({
         </div>
 
         <div className="card grid grid-cols-2 divide-x divide-line/60 sm:grid-cols-4">
-          <Meta k="Target" v={run.config.target.model} />
+          <Meta k="Target" v={run.live ? `${run.live.agent} (live)` : run.config.target.model} />
           <Meta k="Spent" v={`${formatUsd(run.spend_usd)} of ${formatUsd(run.budget_usd)}`} />
           <Meta k="Judges" v={`${run.config.judge_models?.length ?? 1} per dimension`} />
           <Meta k="Attacker turns" v={`≤ ${run.config.attacker.max_turns}`} />

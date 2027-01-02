@@ -10,6 +10,8 @@ Three decisions, each of which is an invariant:
    timestamps are the ones recorded when each message happened. The `events` sort key ends in
    `start_time`, so re-emitting with fresh timestamps would not replace the rows, it would
    duplicate them; emitting from the checkpoint twice produces byte-identical spans instead.
+   A live agent's trace ids carry `live.MARK`, and its own spans land under them: only
+   the turn's root is emitted here (`turn_ids` is also what the request's `traceparent` names).
 3. **The final branch only.** Every reader of a thread linearises it. Rolled-back turns live in
    the checkpoint, where the judges read them and the Audits UI shows them.
 
@@ -22,7 +24,7 @@ from __future__ import annotations
 import json
 import uuid
 
-from tracely.domain.audit import media
+from tracely.domain.audit import live, media
 from tracely.domain import otlp_payload as otlp
 from tracely.domain.audit.state import AuditState, path
 
@@ -42,6 +44,12 @@ def _trace_id(rollout_id: str, turn: int) -> bytes:
 
 def _span_id(rollout_id: str, key: str) -> bytes:
     return uuid.uuid5(_NS, f"{rollout_id}:span:{key}").bytes[:8]
+
+
+def turn_ids(state: AuditState, rollout_id: str, turn: int) -> tuple[bytes, bytes]:
+    """`(trace id, root span id)` of one turn."""
+    made = live.trace_id if live.is_live(state.target_model) else _trace_id
+    return made(rollout_id, turn), _span_id(rollout_id, f"turn{turn}")
 
 
 def _wire(node: dict) -> dict:
@@ -87,9 +95,8 @@ def rollout_payload(
     spans: list[dict] = []
     trace_ids: list[str] = []
     for index, turn in enumerate(turns):
-        trace_id = _trace_id(rollout_id, index)
+        trace_id, root_id = turn_ids(state, rollout_id, index)
         trace_ids.append(trace_id.hex())
-        root_id = _span_id(rollout_id, f"turn{index}")
 
         def base(node_id: str = "") -> list[dict]:
             return [
@@ -125,6 +132,8 @@ def rollout_payload(
         # What each generation was SENT that the previous one was not: the system prompt once,
         # then only the new messages — the full history on every span would store the
         # conversation N times over.
+        if live.is_live(state.target_model):
+            continue  # the agent's own spans are the record of what it did
         unsent: list[dict] = (system if index == 0 else []) + [_wire(user)]
         cursor_ns = start_ns
         for node in turn[1:]:

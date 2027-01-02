@@ -15,7 +15,6 @@ const guidance = {
 };
 const results = {
   verified: "Verified. The worker stored the check span and Tracely read it back.",
-  no_key: "This project has no ingest key. Check API keys or contact your administrator.",
   unauthorized: "Tracely rejected the project key. Check the active ingest keys.",
   quota: guidance.quota,
   delivery_failed: "Delivery unconfirmed. Check the API, blob storage and queue, then retry.",

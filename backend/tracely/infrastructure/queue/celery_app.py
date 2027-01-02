@@ -29,7 +29,7 @@ celery_app.conf.update(
         name: {"queue": Queue(q, Exchange(q), routing_key=q)}
         for q in [settings.audit_queue]
         if q
-        for name in ("tracely.audit_start", "tracely.audit_tick", "tracely.audit_scan", "tracely.study_run")
+        for name in ("tracely.audit_start", "tracely.audit_tick", "tracely.audit_scan", "tracely.study_run", "tracely.playground_tick")
     },
     task_acks_late=True,
     worker_prefetch_multiplier=4,
@@ -130,6 +130,12 @@ celery_app.conf.update(
         "tracely.expire_otlp_blobs-nightly": {
             "task": "tracely.expire_otlp_blobs",
             "schedule": crontab(hour="6", minute="7"),
+        },
+        # The log of user actions past its stated year, plus ingest-key housekeeping: expired
+        # internal keys, and the plaintext of keys older than hashing (0082), 14 days after it.
+        "tracely.expire_user_actions-nightly": {
+            "task": "tracely.expire_user_actions",
+            "schedule": crontab(hour="4", minute="27"),
         },
     },
     timezone="UTC",

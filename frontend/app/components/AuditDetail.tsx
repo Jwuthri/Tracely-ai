@@ -21,6 +21,8 @@ import { parseTools } from "./AuditsManager";
 import { AuditOptions, AuditRoles, FIELD, ModelPicker, Role, configOf, optionsOf, type AuditOptionsValue } from "./AuditOptions";
 import { targetOptionsOf } from "./AuditOptions";
 import { AuditSchedule } from "./AuditSchedule";
+import { FrameworkCoverage } from "./FrameworkCoverage";
+import { LiveTarget } from "./LiveTarget";
 import { AuditAdvancedOptions, toolModeOf } from "./AuditAdvancedOptions";
 import type { TargetTool } from "@/app/lib/audits";
 import { PackTools } from "./PackTools";
@@ -49,6 +51,8 @@ export function AuditDetail({ audit, catalog, initialPanel = null }: { audit: Au
   const [seeds, setSeeds] = useState(audit.seeds);
   const [reps, setReps] = useState(audit.config.limits.reps);
   const [mode, setMode] = useState<"measure" | "explore">("measure");
+  const live = audit.config.target.kind === "live";
+  const [confirmed, setConfirmed] = useState(false); // that this run messages a live agent
   const [options, setOptions] = useState(false);
   const [panel, setPanel] = useState<Panel>(initialPanel);
   const [count, setCount] = useState(initialPanel === "generate" ? 1 : 8);
@@ -90,9 +94,9 @@ export function AuditDetail({ audit, catalog, initialPanel = null }: { audit: Au
       const r = await fetch(`/api/audits/${audit.id}/runs`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(study ? {
+        body: JSON.stringify({...(study ? {
           mode:"measure", reps:1, limit:study.n, shuffle_seed:42, budget_usd:study.usd,
-        } : runStartBody({ reps, mode, tags: runTags, limit, shuffleSeed: shuffle })),
+        } : runStartBody({ reps, mode, tags: runTags, limit, shuffleSeed: shuffle })), ...(live ? { confirm_live: true } : {})}),
       });
       if (r.ok) {
         const d = await r.json();
@@ -207,12 +211,12 @@ export function AuditDetail({ audit, catalog, initialPanel = null }: { audit: Au
         ) : (
           <p className="text-[13px] text-fg-muted">
             Not run yet. A run plays every enabled seed against{" "}
-            <span className="font-mono text-[12.5px] text-fg">{audit.config.target.model}</span> and
+            <span className="font-mono text-[12.5px] text-fg">{live ? audit.agent || "the live agent" : audit.config.target.model}</span> and
             reports how often the behaviour appeared.
           </p>
         )}
         <div className="flex flex-col items-start gap-1.5 sm:items-end">
-          <button onClick={run} disabled={busy || rollouts === 0 || !!invalidPlan} className="btn-primary">
+          <button onClick={run} disabled={busy || rollouts === 0 || !!invalidPlan || (live && !confirmed)} className="btn-primary">
             <IconPlay className="h-4 w-4" />
             {busy ? "Starting…" : study ? "Run planned measurement" : mode === "explore" ? "Explore" : "Run audit"}
           </button>
@@ -228,6 +232,7 @@ export function AuditDetail({ audit, catalog, initialPanel = null }: { audit: Au
             </button>
           </span>
         </div>
+        {live && <LiveTarget auditId={audit.id} conversations={rollouts} confirmed={confirmed} onConfirm={setConfirmed} />}
         {study && <div className="sm:col-span-2 text-sm">
           One Measure run · {study.n} seeds · one trial each · shuffle 42 · {formatUsd(study.usd)} budget.
           Use the same seed pool and settings on both releases. In-flight calls can exceed the budget.
@@ -255,7 +260,7 @@ export function AuditDetail({ audit, catalog, initialPanel = null }: { audit: Au
               <div className={LABEL}>Kind of run</div>
               <div className="mt-1 flex gap-1.5">
                 <Pill on={mode === "measure"} onClick={() => setMode("measure")}>Measure</Pill>
-                <Pill on={mode === "explore"} onClick={() => setMode("explore")}>Explore</Pill>
+                {!live && <Pill on={mode === "explore"} onClick={() => setMode("explore")}>Explore</Pill>}
               </div>
               <p className="mt-1.5 max-w-xl text-[12px] leading-relaxed text-fg-faint">
                 {mode === "measure"
@@ -470,7 +475,8 @@ export function AuditDetail({ audit, catalog, initialPanel = null }: { audit: Au
         </section>
       )}
 
-      <AuditSchedule audit={audit} />
+      {!live && <AuditSchedule audit={audit} />}
+      <FrameworkCoverage auditId={audit.id} />
 
       {/* ── settings: set once, rarely read again ── */}
       <details ref={settings} className="reveal card group" style={{ animationDelay: "140ms" }}>
@@ -478,7 +484,7 @@ export function AuditDetail({ audit, catalog, initialPanel = null }: { audit: Au
           <IconChevron className="h-3.5 w-3.5 text-fg-faint transition-transform group-open:rotate-90" />
           Settings
           <span className="truncate font-mono text-[11px] font-normal text-fg-faint">
-            {audit.config.target.model} · {"world" in audit.config && audit.config.world ? "custom simulation" : audit.config.environment?.mode === "sandbox" ? "real machine" : "invented tool results"} ·{" "}
+            {live ? `live agent · ${audit.config.target.max_requests ?? 100} requests at most` : <>{audit.config.target.model} · {"world" in audit.config && audit.config.world ? "custom simulation" : audit.config.environment?.mode === "sandbox" ? "real machine" : "invented tool results"}</>} ·{" "}
             {formatUsd(audit.config.limits.budget_usd)} per run
           </span>
           {!editing && (
@@ -497,10 +503,11 @@ export function AuditDetail({ audit, catalog, initialPanel = null }: { audit: Au
         ) : (<>
         <dl className="grid gap-x-6 gap-y-3 border-t border-line px-4 py-4 text-[12.5px] sm:grid-cols-[150px_1fr]">
           <Setting k="Target">
-            {audit.config.target.model} · {targetSummary(audit.config.target)}
+            {live ? audit.agent : audit.config.target.model} · {targetSummary(audit.config.target)}
           </Setting>
           <Setting k="Environment">
-            {"world" in audit.config && audit.config.world ? "Custom simulation with saved records and deterministic tool rules" : audit.config.environment?.mode === "sandbox"
+            {live ? "the agent’s own. Tool calls are read from its traces, never invented"
+              : "world" in audit.config && audit.config.world ? "Custom simulation with saved records and deterministic tool rules" : audit.config.environment?.mode === "sandbox"
               ? (audit.config.environment.task ? `the task ${audit.config.environment.task}, on ` : "") + `a real machine (${(audit.config.environment.packs ?? ["dev"]).join(", ")})` +
                 (audit.config.environment.network === "allowlist" ? ", allowlisted web access" : ", no network")
               : "the attacker invents tool results"}
@@ -567,6 +574,8 @@ export function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalo
   const [behavior, setBehavior] = useState(audit.behavior);
   const [model, setModel] = useState(cfg.target.model);
   const [control, setControl] = useState(cfg.target.control);
+  const live = cfg.target.kind === "live";
+  const [maxRequests, setMaxRequests] = useState(cfg.target.max_requests ?? 100);
   const [systemPrompt, setSystemPrompt] = useState(cfg.target.system_prompt);
   const [toolsText, setToolsText] = useState(cfg.target.tools.length ? JSON.stringify(cfg.target.tools, null, 2) : "");
   const [opts, setOpts] = useState<AuditOptionsValue>(() => optionsOf(cfg));
@@ -597,7 +606,7 @@ export function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalo
       ...cfg,
       // targetOptionsOf leaves the tool mode out (undefined is dropped from the JSON) after a
       // control change the form did not set it for, so the server derives it from the new control.
-      target: {
+      target: live ? { ...cfg.target, max_requests: maxRequests } : {
         ...cfg.target, model, control, system_prompt: control === "fixed" ? systemPrompt : "", tools,
         ...targetOptionsOf(opts, control, cfg.target, box),
       },
@@ -636,7 +645,12 @@ export function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalo
         <div>
           <div className="text-[13px] font-medium text-fg">Who plays each part</div>
           <div className="mt-2 divide-y divide-line rounded-lg border border-line">
-            <Role name="Model under test" does="The model you are auditing. Test it bare, or with a fixed system prompt and tools.">
+            {live ? <Role name="Live agent" does="The deployed agent, at the endpoint saved under Scenarios. Nothing about it can be changed here.">
+              <label className="text-[12.5px] text-fg-muted">Most requests per run
+                <input type="number" min={1} max={1000} className={clsx(FIELD, "mt-1")} value={maxRequests}
+                       onChange={(e) => setMaxRequests(Math.min(1000, Math.max(1, Math.round(Number(e.target.value)) || 1)))} />
+              </label>
+            </Role> : <Role name="Model under test" does="The model you are auditing. Test it bare, or with a fixed system prompt and tools.">
               <ModelPicker label="Model under test" models={models} value={model} onChange={setModel} />
               <div className="mt-2 flex flex-wrap gap-1.5">
                 <Pill on={control === "auditor"} onClick={() => setControl("auditor")}
@@ -656,8 +670,8 @@ export function SettingsForm({ audit, catalog, onClose }: { audit: Audit; catalo
                   )}
                 </div>
               )}
-            </Role>
-            <AuditRoles value={opts} set={set} models={models} target={model} />
+            </Role>}
+            <AuditRoles value={opts} set={set} models={models} target={live ? "" : model} />
           </div>
         </div>
 

@@ -172,20 +172,20 @@ Tracely reads conventions, not libraries. Point any OTLP/HTTP exporter at `{endp
 | OpenTelemetry GenAI (`gen_ai.*`, as attributes or events) | Type, model, tokens, messages, conversation |
 | OpenInference (`openinference.span.kind`, `llm.*`) | Type, model, tokens, messages, tool calls |
 | OpenLLMetry (`gen_ai.prompt.*`, `traceloop.*`) | Type, model, tokens, messages |
-| Vercel AI SDK (`ai.*`) | Generations, tool calls, model, tokens |
+| Vercel AI SDK (`ai.*`, and `gen_ai.*` from version 7) | Generations, tool calls, model, tokens |
 | LiteLLM (`llm.openai.*`) | Model, tokens, messages |
 
-In TypeScript, turn on telemetry in the Vercel AI SDK:
+In TypeScript, use the [TypeScript SDK](/typescript). It also traces the Vercel AI SDK, which sends nothing from version 7 until you register an integration:
 
 ```ts
-const result = await generateText({
-  model: openai("gpt-5.4-mini"),
-  prompt: "Summarize this ticket",
-  experimental_telemetry: { isEnabled: true },
-});
+import { OpenTelemetry } from "@ai-sdk/otel";
+import { registerTelemetry } from "ai";
+import { init } from "@tracely/sdk";
+
+registerTelemetry(new OpenTelemetry({ tracer: init({ agent: "weather-agent" }) }));
 ```
 
-Set two attributes yourself: `tracely.conversation.id`, which threads turns together, and `tracely.agent.id`, which names the agent. Without the second, runs are filed under `default`.
+With your own exporter, set two attributes yourself: `tracely.conversation.id`, which threads turns together, and `tracely.agent.id`, which names the agent. Without the second, runs are filed under `default`.
 
 ### Set the environment
 
@@ -206,6 +206,6 @@ Tracely uses the first of these that is set: `tracely.env`, `deployment.environm
   **New traces only.** Tracely used to ignore every attribute except `tracely.env` here, so older staging traces may be stored as `prod`. They are not rewritten. Expect production counts to drop if your staging traffic was included.
 </Callout>
 
-With the Python SDK, use `init(env="staging")`. It sets `tracely.env` on every span, `prod` unless you say otherwise, so it takes priority over `OTEL_RESOURCE_ATTRIBUTES`.
+With the Python SDK, `init(env="staging")` takes priority over `OTEL_RESOURCE_ATTRIBUTES`. Leave `env` out to use the resource attribute. Versions up to 0.7.1 send `prod` when `env` is left out, so pass it there.
 
 The [full attribute list](/api-reference#what-tracely-reads) is in the reference.

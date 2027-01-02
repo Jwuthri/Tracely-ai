@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import uuid
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import get_project_id, require_user
+from tracely.api.user_actions import note
 from tracely.domain.audit.paired import Suite
 from tracely.domain.simulation import Turn, normalize_turns, serialize_turns, user_text
 from tracely.domain.simulation.target import MAX_HOST_RULES, clean_host_rule
@@ -247,6 +249,9 @@ async def update_scenario(
 async def delete_scenario(scenario_id: str, project_id: str = Depends(get_project_id)):
     def work():
         with SyncSessionLocal() as s:
+            row = s.get(Scenario, scenario_id)
+            if row is not None and row.project_id == project_id:
+                note(target=row.name)
             return repo.scenario_delete(s, project_id, scenario_id)
 
     if not await run_in_threadpool(work):
@@ -383,6 +388,8 @@ async def set_endpoint(
                 ep.token_encrypted = encrypted
             s.add(ep)
             s.commit()
+            # The host only: a URL can carry a token in its path or query.
+            note(host=urlsplit(url).hostname, token_changed=bool(encrypted))
             return {"agent_id": aid, "url": ep.url, "has_token": bool(ep.token_encrypted)}
 
     return await run_in_threadpool(work)

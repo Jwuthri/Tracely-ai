@@ -8,7 +8,7 @@ import { CostAdvice } from "./CostAdvice";
 import { ModelPrices } from "./ModelPrices";
 import { count } from "./series";
 
-type Row = [string, ...(number | null)[]];
+export type Row = [string, ...(number | null)[]];
 
 function usage(name: string, data: Spend): Row {
   const known = data.calls > data.unpriced_calls;
@@ -118,7 +118,7 @@ function Outcomes({ data }: { data: Efficiency }) {
   );
 }
 
-function SortableTable({ title, headers, rows, formats, initial }: {
+export function SortableTable({ title, headers, rows, formats, initial }: {
   title: string; headers: string[]; rows: Row[];
   formats: ((n: number) => string)[]; initial: number;
 }) {

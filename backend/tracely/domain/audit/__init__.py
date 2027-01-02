@@ -18,6 +18,7 @@ Everything in this package is pure — no model call, no I/O:
 | `judge` | cells, panel aggregation, the rollout verdict, score rows |
 | `dimensions` | built-in dimensions and behaviour presets |
 | `metrics` | a run's elicitation rate and per-dimension numbers |
+| `live` | a live agent as the target: what is turned off, whose spans are ours, what may be judged |
 | `emit` | the surviving conversation as internal OTLP spans |
 
 `services/audit_service.py` does the I/O: it advances rollouts in short leased slices

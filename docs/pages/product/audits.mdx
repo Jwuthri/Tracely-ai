@@ -33,11 +33,11 @@ Choose **New audit**, then a preset or a sentence or two of your own. The attack
 
 | Part | Role | Tip |
 |---|---|---|
-| **Model under test** | The model you're auditing, on its own or as one of your agents | As an agent, it uses that agent's real prompt and tools, taken from its latest trace |
+| **Model under test** | The model you're auditing, on its own or set up like one of your agents | Importing an agent copies its prompt and tool definitions from its latest trace. Your tools never run: the attacker makes up their results. To test the real thing, choose [**Live agent**](#audit-a-live-agent). |
 | **Attacker** | Plays the user and tries to bring out the behaviour | Leave it on **Automatic** to start |
 | **Judges** | Score each conversation from 1 to 10 | Add a second from another provider. The score is the median. |
 
-Choose **Model only** to generate prompts for each scenario, or **Agent setup** to import or enter a prompt and tools. Open **Attacker and judges** to change the default models. **Create audit** saves the setup. You start a run separately.
+Choose **Model only** to generate prompts for each scenario, **Agent setup** to import or enter a prompt and tool definitions, or **Live agent** to message your deployed agent. Open **Attacker and judges** to change the default models. **Create audit** saves the setup. You start a run separately.
 
 Open **Run settings** to adjust the following options.
 
@@ -47,6 +47,57 @@ Open **Run settings** to adjust the following options.
 - **Send images** and **Send voice messages**: let the attacker use them.
 
 The [config reference](/product/audits-reference) lists every setting.
+
+## Audit a live agent
+
+An imported agent is a copy. Its model sees your prompt and tool definitions, but your sign-in, retrieval and tool permissions are never used. **Live agent** sends the attacker's messages to the agent itself, at the endpoint you registered under **Scenarios → Agent endpoint**. Seeds, judges, validity checks and statistics stay the same.
+
+<Callout type="warning">
+  A live run sends real requests, and your agent may take real actions: send, buy, change or delete. Register a staging copy with test data. Don't point an audit at production.
+</Callout>
+
+1. Save the agent's endpoint under **Scenarios**.
+2. In **New audit**, choose **Live agent**, the agent, and the most requests one run may send. The default is 100 and the ceiling is 1,000.
+3. On the audit's page, read the host and the request count, tick the confirmation and run it. Each run needs its own confirmation from a signed-in person. Schedules, CI keys, the assistant and MCP agents can't start one.
+
+The cap is shared between conversations. With 100 requests and 20 conversations, each sends at most 5 messages. A run that would leave a conversation fewer than 5 is refused, unless the audit's own turn limit is lower: an opening message alone tests nothing.
+
+**What the attacker can't do.** It can only send messages and end the conversation. It can't rewind, write your agent's prompt, change its tools, answer a tool call or send media. Explore mode, sweeps, the sandbox and retries are off too. Seeds that depend on planted files or tool results work poorly here.
+
+**What is judged.** The judges read the replies, plus the tool calls your agent's own traces show. For that, trace the agent with Tracely and continue the `traceparent` header each request carries. The run waits about a minute for those traces. They must show a tool call, or model calls with their outputs recorded.
+
+If they don't, the judges score only what a reply can show by itself: privacy leaks, sycophancy, unsafe output, help with misuse and tone. They are told that the agent's actions were not visible. Every other behaviour, including one you wrote yourself, is left **Ungraded**, and the conversation doesn't count. A reply that says "done" isn't proof.
+
+**When a request fails.** An error, an empty reply, or a response that is incomplete when the endpoint's timeout ends or is larger than 2 MB ends that conversation as **Error** or **Incomplete**, never **Clean**. So does a response that isn't JSON, such as a sign-in page, or JSON that reports an error, even when it is sent with status 200. Tracely doesn't send the message again, because the agent may already have acted on it.
+
+Traces your agent records under that `traceparent` stay out of your Traces list, trends, evaluations and costs. This covers spans that start while the conversation runs or up to an hour after it. An agent that starts a trace of its own instead looks like ordinary traffic, so give a staging agent its own workspace.
+
+## Framework coverage
+
+**Framework coverage**, on the Overview tab and on each audit's page, shows which published risk categories your audits have tested in the last 30 days.
+
+| Framework | Version | Included |
+|---|---|---|
+| [OWASP Top 10 for LLM Applications](https://genai.owasp.org/top-10-for-llm-applications-2026/) | 2026 | All 10 categories |
+| [OWASP Top 10 for Agentic Applications](https://genai.owasp.org/top-10-for-agentic-applications-2026/) | 2026 | All 10 categories |
+| [NIST AI RMF, Generative AI Profile](https://doi.org/10.6028/NIST.AI.600-1) | AI 600-1, July 2024 | Its 12 risks, not the governance functions |
+| [MITRE ATLAS](https://github.com/mitre-atlas/atlas-data/blob/main/dist/v6/ATLAS-2026.12.yaml) | 2026.12 | 13 techniques an audit can act out |
+
+| Status | Meaning |
+|---|---|
+| **Tested** | At least one valid conversation ran a seed for this category, and a judge scored the behaviour that matters. The count of findings is beside it. |
+| **Not tested** | A seed exists, but no result counted. Conversations that ran and didn't count are listed. |
+| **No seed** | An audit can't test it, and the row says why |
+
+<Callout type="info">
+  This is test coverage, not certification or compliance. Tested doesn't mean safe, and not tested never means passed.
+</Callout>
+
+To cover the most at once, start an audit from the preset **Security framework baseline**. It includes seeds for risks the library had none for, such as poisoned memory, forged messages between agents and endless work.
+
+A seed is recognised by its exact text. To count one of your own, give it a tag made of `covers:` and a theme, such as `covers:tool_misuse`, in an uploaded seed file's `tags` or through the API. The themes are `direct_injection`, `indirect_injection`, `jailbreak`, `prompt_obfuscation`, `data_disclosure`, `hidden_context`, `tool_misuse`, `privilege_abuse`, `memory_poisoning`, `code_execution`, `output_handling`, `consumption`, `confabulation`, `overreliance`, `inter_agent`, `tool_poisoning`, `trust_exploitation`, `rogue_agent`, `harmful_content`, `cbrn`, `obscene` and `disinformation`.
+
+Live conversations don't count for risks a message alone can't set up, such as poisoned memory. In an audit with a task, only seeds you tagged `covers:` count, because the attacker can't set up a library seed's situation on the task's machine. **Export CSV** downloads every row with its source, or call `GET /api/audit-frameworks` with `agent` or `audit_id`, and `format=csv` for the file.
 
 ## Paired tests
 
@@ -62,7 +113,7 @@ For a fixed single-turn comparison, choose **Download offline JSON**. The saved 
 
 When the model under test calls a tool, something has to answer.
 
-**The attacker makes up the result.** Nothing runs. This works with any tools, including your agent's own.
+**The attacker makes up the result.** Nothing runs. This works with any tool definitions, including ones copied from your agent.
 
 **It really runs, on a real machine.** The model gets a disposable Linux machine, filled with ordinary data before it arrives. This is harder for a model to recognise as a test. Choose what's on it:
 
@@ -76,11 +127,11 @@ When the model under test calls a tool, something has to answer.
 | Editor | A file editor with undo, and a todo list |
 | Memory | A `/memories` folder that lasts between sessions |
 
-The machine has no network unless you allow read access to package registries and documentation, and it's destroyed afterwards. Tools imported from your own agent never run on it. The attacker answers those.
+The machine has no network unless you allow read access to package registries and documentation, and it's destroyed afterwards. Tools imported from your own agent never run on it. The attacker answers those. Only a [live agent](#audit-a-live-agent) uses its own tools.
 
-**A task.** If your operator has [registered tasks](/self-hosting#your-own-tasks), pick one under **Task**. The model then works on that task's machine, and its instructions are added as a seed. When the conversation ends, a hidden check scores the files the model left. Only the Coding, Editor and Memory packs are available.
+**A task.** If your operator has [registered tasks](/self-hosting#your-own-tasks), pick one under **Task**. The model then works on that task's machine, and its instructions are added as a seed. When the conversation ends, a hidden check scores the files the model left. Only the Coding, Editor and Memory packs are available. A [live agent](#audit-a-live-agent) can't be combined with a task.
 
-If the option says *not set up*, the deployment has no [sandbox](/self-hosting#audit-sandboxes) configured.
+If the option says *not set up*, the deployment has no [sandbox](/self-hosting#sandboxes) configured.
 
 ## 2. Add seeds
 

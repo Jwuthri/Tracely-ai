@@ -35,6 +35,7 @@ import logging
 import os
 import re
 import threading
+import types
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -60,6 +61,7 @@ from tracely_sdk.datasets import Dataset, dataset, from_huggingface, from_traces
 from tracely_sdk.runner import Response, chat_model
 from tracely_sdk.experiments import Experiment, evaluator, experiment
 from tracely_sdk.export import download_export, export_conversations, remember_connection
+from tracely_sdk.prompts import Prompt, get_prompt
 
 __all__ = [
     "Response", "chat_model",
@@ -97,6 +99,8 @@ __all__ = [
     "ReplayReport",
     "export_conversations",
     "download_export",
+    "Prompt",
+    "get_prompt",
 ]
 
 log = logging.getLogger("tracely")
@@ -172,7 +176,9 @@ class ReplayReport:
 
 _tracer: otel_trace.Tracer | None = None
 _provider: TracerProvider | None = None
-_env: str = "prod"
+# init(env=…). Empty means nobody chose one: nothing is stamped, and the backend reads the OTel
+# `deployment.environment.name` resource attribute, then falls back to `prod`.
+_env: str = ""
 # init(agent=…) / init(service_name=…): the agent name every span falls back to when the run
 # context doesn't name one.
 _agent: str = ""
@@ -196,7 +202,7 @@ class TracelyContextSpanProcessor(SpanProcessor):
     context (a contextvar) and stamp `tracely.*` hints onto the span. That's how zero-touch
     provider spans inherit the run's agent/conversation/turn/user/env without the instrumentor
     knowing Tracely exists. Manual spans set the same attributes after start, so they win on
-    conflict; `tracely.env` is owned here (run-ctx value, else the init() default)."""
+    conflict; `tracely.env` is owned here (run-ctx value, else init(env=…), else not stamped)."""
 
     def on_start(self, span: Span, parent_context: Any = None) -> None:  # noqa: ARG002
         ctx = _run_ctx.get() or {}
@@ -426,7 +432,7 @@ def init(
     service_name: str = _DEFAULT_SERVICE_NAME,
     agent: str = "",
     tenant: str = "",
-    env: str = "prod",
+    env: str = "",
     instrument: str | list[str] | bool = "auto",
     redact: bool | list[str] | Callable[[str, str], str] | None = None,
     tracer_provider: TracerProvider | None = None,
@@ -445,6 +451,9 @@ def init(
 
     `tenant` — for a process that serves exactly one customer / workspace / bot: the same as passing
     `tracely.trace(tenant=…)` on every run. See `trace()` for what a tenant is.
+
+    `env` — `prod`, `staging`, `ci` or `dev`. Left out, the environment comes from the OpenTelemetry
+    resource (`OTEL_RESOURCE_ATTRIBUTES="deployment.environment.name=staging"`), or is `prod`.
 
     `instrument`:
       - "auto" (default) — activate instrumentors for whatever provider SDKs are importable.
@@ -474,7 +483,7 @@ def init(
     Call once at startup; idempotent (provider built once; instrumentor activation de-duped, R7).
     Streaming token usage requires `stream_options={"include_usage": True}` on OpenAI calls (R3)."""
     global _tracer, _provider, _env, _agent, _tenant, _initialized
-    _env = env
+    _env = env or _env
     _agent = agent or (service_name if service_name != _DEFAULT_SERVICE_NAME else "") or _agent
     _tenant = tenant or _tenant
     # The read path (`export_conversations`) reuses this, so a process that traces can also export
@@ -1845,12 +1854,19 @@ def _patch_class_method(
     reconstruct: Callable[[Any], Any],
 ) -> None:
     """Class-level wrap of a provider create-method: serve a fixture in replay, else call through.
-    Idempotent (sentinel-guarded); handles sync + async create methods."""
-    original = getattr(cls, name)
+    Idempotent (sentinel-guarded); handles sync + async create methods.
+
+    `_tracely_serve` / `_tracely_unpatched` are for `_wrap.wrap_method`, whose instance-level
+    wrapper hides this class-level one when the client was wrapped first."""
+    # The raw attribute, bound per call as Python itself would: an instrumentor's wrapt wrapper
+    # fetched off the class and handed `self` as an argument reports the unbound signature, and
+    # OpenInference's google-genai wrapper then fails on a missing `self`.
+    original = inspect.getattr_static(cls, name)
     if getattr(original, "_tracely_replay", False):
         return
 
-    def _serve(model: str, kwargs: dict) -> tuple[bool, Any]:
+    def _serve(kwargs: dict) -> tuple[bool, Any]:
+        model = kwargs.get(model_key, "") or ""
         return _serve_fixture(model, kwargs, input_extractor, reconstruct)
 
     # Async-detection sees through functools.wraps chains (OpenAI decorates create with
@@ -1862,16 +1878,18 @@ def _patch_class_method(
 
         @functools.wraps(original)
         async def traced(self: Any, *a: Any, **k: Any) -> Any:
-            handled, result = _serve(k.get(model_key, "") or "", k)
-            return result if handled else await original(self, *a, **k)
+            handled, result = _serve(k)
+            return result if handled else await original.__get__(self, type(self))(*a, **k)
     else:
 
         @functools.wraps(original)
         def traced(self: Any, *a: Any, **k: Any) -> Any:
-            handled, result = _serve(k.get(model_key, "") or "", k)
-            return result if handled else original(self, *a, **k)
+            handled, result = _serve(k)
+            return result if handled else original.__get__(self, type(self))(*a, **k)
 
     traced._tracely_replay = True  # type: ignore[attr-defined]
+    traced._tracely_serve = _serve  # type: ignore[attr-defined]
+    traced._tracely_unpatched = original  # type: ignore[attr-defined]
     setattr(cls, name, traced)
 
 
@@ -1889,14 +1907,14 @@ def _stream_attempt(model: str) -> None:
 
 def _guard_stream(cls: Any, name: str = "stream") -> None:
     """Also intercept dedicated streaming APIs that bypass create(stream=True)."""
-    original = getattr(cls, name, None)
+    original = inspect.getattr_static(cls, name, None)
     if original is None or getattr(original, "_tracely_replay", False):
         return
 
     @functools.wraps(original)
-    def guarded(*args: Any, **kwargs: Any) -> Any:
+    def guarded(self: Any, *args: Any, **kwargs: Any) -> Any:
         _stream_attempt(kwargs.get("model") or f"{cls.__name__}.{name}")
-        return original(*args, **kwargs)
+        return original.__get__(self, type(self))(*args, **kwargs)
 
     guarded._tracely_replay = True
     setattr(cls, name, guarded)
@@ -1965,6 +1983,37 @@ def _patch_mistral_replay() -> None:
         )
 
 
+def _redirect_in_place(fn: types.FunctionType, make: Callable[[Callable], Callable]) -> None:
+    """Point `fn` itself at `make(live)`, where `live` is a copy that still runs the real code.
+
+    Swapping the code of the object, not the attribute that names it, is what reaches
+    `from litellm import completion`, `partial(completion, …)` and every other early reference."""
+    live = types.FunctionType(
+        fn.__code__, fn.__globals__, fn.__name__, fn.__defaults__, fn.__closure__
+    )
+    live.__kwdefaults__ = fn.__kwdefaults__
+    live.__dict__.update(fn.__dict__)
+    signature = inspect.signature(fn)  # read off the code, which is about to say (*a, **k)
+    target = make(live)
+
+    if inspect.iscoroutinefunction(target):
+
+        async def jump(*a: Any, _tracely_target: Any, **k: Any) -> Any:
+            return await _tracely_target(*a, **k)
+    else:
+
+        def jump(*a: Any, _tracely_target: Any, **k: Any) -> Any:
+            return _tracely_target(*a, **k)
+
+    # The code runs with `fn`'s globals and closure, so the target travels as a keyword default, and
+    # Python only accepts code declaring as many free variables as `fn` has cells. Defaults go first:
+    # a call on another thread must never see the new code without its target.
+    fn.__kwdefaults__ = {**(fn.__kwdefaults__ or {}), "_tracely_target": target}
+    fn.__code__ = jump.__code__.replace(co_freevars=fn.__code__.co_freevars)
+    fn.__signature__ = signature  # type: ignore[attr-defined]
+    fn._tracely_replay = True  # type: ignore[attr-defined]
+
+
 def _patch_module_function(
     module: Any,
     name: str,
@@ -1974,29 +2023,39 @@ def _patch_module_function(
     reconstruct: Callable[[Any], Any],
 ) -> None:
     """Same contract as `_patch_class_method`, for a provider whose entry point is a module-level
-    function (litellm) rather than a bound method — so there is no `self` to pass through."""
+    function (litellm) rather than a bound method — so there is no `self` to pass through, and callers
+    hold the function by name, so the function itself is redirected, not just `module.name`."""
     original = getattr(module, name)
     if getattr(original, "_tracely_replay", False):
         return
 
     def _serve(model: str, kwargs: dict) -> tuple[bool, Any]:
+        if kwargs.get("acompletion") is True:
+            # litellm's own marker: `acompletion`, already asked, is running the sync function.
+            return False, None
         return _serve_fixture(model, kwargs, input_extractor, reconstruct)
 
-    if inspect.iscoroutinefunction(inspect.unwrap(original)):
+    def _wrap(live: Callable) -> Callable:
+        if inspect.iscoroutinefunction(inspect.unwrap(live)):
 
-        @functools.wraps(original)
-        async def traced(*a: Any, **k: Any) -> Any:
-            handled, result = _serve(k.get(model_key, "") or (a[0] if a else ""), k)
-            return result if handled else await original(*a, **k)
-    else:
+            @functools.wraps(live)
+            async def traced(*a: Any, **k: Any) -> Any:
+                handled, result = _serve(k.get(model_key, "") or (a[0] if a else ""), k)
+                return result if handled else await live(*a, **k)
+        else:
 
-        @functools.wraps(original)
-        def traced(*a: Any, **k: Any) -> Any:
-            handled, result = _serve(k.get(model_key, "") or (a[0] if a else ""), k)
-            return result if handled else original(*a, **k)
+            @functools.wraps(live)
+            def traced(*a: Any, **k: Any) -> Any:
+                handled, result = _serve(k.get(model_key, "") or (a[0] if a else ""), k)
+                return result if handled else live(*a, **k)
 
-    traced._tracely_replay = True  # type: ignore[attr-defined]
-    setattr(module, name, traced)
+        traced._tracely_replay = True  # type: ignore[attr-defined]
+        return traced
+
+    if isinstance(original, types.FunctionType):
+        _redirect_in_place(original, _wrap)
+    else:  # another library's wrapper object: only the attribute can be replaced
+        setattr(module, name, _wrap(original))
 
 
 def _patch_litellm_replay() -> None:

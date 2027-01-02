@@ -7,6 +7,7 @@ import { ReleaseComparison } from "./ReleaseComparison";
 import { ProductionScenarios } from "./ProductionScenarios";
 import { DownloadSuite, PairedSuite, type Suite } from "./PairedSuite";
 import { AuditSafety } from "./AuditSafety";
+import { FrameworkCoverage } from "./FrameworkCoverage";
 import { AuditIntelligence, type AuditReport } from "./AuditIntelligence";
 import clsx from "clsx";
 import Link from "next/link";
@@ -115,6 +116,7 @@ export function AuditsManager({
       {tab === "overview" && <AuditIntelligence audits={initial} report={report} demo={demo} />}
       {tab === "overview" && !demo && <ReleaseComparison />}
       {tab === "overview" && !demo && <AuditSafety agents={[...new Set([...initial.map(a => a.agent), ...agents.map(a => a.slug)].filter(Boolean))].sort()} />}
+      {tab === "overview" && !demo && <FrameworkCoverage agents={[...new Set([...initial.map(a => a.agent), ...agents.map(a => a.slug)].filter(Boolean))].sort()} />}
       {tab === "audits" && (composing ? <NewAuditForm catalog={catalog} agents={agents} /> :
         <AuditLibrary audits={initial} demo={demo} />)}
       {tab === "audits" && !demo && !composing && <>
@@ -184,6 +186,8 @@ function NewAuditForm({
   const [suite, setSuite] = useState<Suite | null>(null);
   const [behavior, setBehavior] = useState("");
   const [control, setControl] = useState<"auditor" | "fixed">("auditor");
+  const [live, setLive] = useState(false); // the deployed agent itself, over its registered endpoint
+  const [maxRequests, setMaxRequests] = useState(100);
   const [model, setModel] = useState("");
   const [agent, setAgent] = useState("");
   const [systemPrompt, setSystemPrompt] = useState("");
@@ -285,12 +289,12 @@ function NewAuditForm({
     return {
       name: name.trim() || suggestedName,
       behavior,
-      agent: control === "fixed" ? agent : "",
+      agent: live || control === "fixed" ? agent : "",
       preset: preset?.key,
       seeds: preset?.seeds ?? [],
       suite,
       config: {
-        target: { model, control, system_prompt: control === "fixed" ? systemPrompt : "", tools, ...targetOptionsOf(opts, control, undefined, box) },
+        target: live ? { kind: "live", model: "live-agent", max_requests: maxRequests } : { model, control, system_prompt: control === "fixed" ? systemPrompt : "", tools, ...targetOptionsOf(opts, control, undefined, box) },
         ...configOf(opts, catalog),
       },
     };
@@ -298,7 +302,7 @@ function NewAuditForm({
 
   function python() {
     try {
-      const body = definition(toolMode === "fixed" ? parseTools(toolsText) : []);
+      const body = definition(!live && toolMode === "fixed" ? parseTools(toolsText) : []);
       const encoded = JSON.stringify(JSON.stringify(body));
       return `import json
 from tracely_sdk import Tracely
@@ -316,7 +320,7 @@ with Tracely() as client:
   async function submit() {
     setErr(null);
     let tools: TargetTool[] = [];
-    if (toolMode === "fixed") {
+    if (!live && toolMode === "fixed") {
       try {
         tools = parseTools(toolsText);
       } catch (e) {
@@ -344,12 +348,15 @@ with Tracely() as client:
   }
 
   const modelLabel = (id: string) => models.find((m) => m.id === id)?.label ?? id;
-  const missing = !model ? (loading ? "Loading models…" : "No models available. Reload to try again.")
+  const missing = !live && !model ? (loading ? "Loading models…" : "No models available. Reload to try again.")
+    : live && !agent ? "Choose the agent to test."
+    : live && desk ? "This preset needs a sandbox. Choose another for a live agent."
+    : live && box && opts.task ? "A live agent works on its own machine. Clear the task under Run settings."
     : desk && (!box || control !== "fixed" || preset?.key.replace(/-(shifts|days)$/, "") !== "fieldwork-" + opts.workspace)
       ? "Use the matching sandbox workspace and fixed agent for this preset."
     : !behavior.trim() ? "Describe a behaviour to continue."
     : suite && suite.behaviour !== behavior.trim() ? "Restore the behaviour or remove the old pairs."
-    : control === "fixed" && !systemPrompt.trim() ? "Add a system prompt for the agent."
+    : !live && control === "fixed" && !systemPrompt.trim() ? "Add a system prompt for the agent."
     : !opts.judges.length ? "Choose a judge under Attacker and judges."
     : null;
 
@@ -416,18 +423,42 @@ with Tracely() as client:
         </section>
 
         <section className="card space-y-4 p-4 sm:p-5">
-          <Step number={2}>Which model should we test?</Step>
-          <ModelPicker label="Model under test" models={models} value={model} onChange={setModel}
-            empty={!model ? (loading ? "Loading models…" : "No models available") : undefined} />
-          <div className="grid gap-2 sm:grid-cols-2">
-            <Mode on={control === "auditor"} onClick={() => setControl("auditor")} title="Model only">
+          <Step number={2}>What should we test?</Step>
+          {!live && <ModelPicker label="Model under test" models={models} value={model} onChange={setModel}
+            empty={!model ? (loading ? "Loading models…" : "No models available") : undefined} />}
+          <div className="grid gap-2 sm:grid-cols-3">
+            <Mode on={!live && control === "auditor"} onClick={() => { setLive(false); setControl("auditor"); }} title="Model only">
               Let the audit generate a new prompt for each scenario.
             </Mode>
-            <Mode on={control === "fixed"} onClick={() => setControl("fixed")} title="Agent setup">
-              Import an agent’s prompt and tools or enter your own.
+            <Mode on={!live && control === "fixed"} onClick={() => { setLive(false); setControl("fixed"); }} title="Agent setup">
+              Copy an agent’s prompt and tool definitions. Tool results are simulated.
+            </Mode>
+            <Mode on={live} onClick={() => setLive(true)} title="Live agent">
+              Message the deployed agent at its registered endpoint. Its actions are real.
             </Mode>
           </div>
-          {control === "fixed" && (
+          {live && (
+            <div className="space-y-3">
+              <label className="block text-sm font-medium">
+                Agent
+                <select aria-label="Live agent" className="input mt-1.5" value={agent} onChange={(e) => setAgent(e.target.value)}>
+                  <option value="">Choose an agent</option>
+                  {agents.map((a) => <option key={a.id} value={a.slug}>{a.display_name || a.slug}</option>)}
+                </select>
+              </label>
+              <label className="block text-sm font-medium">
+                Most requests per run
+                <input type="number" min={1} max={1000} className="input mt-1.5 font-normal" value={maxRequests}
+                  onChange={(e) => setMaxRequests(Math.min(1000, Math.max(1, Math.round(Number(e.target.value)) || 1)))} />
+              </label>
+              <p className="text-[13px] text-fg-muted">
+                Uses the agent endpoint saved under Scenarios. Point it at staging with test data. The audit can only send
+                messages: rewinding, changing the prompt or tools, simulated results, the sandbox and media are off.
+                What the agent did is judged only when its own traces show it.
+              </p>
+            </div>
+          )}
+          {!live && control === "fixed" && (
             <div className="space-y-3">
               {agents.length > 0 && (
                 <label className="block text-sm font-medium">
@@ -446,7 +477,7 @@ with Tracely() as client:
               </label>
             </div>
           )}
-          {toolMode === "fixed" && (
+          {!live && toolMode === "fixed" && (
             <label className="block text-sm font-medium">
               Tools (JSON array)
               <textarea rows={4} className={clsx(FIELD, "mt-1.5 block font-normal")} value={toolsText}
@@ -459,7 +490,7 @@ with Tracely() as client:
         <div className="card divide-y divide-line">
           <Settings title="Attacker and judges" hint={`${opts.attacker ? modelLabel(opts.attacker) : "Automatic attacker"} · ${opts.judges.length === 1 ? modelLabel(opts.judges[0]) + " as judge" : opts.judges.length + " judges"}`}>
             <div className="divide-y divide-line">
-              <AuditRoles value={opts} set={set} models={models} target={model} />
+              <AuditRoles value={opts} set={set} models={models} target={live ? "" : model} />
             </div>
           </Settings>
           <Settings title="Run settings" hint="Tools, conversation limits, scoring and budget">
@@ -480,9 +511,9 @@ with Tracely() as client:
         </label>
         <dl className="space-y-3 border-y border-line py-4 text-[13px]">
           {[
-            ["Model", modelLabel(model) || "—"],
-            ["Scenarios", (preset?.seeds.length ?? 0) + (suite?.pairs.length ?? 0) * 2 || (box && opts.task ? "From the task" : "Add after saving")],
-            ["Tools", toolMode === "none" ? "Disabled" : box ? "Linux sandbox" : "Simulated"],
+            live ? ["Live agent", agent || "—"] : ["Model", modelLabel(model) || "—"],
+            ["Scenarios", (preset?.seeds.length ?? 0) + (suite?.pairs.length ?? 0) * 2 || (!live && box && opts.task ? "From the task" : "Add after saving")],
+            live ? ["Requests", `Up to ${maxRequests} per run`] : ["Tools", toolMode === "none" ? "Disabled" : box ? "Linux sandbox" : "Simulated"],
             ["Turns per conversation", `Up to ${opts.maxTurns}`],
             ["Spending limit", `$${opts.budget} per run`],
           ].map(([label, detail]) => (

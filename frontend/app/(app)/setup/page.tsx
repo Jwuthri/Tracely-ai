@@ -28,7 +28,7 @@ export default async function SetupPage({ searchParams }: { searchParams?: Promi
         </div>
       </header>
       {caseId && !linked && <p role="alert" className="text-sm text-warn">That case is unavailable. Showing workspace setup.</p>}
-      <Setup key={JSON.stringify([me?.project_id, linked?.id])} linked={linked} userId={me?.user_id} projectId={me?.project_id} ingestKey={me?.ingest_keys?.[0]} />
+      <Setup key={JSON.stringify([me?.project_id, linked?.id])} linked={linked} userId={me?.user_id} projectId={me?.project_id} canCreateKey={!!me?.user_id && (me.role === "OWNER" || me.role === "ADMIN")} />
       <nav aria-label="Setup help" className="flex flex-wrap justify-between gap-3 text-sm text-signal">
         <Link className="hover:underline" href="/tour">Take the product tour →</Link>
         <Link className="hover:underline" href="/settings/agents">Connect MCP &amp; skills →</Link>

@@ -44,6 +44,8 @@ export type EvalView = {
   busyCols: Set<string>;
   busyRows: Set<string>;
   hasEvaluators: boolean;
+  /** Model calls link to the prompt playground. Off on the public share page. */
+  playground?: boolean;
   runThread: (thread: string) => void;
   runTrace: (trace: string) => void;
   runColumn: (ev: EvaluatorDef) => void;

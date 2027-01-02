@@ -3,8 +3,8 @@
 import { useRef, useState } from "react";
 import { range } from "./range";
 
-export function DateRange({ view, start, end, today, fixed }: {
-  view: string; start: string; end: string; today: string; fixed: boolean;
+export function DateRange({ view, board, start, end, today, fixed }: {
+  view: string; board?: string; start: string; end: string; today: string; fixed: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [error, setError] = useState(false);
@@ -23,6 +23,7 @@ export function DateRange({ view, start, end, today, fixed }: {
         }
       }}>
         <input type="hidden" name="view" value={view.toLowerCase()} />
+        {board && <input type="hidden" name="board" value={board} />}
         <h2 id="range-title" className="text-lg font-semibold">Custom date range</h2>
         <p className="text-fg-muted">Choose up to 90 days, including both dates in UTC.</p>
         <label className="block">From<input type="date" required name="start" min="1970-01-01" max={today}

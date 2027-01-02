@@ -171,7 +171,7 @@ def test_a_changed_prompt_or_model_was_not_tested_by_the_recording(kind):
 
 
 def test_an_input_only_divergence_is_reported_but_does_not_block():
-    # also what SDKs before 0.7.3 stamp, including on pure framing differences
+    # also what SDKs before 0.7.2 stamp, including on pure framing differences
     out = evaluate_contract(ASSERTIONS, "superset", _traj(*CLEAN), execution=execution_evidence(_replayed("input")))
     assert out.verdict == "PASS" and out.detail["execution"]["diverged"] == ["gpt-5"]
 

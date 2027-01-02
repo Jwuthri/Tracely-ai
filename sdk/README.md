@@ -17,7 +17,7 @@ print(json.dumps(run["evidence"]))
 
 ## Run a Python experiment
 
-Install `python -m pip install tracely-ai==0.7.1` with Python 3.10 or later. From a checkout, run `python -m pip install -e ./sdk` at the repository root. The [script](https://github.com/Jwuthri/Tracely-ai/blob/master/sdk/examples/playground.py) and [notebook](https://github.com/Jwuthri/Tracely-ai/blob/master/sdk/examples/playground.ipynb) work without a model account.
+Install `python -m pip install tracely-ai==0.7.2` with Python 3.10 or later. From a checkout, run `python -m pip install -e ./sdk` at the repository root. The [script](https://github.com/Jwuthri/Tracely-ai/blob/master/sdk/examples/playground.py) and [notebook](https://github.com/Jwuthri/Tracely-ai/blob/master/sdk/examples/playground.ipynb) work without a model account.
 
 ```python
 import tracely_sdk as tr
@@ -139,6 +139,17 @@ review["experiment"].open()
 ```
 
 By default two templates use failing check names. Supply `generate=lambda prompt, failures: [...]` to use your own prompt generator. That callback receives full failed examples. The recommendation requires fixes, zero regressions, complete grades and a paired p-value below 0.05 divided by the number of candidates. No changes deploy automatically.
+
+## Fetch a saved prompt
+
+```python
+prompt = tr.get_prompt("support")  # the version labelled production
+messages = prompt.compile(question="Where is my order?")
+with tr.trace(agent="support", **prompt.metadata):  # links the trace to this version
+    client.chat.completions.create(model=prompt.model, messages=messages, **prompt.settings)
+```
+
+Versions are saved and labelled in the app, under **Prompts**. An ingest key can read them. A prompt is cached for 60 seconds, and when Tracely is unreachable the last good copy is served from memory or from `~/.cache/tracely/prompts` (`TRACELY_PROMPT_CACHE` names another folder, and an empty value turns the disk copy off).
 
 ## Keep production failures as tests
 
@@ -387,7 +398,7 @@ wall-clock boundary between them exists to record.
 - `flush()` → force-flush the OTLP exporter.
 
 ### What Tracely reads
-Standard `gen_ai.*` / OpenInference attributes, plus first-class hints that become **indexed columns** on the span row: `tracely.agent.id`/`.version`/`.run_id`/`.role`, `tracely.user.id`, `tracely.trace.name`, `tracely.conversation.id` (also read from `session.id`), `tracely.turn.id`/`.index`, `tracely.step.id`/`.name`, `tracely.observation.type`, `tracely.tool_calls`, `tracely.handoff.*` + `tracely.edge.type`, the `gen_ai.request.*` sampling params, `gen_ai.usage.*`, `gen_ai.tool.name`/`gen_ai.operation.name`, and `tracely.env` (`prod|staging|ci|dev` — the gating axis; without it, `deployment.environment.name`, then `deployment.environment`, then `langfuse.environment`, on the span or the resource, and `prod` when none is set. `production` is stored as `prod`; only `tracely.env` can set `ci`, `demo` or `sample`, which the others store as `otel:ci` and so on. New traces only. `init()` always sets `tracely.env`, so pass `env=` there). Carried as metadata for specific features: `tracely.agents` (agent catalog), `tracely.state.<channel>` (state panel), `tracely.metadata.<key>` (tags). Agent slug + version are auto-registered into the Postgres registry on ingest.
+Standard `gen_ai.*` / OpenInference attributes, plus first-class hints that become **indexed columns** on the span row: `tracely.agent.id`/`.version`/`.run_id`/`.role`, `tracely.user.id`, `tracely.trace.name`, `tracely.conversation.id` (also read from `session.id`), `tracely.turn.id`/`.index`, `tracely.step.id`/`.name`, `tracely.observation.type`, `tracely.tool_calls`, `tracely.handoff.*` + `tracely.edge.type`, the `gen_ai.request.*` sampling params, `gen_ai.usage.*`, `gen_ai.tool.name`/`gen_ai.operation.name`, and `tracely.env` (`prod|staging|ci|dev` — the gating axis; without it, `deployment.environment.name`, then `deployment.environment`, then `langfuse.environment`, on the span or the resource, and `prod` when none is set. `production` is stored as `prod`; only `tracely.env` can set `ci`, `demo` or `sample`, which the others store as `otel:ci` and so on. New traces only. `init(env=…)` sets `tracely.env`; without `env` it sets nothing, so the resource attribute applies). Carried as metadata for specific features: `tracely.agents` (agent catalog), `tracely.state.<channel>` (state panel), `tracely.metadata.<key>` (tags). Agent slug + version are auto-registered into the Postgres registry on ingest.
 
 ### Declaring a conversation's agent catalog
 
@@ -459,7 +470,7 @@ def run(user_input: str):
 
 **Recorded means recorded — the execution policy (SDK ≥ 0.4.3).** `fixtures(None)` is "no replay requested": everything is live. Any other bundle — including `{}`, an *explicitly empty* recording — is **recorded mode, strict by default**: a call the recording cannot answer raises `tracely.ReplayError` instead of running your `fn`. Its `reason` is one of `missing` (nothing recorded under that name), `exhausted` (every recorded call already served) or `mismatch` (a tool was called with args the recording doesn't have — a different call is never consumed just because the name matches). Matching is explicit and in one place (`_args_match`): an entry recorded without args matches by order; otherwise both sides are canonicalised (JSON strings parsed — ClickHouse hands recorded inputs back as strings — key order and tuple/list ignored) and compared for equality. LLM calls are looked up by model id, falling back to the next recorded LLM call of any name (auto-instrumentor span names ≠ model ids); an LLM call is always served, from the recorded call that differs least, and what differs is stamped on its span: `tracely.replay.divergence` (any of `prompt,input,model`) and `tracely.replay.divergence.detail` (in words, never quoting content). **`prompt`** (system prompt or user message) and **`model`** make the case `INCOMPLETE` (blocking): the recorded answer says nothing about the new prompt or model, so run `--live` or re-record. A failed check still makes it `FAIL`. **`input`** (earlier replies, tool results) is shown and does not block. The comparison (`_replay_match.py`) ignores provider framing, whitespace, redacted holes and obvious per-run values (dates, times, ids), so an edit to only a date, time or id is not seen; and it treats what was not captured as unknown, not changed: a `call_llm` given only the prompt, or an old bundle whose span is named `ChatCompletion`. New bundles carry `request_model` for that. The block yields a **`ReplayReport`** (`mode` · `served` · `unused` · `diverged` · `live` · `errors` · `providers`; `clean` is true only for a strict run that reproduced the recording exactly); unused recorded calls are reported as divergence evidence, not failed automatically — a legitimate fix can avoid a call. `fixtures(bundle, strict=False)` keeps the pre-0.4.3 lenient behaviour (live fall-through on a miss, ordered serve on a mismatch) for callers migrating; its report says `lenient`, never `recorded`.
 
-**Auto-instrument / drop-in code replays too** (no manual seam required): inside a `fixtures()` block Tracely class-patches the provider's create-method, so code that calls the SDK directly — `client.chat.completions.create(...)` under `instrument="auto"` or the `tracely_sdk.openai` drop-in — is served the recorded completion (reconstructed into a provider-shaped response) and never hits the network, and a strict miss raises `ReplayError` at the call site exactly like `call_llm`. The exact surfaces intercepted — not "the provider":
+**Auto-instrument / drop-in code replays too** (no manual seam required): inside a `fixtures()` block Tracely class-patches the provider's create-method, so code that calls the SDK directly — `client.chat.completions.create(...)` under `instrument="auto"` or the `tracely_sdk.openai` drop-in — is served the recorded completion (reconstructed into a provider-shaped response) and never hits the network, whether the client was wrapped before or after the first `fixtures()` block, and a strict miss raises `ReplayError` at the call site exactly like `call_llm`. The exact surfaces intercepted — not "the provider":
 
 | Provider | Intercepted entry point | Sync / async | Streaming | Response shape served | Tested against |
 |---|---|---|---|---|---|
@@ -467,7 +478,7 @@ def run(user_input: str):
 | Anthropic | `messages.create` (`system=` folded into the input) | both | **no** — strict replay blocks `messages.stream` and `stream=True` | duck-typed `Message` (`content` blocks: `text` / `tool_use`; `stop_reason`; no `usage`) | real `anthropic` client |
 | Google GenAI | `models.generate_content` (`config.system_instruction` folded into the input) | both | **no** — strict replay blocks `generate_content_stream` | duck-typed response (`.text`, `.function_calls`, `candidates[0].content.parts`) | real `google-genai` class when installed, else skipped |
 | Mistral | `chat.complete` / `chat.complete_async` | both | **no** — strict replay blocks `stream` and `stream_async` | OpenAI-shaped | stand-in class only (SDK optional) |
-| LiteLLM | `litellm.completion` / `acompletion` | both | **no** — strict replay blocks `stream=True` | OpenAI-shaped | stand-in module only |
+| LiteLLM | `litellm.completion` / `acompletion` | both | **no** — strict replay blocks `stream=True` | OpenAI-shaped | real `litellm` functions (`tests/test_replay_litellm.py`). `from litellm import completion` is covered whenever it runs. **Still live:** a name imported before another library replaced `litellm.completion` with its own wrapper, and `litellm.main.completion` on releases where it is a separate function (e.g. 1.108) |
 | Anything else (Responses API, Assistants, Bedrock, Cohere, Ollama, LangChain's own clients, raw HTTP…) | — | — | — | **live in replay** | — |
 
 `ReplayReport.providers` says which of these were actually patched in the process (`patched` / `absent` / `failed: …`). A provider or surface outside the table stays live in replay — the SDK cannot see that call. An unused recording could mean the code took a different path or a call ran live. The SDK does **not** sandbox arbitrary Python or deny egress; a run that needs that guarantee has to deny provider/tool egress in the executor itself. The manual `call_llm` seam remains the way to get provider-agnostic hermetic replay everywhere.

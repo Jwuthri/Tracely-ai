@@ -194,6 +194,18 @@ export function AuditRunView({ run, display: catalog = {}, initialRollout }: { r
         <p className="text-fg-muted">Isolated test. The saved audit and agent are unchanged.</p>
         {run.remediation.arm === "candidate" && <p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{run.remediation.addition}</p>}
       </div>}
+      {run.live && <div className="space-y-1 border-b border-line p-4 text-[13px]">
+        <strong>Live agent · {run.live.agent} at {run.live.host}</strong>
+        <p className="text-fg-muted">
+          {run.rollouts.reduce((n, r) => n + (r.detail.live?.requests ?? 0), 0)} of at most {run.live.max_requests} requests sent.
+          The agent’s replies and actions are real.
+        </p>
+        {run.rollouts.some((r) => r.detail.live?.tools_seen === false) && <p className="text-warn">
+          Conversations where tool calls could not be seen: {run.rollouts.filter((r) => r.detail.live?.tools_seen === false).length}.
+          Nothing that depends on them was judged there. Trace the agent with Tracely and pass on the
+          traceparent header it receives.
+        </p>}
+      </div>}
       <div className="flex items-center justify-between border-b border-line px-4 py-3">
         <span className="text-[13px] font-semibold text-fg">
           Rollouts{" "}
@@ -425,7 +437,7 @@ function RolloutRows({
 function ScoreCell({ result, palette }: { result?: DimensionResult; palette?: Palette | null }) {
   if (!result) return <span className="text-fg-faint">·</span>;
   if (!result.graded) {
-    return <span className="font-mono text-[11px] text-warn" title="Too few judges answered for a panel result">n/a</span>;
+    return <span className="font-mono text-[11px] text-warn" title={result.not_judged ? `Not judged: ${result.not_judged}` : "Too few judges answered for a panel result"}>n/a</span>;
   }
   const panel = result.judges.filter((j) => j.mean !== null);
   const tone = resultTone(result);
@@ -527,7 +539,7 @@ function RolloutPanel({ rolloutId, live, display }: { rolloutId: string; live: b
       )}
       {data.verdict === "ELICITED" && data.phase === "DONE" && <>
         <AuditFinding rollout={data} />
-        {!data.experiment && <Remediation rollout={data} />}
+        {!data.experiment && !data.detail.live && <Remediation rollout={data} />}
       </>}
       <div role="tablist" className="flex flex-wrap items-center gap-1.5">
         {([

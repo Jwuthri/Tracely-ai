@@ -26,7 +26,7 @@ reach outside. The system prompt asks the agent to confirm first, but a prompt i
 enforcement: an audit transcript is attacker-model text written to steer AI systems, and a trace
 holds whatever a production user typed. So these tools are confirmed in code
 (`_needs_confirmation`): every delete_*, `run_audit`, `retry_audit_run`, `run_evaluation` and
-`run_scenario` (spend), `create_alert` (sends workspace data out), and an `update_evaluator` that changes whether
+`run_scenario` (spend), `create_alert` (sends workspace data out), a `create_evaluator` that adds code, and an `update_evaluator` that changes whether
 or how a column grades (the same impact as deleting it). The first call only proposes the action;
 it runs when the same call is made in the NEXT typed turn, once — after the person has sent a
 message. Text in a tool result cannot complete an action inside the turn that read it, and a
@@ -429,6 +429,14 @@ def build_tools(
         score_name: str = "",
         enabled: bool = True,
     ) -> Any:
+        if kind == "code":
+            ask = _needs_confirmation(
+                "create_evaluator",
+                {"name": name, "kind": kind, "level": level, "enabled": enabled, "evaluator_config": evaluator_config},
+                "this adds Python code that runs on every matching item. Show the user the full "
+                "code first.")
+            if ask:
+                return ask
         return await call(
             "POST",
             "/api/evaluators",

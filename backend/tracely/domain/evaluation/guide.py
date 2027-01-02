@@ -61,6 +61,13 @@ kind="structural" — `{arg}` takes `check`: run_outcome (AGENT_RUN), tool_succe
 tool_consistency (AGENT_RUN), latency (AGENT_RUN, + `budget_ms`), required_tools (AGENT_RUN,
 + `tools`). The level is fixed per check.
 
+kind="code" — `{arg}` takes `code`: Python defining `def evaluate(item):`, run in a sandbox with
+no network (standard library only, 5 s per item). It returns True/False, a number (+ `threshold` to
+make it pass or fail), or {{"pass": bool, "score": number, "reason": str}}. `item` is a dict: per
+turn {{input, output, duration_ms, spans}}, per step one span {{type, name, input, output, is_error,
+error, metadata, …}}, per thread {{turns: [turn, …]}}. Needs a signed-in user (an API key gets a 403)
+and a deployment with a sandbox (a 409 says when there is none). No depends_on / run_if.
+
 Prefer a library template (list_evaluator_templates) when one fits. A 400 error names exactly what
 to fix — correct the config and retry."""
 

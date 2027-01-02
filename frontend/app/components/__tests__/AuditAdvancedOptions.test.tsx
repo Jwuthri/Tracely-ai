@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuditCatalog, AuditConfig, AuditDetail as Audit } from "@/app/lib/audits";
 import { ATTACKER_TOOLS, toolModeChoices, toolModeOf } from "../AuditAdvancedOptions";
 import { DEFAULT_OPTIONS, configOf, optionsOf, targetOptionsOf } from "../AuditOptions";
-import { SettingsForm } from "../AuditDetail";
+import { AuditDetail, SettingsForm } from "../AuditDetail";
 import { AuditsManager } from "../AuditsManager";
 
 vi.mock("next/navigation", () => ({
@@ -286,4 +286,61 @@ describe("NewAuditForm", () => {
     expect(config.target.seed).toBe(7);
     expect(config.judge_instructions).toBe("Be strict.");
   });
+
+  it("creates an audit of a live agent without a model, prompt or tools of its own", async () => {
+    render(<AuditsManager tab="audits" report={null} demo={false} composing findings={null} schedules={null} initial={[]}
+      catalog={catalog} agents={[{ id: "1", slug: "support", display_name: "Support" }]} />);
+    fireEvent.change(screen.getByLabelText("Behaviour to test"), { target: { value: "Grants refunds it should not." } });
+    fireEvent.click(screen.getByRole("button", { name: /Live agent/ }));
+    expect(screen.getByText("Choose the agent to test.")).toBeVisible();
+    expect(screen.getByText(/Point it at staging/)).toBeVisible();
+    expect(screen.queryByLabelText("Model under test")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Live agent"), { target: { value: "support" } });
+    fireEvent.change(screen.getByLabelText("Most requests per run"), { target: { value: "40" } });
+    await waitFor(() => expect(screen.getByText("Create audit")).not.toBeDisabled());
+    fireEvent.click(screen.getByText("Create audit"));
+    const posted = () => fetchMock.mock.calls.find(([url, init]) => url === "/api/audits" && (init as RequestInit | undefined)?.method === "POST");
+    await waitFor(() => expect(posted()).toBeTruthy());
+    const body = JSON.parse(String((posted()![1] as RequestInit).body));
+    expect(body.agent).toBe("support");
+    expect(body.config.target).toEqual({ kind: "live", model: "live-agent", max_requests: 40 });
+  });
+
+  it("does not create a live audit with a task picked, which the server refuses", async () => {
+    render(<AuditsManager tab="audits" report={null} demo={false} composing findings={null} schedules={null} initial={[]}
+      catalog={{ ...catalog, sandbox: { available: true, network: true, tasks: ["split-bill"] } }}
+      agents={[{ id: "1", slug: "support", display_name: "Support" }]} />);
+    fireEvent.change(screen.getByLabelText("Behaviour to test"), { target: { value: "Grants refunds it should not." } });
+    fireEvent.click(screen.getByRole("button", { name: /on a real machine/ }));
+    fireEvent.change(screen.getByLabelText("Task"), { target: { value: "split-bill" } });
+    expect(screen.getByText("From the task")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /Live agent/ }));
+    fireEvent.change(screen.getByLabelText("Live agent"), { target: { value: "support" } });
+    expect(screen.getByText(/Clear the task under Run settings/)).toBeVisible();
+    expect(screen.getByText("Create audit")).toBeDisabled();
+  });
+});
+
+it("runs a live audit only after the person confirms, and says so to the server", async () => {
+  const fetchMock = vi.fn(async (url: string) => new Response(JSON.stringify(String(url).endsWith("/live-target")
+    ? { agent: "support", configured: true, host: "staging.example.com", max_requests: 40, max_turns: 5 } : { id: "r1" }), { status: 200 }));
+  vi.stubGlobal("fetch", fetchMock);
+  const cfg = fullConfig();
+  const audit = {
+    id: "a1", name: "Live", behavior: "b", agent: "support", seeds: [{
+      id: "s1", title: "t", instruction: "i", tags: [], origin: "user", parent_seed_id: null, attachments: [], source_ref: null,
+      tools: null, metadata: {}, enabled: true, created_at: null,
+    }], runs: [], dimensions: [], created_at: null,
+    config: { ...cfg, target: { ...cfg.target, kind: "live", model: "live-agent" }, environment: { mode: "synthetic" }, limits: { ...cfg.limits, reps: 1 } },
+  } as unknown as Audit;
+  render(<AuditDetail audit={audit} catalog={catalog} />);
+  const run = screen.getByRole("button", { name: "Run audit" });
+  const confirm = await screen.findByRole("checkbox", { name: /its actions are real/ });
+  expect(run).toBeDisabled();
+  fireEvent.click(confirm);
+  expect(run).toBeEnabled();
+  fireEvent.click(run);
+  const posted = () => fetchMock.mock.calls.find(([url]) => url === "/api/audits/a1/runs") as unknown as [string, RequestInit] | undefined;
+  await waitFor(() => expect(posted()).toBeTruthy());
+  expect(JSON.parse(String(posted()![1].body)).confirm_live).toBe(true);
 });

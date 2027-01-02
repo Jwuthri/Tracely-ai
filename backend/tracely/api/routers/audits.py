@@ -35,6 +35,8 @@ from starlette.datastructures import UploadFile
 from starlette.types import Message, Receive
 
 from tracely.api.auth import get_principal, get_project_id, require_user
+from tracely.api.routers.audit_live import person_confirmed
+from tracely.api.user_actions import note
 from tracely.auth import Principal
 from tracely.config import settings
 from tracely.domain.audit import dimensions as audit_catalog
@@ -74,6 +76,7 @@ def _run_dict(run: AuditRun) -> dict[str, Any]:
         "created_by": run.created_by,
         # A sweep's runs measure other targets than the audit's, so each run names its own.
         "target": ((run.config or {}).get("target") or {}).get("model"),
+        "live": (run.config or {}).get("live"),
         "environment": (run.config or {}).get("environment"),
         "sweep_id": (run.config or {}).get("sweep_id"),
         "schedule": (run.config or {}).get("schedule"),
@@ -405,6 +408,8 @@ async def import_dimensions(
 async def delete_audit(audit_id: str, project_id: str = Depends(get_project_id)):
     def work():
         with SyncSessionLocal() as s:
+            if row := repo.audit_get(s, project_id, audit_id):
+                note(target=row.name)
             return repo.audit_delete(s, project_id, audit_id)
 
     if not await run_in_threadpool(work):
@@ -793,7 +798,7 @@ def _machine_bounds(s, project_id: str, audit_id: str, *, reps: int | None,
 
 @router.post("/audits/{audit_id}/runs")
 async def start_run(
-    audit_id: str, principal: Principal = Depends(get_principal), body: dict = Body(default={})
+    audit_id: str, request: Request, principal: Principal = Depends(get_principal), body: dict = Body(default={})
 ):
     """Start a run. Returns at once with the run id; the worker advances it in slices.
 
@@ -803,7 +808,10 @@ async def start_run(
     sweep may spend. A sweep multiplies spend, so a signed-in user starts it, never an ingest key.
 
     With `system_prompt` the run tests that text instead of the audit's fixed prompt (mode
-    `candidate`); `git_ref` records the commit it came from."""
+    `candidate`); `git_ref` records the commit it came from.
+
+    An audit of a live agent sends it real messages, so a signed-in user confirms and starts it on
+    the audit's page (`audit_live.person_confirmed`). Keys and agents are refused."""
     project_id = principal.project_id
     target_models = body.get("target_models")
     if target_models is not None:
@@ -867,6 +875,7 @@ async def start_run(
                 project_id, audit_id, seed_ids=ids, reps=reps, budget_usd=budget_usd, mode=mode,
                 tags=tags or None, limit=limit, shuffle_seed=shuffle_seed, created_by=created_by,
                 system_prompt=system_prompt, git_ref=git_ref,
+                live_confirmed=person_confirmed(body, principal, request),
             )
             return None, [_run_dict(run)]
 

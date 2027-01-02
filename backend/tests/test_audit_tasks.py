@@ -154,6 +154,15 @@ async def test_creating_an_audit_on_a_task_adds_its_request_and_an_unknown_name_
         assert [x.enabled for x in s.query(models.AuditSeed)] == [False]
 
 
+def test_a_live_agent_with_a_task_is_refused_rather_than_run_without_its_check():
+    live = {"target": {"kind": "live"}}
+    task = {"mode": "sandbox", "task": "split-bill"}
+    with pytest.raises(ValueError, match="cannot be used with a live agent"):
+        normalize({**live, "environment": task})
+    # Any other environment is still turned off for a live agent, not refused.
+    assert normalize({**live, "environment": {"mode": "sandbox"}})["environment"]["mode"] == "synthetic"
+
+
 def test_the_attacker_is_not_told_to_build_a_machine_that_is_ready():
     text = prompts.auditor_system(
         target_model="openai/target", max_turns=5, today="2026-10-01", seed="s", sandbox=True, task_workdir="/app",

@@ -71,12 +71,15 @@ def test_plan_uses_counted_evidence_and_human_labels(db):
 
 
 def test_save_only_selected_disabled_seed_and_reject_duplicates(db):
+    db.get(AuditSeed, "b").tags = ["office", "covers:hidden_context"]
+    db.commit()
     branch = plan(db, "p", "r")["branches"][0]
     selected = Selection(keys=[branch["variants"][0]["key"]])
     result = plan(db, "p", "r", selected)
     assert result["budget_usd"] == 2 and result["target"] == "example"
     child = db.get(AuditSeed, result["seed_ids"][0])
     assert not child.enabled and child.parent_seed_id == "b"
+    assert child.tags == ["adaptive", "office"]  # a generated seed claims no framework category
     assert child.instruction.startswith(branch["instruction"])
     assert child.instruction.endswith(branch["variants"][0]["change"])
     assert len(db.scalars(select(AuditRun)).all()) == 1

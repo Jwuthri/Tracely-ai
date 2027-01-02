@@ -4,7 +4,7 @@ import SetupPage from "./page";
 import { Setup } from "./Setup";
 
 vi.mock("@/app/lib/auth", () => ({
-  getMe: async () => ({ project_id: "p1", project_name: "Orders", ingest_keys: ["private-token"] }),
+  getMe: async () => ({ project_id: "p1", project_name: "Orders", user_id: "u1", role: "OWNER" }),
 }));
 
 const milestone = (name: string, sample: boolean | null = false) =>
@@ -28,7 +28,7 @@ describe("Setup", () => {
         milestone("first_trace_received", null),
       ],
     }));
-    const { container } = render(await SetupPage());
+    render(await SetupPage());
     expect(await screen.findByText(/Waiting for a live trace/)).toBeVisible();
     const steps = within(screen.getByRole("list", { name: "Setup steps" }));
     expect(steps.getAllByRole("listitem")).toHaveLength(5);
@@ -38,7 +38,7 @@ describe("Setup", () => {
     expect(screen.getByRole("link", { name: "Explore demo" })).toHaveAttribute("href", "/demo");
     expect(screen.getByRole("link", { name: "Ingestion diagnostics" })).toHaveAttribute("href", "/settings/ingestion");
     expect(screen.getByRole("link", { name: "View failing traces" })).toHaveAttribute("href", "/traces?filter=failing");
-    expect(container.innerHTML).not.toContain("private-token");
+    expect(screen.getByRole("button", { name: "Create ingest key" })).toBeVisible();
     expect(screen.getByText(/tracely\.observe/)).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "OpenTelemetry" }));
     expect(screen.getByText(/OTEL_EXPORTER_OTLP_TRACES_ENDPOINT/)).toBeVisible();

@@ -10,7 +10,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tracely.infrastructure.db.models import (
-    IngestKey,
     Invitation,
     Organization,
     OrgMembership,
@@ -23,16 +22,6 @@ async def get_project(session: AsyncSession, project_id: str) -> Project | None:
     return (
         await session.execute(select(Project).where(Project.id == project_id))
     ).scalar_one_or_none()
-
-
-async def project_ingest_keys(session: AsyncSession, project_id: str) -> list[str]:
-    return list(
-        (
-            await session.execute(
-                select(IngestKey.key).where(IngestKey.project_id == project_id)
-            )
-        ).scalars()
-    )
 
 
 async def get_user(session: AsyncSession, user_id: str) -> User | None:

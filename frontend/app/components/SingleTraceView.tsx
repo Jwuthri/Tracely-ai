@@ -103,7 +103,7 @@ export function SingleTraceView({
       {detailed && (
         <div style={wide ? WIDE_STYLE : undefined} className="transition-[width,margin] duration-200">
           {tab === "table" && <TraceTable conversations={[conv]} embedded />}
-          {tab === "timeline" && <Waterfall spans={spans} />}
+          {tab === "timeline" && <Waterfall spans={spans} traceOf={() => conv.turnsData?.[0]?.trace_id} />}
         </div>
       )}
       {showAgents && (

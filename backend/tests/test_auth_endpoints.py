@@ -28,7 +28,7 @@ async def test_register_bootstrap_login_and_me(client):
     body = me.json()
     assert body["role"] == "OWNER"
     assert body["email"] == "owner@x.test"
-    assert body["ingest_keys"], "bootstrapped workspace should expose an ingest key"
+    assert "ingest_keys" not in body, "/auth/me must never carry a credential"
 
     login = await client.post(
         "/auth/login", json={"email": "owner@x.test", "password": "hunter2-pw"}
@@ -124,7 +124,7 @@ async def test_revoke_invitation_invalidates_token(client):
     assert acc.status_code == 400, acc.text
 
 
-async def test_create_workspace_adds_membership_and_own_key(client):
+async def test_create_workspace_adds_membership(client):
     reg = await client.post(
         "/auth/register",
         json={"email": "owner@x.test", "password": "hunter2-pw", "workspace_name": "First"},
@@ -133,7 +133,6 @@ async def test_create_workspace_adds_membership_and_own_key(client):
 
     me1 = (await client.get("/auth/me", headers=_bearer(owner))).json()
     assert len(me1["projects"]) == 1
-    first_key = me1["ingest_keys"][0]
 
     created = await client.post(
         "/auth/projects", json={"name": "Second WS"}, headers=_bearer(owner)
@@ -145,7 +144,7 @@ async def test_create_workspace_adds_membership_and_own_key(client):
     me2 = (await client.get("/auth/me", headers=_bearer(owner))).json()
     assert {p["name"] for p in me2["projects"]} == {"First", "Second WS"}
 
-    # selecting the new workspace (X-Tracely-Project) re-scopes /auth/me to its own ingest key
+    # selecting the new workspace (X-Tracely-Project) re-scopes /auth/me
     scoped = (
         await client.get(
             "/auth/me", headers={**_bearer(owner), "X-Tracely-Project": new["id"]}
@@ -153,7 +152,6 @@ async def test_create_workspace_adds_membership_and_own_key(client):
     ).json()
     assert scoped["project_id"] == new["id"]
     assert scoped["project_name"] == "Second WS"
-    assert scoped["ingest_keys"] and scoped["ingest_keys"][0] != first_key
 
 
 async def test_create_workspace_rejects_ingest_key_principal(client):
@@ -162,8 +160,10 @@ async def test_create_workspace_rejects_ingest_key_principal(client):
     reg = await client.post(
         "/auth/register", json={"email": "owner@x.test", "password": "hunter2-pw"}
     )
-    me = (await client.get("/auth/me", headers=_bearer(reg.json()["token"]))).json()
-    ingest_key = me["ingest_keys"][0]
+    created = await client.post(
+        "/api/ingest-keys", json={"name": "CI"}, headers=_bearer(reg.json()["token"])
+    )
+    ingest_key = created.json()["key"]
     r = await client.post("/auth/projects", json={"name": "Nope"}, headers=_bearer(ingest_key))
     assert r.status_code == 403
 

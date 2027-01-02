@@ -118,8 +118,8 @@ kubectl -n tracely port-forward svc/frontend 3001:3000
 
 Open http://localhost:3001 and **sign up immediately**. The deployment runs `TRACELY_ENV=prod`
 with `ALLOW_PUBLIC_SIGNUP=false`, so the first account to register owns it and everyone after joins
-by invite. The published `tracely_dev_key` doesn't work with login on: the workspace's own
-ingest key is under Settings → API keys.
+by invite. The published `tracely_dev_key` doesn't work with login on: create an ingest
+key under Settings → API keys.
 
 Agents in the same cluster send traces to the backend's service DNS name, with no exposure needed:
 

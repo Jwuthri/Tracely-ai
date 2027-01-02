@@ -37,7 +37,7 @@ APP_BASE_URL=https://tracely.example.com
 
 The first person to register owns the deployment, and everyone else joins by invitation.
 
-With login on, `tracely_dev_key` is refused and the workspace gets its own private key. Copy it from **Settings → API keys** into every agent, CI secret and MCP client that used the published one: until you do, their traces are rejected with a `401`. A deployment that already had login on makes the same switch the first time it starts on a version with this change.
+With login on, `tracely_dev_key` is refused and removed from the workspace. Create a key in **Settings → API keys** and put it in every agent, CI secret and MCP client that used the published one: until you do, their traces are rejected with a `401`. A deployment that already had login on does the same the first time it starts on a version with this change.
 
 ## Deploy for real
 
@@ -70,7 +70,7 @@ On Railway, the template asks for `SESSION_SECRET` and `SECRETS_ENCRYPTION_KEY`.
 |---|---|---|
 | `AUTH_MODE` | `dev` | `dev` has no login. Use `local` for email and password, or `clerk`. |
 | `SESSION_SECRET` | none | Signs login sessions. Needed for `local`, 32 characters or more. |
-| `SECRETS_ENCRYPTION_KEY` | none | Encrypts workspace model keys and endpoint tokens. They can't be saved without it. |
+| `SECRETS_ENCRYPTION_KEY` | none | Encrypts workspace model keys, endpoint tokens and GitHub tokens. They can't be saved without it. |
 | `OPENROUTER_API_KEY` | none | A model key for the whole deployment. A workspace's own key takes priority. |
 | `ALLOW_PUBLIC_SIGNUP` | `false` | Let anyone register |
 | `RESEND_API_KEY`, `EMAIL_FROM` | none | Send invitations and email alerts |
@@ -85,9 +85,9 @@ On Railway, the template asks for `SESSION_SECRET` and `SECRETS_ENCRYPTION_KEY`.
   **No model key?** Tracing, structural checks, clustering, cases and replay all work. LLM judges and written analyses stay off until a key is added in [Settings](/product/settings#openrouter-key).
 </Callout>
 
-## Audit sandboxes
+## Sandboxes
 
-[Audits](/product/audits#the-environment) can give the audited model a real machine. To allow it with Docker, build the image and add the second compose file:
+[Audits](/product/audits#the-environment) can give the audited model a real machine, and [Python checks](/product/evaluators#write-a-check-in-python) run your code in one. To allow both with Docker, build the image and add the second compose file:
 
 ```bash
 docker build -t tracely-sandbox:latest -f Dockerfile.sandbox .

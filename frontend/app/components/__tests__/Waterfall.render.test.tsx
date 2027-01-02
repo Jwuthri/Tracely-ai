@@ -48,3 +48,23 @@ describe("Waterfall across turns with repeating span ids", () => {
     }
   });
 });
+
+describe("Links from a span", () => {
+  const call = span({
+    span_id: "07", agent_run_id: "run", start_time: "2026-06-14T10:00:00Z", type: "GENERATION",
+    metadata: { "tracely.metadata.prompt_name": "support", "tracely.metadata.prompt_version": "3" },
+  });
+
+  it("opens a model call in the playground and the prompt version that produced it", () => {
+    render(<Waterfall spans={[call]} traceOf={() => "trace1"} />);
+    expect(screen.getByRole("link", { name: "Open in playground" }))
+      .toHaveAttribute("href", "/prompts/playground?trace=trace1&span=07");
+    expect(screen.getByRole("link", { name: "Prompt support v3" }))
+      .toHaveAttribute("href", "/prompts?name=support&version=3");
+  });
+
+  it("links nowhere on the public share page", () => {
+    render(<Waterfall spans={[call]} />);
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+});

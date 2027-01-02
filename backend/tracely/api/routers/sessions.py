@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 
 from tracely.api.advisory import advisory_score_names
 from tracely.api.auth import get_project_id, require_user
+from tracely.api.user_actions import note
 from tracely.config import settings
 from tracely.domain.evaluation.template_resolver import AgentView, collect_agents
 from tracely.domain.evaluation.verdict import rollup_verdict
@@ -309,6 +310,7 @@ async def delete_sessions(
     if not threads:
         raise HTTPException(status_code=400, detail="no threads given")
     traces = await deletes.delete_threads(project_id, threads)
+    note(conversations=len(threads))
     return {"threads": len(threads), "traces": traces}
 
 

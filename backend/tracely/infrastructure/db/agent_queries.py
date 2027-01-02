@@ -90,6 +90,19 @@ def scenario_for_rollout(s: Session, project_id: str, rollout_id: str):
     )
 
 
+def endpoint_for_slug(s: Session, project_id: str, slug: str) -> AgentEndpoint | None:
+    """The endpoint registered for this project's agent. Both rows must be the project's."""
+    return s.scalar(
+        select(AgentEndpoint)
+        .join(Agent, Agent.id == AgentEndpoint.agent_id)
+        .where(
+            Agent.project_id == project_id,
+            AgentEndpoint.project_id == project_id,
+            Agent.slug == slug,
+        )
+    )
+
+
 def agents_with_endpoint(s: Session, project_id: str):
     """Agents by slug, each with its endpoint's agent id (None when unconfigured)."""
     return s.execute(

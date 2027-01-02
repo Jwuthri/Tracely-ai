@@ -8,21 +8,24 @@ Pure HTTP shaping — ClickHouse deletes live in `infrastructure.clickhouse.dele
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from tracely.api.auth import get_project_id, require_operator, require_role, require_user
-from tracely.auth import Principal
+from tracely.api.user_actions import record_now
+from tracely.auth import Principal, ingest_keys
 from tracely.config import settings
 from tracely.domain.evaluation.rolling_summary import budget_problem
 from tracely.infrastructure.spans import async_reader, deletes
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db.engine import SyncSessionLocal
+from tracely.infrastructure.db.session import get_session
 from tracely.infrastructure.llm import checkpointer, provider
 from tracely.services import assistant_service, demo_seed, purge_service
 
@@ -63,6 +66,7 @@ async def wipe_project_data(body: WipeBody, project_id: str = Depends(get_projec
 
     pressed_at = datetime.now(timezone.utc)
     events = await deletes.delete_project_events(project_id)
+    await record_now()  # the traces are gone, whatever happens below
 
     def work():
         with SyncSessionLocal() as s:
@@ -145,6 +149,7 @@ async def delete_workspace(
         )
 
     await deletes.delete_project_events(project_id)
+    await record_now(target=name)  # the traces are gone, whatever happens below
 
     def work():
         with SyncSessionLocal() as s:
@@ -178,7 +183,9 @@ async def milestones_funnel() -> dict:
 
 
 @router.post("/project/seed", dependencies=[Depends(require_user)])
-async def seed_project_demo(project_id: str = Depends(get_project_id)) -> dict:
+async def seed_project_demo(
+    project_id: str = Depends(get_project_id), session: AsyncSession = Depends(get_session)
+) -> dict:
     """Populate this workspace with the demo dataset — traces, clusters, cases, gates, scenarios.
 
     Available in every environment, prod included: it's how a workspace stops being a set of empty
@@ -186,13 +193,6 @@ async def seed_project_demo(project_id: str = Depends(get_project_id)) -> dict:
     minutes. Idempotent, so a double-click just costs time.
     """
 
-    def key():
-        with SyncSessionLocal() as s:
-            return repo.project_ingest_key(s, project_id)
-
-    ingest_key = await run_in_threadpool(key)
-    if not ingest_key:
-        raise HTTPException(status_code=400, detail="this workspace has no ingest key")
     if not demo_seed.available():  # trimmed image that ships without scripts/
         raise HTTPException(status_code=501, detail="seed_demo.py is not present in this image")
     def seed_audits():
@@ -204,6 +204,10 @@ async def seed_project_demo(project_id: str = Depends(get_project_id)) -> dict:
             return count
 
     added = await run_in_threadpool(seed_audits)
+    # Stored keys can't be read back. The seeder runs for minutes; an hour is ample.
+    _, ingest_key = await ingest_keys.mint_internal(
+        session, project_id, "Demo data", timedelta(hours=1)
+    )
     if not demo_seed.launch(ingest_key):
         raise HTTPException(503, "Audit templates are ready, but the trace seeder could not start. Try again.")
     return {"queued": True, "audits_added": added}

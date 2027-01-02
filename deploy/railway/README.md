@@ -148,8 +148,8 @@ to its `RAILWAY_PRIVATE_DOMAIN` (HTTP port 8123, not the 9000 native port), then
 - **Postgres driver URLs.** The app needs `postgresql+asyncpg://…` (runtime) and `postgresql+psycopg://…`
   (Alembic); we build both from the pgvector template's `PG*` parts since we can't re-prefix its
   `DATABASE_URL`.
-- **Update your clients' key.** The published `tracely_dev_key` is refused once login is on. Use the
-  workspace's own key from **Settings → API keys**.
+- **Update your clients' key.** The published `tracely_dev_key` is refused once login is on. Create
+  a key for each in **Settings → API keys**.
 - **Scaling the worker.** The start command honors `CELERY_POOL` / `CELERY_CONCURRENCY` (defaults
   `solo` / `1`). First knob: set `CELERY_POOL=prefork CELERY_CONCURRENCY=4` on the worker service;
   beyond that, add `numReplicas` in the dashboard.

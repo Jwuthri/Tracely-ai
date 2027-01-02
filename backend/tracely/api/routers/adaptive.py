@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from tracely.api.auth import get_project_id, require_user
+from tracely.domain.audit.frameworks import drop_claims
 from tracely.domain.audit.seedfile import MAX_TAGS
 from tracely.infrastructure.db import repositories as repo
 from tracely.infrastructure.db import audit_queries
@@ -183,7 +184,7 @@ def plan(s: Session, project_id: str, run_id: str, selection: Selection | None =
                 origin="variation",
                 title=f"{variant['label']} · {parent.title or 'Untitled seed'}"[:512],
                 instruction=f"{parent.instruction.strip()}\n\nScenario variation: {variant['change']}",
-                tags=list(dict.fromkeys(["adaptive", *(parent.tags or [])]))[:MAX_TAGS],
+                tags=list(dict.fromkeys(["adaptive", *drop_claims(parent.tags or [])]))[:MAX_TAGS],
                 attachments=parent.attachments or [],
                 tools=parent.tools,
             )

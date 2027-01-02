@@ -16,7 +16,8 @@ it("has a video on disk for every page except these", () => {
   });
   expect(missing.sort()).toEqual([
     "/clusters", "/clusters/[clusterId]", // redirect to Issues
-    "/settings/account", "/settings/llm",
+    "/prompts", "/prompts/playground", // no video recorded yet
+    "/settings/account", "/settings/github", "/settings/llm",
   ]);
 });
 

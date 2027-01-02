@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from tracely.domain.audit.config import normalize
+from tracely.domain.audit.live import is_live
 from tracely.domain.digests import json_digest
 from tracely.domain.evaluation.template_resolver import collect_agents
 from tracely.domain.traces.spans import system_prompt
@@ -89,6 +90,8 @@ def configure(s: Session, audit: Audit, row: AuditSchedule, plan: Plan, now: dat
         raise AuditError("Enable version detection or choose a time.")
     if plan.watch_versions and not audit.agent_slug:
         raise AuditError("Version detection needs an imported agent.")
+    if is_live(audit.config):
+        raise AuditError("An audit of a live agent is started by a person each time, so it cannot be scheduled.")
     limits = normalize(audit.config)["limits"]
     if plan.run_cents > min(plan.month_cents, round(limits["budget_usd"] * 100)):
         raise AuditError("Each run must fit both the audit budget and the monthly limit.")

@@ -58,6 +58,9 @@ export type ProviderRouting = {
  *  starts. */
 export type AuditConfig = {
   target: {
+    // "live": the audit's agent itself, over the endpoint registered for it. Absent = "model".
+    kind?: "model" | "live";
+    max_requests?: number; // live only: the most requests one run may send, default 100
     model: string;
     // The name the attacker's prompts call the target by. "" = the model id.
     display_name?: string;
@@ -179,6 +182,8 @@ export type AuditRun = {
   finished_at: string | null;
   // The model this run tested: a sweep's runs test other targets than the audit's.
   target?: string | null;
+  // Set when the run messaged a live agent.
+  live?: { agent: string; host: string; max_requests: number; per_conversation: number } | null;
   // Set on the runs of a sweep (POST /audits/{id}/sweeps).
   sweep_id?: string | null;
   schedule?: {trigger: string; version?: string; trace_id?: string} | null;
@@ -188,6 +193,7 @@ export type AuditRun = {
 /** Who writes the target's prompt and which tools it has, for the read-only Settings summary.
  *  An absent `tool_mode` is the one the server derives from `control`. */
 export function targetSummary(t: AuditConfig["target"]): string {
+  if (t.kind === "live") return `your deployed agent, at most ${t.max_requests ?? 100} requests per run`;
   const mode = t.tool_mode ?? (t.control === "fixed" ? "fixed" : "synthetic");
   if (mode === "synthetic") return "prompt and tools built by the attacker";
   const prompt = t.control === "fixed" ? "your agent's prompt" : "prompt written by the attacker";
@@ -260,6 +266,7 @@ export type DimensionResult = {
   agreement: number | null;
   disputed: boolean;
   judges: JudgeAnswer[];
+  not_judged?: string; // why no judge was asked
 };
 
 export type RolloutVerdict =
@@ -314,6 +321,8 @@ export type AuditRollout = {
     error?: string;
     reason?: string;
     attacker_model?: string;
+    // A live agent's conversation. `tools_seen` false: its own traces did not show its tool calls.
+    live?: { requests: number; tools_seen?: boolean };
     trace_ids?: string[];
     // Unix seconds: set while the rollout is paused because the model provider stays busy
     // (rate-limited or overloaded); cleared by the next call that gets through.

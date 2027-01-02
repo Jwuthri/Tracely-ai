@@ -53,6 +53,10 @@ from tracely.infrastructure.db.models import (
     DatasetVersion,
     PythonRun,
     PythonResult,
+    PlaygroundCell,
+    PlaygroundRun,
+    PromptLabel,
+    PromptVersion,
     FailureCluster,
     FailureEmbedding,
     GateCase,
@@ -199,9 +203,14 @@ def project_delete(
             counts[key] = counts.get(key, 0) + n
 
     # Saved workflows are workspace configuration. Incident drafts only use fictional templates.
+    from tracely.infrastructure.db.dashboards import Dashboard
     from tracely.infrastructure.db.scenario_library import LibraryVersion
+    wipe("dashboards", delete(Dashboard).where(Dashboard.project_id == project_id))
     wipe("scenario_library_versions",
          delete(LibraryVersion).where(LibraryVersion.project_id == project_id))
+    # Applications fetch these at run time, so a data wipe keeps them. Labels first: they FK versions.
+    wipe("prompt_labels", delete(PromptLabel).where(PromptLabel.project_id == project_id))
+    wipe("prompt_versions", delete(PromptVersion).where(PromptVersion.project_id == project_id))
     wipe("usage_counters", delete(UsageCounter).where(UsageCounter.project_id == project_id))
     # AgentEndpoint carries project_id as well as agent_id; the derived wipe only clears the ones
     # reachable through an agent, so any orphan would block the project delete on its FK.
@@ -231,13 +240,6 @@ def project_delete(
 def usage_traces(s: Session, project_id: str, period: str) -> int:
     row = s.get(UsageCounter, (project_id, period))
     return int(row.traces) if row else 0
-
-
-def project_ingest_key(s: Session, project_id: str) -> str | None:
-    """Any ingest key for this workspace — what a server-side seeder authenticates with."""
-    return s.execute(
-        select(IngestKey.key).where(IngestKey.project_id == project_id).limit(1)
-    ).scalar_one_or_none()
 
 
 def project_rolling_summary_config_get(s: Session, project_id: str) -> dict:
@@ -2073,6 +2075,9 @@ def project_data_delete(s: Session, project_id: str) -> dict[str, int]:
     python_ids = select(PythonRun.id).where(PythonRun.project_id == project_id)
     wipe("python_results", delete(PythonResult).where(PythonResult.run_id.in_(python_ids)))
     wipe("python_runs", delete(PythonRun).where(PythonRun.project_id == project_id))
+    playground_ids = select(PlaygroundRun.id).where(PlaygroundRun.project_id == project_id)
+    wipe("playground_cells", delete(PlaygroundCell).where(PlaygroundCell.run_id.in_(playground_ids)))
+    wipe("playground_runs", delete(PlaygroundRun).where(PlaygroundRun.project_id == project_id))
     wipe("incidents", delete(Incident).where(Incident.project_id == project_id))
     wipe("cost_recoveries", delete(CostRecovery).where(CostRecovery.project_id == project_id))
     # children first — plain FKs, no ON DELETE CASCADE in the schema
@@ -2085,6 +2090,12 @@ def project_data_delete(s: Session, project_id: str) -> dict[str, int]:
             "evaluation_suite_cases",
             delete(EvaluationSuiteCase).where(EvaluationSuiteCase.suite_id.in_(suite_ids)),
         )
+    from tracely.infrastructure.db.fixes import FixProposal, GitHubRepository
+
+    # A connected repository belongs to an agent, and the agents go.
+    wipe("fix_proposals", delete(FixProposal).where(FixProposal.project_id == project_id))
+    wipe("github_repositories",
+         delete(GitHubRepository).where(GitHubRepository.project_id == project_id))
     if cluster_ids:
         wipe(
             "cluster_members",

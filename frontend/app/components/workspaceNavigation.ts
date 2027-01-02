@@ -34,6 +34,7 @@ const offline: Destination[] = [
   { href: "/audits/verify", label: "Verify a fix", Icon: IconCheck, keywords: "candidate verification baseline" },
   { href: "/findings", label: "Audit findings", Icon: IconLayers, keywords: "defences blue team evidence" },
   { advanced: true, href: "/scenarios", label: "Scenarios", Icon: IconBolt, keywords: "testing simulations" },
+  { advanced: true, href: "/prompts", label: "Prompts", Icon: IconBook, keywords: "prompt versions labels playground models compare" },
   { advanced: true, href: "/datasets", label: "Datasets", Icon: IconDatabase, keywords: "examples versions python" },
   { advanced: true, href: "/experiments", label: "Experiments", Icon: IconPlay, keywords: "runs python evaluation experiments" },
   { advanced: true, href: "/assurance", label: "Assurance", Icon: IconShield, keywords: "reliability command center" },
@@ -65,8 +66,9 @@ const settings: Destination[] = [
   { href: "/settings/ingestion", label: "Ingestion health", Icon: IconActivity, keywords: "diagnostics connection test sdk otlp inactivity" },
   { href: "/settings/alerts", label: "Alerts", Icon: IconBell, keywords: "monitors notifications" },
   { href: "/settings/api-keys", label: "API keys", Icon: IconKey, keywords: "llm openrouter ingest" },
+  { href: "/settings/github", label: "GitHub", Icon: IconGate, keywords: "repository fix pull request token" },
   { href: "/settings/data", label: "Data", Icon: IconDatabase, keywords: "seed reset" },
-  { href: "/settings/team", label: "Team", Icon: IconUsers, keywords: "members invite" },
+  { href: "/settings/team", label: "Team", Icon: IconUsers, keywords: "members invite activity log audit trail" },
   { href: "/settings/billing", label: "Usage & billing", Icon: IconCard, keywords: "plan" },
 ];
 

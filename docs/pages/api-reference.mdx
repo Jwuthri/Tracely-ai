@@ -37,7 +37,7 @@ Starts exporting to Tracely and turns on instrumentation. Call it once at startu
 | `service_name` | The OpenTelemetry service name. Also the agent name if `agent` is empty. |
 | `agent` | The [agent name](/quickstart#name-your-agent) for every trace |
 | `tenant` | For a process that serves one customer. See [`trace`](#trace). |
-| `env` | `prod`, `staging`, `ci` or `dev` |
+| `env` | `prod`, `staging`, `ci` or `dev`. Left out, it comes from the [OpenTelemetry resource](/automatic#set-the-environment), or is `prod`. |
 | `instrument` | `"auto"`, a list of [libraries](/automatic#supported-libraries), or `False` |
 | `redact` | `True`, a list of patterns, or a function `(key, value) -> value`. See [Redaction](/automatic#redact-sensitive-data). A failed span's message arrives under the key `otel.status_description`. |
 | `tracer_provider` | Use an OpenTelemetry provider your app already has |
@@ -187,6 +187,24 @@ Clients that are traced without patching the SDK globally.
 | `tracely_sdk.xai` | `Grok`, `AsyncGrok` | `wrap_openai` | `openai` |
 
 They capture complete, non-streaming calls. The OpenRouter and xAI clients come with the right base URL.
+
+## Prompts
+
+### `get_prompt`
+
+```python
+get_prompt(name, *, label=None, version=None, ttl=60, api=None, key=None)
+```
+
+Fetches a [saved prompt](/prompts) by label (`production` by default) or by exact version. It is cached for `ttl` seconds, and the last good copy is returned when Tracely is unreachable.
+
+| On the returned `Prompt` | Holds |
+|---|---|
+| `compile(**values)` | The messages with each `{{variable}}` filled in. Raises `ValueError` when one is missing. |
+| `messages`, `model`, `settings`, `tools` | The saved content |
+| `name`, `version`, `labels`, `variables` | Which version this is, and what it needs |
+| `metadata` | Pass to `trace(**prompt.metadata)` to link the trace to this version |
+| `stale` | `True` when Tracely was unreachable and this is the last good copy |
 
 ## Replay
 

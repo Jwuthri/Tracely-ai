@@ -34,7 +34,7 @@ For clients that take JSON:
 }
 ```
 
-The key is an ingest key from [Settings → API keys](/product/settings#api-keys), and it decides which workspace the agent sees. If you self-host, use your own API host, such as `http://localhost:8000/mcp`.
+The key is an ingest key from [Settings → API keys](/product/settings#api-keys). An owner or admin creates it, and its value is shown once. It decides which workspace the agent sees. If you self-host, use your own API host, such as `http://localhost:8000/mcp`.
 
 Then ask for something:
 
@@ -83,6 +83,7 @@ For REST execution call the returned method and path directly. Where required, s
 | `list_evaluators`, `list_evaluator_templates` | Your evaluators, and the library |
 | `create_evaluator`, `update_evaluator` | Add an evaluator, edit it or switch it off |
 | `get_trends`, `get_ops_metrics` | Failures, latency, tokens and cost over time |
+| `query_metrics` | Any [dashboard measure](/product/trends#dashboards), filtered and grouped by agent, model, user, metadata and more |
 
 To retire an evaluator while keeping past scores, use `update_evaluator` with `enabled=false`.
 

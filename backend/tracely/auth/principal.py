@@ -14,14 +14,14 @@ import structlog
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from tracely.auth import classify, tokens
+from tracely.auth import classify, ingest_keys, tokens
 from tracely.config import settings
-from tracely.infrastructure.db.models import IngestKey, OrgMembership, Project, User
+from tracely.infrastructure.db.models import OrgMembership, Project, User
 
 log = structlog.get_logger()
 
 # The key printed in the quickstart. Anyone can read it, so it opens a workspace only where there
-# is no login at all (AUTH_MODE=dev). `provisioning.retire_published_key` swaps it for a private one.
+# is no login at all (AUTH_MODE=dev). `provisioning.retire_published_key` deletes it.
 PUBLISHED_KEY = "tracely_dev_key"
 
 
@@ -48,6 +48,9 @@ class Principal:
     # session). The one Clerk membership we can verify, so it decides which Clerk orgs are
     # reachable (`auth/clerk.py`).
     clerk_org_id: str | None = None
+    # Which ingest key this is, so the log of user actions can name it.
+    key_id: str | None = None
+    key_name: str | None = None
 
 
 async def resolve_principal(
@@ -71,16 +74,14 @@ async def _resolve_ingest_key(key: str, session: AsyncSession) -> Principal:
         log.warning(
             "published_key_refused",
             auth_mode=settings.auth_mode,
-            hint="a client still sends the key from the docs; give it the one in Settings → API keys",
+            hint="a client still sends the key from the docs; give it one created in Settings → API keys",
         )
         raise AuthError(
             401,
             f"{PUBLISHED_KEY} is the published demo key and only works with AUTH_MODE=dev. "
-            "Sign in and copy this workspace's own key from Settings → API keys.",
+            "Sign in and create a key in Settings → API keys.",
         )
-    row = (
-        await session.execute(select(IngestKey).where(IngestKey.key == key))
-    ).scalar_one_or_none()
+    row = await ingest_keys.resolve(session, key)
     if not row:
         raise AuthError(401, "invalid ingest key")
     # A machine credential has no role, so `require_user` endpoints (wipe, secrets, deletes)
@@ -88,7 +89,12 @@ async def _resolve_ingest_key(key: str, session: AsyncSession) -> Principal:
     # exception: it has no human auth at all, the UI itself runs on this key, and prod refuses
     # to boot in it (`config._validate_auth`).
     role = "OWNER" if settings.auth_mode == "dev" else None
-    return Principal(project_id=row.project_id, user_id=None, role=role, kind="ingest")
+    principal = Principal(
+        project_id=row.project_id, user_id=None, role=role, kind="ingest",
+        key_id=row.id, key_name=row.name or row.prefix,
+    )
+    await ingest_keys.touch(session, row)
+    return principal
 
 
 async def _resolve_local_jwt(
