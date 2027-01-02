@@ -44,6 +44,9 @@ x-app-env: &app-env
   # LangChain `create_agent` on OpenRouter, and embeddings go through its OpenAI-compatible
   # /embeddings endpoint — OPENROUTER_API_KEY alone is enough. OPENAI_API_KEY / LLM_JUDGE_API_KEY
   # are the legacy direct-endpoint fallbacks used when no OpenRouter key is set.
+  CHATGPT_PLAN_ENABLED: ${CHATGPT_PLAN_ENABLED:-true}
+  LOCAL_MODEL_BASE_URL: ${LOCAL_MODEL_BASE_URL:-}
+  LOCAL_MODEL_API_KEY: ${LOCAL_MODEL_API_KEY:-}
   OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
   # Decision models (TypeSafe Jev) are served on OpenRouter's Decisions API, not chat completions.
   # New evaluation columns start on this decision model; text work defaults to LLM_JUDGE_MODEL.

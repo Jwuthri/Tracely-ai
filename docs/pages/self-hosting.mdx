@@ -39,6 +39,10 @@ The first person to register owns the deployment, and everyone else joins by inv
 
 With login on, `tracely_dev_key` is refused and removed from the workspace. Create a key in **Settings → API keys** and put it in every agent, CI secret and MCP client that used the published one: until you do, their traces are rejected with a `401`. A deployment that already had login on does the same the first time it starts on a version with this change.
 
+### Connect an Assistant model
+
+Use a [ChatGPT plan](/product/model-providers#chatgpt-plan) or connect [Ollama](/product/model-providers#ollama), [LM Studio](/product/model-providers#lm-studio) or another compatible server for typed, read-only trace investigations. The [networking guide](/product/model-providers#docker-networking) includes a connection check you can run inside the backend container.
+
 ## Deploy for real
 
 | Platform | Guide |
@@ -71,6 +75,9 @@ On Railway, the template asks for `SESSION_SECRET` and `SECRETS_ENCRYPTION_KEY`.
 | `AUTH_MODE` | `dev` | `dev` has no login. Use `local` for email and password, or `clerk`. |
 | `SESSION_SECRET` | none | Signs login sessions. Needed for `local`, 32 characters or more. |
 | `SECRETS_ENCRYPTION_KEY` | none | Encrypts workspace model keys, endpoint tokens and GitHub tokens. They can't be saved without it. |
+| `CHATGPT_PLAN_ENABLED` | `true` | Lets each person [use their ChatGPT plan](/product/model-providers#chatgpt-plan) in the Assistant. Needs `AUTH_MODE=local` and an encryption key. `false` turns it off. |
+| `LOCAL_MODEL_BASE_URL` | none | OpenAI-compatible server address ending in `/v1`, reachable from the backend. |
+| `LOCAL_MODEL_API_KEY` | none | Optional bearer key for the configured model server. |
 | `OPENROUTER_API_KEY` | none | A model key for the whole deployment. A workspace's own key takes priority. |
 | `ALLOW_PUBLIC_SIGNUP` | `false` | Let anyone register |
 | `RESEND_API_KEY`, `EMAIL_FROM` | none | Send invitations and email alerts |

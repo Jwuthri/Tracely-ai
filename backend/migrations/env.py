@@ -5,6 +5,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
+import tracely.infrastructure.db.chatgpt  # noqa: F401
 import tracely.infrastructure.db.autopilot  # noqa: F401
 import tracely.infrastructure.db.dashboards  # noqa: F401
 import tracely.infrastructure.db.fixes  # noqa: F401

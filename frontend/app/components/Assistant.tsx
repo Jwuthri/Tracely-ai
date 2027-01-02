@@ -28,7 +28,8 @@ import { CopyId } from "./CopyId";
 import { currentDestination } from "./workspaceNavigation";
 import { Markdown } from "./Markdown";
 import { TimeAgo } from "./TimeAgo";
-import { streamAssistantTurn } from "@/app/lib/assistant";
+import { ProviderPicker } from "./ModelProviders";
+import { streamAssistantTurn, type Connection } from "@/app/lib/assistant";
 import {
   ALERT_DRAFT_EVENT,
   ASSISTANT_OPEN_EVENT,
@@ -290,6 +291,7 @@ export function Assistant() {
   const [chatId, setChatId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chats, setChats] = useState<ChatSummary[]>([]);
+  const [connection, setConnection] = useState<Connection>();
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState<Attachment[]>([]);
   const [busy, setBusy] = useState(false);
@@ -322,6 +324,8 @@ export function Assistant() {
     if (!r.ok) return;
     const data = await r.json().catch(() => null);
     if (!data) return;
+    const last = data.messages?.at(-1);
+    setConnection(last?.provider && last.model ? {provider:last.provider, model:last.model} : undefined);
     setMessages(data.messages ?? []);
     setChatId(id);
     setView("chat");
@@ -425,6 +429,10 @@ export function Assistant() {
   async function send(text: string) {
     const question = text.trim();
     if ((!question && !pending.length) || busy) return;
+    if (connection && pending.length) {
+      setNotice("Remove attachments or choose the workspace model to send files.");
+      return;
+    }
     const attachments = pending;
     setMessages((m) => [...m, { role: "user", content: question, attachments }]);
     setDraft("");
@@ -448,6 +456,7 @@ export function Assistant() {
       await streamAssistantTurn(
         {
           message: question || "(see the attached file)",
+          ...(connection ? { connection } : {}),
           chat_id: chatId,
           attachments,
           path: pathname ?? "",
@@ -527,6 +536,7 @@ export function Assistant() {
 
   const askTracely = useCallback(
     async (question: string): Promise<string> => {
+      if (connection) throw Error("Choose the workspace model for speech mode.");
       let reply = "";
       let failed = "";
       await streamAssistantTurn(
@@ -557,7 +567,7 @@ export function Assistant() {
       if (!reply) throw new Error(failed || "the assistant gave no answer");
       return reply;
     },
-    [chatId, pathname, loadChats],
+    [chatId, pathname, loadChats, connection],
   );
   askRef.current = askTracely;
 
@@ -640,7 +650,8 @@ export function Assistant() {
                 <button
                   type="button"
                   onClick={() => setView("voice")}
-                  title="Speech mode"
+                  disabled={!!connection && !onCall}
+                  title={connection && !onCall ? "Choose the workspace model for speech" : "Speech mode"}
                   aria-label={onCall ? "Return to live call" : "Speech mode"}
                   className={control}
                 >
@@ -761,6 +772,7 @@ export function Assistant() {
                   <div className="animate-fadeup rounded-xl border border-warn/30 bg-warn/10 px-3 py-2 text-[12px] leading-relaxed text-warn">
                     <p>Add an OpenRouter key in Settings → API keys, select Save key, then ask again.</p>
                     {navigationAction("/settings/api-keys#openrouter-key")}
+                    <p>For read-only analysis, choose a local model or a connected ChatGPT plan under Workspace model.</p>
                     <p>Server admins can also set <code>OPENROUTER_API_KEY</code> on the backend.</p>
                     <p>For step-by-step help without a model, open <a href="/guide" className="underline">Guided workflows</a>.</p>
                   </div>
@@ -775,6 +787,7 @@ export function Assistant() {
                   attach([...e.dataTransfer.files]);
                 }}
               >
+                <ProviderPicker connection={connection} choose={setConnection} busy={busy}/>
                 {(pending.length > 0 || uploading > 0 || notice) && (
                   <div className="mb-2 flex flex-wrap items-center gap-1.5">
                     {pending.map((a) => (

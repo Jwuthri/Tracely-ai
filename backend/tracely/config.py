@@ -80,8 +80,13 @@ class Settings(BaseSettings):
     # evaluated once, this many seconds after the last batch (not once per batch). See
     # infrastructure/queue/eval_debounce.py.
     eval_debounce_seconds: int = 4
-    # LLM access — every chat call goes through LangChain `create_agent` against OpenRouter
-    # (see infrastructure/llm/provider.py). Model ids are OpenRouter-style `provider/model`.
+    # Personal, interactive Assistant connections on self-hosted installations. ChatGPT sign-in is
+    # offered only with local accounts, an encryption key and public signup off
+    # (`chatgpt_plan.enabled`); False turns it off there too.
+    chatgpt_plan_enabled: bool = True
+    local_model_base_url: str = ""
+    local_model_api_key: str = ""
+    # Workspace models use OpenRouter-style `provider/model` IDs.
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     # OpenRouter's Decisions API — where decision models (classifiers such as TypeSafe Jev) are

@@ -1,0 +1,168 @@
+---
+title: ChatGPT and local models
+description: "Connect a ChatGPT plan, Ollama, LM Studio or an OpenAI-compatible server to the self-hosted Tracely Assistant. Check Docker networking and try a trace investigation."
+---
+
+import { Callout } from "nextra/components";
+
+# ChatGPT and local models
+
+Use the [self-hosted](/self-hosting) Assistant to investigate a trace without an OpenRouter key. If your administrator already set up a provider, skip to [Choose a model](#choose-a-model).
+
+| Provider | Who sets it up | Where the conversation goes |
+|---|---|---|
+| [ChatGPT plan](#chatgpt-plan) | Each user connects their own eligible account in each workspace | OpenAI, using that person's plan allowance or credits |
+| [Ollama](#ollama) or [LM Studio](#lm-studio) | The operator sets one server address for the installation | The configured model server |
+| [Other compatible server](#other-compatible-servers) | The operator supplies a base URL and optional bearer key | The configured model server |
+
+<Callout type="info">
+  These options support **typed, read-only questions**. You can inspect traces, conversations, gates and audit results, or ask for a regression test draft. Choose **Use workspace default** for actions, attachments or voice. Switching models here leaves automated evaluations, Petri runs, Reliability Copilot and scheduled jobs unchanged.
+</Callout>
+
+## ChatGPT plan
+
+### Enable sign-in
+
+On a private installation, edit the existing `.env` beside `docker-compose.yml`. For a new installation, run `openssl rand -hex 32` twice. Use a different output for each secret below. Keep existing secrets when upgrading so Tracely can still read saved credentials.
+
+```dotenv filename=".env"
+AUTH_MODE=local
+SESSION_SECRET=replace_with_first_random_value
+SECRETS_ENCRYPTION_KEY=replace_with_second_random_value
+```
+
+Both secrets must be at least 32 characters. Local accounts give each person a separate login. The first person to register owns a new installation. Keep the service private while setting it up. ChatGPT sign-in is then available. To turn it off, set `CHATGPT_PLAN_ENABLED=false`.
+
+From the repository root, run the following command. The Compose migration service applies the database changes, including migration `0084`.
+
+```bash
+docker compose up -d --build --wait
+```
+
+If you run Tracely from source, load the settings into the API environment, run `alembic upgrade head` from `backend/` in your project environment and restart the API. Run the frontend with `NEXT_PUBLIC_AUTH_MODE=local`.
+
+### Connect your account
+
+1. On the machine running your browser, open [Tracely settings](http://localhost:3001/settings/api-keys#model-providers) and sign in to Tracely. Use your own frontend port if you changed `TRACELY_WEB_PORT`.
+2. In **Settings → API keys → Model providers**, choose **Continue with ChatGPT**. Sign in with OpenAI and grant permission to use your plan.
+3. When you return to Tracely, check the connected account and choose **List models**. This checks the catalog without sending a chat.
+4. [Choose a model](#choose-a-model) in Assistant. **Manage usage** opens [ChatGPT usage settings](https://chatgpt.com/settings/usage).
+
+This integration uses [OpenAI's sign-in flow for open-source apps](https://developers.openai.com/siwc/token-sharing-open-source). OpenAI determines eligibility and model access. You don't need to paste an API key or copy a Codex session token.
+
+Tracely encrypts tokens in Postgres for the signed-in user and workspace. **Reconnect** renews access for that registration. **Disconnect** clears local tokens and attempts to revoke the session. If Tracely cannot confirm revocation, remove access in ChatGPT settings too.
+
+## Ollama
+
+1. [Install Ollama](https://ollama.com/download). Open the Ollama app or run `ollama serve` in a terminal. If the server is already running, leave it running.
+2. In another terminal, download a tool-capable model and check the [OpenAI-compatible API](https://docs.ollama.com/api/openai-compatibility). Skip the download if you already have a suitable model.
+
+```bash
+ollama pull qwen3:4b
+curl -fsS http://127.0.0.1:11434/v1/models
+```
+
+Look for `qwen3:4b` in the returned `data` list. Then [configure the Tracely backend](#configure-the-tracely-backend). Tracely hides model IDs ending in `:cloud` or `-cloud`. Check that the model actually runs locally before sending private traces.
+
+## LM Studio
+
+Download and load a model that supports tool calls. In [LM Studio's Developer tab](https://lmstudio.ai/docs/developer/core/server), choose **Start server**. If you use the LM Studio CLI, you can start it with `lms server start`.
+
+Check the [model catalog](https://lmstudio.ai/docs/developer/openai-compat) using the port shown in LM Studio. The usual address is below.
+
+```bash
+curl -fsS http://127.0.0.1:1234/v1/models
+```
+
+Look for your model ID, then [configure the Tracely backend](#configure-the-tracely-backend).
+
+## Other compatible servers
+
+The backend needs both `GET /v1/models` and `POST /v1/chat/completions`. The catalog must return a `data` array with an `id` for each model. Select a chat model that accepts function tools and returns OpenAI-compatible tool calls. A successful catalog check alone cannot verify tool support.
+
+## Configure the Tracely backend
+
+The **Tracely API** connects to the model server. Choose the address the API can reach. Set one `LOCAL_MODEL_BASE_URL` in `.env` and include the API prefix once. Tracely appends `/models` and `/chat/completions` itself.
+
+| Where the API runs | Ollama on the host | LM Studio on the host |
+|---|---|---|
+| Directly on the same machine | `http://127.0.0.1:11434/v1` | `http://127.0.0.1:1234/v1` |
+| In Docker Desktop | `http://host.docker.internal:11434/v1` | `http://host.docker.internal:1234/v1` |
+
+For example, to use Ollama on the host with Tracely in Docker Desktop, add these lines to the existing file.
+
+```dotenv filename=".env"
+LOCAL_MODEL_BASE_URL=http://host.docker.internal:11434/v1
+LOCAL_MODEL_API_KEY=
+```
+
+Leave the key empty unless the server requires authentication. If it does, enter the token alone. Tracely supplies the `Bearer` prefix. Everyone using this installation shares this endpoint and credential.
+
+Apply the settings from the repository root. For a source installation, restart the API with the updated environment instead.
+
+```bash
+docker compose up -d --build --wait
+```
+
+In **Settings → API keys → Model providers**, choose **List models** under **Local models**. If the host's catalog check worked but the list fails, see [Docker networking](#docker-networking).
+
+## Choose a model
+
+1. Start a new **Assistant** conversation. Open **Workspace model** beside the message box.
+2. Select **ChatGPT plan** or **Local server**, then choose a model from the list. Check the provider and model shown above the composer before sending.
+3. Try a simple request such as *Reply with the word ready.* Then open a trace and press **⌘J** or **Ctrl J**. Replace the example ID below with the ID of that trace.
+
+> Inspect trace 4471. Which span failed first? Cite its ID, separate observations from guesses, and draft a regression test I can review.
+
+Check the cited span against the trace. A working setup can retrieve evidence and explain it. The draft stays in the reply until you save it separately.
+
+The selected provider receives recent conversation history, page context and any evidence retrieved by the Assistant. **Start a new conversation before switching providers** if you want to avoid sharing earlier messages. Reopening a saved chat restores its last model. If a request fails, Tracely stops without automatically trying another provider.
+
+## Troubleshooting
+
+### Docker networking
+
+Inside the backend container, `127.0.0.1` points to that container. [Docker Desktop](https://docs.docker.com/desktop/features/networking/networking-how-tos/) provides `host.docker.internal` to reach the host. If the model server runs in another container on the same Compose network, use its service name, for example `http://ollama:11434/v1`.
+
+On Linux Docker Engine, if the host name doesn't resolve, add the following mapping to the `backend` service in `docker-compose.override.yml`. Merge it into any existing override, then run `docker compose up -d backend`.
+
+```yaml filename="docker-compose.override.yml"
+services:
+  backend:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+```
+
+A [host gateway mapping](https://docs.docker.com/reference/cli/docker/container/run/#add-entries-to-container-hosts-file---add-host) supplies the address. The model server must also accept connections from the container. Restrict access to the trusted network and keep the model port off the public internet.
+
+To test the exact route from the backend without printing the key or sending trace data, run this command from the repository root.
+
+```bash
+docker compose exec -T backend python - <<'PY'
+import os
+import httpx
+
+base = os.environ.get("LOCAL_MODEL_BASE_URL", "").strip().rstrip("/")
+if not base:
+    raise SystemExit("LOCAL_MODEL_BASE_URL is missing in the backend container")
+key = os.environ.get("LOCAL_MODEL_API_KEY")
+headers = {"Authorization": f"Bearer {key}"} if key else {}
+with httpx.Client(timeout=12, trust_env=False) as client:
+    response = client.get(base + "/models", headers=headers)
+    response.raise_for_status()
+    print([model["id"] for model in response.json()["data"]])
+PY
+```
+
+### Connection and model errors
+
+| Symptom | What to check |
+|---|---|
+| Neither provider is available | Both require a private, self-hosted installation. Clerk, public signup, billing or `REQUIRE_PROJECT_LLM_KEY=true` disable these options. Local models work in `dev` or `local` mode. Keep unauthenticated development instances private. |
+| No **Continue with ChatGPT** button | Check `AUTH_MODE=local`, the encryption key and your user session, and that `CHATGPT_PLAN_ENABLED` isn't `false`. |
+| ChatGPT sign-in fails or expires | Start again from `http://localhost:3001` or `http://127.0.0.1:3001` using your frontend port. Stay in the same workspace. The browser must reach the numeric loopback callback on that port within ten minutes. |
+| ChatGPT usage limit reached | Check **Manage usage** or explicitly switch models. |
+| Connection refused or timed out | Check the port, server process and network path from the backend. |
+| HTTP 401 or 403 from a local server | Check `LOCAL_MODEL_API_KEY` and the server's authentication settings. |
+| HTTP 404 or an empty list | Check the API prefix and confirm that the server lists a chat model. |
+| Models appear but a trace question fails | Choose a model and server that support function calling. Try a single trace with a shorter conversation. |

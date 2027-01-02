@@ -258,6 +258,8 @@ The package is layered: **domain** (pure logic, no I/O), **infrastructure** (DB 
 | `queue/celery_app.py` | The shared Celery app. |
 | `llm/embeddings.py` | `Embedder` (OpenAI embeddings, lazy-imported). |
 | `llm/provider.py` | `run_structured_agent` / `run_text_agent` — all LLM calls routed through LangChain `create_agent` on OpenRouter (or OpenAI fallback). `llm_enabled()` returns false when neither key is set. |
+| `llm/interactive.py` | The one chat path outside `provider.py`: an Assistant turn on a person's own ChatGPT plan or the operator's local model server (`LOCAL_MODEL_BASE_URL`). Read tools only, no workspace or server key, and no fallback to either. Refused on hosted deployments (`chatgpt_plan.self_hosted`). |
+| `llm/chatgpt_plan.py` | Sign in with ChatGPT for self-hosted installs: one encrypted registration per person and workspace (`chatgpt_connections`, migration `0084`), refreshed under a row lock. |
 | `llm/analysis_agents.py` | LangGraph/LangChain agents (`analyze_cluster`) — lazy-imported. |
 | `llm/meta_analysis_agent.py` | `synthesize` — turns the precomputed stats into patterns/recommendations/summary (via the provider; never invents the numbers). |
 | `llm/rolling_summary_agent.py` | `summarize_components` — compresses an oversized step's components to ~10–20 words each (only path that calls the LLM for summaries). |
@@ -381,6 +383,7 @@ email), which is what every row created before flows existed still uses.
 | `routers/evaluators.py` · `evaluations.py` | Evaluator CRUD (`GET/POST/PATCH/DELETE`), templates, models/cost, template-variables, `@VARIABLE` resolve-preview, AI-generate; SSE on-demand runs. |
 | `routers/meta_analysis.py` | Per-agent meta-analysis: list agents, run, fetch latest/by-id, delete. |
 | `routers/assistant.py` | The dashboard's chat widget: conversations, one **streamed** turn per POST (`assistant_service.answer_stream`, SSE) on the server's own key, and attachments. |
+| `routers/model_providers.py` | Connect, check and disconnect a ChatGPT plan, and list a ChatGPT or local server's models. Needs a signed-in person; an ingest key is refused. |
 | `internal_client.py` | `api_call(headers, method, path)` — re-enter our own app over an in-process ASGI transport as the caller. Shared by the MCP server and the assistant's tools, so neither needs a second implementation of an endpoint (or of auth). |
 | `services/introspection_service.py` | `record(...)` / `record_async(...)` — wrap a piece of Tracely's own work so it lands as a trace. The async variant exists for the assistant: its emit is a blocking blob+ingest write that would otherwise stall the event loop mid-stream. |
 | `services/assistant_tools.py` | The ~30 tools the assistant drives the product with, each one endpoint wrapped: read traces/conversations/clusters/trends/gates, create and patch evaluators, backfill evaluations, author/import/run scenarios, promote and replay regression cases, and the deletes (gated by the system prompt, not by code). |
@@ -469,4 +472,4 @@ In Docker, the `backend` and `worker` services run this package off a **source v
 7. **Hermetic replay by default.** Fixtures record each tool/LLM call's args, output, and error, replayed FIFO so CI is deterministic, offline, and free. `--live` opts out.
 8. **Fail-to-pass is the only hard gate.** Cost/latency/token deltas are advisory warnings — they inform without blocking, avoiding flaky gates. [Why](../design/part2-tracely/08-cicd-architecture.md)
 9. **Graceful degradation.** No LLM key (`OPENROUTER_API_KEY` / `OPENAI_API_KEY`) → the LLM judge and failure-intelligence agents are skipped (lazy imports), and the rest of the pipeline runs unchanged.
-10. **All LLM calls through one provider.** `infrastructure/llm/provider.py` is the single entry point for every LLM call — OpenRouter as the primary backend (any model), OpenAI as fallback — so model/routing changes need one file, not a dozen.
+10. **All LLM calls through one provider.** `infrastructure/llm/provider.py` is the single entry point for every LLM call — OpenRouter as the primary backend (any model), OpenAI as fallback — so model/routing changes need one file, not a dozen. The exception is `llm/interactive.py`, for a person's own ChatGPT plan or a local server.

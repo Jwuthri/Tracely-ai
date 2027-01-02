@@ -1,6 +1,6 @@
 ---
 title: Settings
-description: "Manage ingest keys, your OpenRouter key and models, workspace data, team members, and usage and billing."
+description: "Manage ingest keys, ChatGPT and local models, OpenRouter, workspace data, team members and billing."
 ---
 
 import { Callout } from "nextra/components";
@@ -31,9 +31,21 @@ Revoking a key takes effect on the next request and can't be undone. To replace 
 
 An ingest key can send and read. It can't delete data, change settings or manage people. Treat it as a secret anyway.
 
+## Model providers
+
+Open **Settings → API keys → Model providers** on a self-hosted installation. **List models** checks the connection without sending a chat. Follow the [setup and troubleshooting guide](/product/model-providers) for prerequisites and examples.
+
+### ChatGPT plan
+
+Each user chooses **Continue with ChatGPT** to authorize their own plan in the current workspace. **Manage usage** opens ChatGPT usage settings. [Set up ChatGPT sign-in](/product/model-providers#chatgpt-plan).
+
+### Ollama or LM Studio
+
+The operator sets one [local model server](/product/model-providers#configure-the-tracely-backend) for the installation. Choose a tool-capable model in **Assistant → Workspace model → Local server**.
+
 ## OpenRouter key
 
-AI features run on your own [OpenRouter](https://openrouter.ai) key, encrypted at rest.
+Workspace AI features run on your own [OpenRouter](https://openrouter.ai) key, encrypted at rest.
 
 | With a key | Without one |
 |---|---|
@@ -47,7 +59,7 @@ If a panel says it needs a key and you've added one, check that the OpenRouter a
 
 ### Models
 
-Every model picker offers the current Anthropic, OpenAI, Google and xAI models, plus the ones you add. Search OpenRouter's catalog in the **Models** panel, filter by input type and choose **Add**.
+OpenRouter model pickers offer the current Anthropic, OpenAI, Google and xAI models, plus the ones you add. Search OpenRouter's catalog in the **Models** panel, filter by input type and choose **Add**.
 
 Removing a model takes it out of the pickers. Anything already using it keeps working.
 

@@ -109,3 +109,28 @@ it("keeps the walkthrough available without a configured model", async () => {
   fireEvent.click(screen.getByLabelText("Send"));
   expect(await screen.findByRole("link", { name: "Show me how" })).toHaveAttribute("href", "/evaluators?new=1&mode=guide");
 });
+
+it("uses an explicitly selected personal model for typed turns without changing the workspace",async()=>{
+  const fetcher=vi.fn(async(url:string,init?:RequestInit)=>{
+    if(url==="/api/model-providers") return Response.json({chatgpt:{connected:true},local:true});
+    if(url==="/api/model-providers/models?source=chatgpt") return Response.json({models:[{id:"example",label:"Example"}]});
+    if(url==="/api/assistant") {
+      expect(JSON.parse(String(init?.body)).connection).toEqual({provider:"chatgpt",model:"example"});
+      return new Response('data: {"type":"done","reply":"Evidence found","chat_id":"a","title":"Report"}\n\n');
+    }
+    return Response.json([]);
+  });
+  vi.stubGlobal("fetch",fetcher);
+  render(<Assistant/>);
+  fireEvent.click(screen.getByText(/Workspace model/));
+  fireEvent.click(await screen.findByText("ChatGPT plan"));
+  fireEvent.change(await screen.findByLabelText("Choose provider model"),{target:{value:"example"}});
+  expect(screen.getByText(/Using ChatGPT plan/)).toBeVisible();
+  expect(screen.getByLabelText("Speech mode")).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Message the assistant"),{target:{value:"What failed?"}});
+  fireEvent.click(screen.getByLabelText("Send"));
+  expect(await screen.findByText("Evidence found")).toBeVisible();
+  fireEvent.click(screen.getByText(/Using ChatGPT plan/));
+  fireEvent.click(screen.getByText("Use workspace default"));
+  expect(screen.getByLabelText("Speech mode")).toBeEnabled();
+});

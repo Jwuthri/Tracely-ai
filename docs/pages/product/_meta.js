@@ -56,5 +56,6 @@ export default {
   scenarios: "Scenarios",
   alerts: "Alerts",
   assistant: "Assistant and search",
+  "model-providers": "ChatGPT and local models",
   settings: "Settings",
 };

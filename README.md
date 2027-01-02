@@ -146,6 +146,8 @@ and call `flush()` before a short-lived script exits.
   See [automatic instrumentation](https://doc.tracely-ai.com/automatic) and [SDK examples](sdk/examples).
 - **Other languages** · Send OTLP/HTTP to `POST /v1/traces` with `Authorization: Bearer <ingest-key>`.
   Set `tracely.agent.id`, `tracely.conversation.id` and `tracely.env` to group turns and distinguish CI from production.
+- **Self-hosted Assistant** · [Connect ChatGPT, Ollama, LM Studio or another local server](docs/pages/product/model-providers.mdx)
+  to investigate traces in read-only chat without an OpenRouter key.
 - **Model-based features** · Configure OpenRouter under **Settings → API keys** for [judges](https://doc.tracely-ai.com/product/evaluators),
   [adversarial scenarios](https://doc.tracely-ai.com/product/scenarios) and [audits](https://doc.tracely-ai.com/product/audits).
   Model calls can incur charges. Built-in checks for missing tools and execution errors work without a model key.

@@ -26,6 +26,7 @@ const PUBLIC = [
   // Slack unfurls nothing — the sitemap silently never gets read.
   /^\/(sitemap\.xml|robots\.txt|opengraph-image)/,
   /^\/api\/health/,
+  /^\/api\/model-providers\/callback$/, // loopback relay to localhost, backend still verifies session + state
   /^\/api\/auth\//,
   // PostHog reverse proxy (next.config.mjs). Behind the wall a logged-out visitor's flags/recorder/
   // event calls 307 to /login — no pageviews and no session replay for the whole marketing funnel.

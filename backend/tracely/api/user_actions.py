@@ -50,6 +50,7 @@ evaluators.evaluator_playground intelligent_adaptive.generate policy_studio.extr
 twins.compare causes.compare memory_lab.compare memory_tests.simulate near_misses.scan
 shadow.preview dashboards.query_metrics evaluators.test_code_evaluator
 prompts.estimate_grid fixes.refresh_fix agent_team.run remediation_lab.draft
+model_providers.connect
 desktop.desktop assistant.voice_session assistant.delete_chat
 """.split()
 )
@@ -60,6 +61,8 @@ RENAME = {
     "experiments.revoke": "keys.revoke_experiment_key",
     "ingest_keys.create": "keys.create_ingest_key",
     "ingest_keys.revoke": "keys.revoke_ingest_key",
+    "model_providers.callback": "keys.connect_chatgpt",
+    "model_providers.disconnect": "keys.disconnect_chatgpt",
 }
 
 

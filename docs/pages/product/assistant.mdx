@@ -13,6 +13,8 @@ Your workspace opens in **Assistant**. Describe what you want to do or choose a 
 
 On other pages press **⌘J** or **Ctrl J** to open the assistant alongside your work. It can use the page you are viewing to investigate a failure, explain costs or check a release.
 
+On a self-hosted installation, use **Workspace model** beside the message box to choose [ChatGPT, Ollama or another local server](/product/model-providers). These options support read-only text investigations. Choose **Use workspace default** for the actions, file uploads and voice features below.
+
 Choose **Connect MCP & skills** to use Tracely from a coding assistant. Choose a client, create a scoped key and copy the setup command or JSON configuration. The [workflow skills](/skill) are available as MCP prompts and as a ZIP download. You can return to this screen from **Settings → MCP & skills**.
 
 ![The assistant](/screenshots/assistant.png)
@@ -28,7 +30,7 @@ Try:
 It shows what it's reading as it works, and **Stop** cancels. You can attach images and files, talk to it with voice mode when that's available, and go back to earlier conversations.
 
 <Callout type="info">
-  **It acts as you.** The assistant can only see and change what your account can. For actions such as deleting a scenario or starting a paid audit, review the proposal and type **yes** in your next message. A spoken reply cannot approve a change. If you ask a follow-up question, request a fresh proposal before approving. It uses your workspace's [OpenRouter key](/product/settings#openrouter-key) if there is one, and otherwise runs on Tracely's.
+  **With the workspace default**, the assistant can only see and change what your account can. For actions such as deleting a scenario or starting a paid audit, review the proposal and type **yes** in your next message. A spoken reply cannot approve a change. If you ask a follow-up question, request a fresh proposal before approving. It uses your workspace's [OpenRouter key](/product/settings#openrouter-key) if there is one, and otherwise uses the deployment's configured model key if available.
 </Callout>
 
 ## Reliability Copilot
